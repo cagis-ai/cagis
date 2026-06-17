@@ -226,6 +226,74 @@ working — just repoint `apiBase`. Or rotate tokens from **My Agent** in the da
 
 ---
 
+## Hosting under a sub-path (e.g. `https://host/aireins`) instead of subdomains
+
+If you serve everything under one host + path — web at `https://host/aireins`, API at
+`https://host/aireins/api` — **three layers must agree on the prefix.** Missing any one gives a
+blank page with `/_next/*` 404s, or a 404 on the path itself.
+
+**1. Next.js `basePath`** — `next.config.mjs` already reads it from `BASE_PATH`:
+
+```js
+const basePath = process.env.BASE_PATH || "";
+const nextConfig = { reactStrictMode: true, basePath };
+```
+
+**2. Build with the prefix + sub-path API URL baked in** (both are build-time):
+
+```bash
+cd /srv/AIReins/platform
+rm -rf apps/web/.next
+BASE_PATH=/aireins NEXT_PUBLIC_API_URL=https://host/aireins/api \
+  npm --workspace @aireins/web run build
+grep -o '"basePath":"[^"]*"' apps/web/.next/required-server-files.json   # must print "/aireins"
+```
+
+**3. `BASE_PATH` at RUNTIME too — the easy-to-miss gotcha.** `next start` re-evaluates
+`next.config.mjs` at runtime, so without `BASE_PATH` in the service env it recomputes
+`basePath=""` and serves at root again (symptom: `/aireins` → 404 while `/` → 200, even though
+the build baked in `/aireins`). Add a systemd drop-in:
+
+```bash
+sudo mkdir -p /etc/systemd/system/aireins-web.service.d
+sudo tee /etc/systemd/system/aireins-web.service.d/basepath.conf >/dev/null <<'EOF'
+[Service]
+Environment=BASE_PATH=/aireins
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart aireins-web
+```
+
+**4. nginx** — strip the prefix for the API, preserve it for the web app. The trailing slashes
+are the whole trick:
+
+```nginx
+# /aireins/api/* → API backend, prefix STRIPPED (the API has no path prefix of its own)
+location /aireins/api/ {
+    proxy_pass http://127.0.0.1:8091/;     # trailing slash strips "/aireins/api/"
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+# /aireins/* → Next.js (basePath=/aireins), prefix PRESERVED (incl. /aireins/_next/*)
+location /aireins {
+    proxy_pass http://127.0.0.1:8090;      # NO trailing slash → full path passed through
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+nginx matches the longest prefix, so `/aireins/api/*` always lands on the API block.
+
+**5. Agents / plugin** — point `~/.aireins/config.json` `apiBase` at the sub-path:
+`"apiBase": "https://host/aireins/api"` (the hook appends `/v1/...`; nginx strips `/aireins/api`).
+
+**Verify:**
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8090/aireins   # 200  (root / → 404, expected)
+curl -s https://host/aireins/api/healthz                                 # {"ok":true,...}
+```
+
+---
+
 ## ⚠️ Slack delivery — enable on ONLY ONE instance
 
 Slack delivery uses **Socket Mode** with the app-level token stored in the `channels` table
