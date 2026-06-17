@@ -1,0 +1,24 @@
+{
+  "name": "aiactions-approval-broker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remote approval broker: route AI tool permission prompts (Claude Code, etc.) to Slack/Teams/Telegram and approve from your phone.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "start": "node --env-file=.env src/index.ts",
+    "dev": "node --watch --env-file=.env src/index.ts",
+    "health": "curl -s http://127.0.0.1:8787/healthz",
+    "migrate": "node --env-file=.env src/db/migrate.ts",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "build:plugin": "cp hooks/claude-approval-hook.mjs hooks/claude-notify-hook.mjs hooks/policy.json plugin/hooks/",
+    "test": "node scripts/smoke-engine.mjs"
+  },
+  "dependencies": {
+    "@slack/bolt": "^4.2.0",
+    "pg": "^8.21.0"
+  }
+}

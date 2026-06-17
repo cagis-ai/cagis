@@ -1,0 +1,25 @@
+{
+  "_comment": "Merge the 'hooks' block into ~/.claude/settings.json (global, all sessions) or <project>/.claude/settings.json. The 'matcher' decides which tools route to Slack. Add/remove tools to taste. 'timeout' (seconds) must be >= your AIACTIONS_HOOK_TIMEOUT_MS. 'env' is optional — you can also export these in your shell.",
+
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/kandakatladinesh/Documents/Personal/AiActions/hooks/claude-approval-hook.mjs",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  },
+
+  "_env_you_can_export_instead": {
+    "AIACTIONS_BROKER_URL": "http://127.0.0.1:8787/v1/approvals",
+    "AIACTIONS_BROKER_TOKEN": "same-as-BROKER_TOKEN-in-.env",
+    "AIACTIONS_FAIL_MODE": "ask",
+    "AIACTIONS_HOOK_TIMEOUT_MS": "285000"
+  }
+}

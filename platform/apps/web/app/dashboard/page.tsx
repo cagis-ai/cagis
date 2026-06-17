@@ -1,0 +1,191 @@
+"use client";
+import { useEffect, useState } from "react";
+import { apiJson } from "@/lib/api";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Copy, Key, MessageSquare, Lock, RefreshCw } from "lucide-react";
+
+const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
+
+export default function MyAgentPage() {
+  const [me, setMe] = useState<any>(null);
+  const [token, setToken] = useState(""); // raw token, shown once after generation
+  const [slackId, setSlackId] = useState("");
+  const [pw, setPw] = useState({ currentPassword: "", newPassword: "" });
+  const [msg, setMsg] = useState("");
+
+  function loadMe() {
+    apiJson("/auth/me").then((m) => { setMe(m); setSlackId(m.slackUserId || ""); }).catch(() => {});
+  }
+  useEffect(() => { loadMe(); }, []);
+
+  async function rotate() {
+    if (!confirm("Generate a new token? Any existing token will stop working.")) return;
+    try { const r = await apiJson("/me/token", { method: "POST" }); setToken(r.token); loadMe(); } catch (e: any) { alert(e.message); }
+  }
+  async function saveSlack(e: any) {
+    e.preventDefault();
+    try { await apiJson("/me/slack", { method: "POST", body: JSON.stringify({ slackUserId: slackId }) }); setMsg("Slack member ID saved."); loadMe(); } catch (e: any) { alert(e.message); }
+  }
+  async function changePw(e: any) {
+    e.preventDefault();
+    try { await apiJson("/me/password", { method: "POST", body: JSON.stringify(pw) }); setPw({ currentPassword: "", newPassword: "" }); setMsg("Password changed."); } catch (e: any) { alert(e.message); }
+  }
+  function copy(t: string) { navigator.clipboard?.writeText(t); setMsg("Copied to clipboard."); }
+
+  const pluginCmd = `/plugin marketplace add dinesh2648/AIReins
+/plugin install aiactions@aiactions`;
+
+  const downloadCmd = `mkdir -p ~/.aiactions && \\
+curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-approval-hook-v2.mjs`;
+
+  const settingsJson = `{
+  "disableAllHooks": false,
+  "env": {
+    "AIACTIONS_POLICY_URL": "${API}/v1/policy/evaluate",
+    "AIACTIONS_APPROVALS_URL": "${API}/v1/approvals",
+    "AIACTIONS_TOKEN": "${token || "<generate a token above>"}",
+    "AIACTIONS_FAIL_MODE": "deny"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*",
+        "hooks": [{ "type": "command", "command": "node ~/.aiactions/claude-approval-hook-v2.mjs" }]
+      }
+    ]
+  }
+}`;
+
+  if (!me) return <div className="text-muted-foreground">Loading…</div>;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">My Agent</h1>
+        <p className="text-muted-foreground">Connect your laptop and manage your account.</p>
+      </div>
+      {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+
+      <Card>
+        <CardHeader><CardTitle className="text-base">Account</CardTitle></CardHeader>
+        <CardContent>
+          {[["User", me.username], ["Role", me.role], ["Organization", me.orgName || "—"]].map(([k, v]) => (
+            <div key={k} className="flex justify-between border-b py-2 text-sm last:border-0">
+              <span className="text-muted-foreground">{k}</span><span className="font-medium">{v}</span>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><Key className="h-4 w-4" /> Agent token</CardTitle>
+          <CardDescription>Authenticates your laptop's hook. {me.hasToken ? <Badge variant="primary">configured</Badge> : <Badge variant="muted">not generated</Badge>}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {token && (
+            <div className="rounded-md border bg-secondary p-3">
+              <div className="text-xs text-muted-foreground mb-1">Copy this now — it won't be shown again.</div>
+              <div className="flex items-center gap-2"><code className="flex-1 break-all text-sm">{token}</code><Button size="sm" variant="outline" onClick={() => copy(token)}><Copy className="h-4 w-4" /></Button></div>
+            </div>
+          )}
+          <Button variant="outline" onClick={rotate}><RefreshCw className="h-4 w-4" /> {me.hasToken ? "Regenerate token" : "Generate token"}</Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><MessageSquare className="h-4 w-4" /> Slack member ID</CardTitle>
+          <CardDescription>Where your approval DMs are sent.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <form onSubmit={saveSlack} className="flex gap-2 max-w-md">
+            <Input value={slackId} onChange={(e) => setSlackId(e.target.value)} placeholder="U01ABCDEF" className="font-mono" />
+            <Button type="submit">Save</Button>
+          </form>
+          <details className="text-xs">
+            <summary className="cursor-pointer text-primary font-medium">How to find your Slack member ID</summary>
+            <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+              <li>Open Slack → click your <b className="text-foreground">profile picture</b> (top-right) → <b className="text-foreground">Profile</b>.</li>
+              <li>Click the <b className="text-foreground">⋯ (More)</b> button → <b className="text-foreground">Copy member ID</b>.</li>
+              <li>It looks like <code>U01ABCDEF</code>. Paste it above and Save.</li>
+            </ol>
+          </details>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Connect your laptop</CardTitle>
+          <CardDescription>Recommended: the one-command plugin — installs the approval gate + the ask-a-question tool, with no file editing.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5 text-sm">
+          {!token && !me.hasToken && (
+            <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during install.</div>
+          )}
+
+          <div className="space-y-2">
+            <p className="font-semibold">1 — Install the plugin in Claude Code</p>
+            <p className="text-muted-foreground text-xs">Run these two commands inside Claude Code:</p>
+            <div className="relative">
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{pluginCmd}</pre>
+              <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(pluginCmd)}><Copy className="h-4 w-4" /></Button>
+            </div>
+            <p className="text-muted-foreground text-xs">Local/dev: replace the first line with <code>/plugin marketplace add &lt;your AiActions repo path&gt;</code>.</p>
+          </div>
+
+          <div className="space-y-1">
+            <p className="font-semibold">2 — When prompted, paste</p>
+            <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1">
+              <li><b className="text-foreground">AiActions agent token</b> → your <code>aia_…</code> token (generated above)</li>
+              <li><b className="text-foreground">AiActions server URL</b> → <code>{API}</code></li>
+            </ul>
+            <p className="text-muted-foreground text-xs">Stored securely in your keychain — never written to a config file.</p>
+          </div>
+
+          <div className="space-y-1">
+            <p className="font-semibold">3 — Set your Slack member ID (above) &amp; restart Claude Code</p>
+            <p className="text-muted-foreground text-xs">Done. Risky actions pop a desktop dialog; unanswered ones go to your Slack. Your agent can also ask you questions via the <code>ask_human</code> tool.</p>
+          </div>
+
+          <details className="text-xs border-t pt-3">
+            <summary className="cursor-pointer text-primary font-medium">Prefer manual setup (no plugin)?</summary>
+            <div className="space-y-4 mt-3">
+              <div className="space-y-2">
+                <p className="font-semibold">A — Download the agent file</p>
+                <p className="text-muted-foreground">Open <b>Terminal</b> (⌘-Space → “Terminal”), paste and press Enter:</p>
+                <div className="relative">
+                  <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 leading-relaxed">{downloadCmd}</pre>
+                  <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(downloadCmd)}><Copy className="h-4 w-4" /></Button>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <p className="font-semibold">B — Merge into <code>~/.claude/settings.json</code></p>
+                <div className="relative">
+                  <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 leading-relaxed">{settingsJson}</pre>
+                  <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(settingsJson)}><Copy className="h-4 w-4" /></Button>
+                </div>
+              </div>
+              <p className="text-muted-foreground">Then set your Slack member ID above and restart Claude Code.</p>
+            </div>
+          </details>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Change password</CardTitle></CardHeader>
+        <CardContent>
+          <form onSubmit={changePw} className="space-y-3 max-w-sm">
+            <div className="space-y-1.5"><Label>Current password</Label><Input type="password" value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} required /></div>
+            <div className="space-y-1.5"><Label>New password</Label><Input type="password" value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} required /></div>
+            <Button type="submit">Update password</Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

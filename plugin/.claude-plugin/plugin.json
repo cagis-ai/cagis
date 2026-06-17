@@ -1,0 +1,60 @@
+{
+  "name": "aiactions",
+  "displayName": "AiActions",
+  "version": "1.0.0",
+  "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's AiActions policy.",
+  "author": { "name": "AstroLabs" },
+  "homepage": "https://github.com/dinesh2648/AIReins",
+  "keywords": ["approval", "human-in-the-loop", "slack", "governance", "security"],
+  "userConfig": {
+    "agent_token": {
+      "type": "string",
+      "title": "AiActions agent token",
+      "description": "Your personal token from the AiActions dashboard → My Agent → Generate token (starts with aia_).",
+      "sensitive": true,
+      "required": true
+    },
+    "api_base": {
+      "type": "string",
+      "title": "AiActions server URL",
+      "description": "Your AiActions API base, e.g. http://127.0.0.1:8091",
+      "default": "http://127.0.0.1:8091",
+      "required": true
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AIACTIONS_TOKEN=${user_config.agent_token} AIACTIONS_POLICY_URL=${user_config.api_base}/v1/policy/evaluate AIACTIONS_APPROVALS_URL=${user_config.api_base}/v1/approvals AIACTIONS_FAIL_MODE=deny node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AIACTIONS_BROKER_URL=${user_config.api_base}/v1/approvals AIACTIONS_BROKER_TOKEN=${user_config.agent_token} node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify-hook.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "aiactions": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/aiactions-ask-mcp.mjs"],
+      "env": {
+        "AIACTIONS_TOKEN": "${user_config.agent_token}",
+        "AIACTIONS_ASK_URL": "${user_config.api_base}/v1/ask"
+      }
+    }
+  }
+}

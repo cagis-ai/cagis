@@ -1,0 +1,24 @@
+# dependencies
+node_modules/
+
+# env / secrets (NEVER commit real tokens, DB creds, SESSION_SECRET)
+.env
+.env.*
+!.env.example
+
+# build artifacts
+.next/
+dist/
+*.tsbuildinfo
+
+# logs
+*.log
+
+# OS / editor
+.DS_Store
+
+# Claude Code local project config (not part of the product)
+.claude/
+
+# lean root offline-policy (machine-specific); the plugin's bundled policy.json IS committed
+/hooks/policy.json

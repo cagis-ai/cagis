@@ -1,0 +1,61 @@
+import { Injectable } from "@nestjs/common";
+import { InjectModel } from "@nestjs/sequelize";
+import { Channel } from "../models";
+import { generateId } from "../common/crypto";
+
+@Injectable()
+export class ChannelsService {
+  constructor(@InjectModel(Channel) private readonly channels: typeof Channel) {}
+
+  // Never returns raw tokens — only whether they're set.
+  private publicView(c: Channel) {
+    const cfg = (c.config as any) || {};
+    return {
+      id: c.id,
+      type: c.type,
+      enabled: c.enabled,
+      hasBotToken: !!cfg.bot_token,
+      hasAppToken: !!cfg.app_token,
+      createdAt: c.createdAt,
+    };
+  }
+
+  async listByOrg(orgId: string) {
+    const rows = await this.channels.findAll({ where: { orgId }, order: [["created_at", "ASC"]] });
+    return rows.map((c) => this.publicView(c));
+  }
+
+  async upsertSlack(orgId: string, data: { botToken?: string; appToken?: string; enabled?: boolean }) {
+    const existing = await this.channels.findOne({ where: { orgId, type: "slack" } });
+    const cfg: any = existing?.config ? { ...(existing.config as any) } : {};
+    if (data.botToken !== undefined && data.botToken !== "") cfg.bot_token = data.botToken;
+    if (data.appToken !== undefined && data.appToken !== "") cfg.app_token = data.appToken;
+    if (existing) {
+      await this.channels.update(
+        { config: cfg, enabled: data.enabled ?? existing.enabled },
+        { where: { id: existing.id } },
+      );
+      return existing.id;
+    }
+    const created = await this.channels.create({ id: generateId(), orgId, type: "slack", config: cfg, enabled: data.enabled ?? true, createdAt: new Date() } as any);
+    return created.id;
+  }
+
+  async setEnabled(orgId: string, id: string, enabled: boolean) {
+    await this.channels.update({ enabled }, { where: { id, orgId } });
+  }
+
+  async remove(orgId: string, id: string) {
+    await this.channels.destroy({ where: { id, orgId } });
+  }
+
+  // Used by the delivery engine (returns raw config incl. tokens).
+  findEnabledSlack(orgId: string) {
+    return this.channels.findOne({ where: { orgId, type: "slack", enabled: true } });
+  }
+
+  // All enabled Slack channels across orgs — used to start delivery sockets.
+  allEnabledSlack() {
+    return this.channels.findAll({ where: { type: "slack", enabled: true } });
+  }
+}

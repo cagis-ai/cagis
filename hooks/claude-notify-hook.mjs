@@ -1,0 +1,34 @@
+#!/usr/bin/env node
+// Claude Code Notification hook -> broker /v1/notify -> Slack heads-up.
+//
+// Claude Code fires Notification whenever it needs your attention: a permission
+// prompt is waiting, a plan needs approval, a question is unanswered, or input
+// has gone idle. We forward the message to Slack as a (non-actionable) alert so
+// you know to come back. Fire-and-forget — never blocks Claude.
+
+const APPROVALS_URL = process.env.AIACTIONS_BROKER_URL || "http://127.0.0.1:8787/v1/approvals";
+const NOTIFY_URL = process.env.AIACTIONS_NOTIFY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/notify");
+const TOKEN = process.env.AIACTIONS_BROKER_TOKEN || "";
+
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+try {
+  const payload = JSON.parse((await readStdin()) || "{}");
+  const message = payload.message || "Claude is waiting for your input.";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  await fetch(NOTIFY_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(TOKEN ? { "x-broker-token": TOKEN } : {}) },
+    body: JSON.stringify({ message, session_id: payload.session_id, cwd: payload.cwd }),
+    signal: controller.signal,
+  }).catch(() => {});
+  clearTimeout(timer);
+} catch {
+  // never block Claude on a notification
+}
+process.exit(0);

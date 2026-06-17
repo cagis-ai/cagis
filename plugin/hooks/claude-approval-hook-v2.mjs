@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+// Claude Code PreToolUse hook  ->  AiActions PLATFORM API (NestJS, /v1/*)  ->  local dialog  ->  Slack.
+//
+//   1. Ask the platform policy: allow / deny / ask  (POST /v1/policy/evaluate).
+//      (Offline fallback: local policy.json next to this file.)
+//   2. If "ask": macOS Approve/Deny dialog (~25s) — answer here, never touch Slack.
+//   3. If the dialog times out (you're away): escalate (POST /v1/approvals) -> Slack / dashboard -> phone.
+//
+// Auth = per-employee AGENT TOKEN (Bearer). Configure via ~/.claude/settings.json env.
+// Zero dependencies (Node built-ins only). v2 = new platform contract (camelCase, `decision`).
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { execFile } from "node:child_process";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+const APPROVALS_URL = process.env.AIACTIONS_APPROVALS_URL || "http://127.0.0.1:8091/v1/approvals";
+const EVALUATE_URL = process.env.AIACTIONS_POLICY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
+const TOKEN = process.env.AIACTIONS_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
+const SOURCE = process.env.AIACTIONS_SOURCE || "claude-code";
+const FAIL_MODE = (process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
+const HOOK_TIMEOUT_MS = Number(process.env.AIACTIONS_HOOK_TIMEOUT_MS || 285_000);
+const POLICY_FILE = process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
+const LOCAL_TIMEOUT_SEC = Number(process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
+const LOCAL_PROMPT = (process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
+
+function authHeaders() {
+  if (!TOKEN) return {};
+  return { authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN };
+}
+
+function emit(decision, reason) {
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason },
+    }),
+  );
+  process.exit(0);
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function loadPolicy() {
+  try { return JSON.parse(readFileSync(POLICY_FILE, "utf8")); } catch { return {}; }
+}
+function matchesAny(patterns, subject) {
+  if (!Array.isArray(patterns)) return false;
+  return patterns.some((rx) => { try { return new RegExp(rx).test(subject); } catch { return false; } });
+}
+
+function bashRisk(cmd) {
+  const high =
+    /(\brm\b|\bsudo\b|mkfs|\bdd\s+if=|:\(\)\s*\{|chmod\s+-R|chown\s+-R|(curl|wget)[^|]*\|\s*(sh|bash)|>\s*\/dev\/(?!null|stdout|stderr)|\bgit\s+push\b|npm\s+publish|--force\b|\bkubectl\b\s+delete|terraform\s+(apply|destroy))/i;
+  const med = /(\bmv\b|\bcp\b|\binstall\b|\bdocker\b|\bkubectl\b|\bpsql\b|\bmysql\b|\bbrew\b)/i;
+  if (high.test(cmd)) return "high";
+  if (med.test(cmd)) return "medium";
+  return "low";
+}
+
+function describe(toolName, input) {
+  switch (toolName) {
+    case "Bash": return { summary: "Run a shell command", subject: input.command || "", risk: bashRisk(input.command || "") };
+    case "Write": return { summary: "Create / overwrite a file", subject: input.file_path || "", risk: "medium" };
+    case "Edit":
+    case "MultiEdit": return { summary: "Edit a file", subject: input.file_path || "", risk: "medium" };
+    case "NotebookEdit": return { summary: "Edit a notebook", subject: input.notebook_path || "", risk: "medium" };
+    case "WebFetch": return { summary: "Fetch a URL", subject: input.url || "", risk: "low" };
+    case "Task": return { summary: "Run a sub-agent", subject: input.description || input.subagent_type || "", risk: "medium" };
+    default: return { summary: `Use ${toolName}`, subject: safeJson(input), risk: "medium" };
+  }
+}
+function safeJson(obj) { try { return JSON.stringify(obj, null, 2); } catch { return String(obj); } }
+function osStr(s) { return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
+
+function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
+  return new Promise((resolve) => {
+    if (process.platform !== "darwin") return resolve("timeout");
+    const body =
+      `Claude Code wants to use: ${toolName}\nRisk: ${risk.toUpperCase()}\n\n${summary}` +
+      (subject ? `\n\n${String(subject).slice(0, 400)}` : "") +
+      `\n\nNo response in ${timeoutSec}s -> sent to Slack.`;
+    const script =
+      `display dialog ${osStr(body)} with title "AiActions - approve?" ` +
+      `buttons {"Deny", "Approve"} default button "Approve" cancel button "Deny" ` +
+      `with icon note giving up after ${timeoutSec}`;
+    execFile("osascript", ["-e", script], { timeout: (timeoutSec + 5) * 1000 }, (err, stdout) => {
+      if (err) {
+        if (err.code === 1 && /User canceled|-128/.test(String(err.stderr || err))) return resolve("deny");
+        return resolve("timeout");
+      }
+      const out = String(stdout);
+      if (/gave up:true/.test(out)) return resolve("timeout");
+      if (/button returned:Approve/.test(out)) return resolve("allow");
+      if (/button returned:Deny/.test(out)) return resolve("deny");
+      resolve("timeout");
+    });
+  });
+}
+
+// Platform policy. Returns 'allow'|'deny'|'ask', or null if unreachable.
+async function serverEvaluate(toolName, subject, risk) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    const res = await fetch(EVALUATE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ toolName, subject, risk }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return ["allow", "deny", "ask"].includes(data.decision) ? data.decision : null;
+  } catch {
+    return null;
+  }
+}
+
+function localEvaluate(toolName, subject) {
+  const policy = loadPolicy();
+  if (matchesAny(policy?.autoDeny?.[toolName], subject)) return "deny";
+  if (matchesAny(policy?.autoAllowTools, toolName)) return "allow";
+  if (matchesAny(policy?.autoAllow?.[toolName], subject)) return "allow";
+  return "ask";
+}
+
+function failOpen(why) {
+  const reason = `AiActions: ${why}. Falling back to '${FAIL_MODE}'.`;
+  if (FAIL_MODE === "allow") emit("allow", reason);
+  if (FAIL_MODE === "deny") emit("deny", reason);
+  emit("ask", reason);
+}
+
+async function escalate(payload, toolName, summary, subject, risk, startedAt) {
+  const remainingMs = Math.max(15_000, HOOK_TIMEOUT_MS - (Date.now() - startedAt));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), remainingMs);
+  try {
+    const res = await fetch(APPROVALS_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...authHeaders() },
+      body: JSON.stringify({
+        source: SOURCE,
+        sessionId: payload.session_id,
+        cwd: payload.cwd,
+        toolName,
+        summary,
+        subject,
+        risk,
+        timeoutMs: remainingMs - 5_000,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) failOpen(`platform returned HTTP ${res.status}`);
+    const data = await res.json();
+    emit(
+      data.decision === "allow" ? "allow" : data.decision === "ask" ? "ask" : "deny",
+      data.reason || (data.timedOut ? "Timed out — resolved by on-timeout policy." : "Decided via remote approval."),
+    );
+  } catch (e) {
+    clearTimeout(timer);
+    failOpen(`platform unreachable (${e?.message || e})`);
+  }
+}
+
+async function main() {
+  const startedAt = Date.now();
+  const raw = await readStdin();
+  let payload = {};
+  try { payload = JSON.parse(raw || "{}"); } catch { emit("ask", "AiActions hook could not parse the tool request; falling back to normal prompt."); }
+
+  const toolName = payload.tool_name || "unknown";
+  const toolInput = payload.tool_input || {};
+  const { summary, subject, risk } = describe(toolName, toolInput);
+
+  // 1) Platform policy (server), with offline fallback to local policy.json.
+  let effect = await serverEvaluate(toolName, subject, risk);
+  if (effect === null) effect = localEvaluate(toolName, subject);
+  if (effect === "allow") emit("allow", "Auto-approved by policy.");
+  if (effect === "deny") emit("deny", "Auto-denied by policy.");
+
+  // 2) ask -> local desktop dialog.
+  if (LOCAL_PROMPT !== "off") {
+    const local = await askLocalDialog(toolName, summary, subject, risk, LOCAL_TIMEOUT_SEC);
+    if (local === "allow") emit("allow", "Approved locally (desktop dialog).");
+    if (local === "deny") emit("deny", "Denied locally (desktop dialog).");
+  }
+
+  // 3) escalate to Slack / dashboard and block until a decision (or timeout).
+  await escalate(payload, toolName, summary, subject, risk, startedAt);
+}
+
+main();

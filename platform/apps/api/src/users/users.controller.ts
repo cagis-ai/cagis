@@ -1,0 +1,88 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
+import { JwtGuard } from "../auth/jwt.guard";
+import { UsersService } from "./users.service";
+import { isOrgAdmin, resolveOrg } from "../common/scope";
+import { verifyPassword } from "../common/crypto";
+
+@Controller()
+@UseGuards(JwtGuard)
+export class UsersController {
+  constructor(private readonly users: UsersService) {}
+
+  // ---- Team management (org admins) ----
+  @Get("users")
+  async list(@Req() req: any, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.listByOrg(orgId);
+  }
+
+  @Post("users")
+  async create(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    if (!b?.username || !b?.password) throw new BadRequestException("username and password required");
+    const role = b.role === "tenant_admin" ? "tenant_admin" : "member";
+    return this.users.create(orgId, { username: b.username, password: b.password, email: b.email, role });
+  }
+
+  @Patch("users/:id")
+  async update(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const target = await this.users.findById(id);
+    if (!target || target.role === "super_admin") throw new NotFoundException();
+    if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
+    const role = b?.role === "tenant_admin" ? "tenant_admin" : "member";
+    return this.users.updateRole(id, role);
+  }
+
+  @Delete("users/:id")
+  async remove(@Req() req: any, @Param("id") id: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    if (id === req.user.sub) throw new BadRequestException("You can't delete yourself");
+    const target = await this.users.findById(id);
+    if (!target || target.role === "super_admin") throw new NotFoundException();
+    if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
+    await this.users.remove(id);
+    return { ok: true };
+  }
+
+  // ---- Self-service (any authenticated user) ----
+  @Post("me/token")
+  async rotate(@Req() req: any) {
+    const token = await this.users.rotateToken(req.user.sub);
+    return { token };
+  }
+
+  @Post("me/slack")
+  async slack(@Req() req: any, @Body() b: any) {
+    await this.users.setSlack(req.user.sub, (b?.slackUserId || "").trim() || null);
+    return { ok: true };
+  }
+
+  @Post("me/password")
+  async password(@Req() req: any, @Body() b: any) {
+    if (!b?.currentPassword || !b?.newPassword) throw new BadRequestException("currentPassword and newPassword required");
+    const u = await this.users.findById(req.user.sub);
+    if (!u || !verifyPassword(b.currentPassword, u.passwordHash)) throw new BadRequestException("Current password is incorrect");
+    if (String(b.newPassword).length < 8) throw new BadRequestException("New password must be at least 8 characters");
+    await this.users.setPassword(req.user.sub, b.newPassword);
+    return { ok: true };
+  }
+}

@@ -1,0 +1,119 @@
+import { Injectable } from "@nestjs/common";
+import { InjectModel } from "@nestjs/sequelize";
+import { Org, PolicyRule } from "../models";
+import { generateId } from "../common/crypto";
+
+@Injectable()
+export class PolicyService {
+  constructor(
+    @InjectModel(Org) private readonly orgs: typeof Org,
+    @InjectModel(PolicyRule) private readonly rules: typeof PolicyRule,
+  ) {}
+
+  async get(orgId: string) {
+    const org = await this.orgs.findByPk(orgId);
+    const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
+    return {
+      defaultEffect: org?.defaultEffect || "ask",
+      onTimeout: org?.onTimeout || "deny",
+      riskPolicy: (org?.riskPolicy as any) || {},
+      rules: rules.map((r) => ({
+        id: r.id,
+        position: r.position,
+        description: r.description,
+        toolPattern: r.toolPattern,
+        subjectPattern: r.subjectPattern,
+        maxRisk: r.maxRisk,
+        effect: r.effect,
+        enabled: r.enabled,
+      })),
+    };
+  }
+
+  async addRule(orgId: string, d: any) {
+    const max = (await this.rules.max("position", { where: { orgId } })) as number | null;
+    const r = await this.rules.create({
+      id: generateId(),
+      orgId,
+      position: (typeof max === "number" ? max : 0) + 1,
+      description: d.description || null,
+      toolPattern: d.toolPattern || "*",
+      subjectPattern: d.subjectPattern || null,
+      maxRisk: d.maxRisk || null,
+      effect: d.effect || "ask",
+      enabled: d.enabled !== false,
+      createdAt: new Date(),
+    } as any);
+    return r.id;
+  }
+
+  async updateRule(orgId: string, id: string, d: any) {
+    const fields: any = {};
+    for (const k of ["description", "toolPattern", "subjectPattern", "maxRisk", "effect", "enabled"]) {
+      if (k in d) fields[k] = d[k];
+    }
+    if (Object.keys(fields).length) await this.rules.update(fields, { where: { id, orgId } });
+  }
+
+  async deleteRule(orgId: string, id: string) {
+    await this.rules.destroy({ where: { id, orgId } });
+  }
+
+  async setDefault(orgId: string, effect: string) {
+    await this.orgs.update({ defaultEffect: effect }, { where: { id: orgId } });
+  }
+
+  async setTimeout(orgId: string, onTimeout: string) {
+    await this.orgs.update({ onTimeout }, { where: { id: orgId } });
+  }
+
+  private riskRank(r?: string | null): number {
+    return r === "high" ? 3 : r === "medium" ? 2 : r === "low" ? 1 : 0;
+  }
+
+  // First enabled rule (by position) that matches wins; otherwise the org default.
+  // A rule's maxRisk means "applies only when the request's risk is at or below it".
+  async evaluate(orgId: string, input: { toolName?: string; subject?: string; risk?: string }) {
+    const org = await this.orgs.findByPk(orgId);
+    const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
+    const tool = input.toolName || "";
+    const subject = input.subject || "";
+    const reqRank = this.riskRank(input.risk);
+
+    for (const r of rules) {
+      if (!r.enabled) continue;
+      if (r.toolPattern && r.toolPattern !== "*") {
+        try {
+          if (!new RegExp(r.toolPattern).test(tool)) continue;
+        } catch {
+          continue; // skip malformed patterns rather than crash the gate
+        }
+      }
+      if (r.subjectPattern) {
+        try {
+          if (!new RegExp(r.subjectPattern).test(subject)) continue;
+        } catch {
+          continue;
+        }
+      }
+      if (r.maxRisk && reqRank > this.riskRank(r.maxRisk)) continue;
+      return { decision: r.effect, matchedRule: { id: r.id, description: r.description } };
+    }
+    // Risk-based auto-decision — applies when no explicit rule matched.
+    const rp = (org?.riskPolicy as any) || {};
+    const riskEffect = rp[input.risk || ""];
+    if (["allow", "deny", "ask"].includes(riskEffect)) {
+      return { decision: riskEffect, matchedRule: { id: null, description: `${input.risk} risk → ${riskEffect}` } };
+    }
+    return { decision: org?.defaultEffect || "ask", matchedRule: null };
+  }
+
+  // Set (or clear, when effect is null/"") the auto-decision for a risk level.
+  async setRiskEffect(orgId: string, risk: string, effect: string | null) {
+    const org = await this.orgs.findByPk(orgId);
+    const rp = { ...((org?.riskPolicy as any) || {}) };
+    if (effect) rp[risk] = effect;
+    else delete rp[risk];
+    await this.orgs.update({ riskPolicy: rp }, { where: { id: orgId } });
+  }
+}

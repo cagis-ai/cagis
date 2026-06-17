@@ -1,0 +1,44 @@
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { JwtGuard } from "../auth/jwt.guard";
+import { ChannelsService } from "./channels.service";
+import { isOrgAdmin, resolveOrg } from "../common/scope";
+
+@Controller("channels")
+@UseGuards(JwtGuard)
+export class ChannelsController {
+  constructor(private readonly channels: ChannelsService) {}
+
+  private orgId(req: any, requested?: string): string {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const id = resolveOrg(req.user, requested);
+    if (!id) throw new BadRequestException("org required");
+    return id;
+  }
+
+  @Get()
+  list(@Req() req: any, @Query("org") org?: string) {
+    return this.channels.listByOrg(this.orgId(req, org));
+  }
+
+  @Post("slack")
+  async slack(@Req() req: any, @Body() b: any) {
+    const id = await this.channels.upsertSlack(this.orgId(req, b?.org), {
+      botToken: b?.botToken,
+      appToken: b?.appToken,
+      enabled: b?.enabled,
+    });
+    return { id };
+  }
+
+  @Patch(":id")
+  async patch(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    await this.channels.setEnabled(this.orgId(req, b?.org), id, b?.enabled !== false);
+    return { ok: true };
+  }
+
+  @Delete(":id")
+  async del(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    await this.channels.remove(this.orgId(req, org), id);
+    return { ok: true };
+  }
+}

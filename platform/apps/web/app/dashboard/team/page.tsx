@@ -1,0 +1,145 @@
+"use client";
+import { useEffect, useState } from "react";
+import { apiJson } from "@/lib/api";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { Dialog } from "@/components/ui/dialog";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Plus, Trash2, Slack } from "lucide-react";
+
+export default function TeamPage() {
+  const [users, setUsers] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
+  const [form, setForm] = useState({ username: "", password: "", role: "member" });
+  const [saving, setSaving] = useState(false);
+  const [slackOpen, setSlackOpen] = useState(false);
+  const [slackUsers, setSlackUsers] = useState<any[]>([]);
+  const [slackLoading, setSlackLoading] = useState(false);
+  const [picks, setPicks] = useState<Record<string, boolean>>({});
+  const [importResult, setImportResult] = useState<any[] | null>(null);
+
+  function load() {
+    setLoading(true);
+    apiJson("/users").then(setUsers).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+  }
+  useEffect(() => { load(); }, []);
+
+  async function add(e: any) {
+    e.preventDefault(); setSaving(true); setErr("");
+    try { await apiJson("/users", { method: "POST", body: JSON.stringify(form) }); setAddOpen(false); setForm({ username: "", password: "", role: "member" }); load(); }
+    catch (e: any) { setErr(e.message); } finally { setSaving(false); }
+  }
+  async function changeRole(u: any, role: string) {
+    try { await apiJson(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); load(); } catch (e: any) { alert(e.message); }
+  }
+  async function remove(u: any) {
+    if (!confirm(`Remove ${u.username}?`)) return;
+    try { await apiJson(`/users/${u.id}`, { method: "DELETE" }); load(); } catch (e: any) { alert(e.message); }
+  }
+  async function openSlack() {
+    setSlackOpen(true); setImportResult(null); setPicks({}); setSlackLoading(true);
+    try { setSlackUsers(await apiJson("/onboarding/slack/users")); }
+    catch (e: any) { setErr(e.message); setSlackOpen(false); } finally { setSlackLoading(false); }
+  }
+  async function runImport() {
+    const chosen = slackUsers.filter((u) => picks[u.id]).map((u) => ({ slackUserId: u.id, username: u.name }));
+    if (!chosen.length) return;
+    setSaving(true);
+    try { setImportResult(await apiJson("/onboarding/slack/create", { method: "POST", body: JSON.stringify({ picks: chosen }) })); load(); }
+    catch (e: any) { alert(e.message); } finally { setSaving(false); }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Team</h1>
+          <p className="text-muted-foreground">Manage employees and onboard them from Slack.</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={openSlack}><Slack className="h-4 w-4" /> Import from Slack</Button>
+          <Button onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add employee</Button>
+        </div>
+      </div>
+      {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+      <Card>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+          ) : (
+            <Table>
+              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Slack</TH><TH>Agent token</TH><TH></TH></TR></THead>
+              <TBody>
+                {users.map((u) => (
+                  <TR key={u.id}>
+                    <TD className="font-medium">{u.username}{u.email && <span className="text-muted-foreground font-normal"> · {u.email}</span>}</TD>
+                    <TD>
+                      <Select value={u.role} onChange={(e) => changeRole(u, e.target.value)} className="h-8 w-32">
+                        <option value="member">member</option>
+                        <option value="tenant_admin">admin</option>
+                      </Select>
+                    </TD>
+                    <TD>{u.slackUserId ? <Badge variant="success">linked</Badge> : <Badge variant="muted">—</Badge>}</TD>
+                    <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
+                    <TD className="text-right"><Button variant="ghost" size="sm" onClick={() => remove(u)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button></TD>
+                  </TR>
+                ))}
+                {users.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
+              </TBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="Add employee" description="They can sign in immediately with these credentials.">
+        <form onSubmit={add} className="space-y-3">
+          <div className="space-y-1.5"><Label>Username</Label><Input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required autoFocus /></div>
+          <div className="space-y-1.5"><Label>Password</Label><Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required /></div>
+          <div className="space-y-1.5"><Label>Role</Label><Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="member">Member</option><option value="tenant_admin">Tenant admin</option></Select></div>
+          <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Adding…" : "Add employee"}</Button></div>
+        </form>
+      </Dialog>
+
+      <Dialog open={slackOpen} onClose={() => setSlackOpen(false)} title="Import from Slack" description="Each selected person gets an account and a DM with their temp password." className="max-w-xl">
+        {importResult ? (
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">Created {importResult.length} account(s):</p>
+            <div className="max-h-72 overflow-y-auto rounded-md border divide-y">
+              {importResult.map((r, i) => (
+                <div key={i} className="flex items-center justify-between px-3 py-2 text-sm">
+                  <span className="font-medium">{r.username}</span>
+                  {r.error ? <Badge variant="destructive">{r.error}</Badge> : (
+                    <span className="flex items-center gap-2"><span className="font-mono text-xs">{r.tempPassword}</span>{r.dmed ? <Badge variant="success">DM sent</Badge> : <Badge variant="warning">no DM</Badge>}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end pt-2"><Button onClick={() => setSlackOpen(false)}>Done</Button></div>
+          </div>
+        ) : slackLoading ? (
+          <div className="text-sm text-muted-foreground py-6 text-center">Loading Slack members…</div>
+        ) : (
+          <div className="space-y-3">
+            <div className="max-h-72 overflow-y-auto rounded-md border divide-y">
+              {slackUsers.map((u) => (
+                <label key={u.id} className="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-secondary">
+                  <input type="checkbox" checked={!!picks[u.id]} onChange={(e) => setPicks({ ...picks, [u.id]: e.target.checked })} />
+                  <span className="font-medium">{u.name}</span>
+                  <span className="text-muted-foreground">{u.realName}</span>
+                </label>
+              ))}
+              {slackUsers.length === 0 && <div className="px-3 py-6 text-center text-muted-foreground text-sm">No Slack members found.</div>}
+            </div>
+            <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setSlackOpen(false)}>Cancel</Button><Button onClick={runImport} disabled={saving}>{saving ? "Importing…" : "Import selected"}</Button></div>
+          </div>
+        )}
+      </Dialog>
+    </div>
+  );
+}

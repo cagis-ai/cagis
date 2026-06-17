@@ -1,0 +1,7 @@
+{
+  "name": "aiactions-platform",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AiActions SaaS — Next.js + NestJS + Sequelize + Postgres",
+  "workspaces": ["apps/*", "packages/*"]
+}

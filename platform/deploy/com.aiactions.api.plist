@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.aiactions.api</string>
+  <key>WorkingDirectory</key><string>/Users/kandakatladinesh/Documents/Personal/AiActions/platform/apps/api</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>--env-file=.env</string>
+    <string>dist/main.js</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Cutover: turn on Slack button delivery (lean broker must be stopped first). -->
+    <key>ENABLE_SLACK_DELIVERY</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/Users/kandakatladinesh/Documents/Personal/AiActions/platform/api.log</string>
+  <key>StandardErrorPath</key><string>/Users/kandakatladinesh/Documents/Personal/AiActions/platform/api.log</string>
+</dict>
+</plist>

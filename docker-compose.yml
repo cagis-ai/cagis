@@ -1,0 +1,23 @@
+# Local Postgres for the Phase 0 pilot.  `npm run db:up` to start.
+services:
+  db:
+    image: postgres:16
+    container_name: aiactions-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiactions
+      POSTGRES_PASSWORD: aiactions
+      POSTGRES_DB: aiactions
+    ports:
+      # Host 5432/5433 are taken by local Postgres installs — use a clear port.
+      - "55432:5432"
+    volumes:
+      - aiactions_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiactions"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  aiactions_pg:

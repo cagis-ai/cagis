@@ -1,0 +1,38 @@
+import { Module } from "@nestjs/common";
+import { SequelizeModule } from "@nestjs/sequelize";
+import { ALL_MODELS } from "./models";
+import { HealthController } from "./health.controller";
+import { DownloadController } from "./download.controller";
+import { AuthModule } from "./auth/auth.module";
+import { OrgsModule } from "./orgs/orgs.module";
+import { UsersModule } from "./users/users.module";
+import { PolicyModule } from "./policy/policy.module";
+import { ChannelsModule } from "./channels/channels.module";
+import { ApprovalsModule } from "./approvals/approvals.module";
+import { SlackModule } from "./slack/slack.module";
+import { OnboardingModule } from "./onboarding/onboarding.module";
+import { GatewayModule } from "./gateway/gateway.module";
+
+@Module({
+  imports: [
+    SequelizeModule.forRoot({
+      dialect: "postgres",
+      uri: process.env.DATABASE_URL,
+      models: ALL_MODELS,
+      synchronize: false, // reuse existing tables — never alter them
+      logging: false,
+    }),
+    SequelizeModule.forFeature(ALL_MODELS),
+    AuthModule,
+    OrgsModule,
+    UsersModule,
+    PolicyModule,
+    ChannelsModule,
+    ApprovalsModule,
+    SlackModule,
+    OnboardingModule,
+    GatewayModule,
+  ],
+  controllers: [HealthController, DownloadController],
+})
+export class AppModule {}
