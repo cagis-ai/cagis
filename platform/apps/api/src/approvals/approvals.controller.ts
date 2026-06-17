@@ -9,13 +9,22 @@ export class ApprovalsController {
   constructor(private readonly approvals: ApprovalsService) {}
 
   @Get()
-  async list(@Req() req: any, @Query("org") org?: string, @Query("decided") decided?: string) {
-    const d = ["all", "auto", "escalated"].includes(decided || "") ? decided : "escalated";
+  async list(
+    @Req() req: any,
+    @Query("org") org?: string,
+    @Query("decided") decided?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("page") page?: string,
+    @Query("pageSize") pageSize?: string,
+  ) {
+    const d = ["all", "auto", "escalated"].includes(decided || "") ? decided : "all";
+    const common = { decided: d, from, to, page: Number(page) || 1, pageSize: Number(pageSize) || 25 };
     // Members see only their own history; admins see the whole org's audit.
-    if (req.user.role === "member") return this.approvals.listByUser(req.user.sub, d);
+    if (req.user.role === "member") return this.approvals.list({ userId: req.user.sub, ...common });
     const orgId = resolveOrg(req.user, org);
     if (!orgId) throw new BadRequestException("org required");
-    return this.approvals.listByOrg(orgId, d);
+    return this.approvals.list({ orgId, ...common });
   }
 
   @Post(":id/decide")

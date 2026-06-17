@@ -116,14 +116,28 @@ export class ApprovalsService {
     return { decidedBy: { [Op.or]: [{ [Op.ne]: "policy" }, { [Op.is]: null }] } };
   }
 
-  async listByOrg(orgId: string, decided?: string, limit = 200) {
-    const rows = await this.approvals.findAll({ where: { orgId, ...this.decidedWhere(decided) }, order: [["created_at", "DESC"]], limit });
-    return rows.map((a) => this.rowView(a));
-  }
-
-  async listByUser(userId: string, decided?: string, limit = 200) {
-    const rows = await this.approvals.findAll({ where: { userId, ...this.decidedWhere(decided) }, order: [["created_at", "DESC"]], limit });
-    return rows.map((a) => this.rowView(a));
+  // Paginated, filtered audit list. scope = { orgId } (admins) or { userId } (members).
+  // Returns rows + total (for the active filter) + per-category counts (for the tabs).
+  async list(f: { orgId?: string; userId?: string; decided?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
+    const base: any = {};
+    if (f.orgId) base.orgId = f.orgId;
+    if (f.userId) base.userId = f.userId;
+    if (f.from || f.to) {
+      base.createdAt = {};
+      if (f.from) base.createdAt[Op.gte] = new Date(f.from);
+      if (f.to) base.createdAt[Op.lte] = new Date(f.to);
+    }
+    const pageSize = Math.min(Math.max(Number(f.pageSize) || 25, 1), 100);
+    const page = Math.max(Number(f.page) || 1, 1);
+    const { rows, count } = await this.approvals.findAndCountAll({
+      where: { ...base, ...this.decidedWhere(f.decided) },
+      order: [["created_at", "DESC"]],
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
+    });
+    const all = await this.approvals.count({ where: base });
+    const auto = await this.approvals.count({ where: { ...base, decidedBy: "policy" } });
+    return { rows: rows.map((a) => this.rowView(a)), total: count, page, pageSize, counts: { all, auto, escalated: all - auto } };
   }
 
   // Log an instant auto-decision (allow/deny by policy) to the audit trail.

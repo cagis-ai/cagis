@@ -4,9 +4,10 @@ import { apiJson } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 
 const statusVariant = (s: string) =>
   s === "allow" ? "success" : s === "deny" ? "destructive" : s === "pending" ? "warning" : "muted";
@@ -19,28 +20,39 @@ function decidedBadge(r: any) {
   return <Badge variant="success">{r.decidedBy || "human"}</Badge>;
 }
 
-const FILTERS = [
-  { key: "escalated", label: "Escalated / human" },
-  { key: "auto", label: "Auto-decided" },
-  { key: "all", label: "All" },
-];
+type Data = { rows: any[]; total: number; page: number; pageSize: number; counts: { all: number; auto: number; escalated: number } };
+const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, counts: { all: 0, auto: 0, escalated: 0 } };
 
 export default function AuditPage() {
-  const [rows, setRows] = useState<any[]>([]);
+  const [data, setData] = useState<Data>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
-  const [filter, setFilter] = useState("escalated");
+  const [filter, setFilter] = useState("all");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(1);
 
-  function load(f = filter) {
+  function load() {
     setLoading(true);
-    apiJson(`/approvals?decided=${f}`).then(setRows).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    setErr("");
+    const qs = new URLSearchParams({ decided: filter, page: String(page), pageSize: "25" });
+    if (from) qs.set("from", new Date(from + "T00:00:00").toISOString());
+    if (to) qs.set("to", new Date(to + "T23:59:59.999").toISOString());
+    apiJson(`/approvals?${qs.toString()}`).then(setData).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   }
-  useEffect(() => { load(filter); }, [filter]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, page]);
 
   async function decide(id: string, decision: string) {
     try { await apiJson(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision }) }); load(); }
     catch (e: any) { alert(e.message); }
   }
+
+  const FILTERS = [
+    { key: "all", label: "All", n: data.counts.all },
+    { key: "escalated", label: "Escalated / human", n: data.counts.escalated },
+    { key: "auto", label: "Auto-decided", n: data.counts.auto },
+  ];
+  const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize));
 
   return (
     <div className="space-y-6">
@@ -49,22 +61,33 @@ export default function AuditPage() {
           <h1 className="text-2xl font-bold tracking-tight">Audit</h1>
           <p className="text-muted-foreground">Every decision — auto (by policy), human, or timeout.</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => load()}><RefreshCw className="h-4 w-4" /> Refresh</Button>
+        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
       </div>
 
-      <div className="flex w-fit gap-1 rounded-lg border p-1">
-        {FILTERS.map((f) => (
-          <button
-            key={f.key}
-            onClick={() => setFilter(f.key)}
-            className={cn(
-              "rounded-md px-3 py-1 text-sm font-medium transition-colors",
-              filter === f.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
-            )}
-          >
-            {f.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex w-fit gap-1 rounded-lg border p-1">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              onClick={() => { setFilter(f.key); setPage(1); }}
+              className={cn(
+                "rounded-md px-3 py-1 text-sm font-medium transition-colors",
+                filter === f.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
+              )}
+            >
+              {f.label} <span className="opacity-60">{f.n}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-end gap-2">
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
+            <Input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
+            <Input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
+          </label>
+          {(from || to) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setPage(1); }}>Clear</Button>}
+        </div>
       </div>
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
@@ -76,7 +99,7 @@ export default function AuditPage() {
             <Table>
               <THead><TR className="border-b"><TH>When</TH><TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH><TH></TH></TR></THead>
               <TBody>
-                {rows.map((r) => (
+                {data.rows.map((r) => (
                   <TR key={r.id}>
                     <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.createdAt).toLocaleString()}</TD>
                     <TD className="font-medium">{r.toolName || "—"}</TD>
@@ -95,12 +118,25 @@ export default function AuditPage() {
                     </TD>
                   </TR>
                 ))}
-                {rows.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
               </TBody>
             </Table>
           )}
         </CardContent>
       </Card>
+
+      <div className="flex items-center justify-between text-sm text-muted-foreground">
+        <span>{data.total} record{data.total === 1 ? "" : "s"}</span>
+        <span className="flex items-center gap-3">
+          <Button variant="outline" size="sm" disabled={data.page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+            <ChevronLeft className="h-4 w-4" /> Prev
+          </Button>
+          Page {data.page} / {totalPages}
+          <Button variant="outline" size="sm" disabled={data.page >= totalPages || loading} onClick={() => setPage((p) => p + 1)}>
+            Next <ChevronRight className="h-4 w-4" />
+          </Button>
+        </span>
+      </div>
     </div>
   );
 }
