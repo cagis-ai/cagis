@@ -1,100 +1,95 @@
-# AiActions — approve AI agent actions from your phone
+# AiReins 🪢
 
-When Claude Code (or another AI agent) needs permission to run a tool, this routes
-the prompt to **Slack** so you can tap **Approve / Deny** from your phone — no need
-to be at the laptop. Built to extend to other agents (Cursor, Codex, …) and other
-messaging systems (MS Teams, Telegram, …).
+**Human-in-the-loop approval & oversight for AI coding agents.** Keep the reins on
+Claude Code (and Cursor, Codex, …): risky actions pause for your **approval**, your
+agent can **ask you questions**, and everything is governed by your org's **policy** —
+answered at your desk or from anywhere on **Slack**.
 
 ```
-Claude Code ──PreToolUse hook (blocks)──▶ hook ──HTTP (localhost)──▶ Broker
-   Broker ──Slack Socket Mode (outbound WS)──▶ Slack ──push──▶ 📱 you
-   tap ✅/⛔ ──▶ Slack ──WS──▶ Broker resolves ──▶ hook returns allow/deny ──▶ Claude continues
+Agent wants to run Bash/Write/Edit/…
+        │  (PreToolUse hook — blocks)
+        ▼
+   AiReins policy ──▶ auto-approve / auto-deny / ask
+        │ (ask)
+        ▼
+   🖥️  desktop dialog  ──(no answer / away)──▶  📱 Slack DM: Approve / Deny
+        │                                              │
+        └──────────────── decision ◀───────────────────┘
+        ▼
+   Agent continues (or is blocked) — every decision logged to the Audit trail
 ```
 
-Why Socket Mode: the broker connects **outbound** to Slack, so there's **no public
-URL / ngrok** to run. It works from your laptop behind NAT.
+The agent can also call **`ask_human`** (MCP tool) to ask a free-form question and get
+your typed answer back — same desk-then-Slack path.
 
 ---
 
-## 1. Create the Slack app (5 min)
+## What's inside
 
-1. Go to <https://api.slack.com/apps> → **Create New App** → **From a manifest** →
-   paste [`slack-app-manifest.yaml`](slack-app-manifest.yaml).
-2. **Basic Information → App-Level Tokens → Generate Token** with scope
-   `connections:write`. Copy the `xapp-…` → this is `SLACK_APP_TOKEN`.
-3. **OAuth & Permissions → Install to Workspace**. Copy the **Bot User OAuth Token**
-   `xoxb-…` → this is `SLACK_BOT_TOKEN`.
-4. Pick a delivery target:
-   - **DM (recommended — best mobile push):** open a DM with the *AI Approvals* bot,
-     then get **your** member id (your profile → ⋯ → *Copy member ID*, looks like
-     `U01ABC…`) → `SLACK_DM_USER_ID`.
-   - **Channel:** invite the bot to a channel (`/invite @AI Approvals`) and copy the
-     channel id → `SLACK_CHANNEL_ID`.
+| Path | What |
+|---|---|
+| **`platform/apps/api`** | NestJS API (`:8091`) — auth (JWT), orgs/users, **policy engine** (rules + risk-based auto-decisions + on-timeout), channels, approvals, the `/v1/*` hook gateway, the Slack delivery engine, `ask_human`, and Slack onboarding. Sequelize → Postgres. |
+| **`platform/apps/web`** | Next.js + Tailwind/shadcn dashboard (`:8090`) — login, My Agent (token + setup), Team, Policy, Integrations, Audit, Tenants (multi-tenant). |
+| **`plugin/`** | **Claude Code plugin** — one-command install of the approval hook + `ask_human` MCP + notifications. Prompts for your token (keychain); no `settings.json` editing. |
+| **`hooks/`** | Standalone scripts (zero-dep): `claude-approval-hook-v2.mjs`, `aireins-ask-mcp.mjs`, `claude-notify-hook.mjs`. |
+| **`platform/deploy`**, **`platform/CUTOVER.md`** | launchd agents + the cutover runbook. |
+| `src/`, `PHASE0.md` | The retired **v1 lean prototype** (raw Node/HTTP broker) — kept for reference; the product is `platform/`. |
 
-## 2. Configure & run the broker
+## Onboarding (the easy path — for non-technical users)
+
+1. Open the dashboard → **My Agent** → **Generate token** (copy the `aia_…` value).
+2. In Claude Code:
+   ```
+   /plugin marketplace add dinesh2648/AIReins
+   /plugin install aireins@aireins
+   ```
+3. When prompted, paste your **token** + **server URL** (e.g. `http://127.0.0.1:8091`),
+   set your **Slack member ID** on My Agent, and restart Claude Code. Done.
+
+That installs the approval gate **and** the `ask_human` tool, with the token stored in
+your OS keychain. (See [`plugin/README.md`](plugin/README.md).)
+
+## Run the platform (for operators)
 
 ```bash
-cd /Users/kandakatladinesh/Documents/Personal/AiActions
+# 1. Postgres (Docker)
+docker compose up -d            # or your own Postgres on :55432
+
+# 2. API
+cd platform
+cp apps/api/.env.example apps/api/.env   # fill DATABASE_URL, SESSION_SECRET, HOOKS_DIR
 npm install
-cp .env.example .env        # then fill in the Slack tokens + target + BROKER_TOKEN
-npm start
+npm --workspace @aireins/api run build && npm --workspace @aireins/api run start   # :8091
+
+# 3. Web
+npm --workspace @aireins/web run build && npm --workspace @aireins/web run start   # :8090
 ```
 
-You should see `slack: connected (socket mode)` and `broker listening on
-http://127.0.0.1:8787`. Keep this running (a terminal tab, `pm2`, or a launchd/login
-item — see ARCHITECTURE.md).
+For a durable, start-at-login setup (launchd) + retiring the prototype, see
+[`platform/CUTOVER.md`](platform/CUTOVER.md).
 
-## 3. Wire up the Claude Code hook
+## Policy model
 
-```bash
-cp hooks/policy.example.json hooks/policy.json   # local fast-path allow/deny rules
-```
+Decisions resolve in this order (first match wins):
 
-Merge the `hooks` block from [`config/claude-settings.snippet.json`](config/claude-settings.snippet.json)
-into your **`~/.claude/settings.json`** (applies to all sessions) or a project's
-`.claude/settings.json`. Set the env so the hook can reach the broker — either in the
-snippet's shell or your shell profile:
+1. **Rules** — tool/subject regex + max-risk → allow / deny / ask.
+2. **Risk-based auto-decision** — Low / Medium / High → auto-approve / ask / auto-deny.
+3. **Default** — the org's fallback effect.
 
-```bash
-export AIACTIONS_BROKER_TOKEN="<same as BROKER_TOKEN in .env>"
-export AIACTIONS_FAIL_MODE="ask"   # if broker is down, fall back to a normal local prompt
-```
+If nobody answers in time, the **on-timeout** setting decides (default: deny — fail-safe).
+Everything is configured per-tenant in the dashboard and logged to the Audit trail.
 
-Restart Claude Code. Now when it tries to run `Bash`/`Write`/`Edit`/`WebFetch`
-(the matcher in the snippet), you get a Slack message with Approve/Deny.
+## Security
 
-## 4. Try it
+- Secrets (Slack tokens, DB creds, `SESSION_SECRET`, agent tokens) live only in
+  `.env` files and the OS keychain — **never committed** (see `.gitignore`).
+- The API binds `127.0.0.1`; agent tokens are sha256-hashed at rest; passwords use scrypt.
+- Slack uses Socket Mode (outbound WS) — no public URL required.
 
-In Claude Code, ask it to run something that isn't auto-allowed, e.g.
-`run "touch /tmp/aiactions_test"`. Your phone buzzes; tap **Approve**; the command runs.
+## Extending
 
----
+- **New channel** (Teams/Telegram): add a delivery path alongside the Slack dispatcher.
+- **New agent** (Cursor/Codex/headless): anything that can run a PreToolUse hook or call
+  an MCP server can POST to `/v1/policy/evaluate` + `/v1/approvals` with an agent token.
 
-## How decisions are made
-
-| Stage | Where | Behavior |
-|------|-------|----------|
-| Fast-path allow/deny | `hooks/policy.json` | known-safe cmds (`git status`, `ls`) auto-allow; known-dangerous auto-deny. No Slack round-trip. |
-| Human approval | Slack | everything else → tap on your phone. |
-| Timeout | broker | no response in `DEFAULT_TIMEOUT_MS` → **deny**. |
-| Broker down | hook | `AIACTIONS_FAIL_MODE`: `ask` (normal local prompt, default) / `deny` / `allow`. |
-
-The matcher in `settings.json` controls **which tools even reach the hook** — keep
-read-only tools (`Read`, `Grep`, `Glob`) out of it so they never prompt.
-
-## Security notes
-
-- Broker binds to `127.0.0.1` only; set `BROKER_TOKEN` so only your hook can post.
-- Approving arbitrary `Bash` from a phone is powerful — the Slack card shows the exact
-  command, working dir, and a risk flag so you can decide informed. Tune `policy.json`.
-- Tokens live in `.env` (gitignored). Treat `xoxb-`/`xapp-` like passwords.
-
-## Extending it
-
-- **New messaging system** (Teams/Telegram): implement `ChannelAdapter`
-  (`src/channels/*.ts`) and register it in `src/channels/registry.ts`.
-- **New agent** (Cursor/Codex/headless): anything that can run a pre-exec hook or
-  shell wrapper just needs to POST to `http://127.0.0.1:8787/v1/approvals`. The hook
-  in `hooks/` is the reference client.
-
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full design and roadmap.
+Built by **AstroLabs**.

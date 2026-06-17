@@ -6,9 +6,9 @@
 // has gone idle. We forward the message to Slack as a (non-actionable) alert so
 // you know to come back. Fire-and-forget — never blocks Claude.
 
-const APPROVALS_URL = process.env.AIACTIONS_BROKER_URL || "http://127.0.0.1:8787/v1/approvals";
-const NOTIFY_URL = process.env.AIACTIONS_NOTIFY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/notify");
-const TOKEN = process.env.AIACTIONS_BROKER_TOKEN || "";
+const APPROVALS_URL = process.env.AIREINS_BROKER_URL || process.env.AIACTIONS_BROKER_URL || process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || "http://127.0.0.1:8091/v1/approvals";
+const NOTIFY_URL = process.env.AIREINS_NOTIFY_URL || process.env.AIACTIONS_NOTIFY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/notify");
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_TOKEN || "";
 
 async function readStdin() {
   const chunks = [];

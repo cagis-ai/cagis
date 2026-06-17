@@ -1,20 +1,21 @@
 #!/usr/bin/env node
-// AiActions MCP server — exposes one tool, `ask_human`, so an AI coding agent can ask
-// YOU a free-form question and block for your typed answer (delivered to your Slack via
-// the AiActions platform). Zero dependencies — speaks MCP's newline-delimited JSON-RPC
-// over stdio directly.
+// AiReins MCP server — exposes one tool, `ask_human`, so an AI coding agent can ask
+// YOU a free-form question and block for your typed answer (a desktop prompt first, then
+// your Slack via the AiReins platform). Zero dependencies — speaks MCP's newline-delimited
+// JSON-RPC over stdio directly.
 //
 // Configure in Claude Code / Cursor / etc. as an MCP server:
-//   command: node   args: ["~/.aiactions/aiactions-ask-mcp.mjs"]
-//   env: { AIACTIONS_TOKEN: "<your agent token>", AIACTIONS_ASK_URL: "http://127.0.0.1:8091/v1/ask" }
+//   command: node   args: ["~/.aiactions/aireins-ask-mcp.mjs"]
+//   env: { AIREINS_TOKEN: "<your agent token>", AIREINS_ASK_URL: "http://127.0.0.1:8091/v1/ask" }
 
 import { createInterface } from "node:readline";
 import { execFile } from "node:child_process";
 
-const ASK_URL = process.env.AIACTIONS_ASK_URL || "http://127.0.0.1:8091/v1/ask";
-const TOKEN = process.env.AIACTIONS_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
-const LOCAL_PROMPT = (process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
-const LOCAL_TIMEOUT_SEC = Number(process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
+// Env vars are AIREINS_* (with AIACTIONS_* fallback for the pre-rebrand setup).
+const ASK_URL = process.env.AIREINS_ASK_URL || process.env.AIACTIONS_ASK_URL || "http://127.0.0.1:8091/v1/ask";
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
+const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
+const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
 
 function osStr(s) {
   return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
@@ -27,7 +28,7 @@ function askLocalDialog(question, context, timeoutSec) {
     if (process.platform !== "darwin" || LOCAL_PROMPT === "off") return resolve(null);
     const body = String((context ? context + "\n\n" : "") + question).slice(0, 800);
     const script = [
-      `set r to display dialog ${osStr(body)} default answer "" with title "AiActions — your agent asks" buttons {"Send to Slack", "Answer"} default button "Answer" with icon note giving up after ${timeoutSec}`,
+      `set r to display dialog ${osStr(body)} default answer "" with title "AiReins — your agent asks" buttons {"Send to Slack", "Answer"} default button "Answer" with icon note giving up after ${timeoutSec}`,
       `if gave up of r is true then`,
       `  return "__ESCALATE__"`,
       `else if button returned of r is "Answer" then`,
@@ -70,20 +71,20 @@ function send(msg) {
 }
 
 async function escalateToSlack(question, context) {
-  if (!TOKEN) return "AiActions is not configured (no AIACTIONS_TOKEN). Set it in the MCP server env.";
+  if (!TOKEN) return "AiReins is not configured (no AIREINS_TOKEN). Set it in the MCP server env.";
   try {
     const res = await fetch(ASK_URL, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN },
       body: JSON.stringify({ question, context, timeoutMs: 280000 }),
     });
-    if (!res.ok) return `AiActions request failed (HTTP ${res.status}).`;
+    if (!res.ok) return `AiReins request failed (HTTP ${res.status}).`;
     const data = await res.json();
     if (data.timedOut) return "No answer yet — the human didn't respond in time. Proceed with your best judgment or ask again.";
     if (!data.answer) return data.error || "No answer was returned.";
     return data.answer;
   } catch (e) {
-    return `AiActions unreachable (${e?.message || e}).`;
+    return `AiReins unreachable (${e?.message || e}).`;
   }
 }
 
@@ -113,7 +114,7 @@ rl.on("line", async (line) => {
       result: {
         protocolVersion: params?.protocolVersion || "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "aiactions", version: "1.0.0" },
+        serverInfo: { name: "aireins", version: "1.0.0" },
       },
     });
   } else if (method === "tools/list") {

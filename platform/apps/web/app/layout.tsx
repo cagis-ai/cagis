@@ -2,7 +2,7 @@ import "./globals.css";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "AiActions",
+  title: "AiReins",
   description: "Approve your AI agents' actions from anywhere.",
 };
 

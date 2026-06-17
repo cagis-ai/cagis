@@ -57,7 +57,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <aside className="w-64 fixed inset-y-0 left-0 bg-sidebar text-sidebar-foreground flex flex-col">
         <div className="px-5 py-4 flex items-center gap-2 text-white border-b border-white/10">
           <ShieldCheck className="h-5 w-5" />
-          <span className="font-bold tracking-tight">AiActions</span>
+          <span className="font-bold tracking-tight">AiReins</span>
         </div>
         <nav className="flex-1 p-3 space-y-1">
           {nav.map((item) => {

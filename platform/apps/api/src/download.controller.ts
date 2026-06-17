@@ -8,7 +8,7 @@ import { join } from "node:path";
 export class DownloadController {
   @Get(":file")
   serve(@Param("file") file: string, @Res() res: any) {
-    const allowed = ["claude-approval-hook-v2.mjs", "claude-approval-hook.mjs", "claude-notify-hook.mjs", "aiactions-ask-mcp.mjs"];
+    const allowed = ["claude-approval-hook-v2.mjs", "claude-approval-hook.mjs", "claude-notify-hook.mjs", "aireins-ask-mcp.mjs"];
     if (!allowed.includes(file)) throw new NotFoundException();
     const dir = process.env.HOOKS_DIR || join(__dirname, "..", "..", "..", "..", "hooks");
     const path = join(dir, file);

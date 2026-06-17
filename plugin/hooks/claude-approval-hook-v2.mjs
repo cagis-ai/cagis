@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code PreToolUse hook  ->  AiActions PLATFORM API (NestJS, /v1/*)  ->  local dialog  ->  Slack.
+// Claude Code PreToolUse hook  ->  AiReins PLATFORM API (NestJS, /v1/*)  ->  local dialog  ->  Slack.
 //
 //   1. Ask the platform policy: allow / deny / ask  (POST /v1/policy/evaluate).
 //      (Offline fallback: local policy.json next to this file.)
@@ -16,15 +16,16 @@ import { execFile } from "node:child_process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-const APPROVALS_URL = process.env.AIACTIONS_APPROVALS_URL || "http://127.0.0.1:8091/v1/approvals";
-const EVALUATE_URL = process.env.AIACTIONS_POLICY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
-const TOKEN = process.env.AIACTIONS_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
-const SOURCE = process.env.AIACTIONS_SOURCE || "claude-code";
-const FAIL_MODE = (process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
-const HOOK_TIMEOUT_MS = Number(process.env.AIACTIONS_HOOK_TIMEOUT_MS || 285_000);
-const POLICY_FILE = process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
-const LOCAL_TIMEOUT_SEC = Number(process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
-const LOCAL_PROMPT = (process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
+// Env vars are AIREINS_* (with AIACTIONS_* fallback for the pre-rebrand setup).
+const APPROVALS_URL = process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || "http://127.0.0.1:8091/v1/approvals";
+const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
+const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
+const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
+const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 285_000);
+const POLICY_FILE = process.env.AIREINS_POLICY_FILE || process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
+const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
+const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
 
 function authHeaders() {
   if (!TOKEN) return {};
@@ -86,7 +87,7 @@ function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
       (subject ? `\n\n${String(subject).slice(0, 400)}` : "") +
       `\n\nNo response in ${timeoutSec}s -> sent to Slack.`;
     const script =
-      `display dialog ${osStr(body)} with title "AiActions - approve?" ` +
+      `display dialog ${osStr(body)} with title "AiReins - approve?" ` +
       `buttons {"Deny", "Approve"} default button "Approve" cancel button "Deny" ` +
       `with icon note giving up after ${timeoutSec}`;
     execFile("osascript", ["-e", script], { timeout: (timeoutSec + 5) * 1000 }, (err, stdout) => {
@@ -132,7 +133,7 @@ function localEvaluate(toolName, subject) {
 }
 
 function failOpen(why) {
-  const reason = `AiActions: ${why}. Falling back to '${FAIL_MODE}'.`;
+  const reason = `AiReins: ${why}. Falling back to '${FAIL_MODE}'.`;
   if (FAIL_MODE === "allow") emit("allow", reason);
   if (FAIL_MODE === "deny") emit("deny", reason);
   emit("ask", reason);

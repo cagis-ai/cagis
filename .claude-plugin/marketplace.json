@@ -1,11 +1,11 @@
 {
-  "name": "aiactions",
+  "name": "aireins",
   "owner": { "name": "AstroLabs" },
   "plugins": [
     {
-      "name": "aiactions",
+      "name": "aireins",
       "source": "./plugin",
-      "description": "Remote approval (local dialog -> Slack) for AI agent tool consent, governed by your org policy."
+      "description": "Remote approval (desktop dialog → Slack) + ask-a-question for AI agent tool consent, governed by your org's AiReins policy."
     }
   ]
 }
