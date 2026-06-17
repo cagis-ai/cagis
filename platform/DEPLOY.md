@@ -130,7 +130,9 @@ After=network.target postgresql.service
 
 [Service]
 WorkingDirectory=/srv/AIReins/platform/apps/api
-ExecStart=/usr/bin/node --env-file=.env dist/main.js
+# load the .env from step 3 via systemd (works on any Node version, no cwd dependency)
+EnvironmentFile=/srv/AIReins/platform/apps/api/.env
+ExecStart=/usr/bin/node dist/main.js
 Restart=always
 RestartSec=3
 User=aireins
