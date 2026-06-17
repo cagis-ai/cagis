@@ -135,14 +135,14 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
               <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{pluginCmd}</pre>
               <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(pluginCmd)}><Copy className="h-4 w-4" /></Button>
             </div>
-            <p className="text-muted-foreground text-xs">Local/dev: replace the first line with <code>/plugin marketplace add &lt;your AiReins repo path&gt;</code>.</p>
+            <p className="text-muted-foreground text-xs">Local/dev: replace the first line with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
           </div>
 
           <div className="space-y-1">
             <p className="font-semibold">2 — When prompted, paste</p>
             <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1">
-              <li><b className="text-foreground">AiReins agent token</b> → your <code>aia_…</code> token (generated above)</li>
-              <li><b className="text-foreground">AiReins server URL</b> → <code>{API}</code></li>
+              <li><b className="text-foreground">Reins agent token</b> → your <code>aia_…</code> token (generated above)</li>
+              <li><b className="text-foreground">Reins server URL</b> → <code>{API}</code></li>
             </ul>
             <p className="text-muted-foreground text-xs">Stored securely in your keychain — never written to a config file.</p>
           </div>

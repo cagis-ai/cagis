@@ -1,27 +1,10 @@
 {
   "name": "aireins",
-  "displayName": "AiReins",
   "version": "1.0.0",
-  "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's AiReins policy.",
-  "author": { "name": "AstroLabs" },
+  "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
+  "author": { "name": "Dinesh Kandakatla" },
   "homepage": "https://github.com/dinesh2648/AIReins",
   "keywords": ["approval", "human-in-the-loop", "slack", "governance", "security"],
-  "userConfig": {
-    "agent_token": {
-      "type": "string",
-      "title": "AiReins agent token",
-      "description": "Your personal token from the AiReins dashboard → My Agent → Generate token (starts with aia_).",
-      "sensitive": true,
-      "required": true
-    },
-    "api_base": {
-      "type": "string",
-      "title": "AiReins server URL",
-      "description": "Your AiReins API base, e.g. http://127.0.0.1:8091",
-      "default": "http://127.0.0.1:8091",
-      "required": true
-    }
-  },
   "hooks": {
     "PreToolUse": [
       {
@@ -29,7 +12,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_POLICY_URL=${user_config.api_base}/v1/policy/evaluate AIREINS_APPROVALS_URL=${user_config.api_base}/v1/approvals AIREINS_FAIL_MODE=deny node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
             "timeout": 300
           }
         ]
@@ -40,7 +23,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "env AIREINS_BROKER_URL=${user_config.api_base}/v1/approvals AIREINS_BROKER_TOKEN=${user_config.agent_token} node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify-hook.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify-hook.mjs\"",
             "timeout": 15
           }
         ]
@@ -50,11 +33,7 @@
   "mcpServers": {
     "aireins": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"],
-      "env": {
-        "AIREINS_TOKEN": "${user_config.agent_token}",
-        "AIREINS_ASK_URL": "${user_config.api_base}/v1/ask"
-      }
+      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"]
     }
   }
 }

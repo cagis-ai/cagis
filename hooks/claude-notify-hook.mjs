@@ -6,9 +6,19 @@
 // has gone idle. We forward the message to Slack as a (non-actionable) alert so
 // you know to come back. Fire-and-forget — never blocks Claude.
 
-const APPROVALS_URL = process.env.AIREINS_BROKER_URL || process.env.AIACTIONS_BROKER_URL || process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || "http://127.0.0.1:8091/v1/approvals";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+// Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
+function loadCfg() {
+  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+}
+const CFG = loadCfg();
+const CFG_BASE = String(CFG.apiBase || "").replace(/\/+$/, "");
+const APPROVALS_URL = process.env.AIREINS_BROKER_URL || process.env.AIACTIONS_BROKER_URL || process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || (CFG_BASE && `${CFG_BASE}/v1/approvals`) || "http://127.0.0.1:8091/v1/approvals";
 const NOTIFY_URL = process.env.AIREINS_NOTIFY_URL || process.env.AIACTIONS_NOTIFY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/notify");
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_TOKEN || "";
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
 
 async function readStdin() {
   const chunks = [];

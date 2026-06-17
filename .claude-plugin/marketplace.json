@@ -1,6 +1,7 @@
 {
   "name": "aireins",
-  "owner": { "name": "AstroLabs" },
+  "owner": { "name": "Dinesh Kandakatla" },
+  "description": "Reins — human-in-the-loop approval & oversight for AI coding agents (desktop dialog → Slack + ask-a-question).",
   "plugins": [
     {
       "name": "aireins",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code PreToolUse hook  ->  AiReins PLATFORM API (NestJS, /v1/*)  ->  local dialog  ->  Slack.
+// Claude Code PreToolUse hook  ->  Reins PLATFORM API (NestJS, /v1/*)  ->  local dialog  ->  Slack.
 //
 //   1. Ask the platform policy: allow / deny / ask  (POST /v1/policy/evaluate).
 //      (Offline fallback: local policy.json next to this file.)
@@ -12,14 +12,21 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Env vars are AIREINS_* (with AIACTIONS_* fallback for the pre-rebrand setup).
-const APPROVALS_URL = process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || "http://127.0.0.1:8091/v1/approvals";
-const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
+// Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
+function loadCfg() {
+  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+}
+const CFG = loadCfg();
+const CFG_BASE = String(CFG.apiBase || "").replace(/\/+$/, "");
+
+const APPROVALS_URL = process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || (CFG_BASE && `${CFG_BASE}/v1/approvals`) || "http://127.0.0.1:8091/v1/approvals";
+const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || (CFG_BASE && `${CFG_BASE}/v1/policy/evaluate`) || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || CFG.token || "";
 const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
 const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
 const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 285_000);
@@ -87,7 +94,7 @@ function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
       (subject ? `\n\n${String(subject).slice(0, 400)}` : "") +
       `\n\nNo response in ${timeoutSec}s -> sent to Slack.`;
     const script =
-      `display dialog ${osStr(body)} with title "AiReins - approve?" ` +
+      `display dialog ${osStr(body)} with title "Reins - approve?" ` +
       `buttons {"Deny", "Approve"} default button "Approve" cancel button "Deny" ` +
       `with icon note giving up after ${timeoutSec}`;
     execFile("osascript", ["-e", script], { timeout: (timeoutSec + 5) * 1000 }, (err, stdout) => {
@@ -133,7 +140,7 @@ function localEvaluate(toolName, subject) {
 }
 
 function failOpen(why) {
-  const reason = `AiReins: ${why}. Falling back to '${FAIL_MODE}'.`;
+  const reason = `Reins: ${why}. Falling back to '${FAIL_MODE}'.`;
   if (FAIL_MODE === "allow") emit("allow", reason);
   if (FAIL_MODE === "deny") emit("deny", reason);
   emit("ask", reason);

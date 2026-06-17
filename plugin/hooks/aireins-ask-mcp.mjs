@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// AiReins MCP server — exposes one tool, `ask_human`, so an AI coding agent can ask
+// Reins MCP server — exposes one tool, `ask_human`, so an AI coding agent can ask
 // YOU a free-form question and block for your typed answer (a desktop prompt first, then
-// your Slack via the AiReins platform). Zero dependencies — speaks MCP's newline-delimited
+// your Slack via the Reins platform). Zero dependencies — speaks MCP's newline-delimited
 // JSON-RPC over stdio directly.
 //
 // Configure in Claude Code / Cursor / etc. as an MCP server:
@@ -10,10 +10,18 @@
 
 import { createInterface } from "node:readline";
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
-// Env vars are AIREINS_* (with AIACTIONS_* fallback for the pre-rebrand setup).
-const ASK_URL = process.env.AIREINS_ASK_URL || process.env.AIACTIONS_ASK_URL || "http://127.0.0.1:8091/v1/ask";
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || "";
+// Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
+function loadCfg() {
+  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+}
+const CFG = loadCfg();
+const CFG_BASE = String(CFG.apiBase || "").replace(/\/+$/, "");
+const ASK_URL = process.env.AIREINS_ASK_URL || process.env.AIACTIONS_ASK_URL || (CFG_BASE && `${CFG_BASE}/v1/ask`) || "http://127.0.0.1:8091/v1/ask";
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || CFG.token || "";
 const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
 const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
 
@@ -28,7 +36,7 @@ function askLocalDialog(question, context, timeoutSec) {
     if (process.platform !== "darwin" || LOCAL_PROMPT === "off") return resolve(null);
     const body = String((context ? context + "\n\n" : "") + question).slice(0, 800);
     const script = [
-      `set r to display dialog ${osStr(body)} default answer "" with title "AiReins — your agent asks" buttons {"Send to Slack", "Answer"} default button "Answer" with icon note giving up after ${timeoutSec}`,
+      `set r to display dialog ${osStr(body)} default answer "" with title "Reins — your agent asks" buttons {"Send to Slack", "Answer"} default button "Answer" with icon note giving up after ${timeoutSec}`,
       `if gave up of r is true then`,
       `  return "__ESCALATE__"`,
       `else if button returned of r is "Answer" then`,
@@ -71,20 +79,20 @@ function send(msg) {
 }
 
 async function escalateToSlack(question, context) {
-  if (!TOKEN) return "AiReins is not configured (no AIREINS_TOKEN). Set it in the MCP server env.";
+  if (!TOKEN) return "Reins is not configured (no AIREINS_TOKEN). Set it in the MCP server env.";
   try {
     const res = await fetch(ASK_URL, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN },
       body: JSON.stringify({ question, context, timeoutMs: 280000 }),
     });
-    if (!res.ok) return `AiReins request failed (HTTP ${res.status}).`;
+    if (!res.ok) return `Reins request failed (HTTP ${res.status}).`;
     const data = await res.json();
     if (data.timedOut) return "No answer yet — the human didn't respond in time. Proceed with your best judgment or ask again.";
     if (!data.answer) return data.error || "No answer was returned.";
     return data.answer;
   } catch (e) {
-    return `AiReins unreachable (${e?.message || e}).`;
+    return `Reins unreachable (${e?.message || e}).`;
   }
 }
 

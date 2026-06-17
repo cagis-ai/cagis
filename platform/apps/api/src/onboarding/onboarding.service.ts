@@ -39,7 +39,7 @@ export class OnboardingService {
           await dmUser(
             token,
             p.slackUserId,
-            `:wave: You've been added to *AiReins* (approve your AI agents from Slack).\n*Username:* ${username}\n*Temporary password:* ${tempPassword}\nPlease sign in and change it.`,
+            `:wave: You've been added to *Reins* (approve your AI agents from Slack).\n*Username:* ${username}\n*Temporary password:* ${tempPassword}\nPlease sign in and change it.`,
           );
           dmed = true;
         } catch {

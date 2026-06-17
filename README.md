@@ -1,4 +1,4 @@
-# AiReins 🪢
+# Reins 🪢
 
 **Human-in-the-loop approval & oversight for AI coding agents.** Keep the reins on
 Claude Code (and Cursor, Codex, …): risky actions pause for your **approval**, your
@@ -9,7 +9,7 @@ answered at your desk or from anywhere on **Slack**.
 Agent wants to run Bash/Write/Edit/…
         │  (PreToolUse hook — blocks)
         ▼
-   AiReins policy ──▶ auto-approve / auto-deny / ask
+   Reins policy ──▶ auto-approve / auto-deny / ask
         │ (ask)
         ▼
    🖥️  desktop dialog  ──(no answer / away)──▶  📱 Slack DM: Approve / Deny
@@ -92,4 +92,4 @@ Everything is configured per-tenant in the dashboard and logged to the Audit tra
 - **New agent** (Cursor/Codex/headless): anything that can run a PreToolUse hook or call
   an MCP server can POST to `/v1/policy/evaluate` + `/v1/approvals` with an agent token.
 
-Built by **AstroLabs**.
+Built by **Dinesh Kandakatla**.

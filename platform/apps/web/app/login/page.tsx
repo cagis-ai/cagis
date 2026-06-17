@@ -41,7 +41,7 @@ export default function LoginPage() {
         <CardHeader className="space-y-2">
           <div className="flex items-center gap-2 text-primary">
             <ShieldCheck className="h-6 w-6" />
-            <span className="text-lg font-bold tracking-tight">AiReins</span>
+            <span className="text-lg font-bold tracking-tight">Reins</span>
           </div>
           <CardTitle className="text-xl">Sign in to your workspace</CardTitle>
           <CardDescription>Approve your AI agents' actions from anywhere.</CardDescription>

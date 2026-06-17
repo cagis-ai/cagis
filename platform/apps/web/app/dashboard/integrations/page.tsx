@@ -80,7 +80,7 @@ export default function IntegrationsPage() {
         </CardHeader>
         <CardContent className="text-sm">
           <ol className="list-decimal space-y-3 pl-5 text-muted-foreground marker:font-semibold marker:text-foreground">
-            <li>Go to <a className="text-primary underline" href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a> → <b className="text-foreground">Create New App</b> → <b className="text-foreground">From scratch</b>. Name it (e.g. “AiReins”) and pick your workspace.</li>
+            <li>Go to <a className="text-primary underline" href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a> → <b className="text-foreground">Create New App</b> → <b className="text-foreground">From scratch</b>. Name it (e.g. “Reins”) and pick your workspace.</li>
             <li>Left sidebar → <b className="text-foreground">Socket Mode</b> → turn <b>Enable Socket Mode</b> on.</li>
             <li><b className="text-foreground">OAuth &amp; Permissions</b> → <b>Bot Token Scopes</b> → add an OAuth scope for each: <code>chat:write</code>, <code>im:write</code>, <code>users:read</code>.</li>
             <li>Top of that page → <b className="text-foreground">Install to Workspace</b> → Allow. Copy the <b>Bot User OAuth Token</b> (<code>xoxb-…</code>) and paste it as the <b>Bot token</b> above.</li>
