@@ -14,6 +14,9 @@ dist/
 # logs
 *.log
 
+# database dumps — contain plaintext Slack tokens + password/token hashes
+*.sql
+
 # OS / editor
 .DS_Store
 
