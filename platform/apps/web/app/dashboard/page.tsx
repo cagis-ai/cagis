@@ -130,12 +130,12 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
 
           <div className="space-y-2">
             <p className="font-semibold">1 — Install the plugin in Claude Code</p>
-            <p className="text-muted-foreground text-xs">Run these two commands inside Claude Code:</p>
+            <p className="text-muted-foreground text-xs">Run these <b className="text-foreground">one at a time</b> — paste the first, press Enter and wait for it to finish, then the second. (Pasting both at once fails.)</p>
             <div className="relative">
               <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{pluginCmd}</pre>
               <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(pluginCmd)}><Copy className="h-4 w-4" /></Button>
             </div>
-            <p className="text-muted-foreground text-xs">Local/dev: replace the first line with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
+            <p className="text-muted-foreground text-xs">Local/dev: replace the first line with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>. Already installed an older version? Run <code>/plugin marketplace update</code> then <code>/plugin update aireins</code>, then disable &amp; re-enable it to surface the prompt.</p>
           </div>
 
           <div className="space-y-1">

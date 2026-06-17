@@ -38,13 +38,15 @@ your typed answer back — same desk-then-Slack path.
 ## Onboarding (the easy path — for non-technical users)
 
 1. Open the dashboard → **My Agent** → **Generate token** (copy the `aia_…` value).
-2. In Claude Code:
+2. In Claude Code, run these **one at a time** (pasting both at once fails — the first command
+   swallows the second):
    ```
    /plugin marketplace add dinesh2648/AIReins
    /plugin install aireins@aireins
    ```
-3. When prompted, paste your **token** + **server URL** (e.g. `http://127.0.0.1:8091`),
-   set your **Slack member ID** on My Agent, and restart Claude Code. Done.
+3. When prompted (on enable), paste your **token** + **server URL**
+   (e.g. `https://test-hrms.setupinsaudi.com/aireins/api`), set your **Slack member ID** on
+   My Agent, and restart Claude Code. Done.
 
 That installs the approval gate **and** the `ask_human` tool, with the token stored in
 your OS keychain. (See [`plugin/README.md`](plugin/README.md).)
