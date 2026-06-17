@@ -37,11 +37,26 @@ export class GatewayController {
   // Tier 1: instant policy decision (allow/deny/ask) — the hook calls this first.
   @Post("policy/evaluate")
   async evaluate(@Req() req: any, @Body() b: any) {
-    return this.policy.evaluate(req.agent.orgId, {
+    const result = await this.policy.evaluate(req.agent.orgId, {
       toolName: b?.toolName,
       subject: b?.subject || b?.summary,
       risk: b?.risk,
     });
+    // Log instant auto-decisions to the audit (fire-and-forget — no added latency).
+    if (result.decision === "allow" || result.decision === "deny") {
+      this.approvals
+        .logAuto({
+          orgId: req.agent.orgId,
+          userId: req.agent.id,
+          toolName: b?.toolName,
+          subject: b?.subject || b?.summary,
+          risk: b?.risk,
+          decision: result.decision,
+          reason: result.matchedRule?.description || `default ${result.decision}`,
+        })
+        .catch(() => {});
+    }
+    return result;
   }
 
   // Tier 3: escalate. Create the approval, then wait for a decision (dashboard /

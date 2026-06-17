@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Approval, Org } from "../models";
 import { randomBytes } from "node:crypto";
+import { Op } from "sequelize";
 
 // Holds the bridge between a hook's long-poll (`/v1/approvals`) and whoever resolves
 // it — a dashboard click, a Slack button, or a timeout. The resolver map is in-process,
@@ -108,14 +109,43 @@ export class ApprovalsService {
     return org?.onTimeout || "deny";
   }
 
-  async listByOrg(orgId: string, limit = 100) {
-    const rows = await this.approvals.findAll({ where: { orgId }, order: [["created_at", "DESC"]], limit });
+  // decided: "escalated" (default — hide auto-decided), "auto" (policy only), "all".
+  private decidedWhere(decided?: string): any {
+    if (decided === "auto") return { decidedBy: "policy" };
+    if (decided === "all") return {};
+    return { decidedBy: { [Op.or]: [{ [Op.ne]: "policy" }, { [Op.is]: null }] } };
+  }
+
+  async listByOrg(orgId: string, decided?: string, limit = 200) {
+    const rows = await this.approvals.findAll({ where: { orgId, ...this.decidedWhere(decided) }, order: [["created_at", "DESC"]], limit });
     return rows.map((a) => this.rowView(a));
   }
 
-  async listByUser(userId: string, limit = 100) {
-    const rows = await this.approvals.findAll({ where: { userId }, order: [["created_at", "DESC"]], limit });
+  async listByUser(userId: string, decided?: string, limit = 200) {
+    const rows = await this.approvals.findAll({ where: { userId, ...this.decidedWhere(decided) }, order: [["created_at", "DESC"]], limit });
     return rows.map((a) => this.rowView(a));
+  }
+
+  // Log an instant auto-decision (allow/deny by policy) to the audit trail.
+  async logAuto(data: { orgId: string; userId: string; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string }) {
+    const now = new Date();
+    await this.approvals.create({
+      id: "ap_" + randomBytes(12).toString("hex"),
+      orgId: data.orgId,
+      userId: data.userId,
+      source: "claude-code",
+      toolName: data.toolName || null,
+      summary: null,
+      subject: data.subject || null,
+      risk: data.risk || null,
+      cwd: null,
+      sessionId: null,
+      status: data.decision,
+      decidedBy: "policy",
+      reason: data.reason || null,
+      createdAt: now,
+      resolvedAt: now,
+    } as any);
   }
 
   get(id: string) {
