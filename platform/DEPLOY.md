@@ -110,6 +110,17 @@ npm --workspace @aireins/web run build       # → apps/web/.next
 
 ## 5. Run both as services (systemd)
 
+**First, create the service account the units run as** — skipping this is the #1 startup
+failure (`status=217/USER`, because systemd can't resolve a non-existent user):
+
+```bash
+sudo useradd --system --no-create-home --home-dir /srv/AIReins --shell /usr/sbin/nologin aireins
+sudo chown -R aireins:aireins /srv/AIReins
+```
+
+> The units use `/usr/bin/node`. If `which node` shows a different path (nvm / nodesource),
+> update `ExecStart` to match — a wrong binary path gives `status=203/EXEC`.
+
 `/etc/systemd/system/aireins-api.service`:
 
 ```ini
@@ -137,8 +148,9 @@ Description=Reins Web
 After=network.target aireins-api.service
 
 [Service]
-WorkingDirectory=/srv/AIReins/platform/apps/web
-ExecStart=/usr/bin/npx next start -p 8090
+# run from the monorepo root so npm resolves the hoisted `next` reliably
+WorkingDirectory=/srv/AIReins/platform
+ExecStart=/usr/bin/npm run start --workspace @aireins/web
 Restart=always
 RestartSec=3
 User=aireins
