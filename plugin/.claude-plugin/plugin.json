@@ -1,10 +1,24 @@
 {
   "name": "aireins",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
   "author": { "name": "Dinesh Kandakatla" },
   "homepage": "https://github.com/dinesh2648/AIReins",
   "keywords": ["approval", "human-in-the-loop", "slack", "governance", "security"],
+  "userConfig": {
+    "agent_token": {
+      "type": "string",
+      "title": "Reins agent token",
+      "description": "From the Reins dashboard → My Agent → Generate token. (Leave blank if you configure ~/.aireins/config.json instead.)",
+      "sensitive": true
+    },
+    "api_base": {
+      "type": "string",
+      "title": "Reins server URL",
+      "description": "Your Reins API base URL, no trailing slash.",
+      "default": "https://test-hrms.setupinsaudi.com/aireins/api"
+    }
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -12,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
+            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_POLICY_URL=${user_config.api_base}/v1/policy/evaluate AIREINS_APPROVALS_URL=${user_config.api_base}/v1/approvals node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
             "timeout": 300
           }
         ]
@@ -23,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify-hook.mjs\"",
+            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_NOTIFY_URL=${user_config.api_base}/v1/notify node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify-hook.mjs\"",
             "timeout": 15
           }
         ]
@@ -33,7 +47,11 @@
   "mcpServers": {
     "aireins": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"],
+      "env": {
+        "AIREINS_TOKEN": "${user_config.agent_token}",
+        "AIREINS_ASK_URL": "${user_config.api_base}/v1/ask"
+      }
     }
   }
 }
