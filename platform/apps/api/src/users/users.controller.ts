@@ -52,6 +52,19 @@ export class UsersController {
     return this.users.updateRole(id, role);
   }
 
+  // Admin resets a member's password (e.g. they were locked out). Same scoping as update/remove.
+  @Post("users/:id/password")
+  async resetPassword(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const target = await this.users.findById(id);
+    if (!target || target.role === "super_admin") throw new NotFoundException();
+    if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
+    const newPassword = String(b?.newPassword || "");
+    if (newPassword.length < 8) throw new BadRequestException("Password must be at least 8 characters");
+    await this.users.setPassword(id, newPassword);
+    return { ok: true };
+  }
+
   @Delete("users/:id")
   async remove(@Req() req: any, @Param("id") id: string) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();

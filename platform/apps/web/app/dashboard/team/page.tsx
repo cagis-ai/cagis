@@ -9,7 +9,14 @@ import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Slack } from "lucide-react";
+import { Plus, Trash2, Slack, Key } from "lucide-react";
+
+function genPassword(len = 14) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  const a = new Uint32Array(len);
+  crypto.getRandomValues(a);
+  return Array.from(a, (n) => chars[n % chars.length]).join("");
+}
 
 export default function TeamPage() {
   const [users, setUsers] = useState<any[]>([]);
@@ -23,6 +30,11 @@ export default function TeamPage() {
   const [slackLoading, setSlackLoading] = useState(false);
   const [picks, setPicks] = useState<Record<string, boolean>>({});
   const [importResult, setImportResult] = useState<any[] | null>(null);
+  const [pwUser, setPwUser] = useState<any | null>(null);
+  const [pwValue, setPwValue] = useState("");
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwErr, setPwErr] = useState("");
+  const [pwDone, setPwDone] = useState(false);
 
   function load() {
     setLoading(true);
@@ -41,6 +53,12 @@ export default function TeamPage() {
   async function remove(u: any) {
     if (!confirm(`Remove ${u.username}?`)) return;
     try { await apiJson(`/users/${u.id}`, { method: "DELETE" }); load(); } catch (e: any) { alert(e.message); }
+  }
+  function openReset(u: any) { setPwUser(u); setPwValue(genPassword()); setPwErr(""); setPwDone(false); }
+  async function savePassword(e: any) {
+    e.preventDefault(); setPwSaving(true); setPwErr("");
+    try { await apiJson(`/users/${pwUser.id}/password`, { method: "POST", body: JSON.stringify({ newPassword: pwValue }) }); setPwDone(true); }
+    catch (e: any) { setPwErr(e.message); } finally { setPwSaving(false); }
   }
   async function openSlack() {
     setSlackOpen(true); setImportResult(null); setPicks({}); setSlackLoading(true);
@@ -87,7 +105,12 @@ export default function TeamPage() {
                     </TD>
                     <TD>{u.slackUserId ? <Badge variant="success">linked</Badge> : <Badge variant="muted">—</Badge>}</TD>
                     <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
-                    <TD className="text-right"><Button variant="ghost" size="sm" onClick={() => remove(u)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button></TD>
+                    <TD className="text-right">
+                      <span className="flex gap-1 justify-end">
+                        <Button variant="ghost" size="sm" onClick={() => openReset(u)} title="Reset password"><Key className="h-4 w-4" /></Button>
+                        <Button variant="ghost" size="sm" onClick={() => remove(u)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                      </span>
+                    </TD>
                   </TR>
                 ))}
                 {users.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
@@ -104,6 +127,29 @@ export default function TeamPage() {
           <div className="space-y-1.5"><Label>Role</Label><Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="member">Member</option><option value="tenant_admin">Tenant admin</option></Select></div>
           <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Adding…" : "Add employee"}</Button></div>
         </form>
+      </Dialog>
+
+      <Dialog open={!!pwUser} onClose={() => setPwUser(null)} title={`Reset password${pwUser ? ` — ${pwUser.username}` : ""}`} description="Set a new password for this member. Share it with them; they can change it later from My Agent.">
+        {pwDone ? (
+          <div className="space-y-3">
+            <div className="rounded-md border bg-secondary text-sm px-3 py-2">Password updated for <b>{pwUser?.username}</b>. Share this with them now — it won't be shown again:</div>
+            <div className="flex items-center gap-2"><code className="flex-1 rounded-md border bg-secondary px-3 py-2 font-mono text-sm break-all">{pwValue}</code><Button type="button" variant="outline" size="sm" onClick={() => navigator.clipboard?.writeText(pwValue)}>Copy</Button></div>
+            <div className="flex justify-end pt-2"><Button onClick={() => setPwUser(null)}>Done</Button></div>
+          </div>
+        ) : (
+          <form onSubmit={savePassword} className="space-y-3">
+            {pwErr && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{pwErr}</div>}
+            <div className="space-y-1.5">
+              <Label>New password</Label>
+              <div className="flex gap-2">
+                <Input value={pwValue} onChange={(e) => setPwValue(e.target.value)} required minLength={8} autoFocus className="font-mono" />
+                <Button type="button" variant="outline" onClick={() => setPwValue(genPassword())}>Generate</Button>
+              </div>
+              <p className="text-xs text-muted-foreground">At least 8 characters. The member can change it later from My Agent → Change password.</p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setPwUser(null)}>Cancel</Button><Button type="submit" disabled={pwSaving || pwValue.length < 8}>{pwSaving ? "Saving…" : "Set password"}</Button></div>
+          </form>
+        )}
       </Dialog>
 
       <Dialog open={slackOpen} onClose={() => setSlackOpen(false)} title="Import from Slack" description="Each selected person gets an account and a DM with their temp password." className="max-w-xl">
