@@ -15,8 +15,10 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { scanText } from "./detectors.mjs";
+import { readVault } from "./vault.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE === "1";
 
 // Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
 function loadCfg() {
@@ -40,12 +42,14 @@ function authHeaders() {
   return { authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN };
 }
 
+// When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input.
+// It is attached (updatedInput) ONLY on an "allow" — so the real secret reaches the tool only
+// after the action is approved, never on deny/ask.
+let RESOLVED_INPUT = null;
 function emit(decision, reason) {
-  process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason },
-    }),
-  );
+  const out = { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason };
+  if (decision === "allow" && RESOLVED_INPUT) out.updatedInput = RESOLVED_INPUT;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: out }));
   process.exit(0);
 }
 
@@ -100,6 +104,19 @@ function scannableText(toolName, input) {
     case "Task": return `${input.description || ""}\n${input.prompt || ""}`;
     default: return safeJson(input); // mcp__* and anything else: scan the whole input
   }
+}
+
+// Reversible tokenization: replace any RNS_ tokens in the tool input with the real values
+// from the session vault. Substitution is done on the JSON form (JSON-escaping each value)
+// so tokens are resolved wherever they appear. Returns { resolved, used }.
+function detokenize(toolInput, vault) {
+  let js = JSON.stringify(toolInput);
+  let used = false;
+  for (const [tok, val] of Object.entries(vault)) {
+    if (js.includes(tok)) { js = js.split(tok).join(JSON.stringify(String(val)).slice(1, -1)); used = true; }
+  }
+  if (!used) return { resolved: toolInput, used: false };
+  try { return { resolved: JSON.parse(js), used: true }; } catch { return { resolved: toolInput, used: false }; }
 }
 function osStr(s) { return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
 
@@ -207,12 +224,26 @@ async function main() {
 
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
+  // Subject/summary/risk are derived from the TOKENIZED input — so the real secret is never
+  // shown in the desktop dialog or sent to the server, even when we re-inject it for execution.
   let { summary, subject, risk } = describe(toolName, toolInput);
+
+  // Tokenize mode: resolve any RNS_ tokens against the session vault. We scan the RESOLVED
+  // input for DLP (so a real secret heading to an exfil sink is still detected and escalated)
+  // and only attach the detokenized input on an eventual "allow".
+  let scanInput = toolInput;
+  if (TOKENIZE) {
+    const vault = readVault(payload.session_id);
+    if (Object.keys(vault).length) {
+      const { resolved, used } = detokenize(toolInput, vault);
+      if (used) { RESOLVED_INPUT = resolved; scanInput = resolved; }
+    }
+  }
 
   // Action-level DLP: scan the tool input LOCALLY for PII/secrets. Only the match metadata
   // (detector + count, never the value) is sent on. A secret in the action annotates the
   // human-facing prompt and lets the server upgrade an auto-allow to "ask".
-  const dlpHits = scanText(scannableText(toolName, toolInput));
+  const dlpHits = scanText(scannableText(toolName, scanInput));
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
   if (dlpHits.length) summary = `${summary}  [DLP: ${dlpHits.map((h) => `${h.detector}×${h.count}`).join(", ")}]`;
 

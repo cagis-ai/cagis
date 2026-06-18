@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 // Claude Code PostToolUse hook — DLP on tool RESULTS before they enter the model's context.
-// Scans the tool output locally: secrets (API key, private key, JWT, AWS key) are REDACTED
-// in place (replaced with [REDACTED:<id>] via updatedToolOutput) so they never reach the
-// model; PII is logged. Only {detector,category,count} metadata is reported — the matched
-// value never leaves the machine. Fail-open: any error leaves the output untouched.
+// Scans the tool output locally for secrets (API key, private key, JWT, AWS key) and PII.
+//
+//   Default mode: secrets are REDACTED destructively ([REDACTED:<id>]) — gone for good.
+//   Tokenize mode (AIREINS_DLP_TOKENIZE=1): secrets are replaced with a stable token
+//     (RNS_xxx) and the real value is stashed in a session-local vault, so the PreToolUse
+//     hook can re-inject it at execution. The model still never sees the plaintext.
+//
+// PII is always log-only. Only {detector,count} metadata is reported — the matched value
+// never leaves the machine. Fail-open: any error leaves the output untouched.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { redact } from "./detectors.mjs";
+import { redact, tokenizeSecrets } from "./detectors.mjs";
+import { mergeVault } from "./vault.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -17,6 +23,7 @@ const CFG = loadCfg();
 const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
 const DLP_URL = process.env.AIREINS_DLP_URL || process.env.AIACTIONS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
+const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE === "1";
 
 async function report(toolName, hits, action) {
   if (!TOKEN || !hits.length) return;
@@ -51,19 +58,24 @@ async function main() {
   try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); }
   const toolName = payload.tool_name || "tool";
   const raw = outputText(payload.tool_output ?? payload.tool_response);
-  const { text, hits } = redact(raw, ["secret"]); // redact secrets, count PII
+
+  // Tokenize mode stashes the real value locally and emits RNS_ tokens; default mode
+  // destructively redacts. Either way the model never sees the plaintext.
+  const { text, hits, map } = TOKENIZE ? tokenizeSecrets(raw) : { ...redact(raw, ["secret"]), map: null };
   if (!hits.length) process.exit(0); // clean → leave output untouched
 
-  const redactedSecret = hits.some((h) => h.category === "secret");
-  await report(toolName, hits, redactedSecret ? "redacted" : "logged");
+  const secretDetectors = hits.filter((h) => h.category === "secret").map((h) => h.detector);
+  const handledSecret = secretDetectors.length > 0;
+  if (TOKENIZE && map && Object.keys(map).length) mergeVault(payload.session_id, map);
+  await report(toolName, hits, handledSecret ? (TOKENIZE ? "tokenized" : "redacted") : "logged");
 
-  if (redactedSecret) {
+  if (handledSecret) {
     process.stdout.write(
       JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "PostToolUse",
           updatedToolOutput: text,
-          additionalContext: `Reins DLP redacted ${hits.filter((h) => h.category === "secret").map((h) => h.detector).join(", ")} from this tool output.`,
+          additionalContext: `Reins DLP ${TOKENIZE ? "tokenized" : "redacted"} ${secretDetectors.join(", ")} in this tool output.`,
         },
       }),
     );

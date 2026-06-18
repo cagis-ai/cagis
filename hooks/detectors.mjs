@@ -1,6 +1,8 @@
 // PII / secret detectors — KEEP IN SYNC with platform/apps/api/src/dlp/detectors.ts.
 // Used by the PreToolUse hook to scan tool inputs LOCALLY. Only {detector, category, count}
 // metadata is ever sent to the server — the matched value never leaves the machine.
+import { createHash } from "node:crypto";
+
 export const DETECTORS = [
   { id: "email", category: "pii", rx: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g },
   { id: "phone", category: "pii", rx: /(?<!\d)\+?\d[\d\s().-]{7,}\d(?!\d)/g },
@@ -37,4 +39,31 @@ export function redact(text, redactCategories = ["secret"]) {
     if (count) hits.push({ detector: d.id, category: d.category, count });
   }
   return { text: s, hits };
+}
+
+// Deterministic, opaque token for a value — same value → same token (stable across a
+// session and across input/output sides). Chosen to survive an LLM verbatim (no spaces,
+// no markup): RNS_<10 hex>.
+export function tokenFor(value) {
+  return "RNS_" + createHash("sha256").update(String(value)).digest("hex").slice(0, 10);
+}
+
+// Scan + replace SECRET matches with stable tokens (PII is only counted, left in place).
+// Returns { text, hits, map } where map is { token: realValue } for the caller's vault.
+export function tokenizeSecrets(text) {
+  let s = String(text || "");
+  const hits = [];
+  const map = {};
+  for (const d of DETECTORS) {
+    let count = 0;
+    s = s.replace(d.rx, (m) => {
+      count++;
+      if (d.category !== "secret") return m;
+      const tok = tokenFor(m);
+      map[tok] = m;
+      return tok;
+    });
+    if (count) hits.push({ detector: d.id, category: d.category, count });
+  }
+  return { text: s, hits, map };
 }

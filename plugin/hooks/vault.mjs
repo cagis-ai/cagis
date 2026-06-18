@@ -1,0 +1,29 @@
+// Session-scoped token vault for reversible DLP tokenization. Maps opaque tokens (RNS_xxx)
+// to the real secret values so a secret can be hidden from the model (PostToolUse output)
+// and re-injected at execution (PreToolUse input). Plaintext but LOCAL ONLY — never sent to
+// the server, chmod 600, wiped on SessionEnd.
+import { readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const DIR = join(homedir(), ".aireins", "vault");
+const safeId = (id) => String(id || "default").replace(/[^A-Za-z0-9_-]/g, "_");
+export const vaultPath = (sessionId) => join(DIR, `${safeId(sessionId)}.json`);
+
+export function readVault(sessionId) {
+  try { return JSON.parse(readFileSync(vaultPath(sessionId), "utf8")) || {}; } catch { return {}; }
+}
+
+export function mergeVault(sessionId, entries) {
+  if (!entries || !Object.keys(entries).length) return;
+  try {
+    mkdirSync(DIR, { recursive: true, mode: 0o700 });
+    const p = vaultPath(sessionId);
+    writeFileSync(p, JSON.stringify({ ...readVault(sessionId), ...entries }), { mode: 0o600 });
+    chmodSync(p, 0o600);
+  } catch { /* best-effort: tokenization degrades to no put-back, never crashes the hook */ }
+}
+
+export function clearVault(sessionId) {
+  try { rmSync(vaultPath(sessionId), { force: true }); } catch { /* ignore */ }
+}
