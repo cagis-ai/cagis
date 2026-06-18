@@ -341,3 +341,63 @@ To take a fresh dump later (version-matched, portable):
 docker exec aiactions-db pg_dump -U aiactions -d aiactions --no-owner --no-privileges \
   > ~/aireins-deploy/aireins-db-$(date +%Y%m%d).sql
 ```
+
+---
+
+## Fleet rollout — MDM (org-wide) or per-machine (employee)
+
+Reins is built so the company **or** the individual employee can turn it on — pick either, both
+are supported. The split is the same in both paths: the **plugin + telemetry config** is
+non-secret and identical for everyone; the **agent token** is per-employee.
+
+### What's plugin-native vs what needs config
+
+- **Plugin-native (automatic once the plugin is enabled + a token is present):** approval
+  gating, ask-a-human, notifications, inventory, and all DLP enforcement — action-input,
+  prompt (block), and output (tokenize-by-default with detok-on-approve). Nothing else needed.
+- **Needs the OTEL env set before Claude Code starts (a Claude Code limitation — no plugin can
+  set it):** usage/cost metrics and the full-context raw-body DLP audit. Delivered via MDM or
+  the per-machine setup below.
+
+### Path A — MDM / managed settings (zero-touch for developers)
+
+Push [`deploy/managed-settings.template.json`](deploy/managed-settings.template.json) (drop the
+`_comment` key — strict JSON) to the **managed settings** path; it has highest precedence and
+users can't override it:
+
+| OS | Path |
+|----|------|
+| macOS | `/Library/Application Support/ClaudeCode/managed-settings.json` |
+| Linux/WSL | `/etc/claude-code/managed-settings.json` |
+| Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
+
+It registers the marketplace (`extraKnownMarketplaces`), auto-enables the plugin
+(`enabledPlugins`), and turns on telemetry (`env`). Developers do nothing. Two things remain:
+
+1. **Per-employee token** (not in managed settings — it's per-user): each user gets
+   `~/.aireins/config.json` `{ "token": "...", "apiBase": "..." }` (chmod 600) — from the
+   dashboard **My Agent → Generate token**, or dropped by a user-scoped MDM profile. Every hook
+   and the collector read this file.
+2. **Telemetry mode** (the egress choice):
+   - **Collector (zero-egress, default in the template):** OTEL endpoint = `127.0.0.1:4318`.
+     Raw bodies are scanned locally; only metadata leaves. MDM must **also** deploy the
+     collector daemon — push the bundled `aireins-otel-collector.mjs` + a launchd/systemd unit,
+     or run `aireins-otel-setup.mjs on` as a post-install step.
+   - **Direct (daemon-free, content egress):** set the OTEL endpoint to your Reins base URL
+     instead. No daemon; the server scans and **discards** bodies. Simpler MDM, but full prompt
+     content reaches the server.
+
+OTEL changes require a **Claude Code restart** to take effect.
+
+### Path B — per-machine (employee self-serve, no MDM)
+
+```bash
+claude plugin marketplace add dinesh2648/AIReins   # or your fork
+claude plugin install aireins@aireins              # enter token + server URL when prompted
+node <plugin>/hooks/aireins-otel-setup.mjs on      # optional: wires telemetry env + loads the collector daemon
+```
+
+`aireins-otel-setup.mjs off` reverses the telemetry setup. The core (gating + DLP) works from
+the plugin install alone; the setup script is only for the OTEL audit/usage tier.
+
+See [`DLP.md`](../DLP.md) for the full DLP tier reference.
