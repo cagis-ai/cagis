@@ -7,6 +7,24 @@ import { DispatcherService } from "../slack/dispatcher.service";
 import { DlpService } from "../dlp/dlp.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 import { scanWith } from "../dlp/detectors";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+// Latest plugin version the server knows about — env override, else the deployed repo's
+// plugin.json (auto-tracks on deploy), else a fallback. Cached after first resolve.
+let _latest: string | null = null;
+function latestPluginVersion(): string {
+  if (_latest) return _latest;
+  if (process.env.REINS_PLUGIN_VERSION) return (_latest = process.env.REINS_PLUGIN_VERSION);
+  for (const p of [
+    resolve(__dirname, "../../../../../plugin/.claude-plugin/plugin.json"),
+    resolve(process.cwd(), "../../plugin/.claude-plugin/plugin.json"),
+    "/srv/AIReins/plugin/.claude-plugin/plugin.json",
+  ]) {
+    try { return (_latest = JSON.parse(readFileSync(p, "utf8")).version); } catch { /* try next */ }
+  }
+  return (_latest = "0.0.0");
+}
 
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
 // (`req.agent`), not the dashboard JWT.
@@ -47,6 +65,13 @@ export class GatewayController {
   @Post("capabilities")
   capabilities(@Req() req: any) {
     return { capabilities: req.agent.capabilities || {} };
+  }
+
+  // Latest plugin version — the SessionStart hook compares this to the installed version and
+  // nudges the user to update if behind.
+  @Post("plugin/version")
+  pluginVersion() {
+    return { latest: latestPluginVersion() };
   }
 
   @Post("policy/evaluate")
