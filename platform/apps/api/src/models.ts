@@ -46,7 +46,8 @@ export class PolicyRule extends Model {
   @Column(DataType.TEXT) toolPattern: string;
   @Column(DataType.TEXT) subjectPattern: string;
   @Column(DataType.TEXT) maxRisk: string;
-  @Column(DataType.TEXT) effect: string;
+  @Column(DataType.TEXT) effect: string; // legacy single effect (fallback when riskEffects absent)
+  @Column(DataType.JSONB) riskEffects: any; // per-risk effect for this rule { low?|medium?|high?: "allow"|"ask"|"deny" } — absent risk = fall through
   @Column(DataType.BOOLEAN) enabled: boolean;
   @Column(DataType.DATE) createdAt: Date;
 }

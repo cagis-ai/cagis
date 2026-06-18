@@ -26,13 +26,23 @@ export class PolicyService {
         subjectPattern: r.subjectPattern,
         maxRisk: r.maxRisk,
         effect: r.effect,
+        riskEffects: r.riskEffects || null,
         enabled: r.enabled,
       })),
     };
   }
 
+  // Keep only low/medium/high → allow|ask|deny; empty → null.
+  private cleanRiskEffects(re: any) {
+    if (!re || typeof re !== "object") return null;
+    const out: any = {};
+    for (const lvl of ["low", "medium", "high"]) if (["allow", "deny", "ask"].includes(re[lvl])) out[lvl] = re[lvl];
+    return Object.keys(out).length ? out : null;
+  }
+
   async addRule(orgId: string, d: any) {
     const max = (await this.rules.max("position", { where: { orgId } })) as number | null;
+    const re = this.cleanRiskEffects(d.riskEffects);
     const r = await this.rules.create({
       id: generateId(),
       orgId,
@@ -40,8 +50,9 @@ export class PolicyService {
       description: d.description || null,
       toolPattern: d.toolPattern || "*",
       subjectPattern: d.subjectPattern || null,
-      maxRisk: d.maxRisk || null,
-      effect: d.effect || "ask",
+      maxRisk: re ? null : d.maxRisk || null, // per-risk effects supersede maxRisk
+      effect: d.effect || (re && (re.medium || re.low || re.high)) || "ask",
+      riskEffects: re,
       enabled: d.enabled !== false,
       createdAt: new Date(),
     } as any);
@@ -52,6 +63,11 @@ export class PolicyService {
     const fields: any = {};
     for (const k of ["description", "toolPattern", "subjectPattern", "maxRisk", "effect", "enabled"]) {
       if (k in d) fields[k] = d[k];
+    }
+    if ("riskEffects" in d) {
+      const re = this.cleanRiskEffects(d.riskEffects);
+      fields.riskEffects = re;
+      if (re) fields.maxRisk = null; // per-risk effects supersede maxRisk
     }
     if (Object.keys(fields).length) await this.rules.update(fields, { where: { id, orgId } });
   }
@@ -103,6 +119,15 @@ export class PolicyService {
         } catch {
           continue;
         }
+      }
+      // Patterns matched. Per-risk effect (if set on this rule) decides by the request's risk
+      // level; a risk left unset falls through to the next rule. Legacy rules (no riskEffects)
+      // use maxRisk + the single effect.
+      const re = r.riskEffects as any;
+      if (re && typeof re === "object") {
+        const eff = re[input.risk || ""];
+        if (["allow", "deny", "ask"].includes(eff)) return { decision: eff, matchedRule: { id: r.id, description: r.description }, dialog };
+        continue; // no effect for this risk on this rule → try the next rule
       }
       if (r.maxRisk && reqRank > this.riskRank(r.maxRisk)) continue;
       return { decision: r.effect, matchedRule: { id: r.id, description: r.description }, dialog };

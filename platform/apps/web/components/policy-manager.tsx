@@ -14,7 +14,22 @@ import { Plus, Trash2, Pencil } from "lucide-react";
 
 const effectBadge = (e: string) =>
   e === "allow" ? <Badge variant="success">allow</Badge> : e === "deny" ? <Badge variant="destructive">deny</Badge> : <Badge variant="warning">ask</Badge>;
-const EMPTY = { description: "", toolPattern: "", subjectPattern: "", maxRisk: "", effect: "allow" };
+const EMPTY = { description: "", toolPattern: "", subjectPattern: "", low: "allow", medium: "ask", high: "deny" };
+const RISK_LEVELS = ["low", "medium", "high"] as const;
+const EFFECT_OPTS = [{ v: "", l: "Inherit" }, { v: "allow", l: "Allow" }, { v: "ask", l: "Ask" }, { v: "deny", l: "Deny" }];
+const miniEffect = (e?: string) =>
+  e === "allow" ? "text-emerald-700" : e === "deny" ? "text-red-700" : e === "ask" ? "text-amber-700" : "text-muted-foreground";
+
+// Compact per-risk effect display for the rules table.
+function RiskEffects({ rule }: { rule: any }) {
+  const re = rule.riskEffects;
+  if (!re) return <span className="flex items-center gap-1">{effectBadge(rule.effect)}{rule.maxRisk && <span className="text-xs text-muted-foreground">≤{rule.maxRisk}</span>}</span>;
+  return (
+    <span className="flex gap-2 text-xs font-medium">
+      {RISK_LEVELS.map((lvl) => <span key={lvl} className={miniEffect(re[lvl])}>{lvl[0].toUpperCase()}:{re[lvl] || "—"}</span>)}
+    </span>
+  );
+}
 
 // Full policy editor (defaults + rules CRUD). `org` scopes it to a specific tenant
 // (super admin); omit it to act on the signed-in user's own org.
@@ -38,16 +53,23 @@ export function PolicyManager({ org }: { org?: string }) {
   async function delRule(r: any) { if (!confirm("Delete this rule?")) return; try { await apiJson(`/policy/rules/${r.id}${qs}`, { method: "DELETE" }); load(); } catch (e: any) { alert(e.message); } }
 
   function openAdd() { setEditing(null); setForm(EMPTY); setDlgOpen(true); }
-  function openEdit(r: any) { setEditing(r); setForm({ description: r.description || "", toolPattern: r.toolPattern || "", subjectPattern: r.subjectPattern || "", maxRisk: r.maxRisk || "", effect: r.effect || "ask" }); setDlgOpen(true); }
+  function openEdit(r: any) {
+    const re = r.riskEffects || {};
+    const dflt = (lvl: string) => re[lvl] ?? (r.riskEffects ? "" : r.effect || ""); // legacy rule → seed all from its single effect
+    setEditing(r);
+    setForm({ description: r.description || "", toolPattern: r.toolPattern || "", subjectPattern: r.subjectPattern || "", low: dflt("low"), medium: dflt("medium"), high: dflt("high") });
+    setDlgOpen(true);
+  }
 
   async function submit(e: any) {
     e.preventDefault(); setSaving(true);
+    const riskEffects: any = {};
+    for (const lvl of RISK_LEVELS) if (["allow", "ask", "deny"].includes(form[lvl])) riskEffects[lvl] = form[lvl];
     const payload = {
       description: form.description || null,
       toolPattern: form.toolPattern || "*",
       subjectPattern: form.subjectPattern || null,
-      maxRisk: form.maxRisk || null,
-      effect: form.effect,
+      riskEffects,
       ...orgBody,
     };
     try {
@@ -100,7 +122,7 @@ export function PolicyManager({ org }: { org?: string }) {
         </div>
         <CardContent className="p-0 pb-2">
           <Table>
-            <THead><TR className="border-b"><TH>#</TH><TH>Description</TH><TH>Tool</TH><TH>Subject</TH><TH>Max risk</TH><TH>Effect</TH><TH>On</TH><TH></TH></TR></THead>
+            <THead><TR className="border-b"><TH>#</TH><TH>Description</TH><TH>Tool</TH><TH>Subject</TH><TH>Effect by risk</TH><TH>On</TH><TH></TH></TR></THead>
             <TBody>
               {policy.rules.map((r: any) => (
                 <TR key={r.id}>
@@ -108,8 +130,7 @@ export function PolicyManager({ org }: { org?: string }) {
                   <TD className="font-medium">{r.description || "—"}</TD>
                   <TD className="font-mono text-xs max-w-[150px] truncate" title={r.toolPattern}>{r.toolPattern || "*"}</TD>
                   <TD className="font-mono text-xs max-w-[130px] truncate" title={r.subjectPattern || ""}>{r.subjectPattern || "—"}</TD>
-                  <TD>{r.maxRisk || "—"}</TD>
-                  <TD>{effectBadge(r.effect)}</TD>
+                  <TD><RiskEffects rule={r} /></TD>
                   <TD><Switch checked={r.enabled} onCheckedChange={() => toggleRule(r)} /></TD>
                   <TD className="text-right">
                     <span className="flex justify-end gap-1">
@@ -119,7 +140,7 @@ export function PolicyManager({ org }: { org?: string }) {
                   </TD>
                 </TR>
               ))}
-              {policy.rules.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No rules — everything uses the default.</TD></TR>}
+              {policy.rules.length === 0 && <TR><TD colSpan={7} className="text-center text-muted-foreground py-8">No rules — everything uses the default.</TD></TR>}
             </TBody>
           </Table>
         </CardContent>
@@ -130,9 +151,19 @@ export function PolicyManager({ org }: { org?: string }) {
           <div className="space-y-1.5"><Label>Description</Label><Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="e.g. Read-only MCP calls" /></div>
           <div className="space-y-1.5"><Label>Tool pattern (regex)</Label><Input value={form.toolPattern} onChange={(e) => setForm({ ...form, toolPattern: e.target.value })} placeholder="^mcp__.*__(get|list|read)" className="font-mono" /></div>
           <div className="space-y-1.5"><Label>Subject pattern (regex, optional)</Label><Input value={form.subjectPattern} onChange={(e) => setForm({ ...form, subjectPattern: e.target.value })} className="font-mono" /></div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5"><Label>Max risk</Label><Select value={form.maxRisk} onChange={(e) => setForm({ ...form, maxRisk: e.target.value })}><option value="">any</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></Select></div>
-            <div className="space-y-1.5"><Label>Effect</Label><Select value={form.effect} onChange={(e) => setForm({ ...form, effect: e.target.value })}><option value="allow">Allow</option><option value="deny">Deny</option><option value="ask">Ask</option></Select></div>
+          <div>
+            <Label>Effect by risk level</Label>
+            <p className="text-xs text-muted-foreground mb-1.5">What this rule does at each risk. “Inherit” = let the next rule / risk policy / default decide.</p>
+            <div className="grid grid-cols-3 gap-3">
+              {RISK_LEVELS.map((lvl) => (
+                <div key={lvl} className="space-y-1.5">
+                  <Label className="capitalize text-xs">{lvl}</Label>
+                  <Select value={form[lvl]} onChange={(e) => setForm({ ...form, [lvl]: e.target.value })}>
+                    {EFFECT_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+                  </Select>
+                </div>
+              ))}
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setDlgOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Add rule"}</Button></div>
         </form>
