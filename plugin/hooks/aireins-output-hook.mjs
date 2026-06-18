@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { processOutput } from "./detectors.mjs";
-import { mergeVault, readDlpPolicy } from "./vault.mjs";
+import { mergeVault, readDlpPolicy, readCapabilities, capEnabled } from "./vault.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -54,6 +54,7 @@ function outputText(out) {
 async function main() {
   let payload = {};
   try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); }
+  if (!capEnabled(readCapabilities(), "dlp")) process.exit(0); // DLP disabled for this user → leave output untouched
   const toolName = payload.tool_name || "tool";
   const raw = outputText(payload.tool_output ?? payload.tool_response);
 

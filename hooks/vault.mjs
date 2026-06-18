@@ -37,3 +37,14 @@ export function readDlpPolicy() {
 export function writeDlpPolicy(overrides) {
   try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(POLICY_FILE, JSON.stringify(overrides || {})); } catch { /* best-effort */ }
 }
+
+// Per-user capability toggles, cached by SessionStart and read by the hooks to self-disable.
+// Missing/true = enabled; only an explicit false disables.
+const CAPS_FILE = join(homedir(), ".aireins", "capabilities.json");
+export function readCapabilities() {
+  try { return JSON.parse(readFileSync(CAPS_FILE, "utf8")) || {}; } catch { return {}; }
+}
+export function writeCapabilities(caps) {
+  try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(CAPS_FILE, JSON.stringify(caps || {})); } catch { /* best-effort */ }
+}
+export const capEnabled = (caps, name) => caps?.[name] !== false;

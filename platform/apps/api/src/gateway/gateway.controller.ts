@@ -24,6 +24,7 @@ export class GatewayController {
   // typed answer. Different from /approvals (allow/deny) — this returns text.
   @Post("ask")
   async ask(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.ask) return { answer: null, error: "ask is disabled for this user" };
     const question = String(b?.question || "").trim();
     if (!question) throw new BadRequestException("question required");
     const timeoutMs = Math.min(Math.max(Number(b?.timeoutMs) || 120000, 1000), 600000);
@@ -41,8 +42,15 @@ export class GatewayController {
   // Action-level DLP overlay: `b.dlp` is metadata-only findings ([{detector,category,count}])
   // the hook scanned locally. We record them (never the matched value) and upgrade an
   // auto-allow to "ask" when a secret is present, so credentials never slip through silently.
+  // Per-user capability toggles for the hooks to cache + self-disable on.
+  @Post("capabilities")
+  capabilities(@Req() req: any) {
+    return { capabilities: req.agent.capabilities || {} };
+  }
+
   @Post("policy/evaluate")
   async evaluate(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.gate) return { decision: "allow", reason: "Reins gating disabled for this user." };
     const result = await this.policy.evaluate(req.agent.orgId, {
       toolName: b?.toolName,
       subject: b?.subject || b?.summary,
@@ -132,6 +140,7 @@ export class GatewayController {
   // Metadata only — `dlp` is [{detector,count}]; the matched value never reaches here.
   @Post("dlp/event")
   async dlpEvent(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.dlp) return { ok: true, recorded: 0 };
     const raw = Array.isArray(b?.dlp) ? b.dlp : Array.isArray(b?.hits) ? b.hits : [];
     const hits = raw.filter((h: any) => h && h.detector).map((h: any) => ({ detector: String(h.detector), count: Number(h.count) || 1 }));
     if (hits.length) {
@@ -152,6 +161,7 @@ export class GatewayController {
   // discard). For zero content egress, point the exporter at the local collector instead.
   @Post("otlp/v1/logs")
   async otlpLogs(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.audit) return {};
     try {
       const records = otlpLogRecords(b).slice(0, 200);
       const agg: Record<string, Record<string, number>> = {};

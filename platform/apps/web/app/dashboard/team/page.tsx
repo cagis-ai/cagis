@@ -10,6 +10,16 @@ import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Plus, Trash2, Slack, Key } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+// Per-user capability toggles (default on). Disabling makes the agent work as normal for that area.
+const CAPS = [
+  { key: "gate", label: "Gating" },
+  { key: "dlp", label: "PII/DLP" },
+  { key: "audit", label: "Audit" },
+  { key: "ask", label: "Ask" },
+  { key: "inventory", label: "Inventory" },
+];
 
 function genPassword(len = 14) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
@@ -49,6 +59,12 @@ export default function TeamPage() {
   }
   async function changeRole(u: any, role: string) {
     try { await apiJson(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); load(); } catch (e: any) { alert(e.message); }
+  }
+  async function toggleCap(u: any, key: string) {
+    const enabled = u.capabilities?.[key] === false; // currently off → enable; on → disable
+    setUsers((us) => us.map((x) => (x.id === u.id ? { ...x, capabilities: { ...x.capabilities, [key]: enabled } } : x))); // optimistic
+    try { await apiJson(`/users/${u.id}/capabilities`, { method: "PUT", body: JSON.stringify({ capability: key, enabled }) }); }
+    catch (e: any) { alert(e.message); load(); }
   }
   async function remove(u: any) {
     if (!confirm(`Remove ${u.username}?`)) return;
@@ -92,7 +108,7 @@ export default function TeamPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Slack</TH><TH>Agent token</TH><TH></TH></TR></THead>
+              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Slack</TH><TH>Token</TH><TH></TH></TR></THead>
               <TBody>
                 {users.map((u) => (
                   <TR key={u.id}>
@@ -102,6 +118,26 @@ export default function TeamPage() {
                         <option value="member">member</option>
                         <option value="tenant_admin">admin</option>
                       </Select>
+                    </TD>
+                    <TD>
+                      <span className="flex flex-wrap gap-1">
+                        {CAPS.map((c) => {
+                          const on = u.capabilities?.[c.key] !== false;
+                          return (
+                            <button
+                              key={c.key}
+                              onClick={() => toggleCap(u, c.key)}
+                              title={`${on ? "Disable" : "Enable"} ${c.label} for ${u.username}`}
+                              className={cn(
+                                "rounded-full border px-2 py-0.5 text-xs font-medium transition-colors",
+                                on ? "border-primary/20 bg-primary/10 text-primary" : "border-transparent bg-muted text-muted-foreground line-through",
+                              )}
+                            >
+                              {c.label}
+                            </button>
+                          );
+                        })}
+                      </span>
                     </TD>
                     <TD>{u.slackUserId ? <Badge variant="success">linked</Badge> : <Badge variant="muted">—</Badge>}</TD>
                     <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
@@ -113,7 +149,7 @@ export default function TeamPage() {
                     </TD>
                   </TR>
                 ))}
-                {users.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
+                {users.length === 0 && <TR><TD colSpan={6} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
               </TBody>
             </Table>
           )}

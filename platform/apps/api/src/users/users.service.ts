@@ -1,7 +1,13 @@
-import { ConflictException, Injectable } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { User } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId } from "../common/crypto";
+
+// Per-user capability toggles. Absent/true = enabled; only an explicit `false` disables.
+export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory"];
+export function effectiveCaps(stored: any): Record<string, boolean> {
+  return Object.fromEntries(CAPABILITIES.map((c) => [c, stored?.[c] !== false]));
+}
 
 @Injectable()
 export class UsersService {
@@ -18,8 +24,24 @@ export class UsersService {
       phone: u.phone || null,
       hasTeams: !!u.teamsRef,
       hasToken: !!u.apiTokenHash,
+      capabilities: effectiveCaps(u.capabilities),
       createdAt: u.createdAt,
     };
+  }
+
+  async getCapabilities(id: string): Promise<Record<string, boolean>> {
+    const u = await this.users.findByPk(id);
+    return effectiveCaps(u?.capabilities);
+  }
+
+  async setCapability(id: string, capability: string, enabled: boolean) {
+    if (!CAPABILITIES.includes(capability)) throw new BadRequestException("unknown capability");
+    const u = await this.users.findByPk(id);
+    const caps = { ...((u?.capabilities as any) || {}) };
+    if (enabled) delete caps[capability]; // enabled = default → drop the override
+    else caps[capability] = false;
+    await this.users.update({ capabilities: caps }, { where: { id } });
+    return effectiveCaps(caps);
   }
 
   async listByOrg(orgId: string) {

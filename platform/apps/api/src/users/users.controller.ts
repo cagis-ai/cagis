@@ -9,6 +9,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   UseGuards,
@@ -51,6 +52,19 @@ export class UsersController {
     if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
     const role = b?.role === "tenant_admin" ? "tenant_admin" : "member";
     return this.users.updateRole(id, role);
+  }
+
+  // Enable/disable a capability for one user (gate / dlp / audit / ask / inventory). Disabling
+  // makes the agent work as normal for that capability. Same admin scoping as update/remove.
+  @Put("users/:id/capabilities")
+  async setCapability(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const target = await this.users.findById(id);
+    if (!target || target.role === "super_admin") throw new NotFoundException();
+    if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
+    if (!b?.capability) throw new BadRequestException("capability required");
+    const capabilities = await this.users.setCapability(id, String(b.capability), b?.enabled !== false);
+    return { ok: true, capabilities };
   }
 
   // Admin resets a member's password (e.g. they were locked out). Same scoping as update/remove.

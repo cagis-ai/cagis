@@ -1,5 +1,5 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from "@nestjs/common";
-import { UsersService } from "../users/users.service";
+import { UsersService, effectiveCaps } from "../users/users.service";
 import { hashToken } from "./crypto";
 
 // Authenticates the hook/agent (NOT a dashboard user): a per-employee agent token
@@ -21,7 +21,7 @@ export class AgentTokenGuard implements CanActivate {
     const user = await this.users.findByTokenHash(hashToken(raw));
     if (!user) throw new UnauthorizedException("Invalid agent token");
 
-    req.agent = { id: user.id, orgId: user.orgId, username: user.username, slackUserId: user.slackUserId || null };
+    req.agent = { id: user.id, orgId: user.orgId, username: user.username, slackUserId: user.slackUserId || null, capabilities: effectiveCaps(user.capabilities) };
     return true;
   }
 }

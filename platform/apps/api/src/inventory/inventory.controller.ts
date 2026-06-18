@@ -12,6 +12,7 @@ export class InventoryController {
   @Post("v1/inventory")
   @UseGuards(AgentTokenGuard)
   ingest(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.inventory) return { deviceId: null, assets: 0 };
     return this.inventory.ingest(req.agent.orgId, req.agent.id, b || {});
   }
 

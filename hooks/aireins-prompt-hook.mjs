@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { processPrompt } from "./detectors.mjs";
-import { readDlpPolicy } from "./vault.mjs";
+import { readDlpPolicy, readCapabilities, capEnabled } from "./vault.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -43,6 +43,7 @@ async function readStdin() {
 async function main() {
   let payload = {};
   try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); } // unparseable → allow
+  if (!capEnabled(readCapabilities(), "dlp")) process.exit(0); // DLP disabled for this user → work as normal
   const { hits, block } = processPrompt(payload.prompt || "", readDlpPolicy());
   if (!hits.length) process.exit(0); // clean → allow silently
 
