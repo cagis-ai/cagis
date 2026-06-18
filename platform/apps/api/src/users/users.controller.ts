@@ -50,8 +50,11 @@ export class UsersController {
     const target = await this.users.findById(id);
     if (!target || target.role === "super_admin") throw new NotFoundException();
     if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
-    const role = b?.role === "tenant_admin" ? "tenant_admin" : "member";
-    return this.users.updateRole(id, role);
+    let view: any = null;
+    if (typeof b?.email !== "undefined") view = await this.users.setEmail(id, b.email);
+    if (typeof b?.role !== "undefined") view = await this.users.updateRole(id, b.role === "tenant_admin" ? "tenant_admin" : "member");
+    if (!view) throw new BadRequestException("nothing to update");
+    return view;
   }
 
   // Org-wide capability toggles. Disabling here turns the capability off for EVERYONE in the org

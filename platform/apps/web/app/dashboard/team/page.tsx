@@ -9,7 +9,7 @@ import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Slack, Key } from "lucide-react";
+import { Plus, Trash2, Slack, Key, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Per-user capability toggles (default on). Disabling makes the agent work as normal for that area.
@@ -34,8 +34,12 @@ export default function TeamPage() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [addOpen, setAddOpen] = useState(false);
-  const [form, setForm] = useState({ username: "", password: "", role: "member" });
+  const [form, setForm] = useState({ username: "", password: "", email: "", role: "member" });
   const [saving, setSaving] = useState(false);
+  const [editUser, setEditUser] = useState<any | null>(null);
+  const [editEmail, setEditEmail] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editErr, setEditErr] = useState("");
   const [slackOpen, setSlackOpen] = useState(false);
   const [slackUsers, setSlackUsers] = useState<any[]>([]);
   const [slackLoading, setSlackLoading] = useState(false);
@@ -65,11 +69,17 @@ export default function TeamPage() {
 
   async function add(e: any) {
     e.preventDefault(); setSaving(true); setErr("");
-    try { await apiJson("/users", { method: "POST", body: JSON.stringify(form) }); setAddOpen(false); setForm({ username: "", password: "", role: "member" }); load(); }
+    try { await apiJson("/users", { method: "POST", body: JSON.stringify(form) }); setAddOpen(false); setForm({ username: "", password: "", email: "", role: "member" }); load(); }
     catch (e: any) { setErr(e.message); } finally { setSaving(false); }
   }
   async function changeRole(u: any, role: string) {
     try { await apiJson(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); load(); } catch (e: any) { alert(e.message); }
+  }
+  function openEdit(u: any) { setEditUser(u); setEditEmail(u.email || ""); setEditErr(""); }
+  async function saveEdit(e: any) {
+    e.preventDefault(); setEditSaving(true); setEditErr("");
+    try { await apiJson(`/users/${editUser.id}`, { method: "PATCH", body: JSON.stringify({ email: editEmail.trim() }) }); setEditUser(null); load(); }
+    catch (e: any) { setEditErr(e.message); } finally { setEditSaving(false); }
   }
   async function toggleCap(u: any, key: string) {
     const enabled = u.capabilities?.[key] === false; // currently off → enable; on → disable
@@ -182,6 +192,7 @@ export default function TeamPage() {
                     <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
                     <TD className="text-right">
                       <span className="flex gap-1 justify-end">
+                        <Button variant="ghost" size="sm" onClick={() => openEdit(u)} title="Edit email"><Pencil className="h-4 w-4" /></Button>
                         <Button variant="ghost" size="sm" onClick={() => openReset(u)} title="Reset password"><Key className="h-4 w-4" /></Button>
                         <Button variant="ghost" size="sm" onClick={() => remove(u)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button>
                       </span>
@@ -198,9 +209,22 @@ export default function TeamPage() {
       <Dialog open={addOpen} onClose={() => setAddOpen(false)} title="Add employee" description="They can sign in immediately with these credentials.">
         <form onSubmit={add} className="space-y-3">
           <div className="space-y-1.5"><Label>Username</Label><Input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required autoFocus /></div>
+          <div className="space-y-1.5"><Label>Email <span className="text-muted-foreground font-normal">(optional)</span></Label><Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" /></div>
           <div className="space-y-1.5"><Label>Password</Label><Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required /></div>
           <div className="space-y-1.5"><Label>Role</Label><Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="member">Member</option><option value="tenant_admin">Tenant admin</option></Select></div>
           <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Adding…" : "Add employee"}</Button></div>
+        </form>
+      </Dialog>
+
+      <Dialog open={!!editUser} onClose={() => setEditUser(null)} title={`Edit email${editUser ? ` — ${editUser.username}` : ""}`} description="Set or update this employee's email address.">
+        <form onSubmit={saveEdit} className="space-y-3">
+          {editErr && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{editErr}</div>}
+          <div className="space-y-1.5">
+            <Label>Email</Label>
+            <Input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} placeholder="name@company.com" autoFocus />
+            <p className="text-xs text-muted-foreground">Leave blank to clear it.</p>
+          </div>
+          <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setEditUser(null)}>Cancel</Button><Button type="submit" disabled={editSaving}>{editSaving ? "Saving…" : "Save"}</Button></div>
         </form>
       </Dialog>
 

@@ -9,6 +9,14 @@ export function effectiveCaps(stored: any): Record<string, boolean> {
   return Object.fromEntries(CAPABILITIES.map((c) => [c, stored?.[c] !== false]));
 }
 
+// Normalize + validate an optional email. Empty → null; malformed → 400.
+function normEmail(email?: string | null): string | null {
+  const e = (email || "").trim();
+  if (!e) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new BadRequestException("Invalid email address");
+  return e;
+}
+
 @Injectable()
 export class UsersService {
   constructor(
@@ -88,7 +96,7 @@ export class UsersService {
     const u = await this.users.create({
       id: generateId(),
       username: data.username.trim(),
-      email: data.email || null,
+      email: normEmail(data.email),
       passwordHash: hashPassword(data.password),
       role: data.role,
       orgId,
@@ -99,6 +107,11 @@ export class UsersService {
 
   async updateRole(id: string, role: string) {
     await this.users.update({ role }, { where: { id } });
+    return this.publicView((await this.users.findByPk(id)) as User);
+  }
+
+  async setEmail(id: string, email: string | null) {
+    await this.users.update({ email: normEmail(email) }, { where: { id } });
     return this.publicView((await this.users.findByPk(id)) as User);
   }
 
