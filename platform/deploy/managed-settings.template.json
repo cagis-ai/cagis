@@ -1,5 +1,5 @@
 {
-  "_comment": "Reins fleet rollout via Claude Code MANAGED settings (highest precedence, users cannot override). Copy this to the managed-settings path for your OS (see platform/DEPLOY.md → Fleet rollout) and push via MDM. Remove this _comment key (strict JSON). It enables the plugin org-wide + turns on telemetry; the per-employee agent token is NOT here (it stays in each user's ~/.aireins/config.json). OTEL endpoint below = the LOCAL collector (zero-egress); for daemon-free DIRECT mode, set it to <your-reins-base>/ (server scans + discards bodies) and accept content egress.",
+  "_comment": "Reins fleet rollout via Claude Code MANAGED settings (highest precedence, users cannot override). Copy to the managed-settings path for your OS (see platform/DEPLOY.md -> Fleet rollout) and push via MDM. Remove this _comment key (strict JSON). It enables the plugin org-wide + turns on telemetry in DIRECT mode (no local daemon): Claude Code exports raw API bodies to <reins-base>/v1/otlp, the server scans + DISCARDS them (records metadata only). The OTLP auth header carries each employee's agent token, which is per-user (NOT in this org-wide file) -> set OTEL_EXPORTER_OTLP_HEADERS per user via aireins-otel-setup.mjs (reads ~/.aireins/config.json) or a user-scoped MDM profile. For zero-egress instead, set OTEL_EXPORTER_OTLP_ENDPOINT to http://127.0.0.1:4318 and deploy the collector daemon.",
   "extraKnownMarketplaces": {
     "aireins": {
       "source": { "source": "github", "repo": "dinesh2648/AIReins" },
@@ -14,7 +14,7 @@
     "OTEL_LOGS_EXPORTER": "otlp",
     "OTEL_METRICS_EXPORTER": "otlp",
     "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
-    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://test-hrms.setupinsaudi.com/aireins/api/v1/otlp",
     "OTEL_LOG_RAW_API_BODIES": "1"
   }
 }

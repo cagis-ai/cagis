@@ -379,13 +379,14 @@ It registers the marketplace (`extraKnownMarketplaces`), auto-enables the plugin
    dashboard **My Agent → Generate token**, or dropped by a user-scoped MDM profile. Every hook
    and the collector read this file.
 2. **Telemetry mode** (the egress choice):
-   - **Collector (zero-egress, default in the template):** OTEL endpoint = `127.0.0.1:4318`.
-     Raw bodies are scanned locally; only metadata leaves. MDM must **also** deploy the
-     collector daemon — push the bundled `aireins-otel-collector.mjs` + a launchd/systemd unit,
-     or run `aireins-otel-setup.mjs on` as a post-install step.
-   - **Direct (daemon-free, content egress):** set the OTEL endpoint to your Reins base URL
-     instead. No daemon; the server scans and **discards** bodies. Simpler MDM, but full prompt
-     content reaches the server.
+   - **Direct (default, minimal footprint):** OTEL endpoint = `<reins-base>/v1/otlp` (in the
+     template). No daemon on the machine — Claude Code exports straight to the server, which
+     scans and **discards** the bodies (records metadata only). The per-employee token rides in
+     `OTEL_EXPORTER_OTLP_HEADERS`, which is the one per-user value — set it with
+     `aireins-otel-setup.mjs on` (reads `~/.aireins/config.json`) or a user-scoped MDM profile.
+   - **Collector (zero-egress, opt-in):** set the OTEL endpoint to `127.0.0.1:4318` and deploy
+     the bundled `aireins-otel-collector.mjs` as a daemon (or `aireins-otel-setup.mjs on
+     --collector`). Raw bodies are scanned locally; nothing but metadata leaves the machine.
 
 OTEL changes require a **Claude Code restart** to take effect.
 
@@ -394,10 +395,12 @@ OTEL changes require a **Claude Code restart** to take effect.
 ```bash
 claude plugin marketplace add dinesh2648/AIReins   # or your fork
 claude plugin install aireins@aireins              # enter token + server URL when prompted
-node <plugin>/hooks/aireins-otel-setup.mjs on      # optional: wires telemetry env + loads the collector daemon
+node <plugin>/hooks/aireins-otel-setup.mjs on      # optional: telemetry, DIRECT to your server (no daemon)
+#                                          on --collector   # zero-egress variant (runs a local daemon)
 ```
 
 `aireins-otel-setup.mjs off` reverses the telemetry setup. The core (gating + DLP) works from
-the plugin install alone; the setup script is only for the OTEL audit/usage tier.
+the plugin install alone; the setup script is only for the OTEL audit/usage tier — and direct
+mode (default) leaves nothing running in the background.
 
 See [`DLP.md`](../DLP.md) for the full DLP tier reference.
