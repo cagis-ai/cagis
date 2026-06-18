@@ -17,6 +17,22 @@ entirely from the database dump below.**
 
 ---
 
+## Shipping updates (after first-time setup)
+
+Once the box is set up (sections below), deploy subsequent changes with the bundled script:
+
+```bash
+sudo /srv/AIReins/platform/deploy/deploy-staging.sh
+```
+
+It pulls, runs `deploy/migrate.sql` (idempotent column adds), `npm install`, builds the API +
+web (with `BASE_PATH=/aireins`), re-owns files to `aireins`, restarts both services, and
+health-checks. Channel flags + secrets live in `apps/api/.env` (see `apps/api/.env.example`) and
+the dashboard — not the script. **First-time** setup (DB restore, systemd, nginx + the
+`proxy_read_timeout 600s` long-poll fix, channel credentials) is the rest of this doc.
+
+---
+
 ## 0. Prerequisites on the server
 
 - **Node 20.6+** (uses `node --env-file`; Node 22 LTS recommended). The repo runs TypeScript
