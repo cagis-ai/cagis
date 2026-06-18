@@ -5,6 +5,7 @@ import { ApprovalsService } from "../approvals/approvals.service";
 import { QuestionsService } from "../questions/questions.service";
 import { DispatcherService } from "../slack/dispatcher.service";
 import { DlpService } from "../dlp/dlp.service";
+import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
 // (`req.agent`), not the dashboard JWT.
@@ -136,6 +137,29 @@ export class GatewayController {
       await this.dlp.record(req.agent.orgId, String(b?.source || "prompt"), req.agent.username || null, hits, String(b?.action || "logged"));
     }
     return { ok: true, recorded: hits.length };
+  }
+
+  // OTEL raw-body audit ingest (direct/egress mode). Claude Code with OTEL_LOG_RAW_API_BODIES=1
+  // exports the full Anthropic API request/response bodies here as OTLP logs. We scan them and
+  // record only {detector,count} metadata — the raw bodies are NEVER persisted (scan-and-
+  // discard). For zero content egress, point the exporter at the local collector instead.
+  @Post("otlp/v1/logs")
+  async otlpLogs(@Req() req: any, @Body() b: any) {
+    try {
+      const records = otlpLogRecords(b).slice(0, 200);
+      const agg: Record<string, Record<string, number>> = {};
+      for (const r of records) {
+        const hits = this.dlp.scan(String(r.text || "").slice(0, 1_000_000));
+        if (!hits.length) continue;
+        const src = otlpSource(r.event);
+        agg[src] = agg[src] || {};
+        for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
+      }
+      for (const [src, m] of Object.entries(agg)) {
+        await this.dlp.record(req.agent.orgId, src, req.agent.username || null, Object.entries(m).map(([detector, count]) => ({ detector, count })), "logged");
+      }
+    } catch { /* never fail the exporter */ }
+    return {}; // OTLP/HTTP success
   }
 
   // Notification-only (idle / non-blocking waits).
