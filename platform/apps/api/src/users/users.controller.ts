@@ -89,6 +89,12 @@ export class UsersController {
     return { ok: true };
   }
 
+  @Post("me/telegram")
+  async telegram(@Req() req: any, @Body() b: any) {
+    await this.users.setTelegram(req.user.sub, (b?.telegramChatId || "").trim() || null);
+    return { ok: true };
+  }
+
   @Post("me/password")
   async password(@Req() req: any, @Body() b: any) {
     if (!b?.currentPassword || !b?.newPassword) throw new BadRequestException("currentPassword and newPassword required");

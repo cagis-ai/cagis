@@ -5,6 +5,7 @@ import { UsersService } from "../users/users.service";
 import { ApprovalsService } from "../approvals/approvals.service";
 import { QuestionsService } from "../questions/questions.service";
 import { dmUser, updateMessage } from "./slack-api";
+import * as tg from "../telegram/telegram-api";
 
 type PresentInfo = { toolName?: string; subject?: string; summary?: string; risk?: string; cwd?: string };
 
@@ -34,19 +35,24 @@ function approvalBlocks(approvalId: string, info: PresentInfo, mention: string) 
   ];
 }
 
-// The Slack delivery engine. Posting a DM and receiving the button click require a
-// Socket Mode connection; that would distribute events with the still-live lean
-// broker (same app token), so the socket only starts when ENABLE_SLACK_DELIVERY=1
-// (flip at cutover, once the lean broker is retired). Dormant otherwise — approvals
-// still resolve via the dashboard or timeout.
+// Multi-channel delivery engine. Each real-time channel needs a way to RECEIVE the human's
+// reply: Slack via Socket Mode (ENABLE_SLACK_DELIVERY), Telegram via getUpdates long-poll
+// (ENABLE_TELEGRAM_DELIVERY) — both outbound, no public webhook. Only ONE instance should run
+// each, or providers split the events. Dormant channels still resolve via dashboard/timeout.
 @Injectable()
 export class DispatcherService implements OnModuleInit {
-  private readonly log = new Logger("SlackDispatcher");
-  private readonly enabled = process.env.ENABLE_SLACK_DELIVERY === "1";
+  private readonly log = new Logger("Dispatcher");
+  private readonly enabledSlack = process.env.ENABLE_SLACK_DELIVERY === "1";
+  private readonly enabledTelegram = process.env.ENABLE_TELEGRAM_DELIVERY === "1";
   private readonly msgRefs = new Map<string, { botToken: string; channel: string; ts: string }>();
   private readonly askMsgRefs = new Map<string, { botToken: string; channel: string; ts: string }>();
   private readonly qText = new Map<string, string>();
   private readonly apps = new Map<string, App>();
+  // Telegram refs
+  private readonly tgRefs = new Map<string, { token: string; chatId: string | number; messageId: number }>();
+  private readonly tgAskRefs = new Map<string, { token: string; chatId: string | number; messageId: number }>();
+  private readonly tgAskByMsg = new Map<number, string>();
+  private readonly tgPollers = new Map<string, { stop: boolean }>();
 
   constructor(
     private readonly channels: ChannelsService,
@@ -56,18 +62,21 @@ export class DispatcherService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    // Every resolution path (dashboard click, Slack button, timeout) flows through
-    // ApprovalsService.resolve → this hook updates the Slack message to match.
+    // Every resolution path (dashboard, Slack button, Telegram button, timeout) flows through
+    // ApprovalsService.resolve → update the matching message on every channel it was sent to.
     this.approvals.setSettleHook((id, decision, decidedBy) => {
-      this.settle(id, decision, decidedBy).catch((e) => this.log.warn(`settle failed: ${e.message}`));
+      this.settle(id, decision, decidedBy).catch((e) => this.log.warn(`slack settle failed: ${e.message}`));
+      this.settleTelegram(id, decision, decidedBy).catch((e) => this.log.warn(`telegram settle failed: ${e.message}`));
     });
-    if (!this.enabled) {
-      this.log.log("Slack delivery DORMANT (set ENABLE_SLACK_DELIVERY=1 at cutover to enable button delivery)");
+    if (!this.enabledSlack && !this.enabledTelegram) {
+      this.log.log("Delivery DORMANT (set ENABLE_SLACK_DELIVERY=1 and/or ENABLE_TELEGRAM_DELIVERY=1)");
       return;
     }
-    await this.startSockets();
+    if (this.enabledSlack) await this.startSockets();
+    if (this.enabledTelegram) await this.startTelegram();
   }
 
+  // ---------------- Slack ----------------
   private async startSockets() {
     const channels = await this.channels.allEnabledSlack();
     for (const ch of channels) {
@@ -83,7 +92,6 @@ export class DispatcherService implements OnModuleInit {
         };
         app.action("approve", handler("allow"));
         app.action("deny", handler("deny"));
-        // ask_human: the "Answer" button opens a modal; submitting it resolves the question.
         app.action("ask_answer", async ({ ack, body, client }: any) => {
           await ack();
           const questionId = body?.actions?.[0]?.value;
@@ -126,15 +134,13 @@ export class DispatcherService implements OnModuleInit {
     }
   }
 
-  // Deliver an approval as a DM with Approve/Deny buttons. No-op when dormant.
-  async present(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
-    if (!this.enabled) return;
+  private async presentSlack(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
     try {
       const ch = await this.channels.findEnabledSlack(orgId);
       const botToken = (ch?.config as any)?.bot_token;
       const user = await this.users.findById(userId);
       if (!botToken || !user?.slackUserId) {
-        this.log.warn(`cannot deliver ${approvalId}: missing ${!botToken ? "channel" : "slack id"}`);
+        this.log.warn(`slack: cannot deliver ${approvalId}: missing ${!botToken ? "channel" : "slack id"}`);
         return;
       }
       const mention = `<@${user.slackUserId}>`;
@@ -155,20 +161,17 @@ export class DispatcherService implements OnModuleInit {
     ]);
   }
 
-  async notify(orgId: string, slackUserId: string | null | undefined, text: string) {
-    if (!this.enabled || !slackUserId) return;
+  private async notifySlack(orgId: string, slackUserId: string, text: string) {
     try {
       const ch = await this.channels.findEnabledSlack(orgId);
       const botToken = (ch?.config as any)?.bot_token;
       if (botToken) await dmUser(botToken, slackUserId, `<@${slackUserId}> ${text}`);
     } catch (e: any) {
-      this.log.warn(`notify failed: ${e.message}`);
+      this.log.warn(`slack notify failed: ${e.message}`);
     }
   }
 
-  // Deliver a free-form question as a DM with an "Answer" button → modal. No-op when dormant.
-  async askQuestion(id: string, orgId: string, userId: string, question: string, context?: string): Promise<boolean> {
-    if (!this.enabled) return false;
+  private async askQuestionSlack(id: string, orgId: string, userId: string, question: string, context?: string): Promise<boolean> {
     try {
       const ch = await this.channels.findEnabledSlack(orgId);
       const botToken = (ch?.config as any)?.bot_token;
@@ -183,7 +186,7 @@ export class DispatcherService implements OnModuleInit {
       ];
       const ref = await dmUser(botToken, user.slackUserId, `🤖 ${mention} your agent has a question`, blocks);
       if (ref) this.askMsgRefs.set(id, { botToken, channel: ref.channel, ts: ref.ts });
-      return true;
+      return !!ref;
     } catch (e: any) {
       this.log.error(`askQuestion ${id} failed: ${e.message}`);
       return false;
@@ -199,5 +202,138 @@ export class DispatcherService implements OnModuleInit {
     await updateMessage(ref.botToken, ref.channel, ref.ts, ":white_check_mark: Answered", [
       { type: "section", text: { type: "mrkdwn", text: `:white_check_mark: *You answered:*\n>${shown}` } },
     ]);
+  }
+
+  // ---------------- Telegram ----------------
+  private async startTelegram() {
+    const channels = await this.channels.allEnabledTelegram();
+    for (const ch of channels) {
+      const token = (ch.config as any)?.bot_token;
+      if (!token) continue;
+      this.pollTelegram(ch.orgId, token);
+      this.log.log(`Telegram poller up for org ${ch.orgId}`);
+    }
+  }
+
+  private pollTelegram(orgId: string, token: string) {
+    const state = { stop: false };
+    this.tgPollers.set(orgId, state);
+    let offset = 0;
+    (async () => {
+      while (!state.stop) {
+        const { updates, nextOffset } = await tg.getUpdates(token, offset, 50);
+        offset = nextOffset;
+        for (const u of updates) {
+          try {
+            if (u.callback_query) {
+              const cq = u.callback_query;
+              await tg.answerCallback(token, cq.id);
+              const [action, id] = String(cq.data || "").split(":");
+              const who = cq.from?.username || cq.from?.id || "telegram";
+              if (id && (action === "approve" || action === "deny")) {
+                await this.approvals.resolve(id, action === "approve" ? "allow" : "deny", `telegram:${who}`);
+              }
+            } else if (u.message?.reply_to_message) {
+              const qId = this.tgAskByMsg.get(u.message.reply_to_message.message_id);
+              if (qId) {
+                const answer = u.message.text || "";
+                this.questions.resolve(qId, answer);
+                this.settleQuestionTelegram(qId, answer).catch(() => {});
+              }
+            }
+          } catch (e: any) {
+            this.log.warn(`telegram update skipped: ${e.message}`);
+          }
+        }
+      }
+    })().catch((e) => this.log.error(`telegram poll failed for ${orgId}: ${e?.message || e}`));
+  }
+
+  private async presentTelegram(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
+    try {
+      const ch = await this.channels.findEnabledTelegram(orgId);
+      const token = (ch?.config as any)?.bot_token;
+      const user = await this.users.findById(userId);
+      if (!token || !user?.telegramChatId) return;
+      const lines = [
+        `Tool: ${info.toolName || "?"}`,
+        info.subject ? `Action: ${truncate(info.subject, 300)}` : null,
+        info.cwd ? `Dir: ${info.cwd}` : null,
+        info.risk ? `Risk: ${info.risk}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const ref = await tg.sendMessage(token, user.telegramChatId, `⚠️ An AI agent needs your approval\n${lines}`, [
+        [{ text: "✅ Approve", data: `approve:${approvalId}` }, { text: "⛔ Deny", data: `deny:${approvalId}` }],
+      ]);
+      if (ref) this.tgRefs.set(approvalId, { token, chatId: ref.chatId, messageId: ref.messageId });
+    } catch (e: any) {
+      this.log.error(`telegram present ${approvalId} failed: ${e.message}`);
+    }
+  }
+
+  private async settleTelegram(approvalId: string, decision: string, decidedBy: string) {
+    const r = this.tgRefs.get(approvalId);
+    if (!r) return;
+    this.tgRefs.delete(approvalId);
+    const emoji = decision === "allow" ? "✅" : decision === "deny" ? "⛔" : "⌛";
+    await tg.editMessage(r.token, r.chatId, r.messageId, `${emoji} ${decision} — decided by ${decidedBy}`);
+  }
+
+  private async notifyTelegram(orgId: string, user: any, text: string) {
+    try {
+      if (!user?.telegramChatId) return;
+      const ch = await this.channels.findEnabledTelegram(orgId);
+      const token = (ch?.config as any)?.bot_token;
+      if (token) await tg.sendMessage(token, user.telegramChatId, text);
+    } catch (e: any) {
+      this.log.warn(`telegram notify failed: ${e.message}`);
+    }
+  }
+
+  private async askQuestionTelegram(id: string, orgId: string, userId: string, question: string, context?: string): Promise<boolean> {
+    try {
+      const ch = await this.channels.findEnabledTelegram(orgId);
+      const token = (ch?.config as any)?.bot_token;
+      const user = await this.users.findById(userId);
+      if (!token || !user?.telegramChatId) return false;
+      const text = `🤖 Your AI agent asks:\n${question}` + (context ? `\n\n${truncate(context, 300)}` : "") + `\n\n↩️ Reply to this message with your answer.`;
+      const ref = await tg.sendMessage(token, user.telegramChatId, text, undefined, true);
+      if (ref) {
+        this.tgAskRefs.set(id, { token, chatId: ref.chatId, messageId: ref.messageId });
+        this.tgAskByMsg.set(ref.messageId, id);
+      }
+      return !!ref;
+    } catch (e: any) {
+      this.log.error(`telegram askQuestion ${id} failed: ${e.message}`);
+      return false;
+    }
+  }
+
+  private async settleQuestionTelegram(id: string, answer: string) {
+    const r = this.tgAskRefs.get(id);
+    if (!r) return;
+    this.tgAskRefs.delete(id);
+    this.tgAskByMsg.delete(r.messageId);
+    await tg.editMessage(r.token, r.chatId, r.messageId, `✅ You answered: ${truncate(answer || "(no answer)", 300)}`);
+  }
+
+  // ---------------- public, multi-channel ----------------
+  async present(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
+    if (this.enabledSlack) await this.presentSlack(approvalId, orgId, userId, info);
+    if (this.enabledTelegram) await this.presentTelegram(approvalId, orgId, userId, info);
+  }
+
+  async notify(orgId: string, userId: string, text: string) {
+    const user = await this.users.findById(userId);
+    if (this.enabledSlack && user?.slackUserId) await this.notifySlack(orgId, user.slackUserId, text);
+    if (this.enabledTelegram) await this.notifyTelegram(orgId, user, text);
+  }
+
+  async askQuestion(id: string, orgId: string, userId: string, question: string, context?: string): Promise<boolean> {
+    let delivered = false;
+    if (this.enabledSlack) delivered = (await this.askQuestionSlack(id, orgId, userId, question, context)) || delivered;
+    if (this.enabledTelegram) delivered = (await this.askQuestionTelegram(id, orgId, userId, question, context)) || delivered;
+    return delivered;
   }
 }

@@ -95,7 +95,7 @@ export class GatewayController {
   // Notification-only (idle / non-blocking waits).
   @Post("notify")
   async notify(@Req() req: any, @Body() b: any) {
-    await this.dispatcher.notify(req.agent.orgId, req.agent.slackUserId, b?.text || b?.message || "Your AI agent is waiting for input.");
+    await this.dispatcher.notify(req.agent.orgId, req.agent.id, b?.text || b?.message || "Your AI agent is waiting for input.");
     return { ok: true };
   }
 }

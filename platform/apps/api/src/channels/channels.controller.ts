@@ -30,6 +30,12 @@ export class ChannelsController {
     return { id };
   }
 
+  @Post("telegram")
+  async telegram(@Req() req: any, @Body() b: any) {
+    const id = await this.channels.upsertTelegram(this.orgId(req, b?.org), { botToken: b?.botToken, enabled: b?.enabled });
+    return { id };
+  }
+
   @Patch(":id")
   async patch(@Req() req: any, @Param("id") id: string, @Body() b: any) {
     await this.channels.setEnabled(this.orgId(req, b?.org), id, b?.enabled !== false);

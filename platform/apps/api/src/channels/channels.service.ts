@@ -58,4 +58,25 @@ export class ChannelsService {
   allEnabledSlack() {
     return this.channels.findAll({ where: { type: "slack", enabled: true } });
   }
+
+  async upsertTelegram(orgId: string, data: { botToken?: string; enabled?: boolean }) {
+    const existing = await this.channels.findOne({ where: { orgId, type: "telegram" } });
+    const cfg: any = existing?.config ? { ...(existing.config as any) } : {};
+    if (data.botToken !== undefined && data.botToken !== "") cfg.bot_token = data.botToken;
+    if (existing) {
+      await this.channels.update({ config: cfg, enabled: data.enabled ?? existing.enabled }, { where: { id: existing.id } });
+      return existing.id;
+    }
+    const created = await this.channels.create({ id: generateId(), orgId, type: "telegram", config: cfg, enabled: data.enabled ?? true, createdAt: new Date() } as any);
+    return created.id;
+  }
+
+  findEnabledTelegram(orgId: string) {
+    return this.channels.findOne({ where: { orgId, type: "telegram", enabled: true } });
+  }
+
+  // All enabled Telegram channels across orgs — used to start delivery pollers.
+  allEnabledTelegram() {
+    return this.channels.findAll({ where: { type: "telegram", enabled: true } });
+  }
 }

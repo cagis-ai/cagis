@@ -10,6 +10,9 @@ export class Org extends Model {
   @Column(DataType.TEXT) defaultEffect: string;
   @Column(DataType.TEXT) onTimeout: string;
   @Column(DataType.JSONB) riskPolicy: any; // { low?: effect, medium?: effect, high?: effect }
+  // Ordered fallback ladder for escalations, e.g. [{channel:"telegram",windowSec:60},{channel:"voice",windowSec:60}].
+  // null/empty → deliver to all enabled channels at once with the org timeout (legacy behavior).
+  @Column(DataType.JSONB) escalationChain: any;
   @Column(DataType.DATE) createdAt: Date;
 }
 
@@ -22,6 +25,7 @@ export class User extends Model {
   @Column(DataType.TEXT) role: string;
   @Column(DataType.UUID) orgId: string;
   @Column(DataType.TEXT) slackUserId: string;
+  @Column(DataType.TEXT) telegramChatId: string;
   @Column(DataType.TEXT) apiTokenHash: string;
   @Column(DataType.DATE) createdAt: Date;
 }

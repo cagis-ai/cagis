@@ -14,6 +14,7 @@ export class UsersService {
       email: u.email || null,
       role: u.role,
       slackUserId: u.slackUserId || null,
+      telegramChatId: u.telegramChatId || null,
       hasToken: !!u.apiTokenHash,
       createdAt: u.createdAt,
     };
@@ -64,6 +65,10 @@ export class UsersService {
 
   async setSlack(id: string, slackUserId: string | null) {
     await this.users.update({ slackUserId }, { where: { id } });
+  }
+
+  async setTelegram(id: string, telegramChatId: string | null) {
+    await this.users.update({ telegramChatId }, { where: { id } });
   }
 
   async setPassword(id: string, newPassword: string) {
