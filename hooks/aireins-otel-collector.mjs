@@ -24,8 +24,9 @@ function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
 }
 const CFG = loadCfg();
-const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
-const DLP_URL = process.env.AIREINS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
+const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "http://127.0.0.1:8091").replace(/\/+$/, "");
+const DLP_URL = process.env.AIREINS_DLP_URL || `${BASE}/v1/dlp/event`;
+const METRICS_URL = process.env.AIREINS_METRICS_URL || `${BASE}/v1/otlp/v1/metrics`;
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
 const PORT = Number(process.env.AIREINS_COLLECTOR_PORT || 4318);
 const HOST = process.env.AIREINS_COLLECTOR_HOST || "127.0.0.1";
@@ -57,40 +58,48 @@ function otlpLogRecords(body) {
 }
 const sourceOf = (e) => (/response/i.test(e) ? "otel:response" : /request|prompt/i.test(e) ? "otel:request" : "otel");
 
-async function forward(source, hits) {
-  if (!TOKEN || !hits.length) return;
+async function post(url, body) {
+  if (!TOKEN) return;
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 4000);
-    await fetch(DLP_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
-      body: JSON.stringify({ source, action: "logged", dlp: hits }),
-      signal: ctrl.signal,
-    }).catch(() => {});
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    await fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body, signal: ctrl.signal }).catch(() => {});
     clearTimeout(t);
   } catch { /* best-effort */ }
 }
 
+// Logs path: scan raw API bodies locally, forward ONLY {detector,count} metadata.
+async function handleLogs(raw) {
+  const records = otlpLogRecords(JSON.parse(raw || "{}")).slice(0, 200);
+  const agg = {}; // source → { detector → count }
+  for (const r of records) {
+    const hits = scanText(String(r.text || "").slice(0, 1_000_000));
+    if (!hits.length) continue;
+    const src = sourceOf(r.event);
+    agg[src] = agg[src] || {};
+    for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
+  }
+  for (const [src, m] of Object.entries(agg)) {
+    await post(DLP_URL, JSON.stringify({ source: src, action: "logged", dlp: Object.entries(m).map(([detector, count]) => ({ detector, count })) }));
+  }
+}
+
 const server = http.createServer((req, res) => {
-  if (req.method !== "POST") { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); return; }
+  const done = () => { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); };
+  if (req.method !== "POST") return done();
+  const url = req.url || "";
   let b = "", len = 0;
   req.on("data", (d) => { len += d.length; if (len <= 8_000_000) b += d; }); // cap 8MB
   req.on("end", async () => {
     try {
-      const records = otlpLogRecords(JSON.parse(b || "{}")).slice(0, 200);
-      const agg = {}; // source → { detector → count }
-      for (const r of records) {
-        const hits = scanText(String(r.text || "").slice(0, 1_000_000));
-        if (!hits.length) continue;
-        const src = sourceOf(r.event);
-        agg[src] = agg[src] || {};
-        for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
+      if (/\/v1\/metrics$/.test(url)) {
+        await post(METRICS_URL, b); // usage/cost metrics are counts — forward as-is (no bodies)
+      } else if (/\/v1\/logs$/.test(url)) {
+        await handleLogs(b); // raw API bodies — scanned locally, metadata only leaves
       }
-      for (const [src, m] of Object.entries(agg)) await forward(src, Object.entries(m).map(([detector, count]) => ({ detector, count })));
+      // traces and anything else: accept + drop
     } catch { /* swallow — never break the exporter */ }
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end("{}");
+    done();
   });
 });
-server.listen(PORT, HOST, () => process.stderr.write(`Reins OTEL collector listening on http://${HOST}:${PORT}/v1/logs → forwards metadata to ${DLP_URL}\n`));
+server.listen(PORT, HOST, () => process.stderr.write(`Reins OTEL collector on http://${HOST}:${PORT}  (logs→scan→${DLP_URL} | metrics→${METRICS_URL})\n`));
