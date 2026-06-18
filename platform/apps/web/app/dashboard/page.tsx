@@ -17,13 +17,17 @@ export default function MyAgentPage() {
   const [telegramId, setTelegramId] = useState("");
   const [phone, setPhone] = useState("");
   const [teamsCode, setTeamsCode] = useState("");
+  const [chans, setChans] = useState<string[] | null>(null); // enabled channel types for the org
   const [pw, setPw] = useState({ currentPassword: "", newPassword: "" });
   const [msg, setMsg] = useState("");
 
   function loadMe() {
     apiJson("/auth/me").then((m) => { setMe(m); setSlackId(m.slackUserId || ""); setTelegramId(m.telegramChatId || ""); setPhone(m.phone || ""); }).catch(() => {});
   }
-  useEffect(() => { loadMe(); }, []);
+  useEffect(() => {
+    loadMe();
+    apiJson("/channels/enabled").then((r) => setChans(r.enabled || [])).catch(() => setChans([]));
+  }, []);
 
   async function rotate() {
     if (!confirm("Generate a new token? Any existing token will stop working.")) return;
@@ -76,6 +80,13 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
 
   if (!me) return <div className="text-muted-foreground">Loading…</div>;
 
+  // Show only the channels the admin has enabled for the org; Slack is the fallback when none.
+  const en = chans ?? [];
+  const showSlack = en.length === 0 || en.includes("slack");
+  const showTelegram = en.includes("telegram");
+  const showPhone = en.includes("twilio");
+  const showTeams = en.includes("teams");
+
   return (
     <div className="space-y-6">
       <div>
@@ -111,76 +122,84 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><MessageSquare className="h-4 w-4" /> Slack member ID</CardTitle>
-          <CardDescription>Where your approval DMs are sent.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <form onSubmit={saveSlack} className="flex gap-2 max-w-md">
-            <Input value={slackId} onChange={(e) => setSlackId(e.target.value)} placeholder="U01ABCDEF" className="font-mono" />
-            <Button type="submit">Save</Button>
-          </form>
-          <details className="text-xs">
-            <summary className="cursor-pointer text-primary font-medium">How to find your Slack member ID</summary>
-            <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
-              <li>Open Slack → click your <b className="text-foreground">profile picture</b> (top-right) → <b className="text-foreground">Profile</b>.</li>
-              <li>Click the <b className="text-foreground">⋯ (More)</b> button → <b className="text-foreground">Copy member ID</b>.</li>
-              <li>It looks like <code>U01ABCDEF</code>. Paste it above and Save.</li>
-            </ol>
-          </details>
-        </CardContent>
-      </Card>
+      {showSlack && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><MessageSquare className="h-4 w-4" /> Slack member ID</CardTitle>
+            <CardDescription>Where your approval DMs are sent.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <form onSubmit={saveSlack} className="flex gap-2 max-w-md">
+              <Input value={slackId} onChange={(e) => setSlackId(e.target.value)} placeholder="U01ABCDEF" className="font-mono" />
+              <Button type="submit">Save</Button>
+            </form>
+            <details className="text-xs">
+              <summary className="cursor-pointer text-primary font-medium">How to find your Slack member ID</summary>
+              <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+                <li>Open Slack → click your <b className="text-foreground">profile picture</b> (top-right) → <b className="text-foreground">Profile</b>.</li>
+                <li>Click the <b className="text-foreground">⋯ (More)</b> button → <b className="text-foreground">Copy member ID</b>.</li>
+                <li>It looks like <code>U01ABCDEF</code>. Paste it above and Save.</li>
+              </ol>
+            </details>
+          </CardContent>
+        </Card>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><Send className="h-4 w-4" /> Telegram chat ID</CardTitle>
-          <CardDescription>Where your Telegram approval messages are sent (optional — used if your org's escalation ladder includes Telegram).</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <form onSubmit={saveTelegram} className="flex gap-2 max-w-md">
-            <Input value={telegramId} onChange={(e) => setTelegramId(e.target.value)} placeholder="123456789" className="font-mono" />
-            <Button type="submit">Save</Button>
-          </form>
-          <details className="text-xs">
-            <summary className="cursor-pointer text-primary font-medium">How to find your Telegram chat ID</summary>
-            <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
-              <li>Open your org's Reins bot in Telegram (ask your admin for its name/link).</li>
-              <li>Send it <b className="text-foreground">any message</b> — it replies with your <b className="text-foreground">chat ID</b> (a number).</li>
-              <li>Paste that number above and Save.</li>
-            </ol>
-          </details>
-        </CardContent>
-      </Card>
+      {showTelegram && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Send className="h-4 w-4" /> Telegram chat ID</CardTitle>
+            <CardDescription>Where your Telegram approval messages are sent.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <form onSubmit={saveTelegram} className="flex gap-2 max-w-md">
+              <Input value={telegramId} onChange={(e) => setTelegramId(e.target.value)} placeholder="123456789" className="font-mono" />
+              <Button type="submit">Save</Button>
+            </form>
+            <details className="text-xs">
+              <summary className="cursor-pointer text-primary font-medium">How to find your Telegram chat ID</summary>
+              <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+                <li>Open your org's Reins bot in Telegram (ask your admin for its name/link).</li>
+                <li>Send it <b className="text-foreground">any message</b> — it replies with your <b className="text-foreground">chat ID</b> (a number).</li>
+                <li>Paste that number above and Save.</li>
+              </ol>
+            </details>
+          </CardContent>
+        </Card>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><Phone className="h-4 w-4" /> Phone number</CardTitle>
-          <CardDescription>For WhatsApp / SMS / voice approvals — E.164 format (e.g. +14155551234). Used if your org's ladder includes Twilio channels.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={savePhone} className="flex gap-2 max-w-md">
-            <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+14155551234" className="font-mono" />
-            <Button type="submit">Save</Button>
-          </form>
-        </CardContent>
-      </Card>
+      {showPhone && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Phone className="h-4 w-4" /> Phone number</CardTitle>
+            <CardDescription>For WhatsApp / SMS / voice approvals — E.164 format (e.g. +14155551234).</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={savePhone} className="flex gap-2 max-w-md">
+              <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+14155551234" className="font-mono" />
+              <Button type="submit">Save</Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><MessageSquare className="h-4 w-4" /> Microsoft Teams</CardTitle>
-          <CardDescription>Link Teams to get approvals there. {me.hasTeams ? <Badge variant="success">linked</Badge> : <Badge variant="muted">not linked</Badge>}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <Button variant="outline" onClick={getTeamsCode}>Get link code</Button>
-          {teamsCode && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2"><code className="rounded-md border bg-secondary px-3 py-2 font-mono text-sm">{teamsCode}</code><Button type="button" variant="outline" size="sm" onClick={() => copy(teamsCode)}>Copy</Button></div>
-              <p className="text-xs text-muted-foreground">Open your org's Reins bot in Microsoft Teams and send it this code (within 10 minutes) to link this account.</p>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      {showTeams && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><MessageSquare className="h-4 w-4" /> Microsoft Teams</CardTitle>
+            <CardDescription>Link Teams to get approvals there. {me.hasTeams ? <Badge variant="success">linked</Badge> : <Badge variant="muted">not linked</Badge>}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Button variant="outline" onClick={getTeamsCode}>Get link code</Button>
+            {teamsCode && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2"><code className="rounded-md border bg-secondary px-3 py-2 font-mono text-sm">{teamsCode}</code><Button type="button" variant="outline" size="sm" onClick={() => copy(teamsCode)}>Copy</Button></div>
+                <p className="text-xs text-muted-foreground">Open your org's Reins bot in Microsoft Teams and send it this code (within 10 minutes) to link this account.</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -212,8 +231,8 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
           </div>
 
           <div className="space-y-1">
-            <p className="font-semibold">3 — Set your Slack member ID (above) &amp; restart Claude Code</p>
-            <p className="text-muted-foreground text-xs">Done. Risky actions pop a desktop dialog; unanswered ones go to your Slack. Your agent can also ask you questions via the <code>ask_human</code> tool.</p>
+            <p className="font-semibold">3 — Set your notification channel (above) &amp; restart Claude Code</p>
+            <p className="text-muted-foreground text-xs">Done. Risky actions pop a desktop dialog; unanswered ones escalate to your configured channel(s). Your agent can also ask you questions via the <code>ask_human</code> tool.</p>
           </div>
 
           <details className="text-xs border-t pt-3">
@@ -234,7 +253,7 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
                   <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(settingsJson)}><Copy className="h-4 w-4" /></Button>
                 </div>
               </div>
-              <p className="text-muted-foreground">Then set your Slack member ID above and restart Claude Code.</p>
+              <p className="text-muted-foreground">Then set your notification channel above and restart Claude Code.</p>
             </div>
           </details>
         </CardContent>

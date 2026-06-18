@@ -33,6 +33,13 @@ export class ChannelsService {
     return rows.map((c) => this.publicView(c));
   }
 
+  // Enabled channel TYPES for an org (no config/secrets) — safe for any org member (My Agent).
+  async enabledTypesForOrg(orgId: string): Promise<string[]> {
+    if (!orgId) return [];
+    const rows = await this.channels.findAll({ where: { orgId, enabled: true } });
+    return rows.map((c) => c.type);
+  }
+
   async upsertSlack(orgId: string, data: { botToken?: string; appToken?: string; enabled?: boolean }) {
     const existing = await this.channels.findOne({ where: { orgId, type: "slack" } });
     const cfg: any = existing?.config ? { ...(existing.config as any) } : {};

@@ -20,6 +20,13 @@ export class ChannelsController {
     return this.channels.listByOrg(this.orgId(req, org));
   }
 
+  // Enabled channel types for the caller's OWN org — any authenticated user (no admin check),
+  // so the My Agent page can show only the channels the org actually uses.
+  @Get("enabled")
+  async enabled(@Req() req: any) {
+    return { enabled: await this.channels.enabledTypesForOrg(req.user.orgId) };
+  }
+
   @Post("slack")
   async slack(@Req() req: any, @Body() b: any) {
     const id = await this.channels.upsertSlack(this.orgId(req, b?.org), {
