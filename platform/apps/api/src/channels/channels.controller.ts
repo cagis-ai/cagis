@@ -48,6 +48,12 @@ export class ChannelsController {
     return { id };
   }
 
+  @Post("teams")
+  async teams(@Req() req: any, @Body() b: any) {
+    const id = await this.channels.upsertTeams(this.orgId(req, b?.org), { appId: b?.appId, appPassword: b?.appPassword, enabled: b?.enabled });
+    return { id };
+  }
+
   @Patch(":id")
   async patch(@Req() req: any, @Param("id") id: string, @Body() b: any) {
     await this.channels.setEnabled(this.orgId(req, b?.org), id, b?.enabled !== false);

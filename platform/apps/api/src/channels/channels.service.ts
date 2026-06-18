@@ -20,6 +20,8 @@ export class ChannelsService {
       hasAuthToken: !!cfg.auth_token,
       smsFrom: cfg.sms_from || null,
       whatsappFrom: cfg.whatsapp_from || null,
+      hasAppId: !!cfg.app_id,
+      hasAppPassword: !!cfg.app_password,
       createdAt: c.createdAt,
     };
   }
@@ -101,5 +103,28 @@ export class ChannelsService {
 
   findEnabledTwilio(orgId: string) {
     return this.channels.findOne({ where: { orgId, type: "twilio", enabled: true } });
+  }
+
+  async upsertTeams(orgId: string, data: { appId?: string; appPassword?: string; enabled?: boolean }) {
+    const existing = await this.channels.findOne({ where: { orgId, type: "teams" } });
+    const cfg: any = existing?.config ? { ...(existing.config as any) } : {};
+    if (data.appId) cfg.app_id = data.appId;
+    if (data.appPassword) cfg.app_password = data.appPassword;
+    if (existing) {
+      await this.channels.update({ config: cfg, enabled: data.enabled ?? existing.enabled }, { where: { id: existing.id } });
+      return existing.id;
+    }
+    const created = await this.channels.create({ id: generateId(), orgId, type: "teams", config: cfg, enabled: data.enabled ?? true, createdAt: new Date() } as any);
+    return created.id;
+  }
+
+  findEnabledTeams(orgId: string) {
+    return this.channels.findOne({ where: { orgId, type: "teams", enabled: true } });
+  }
+
+  // Resolve which org's bot received an inbound Teams activity (by the bot's app id).
+  async findTeamsByAppId(appId: string) {
+    const rows = await this.channels.findAll({ where: { type: "teams", enabled: true } });
+    return rows.find((c) => (c.config as any)?.app_id === appId) || null;
   }
 }

@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/ui/select";
 import { Slack, Send, ArrowUp, ArrowDown, Trash2, Plus } from "lucide-react";
 
-const CHANNEL_LABELS: Record<string, string> = { dialog: "Desktop dialog", slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", voice: "Voice call" };
+const CHANNEL_LABELS: Record<string, string> = { dialog: "Desktop dialog", slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", voice: "Voice call", teams: "MS Teams" };
 
 export default function IntegrationsPage() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -26,6 +26,9 @@ export default function IntegrationsPage() {
   const [tw, setTw] = useState({ accountSid: "", authToken: "", smsFrom: "", whatsappFrom: "" });
   const [twSaving, setTwSaving] = useState(false);
   const [twMsg, setTwMsg] = useState("");
+  const [tm, setTm] = useState({ appId: "", appPassword: "" });
+  const [tmSaving, setTmSaving] = useState(false);
+  const [tmMsg, setTmMsg] = useState("");
   const [chain, setChain] = useState<{ channel: string; windowSec: number }[]>([]);
   const [chainSaving, setChainSaving] = useState(false);
   const [chainMsg, setChainMsg] = useState("");
@@ -39,9 +42,10 @@ export default function IntegrationsPage() {
   const slack = channels.find((c) => c.type === "slack");
   const telegram = channels.find((c) => c.type === "telegram");
   const twilio = channels.find((c) => c.type === "twilio");
+  const teams = channels.find((c) => c.type === "teams");
   // Only connected + enabled channels appear in the ladder. The desktop dialog is always
   // available (it runs on the developer's machine — no setup).
-  const available = ["dialog", ...(slack?.enabled ? ["slack"] : []), ...(telegram?.enabled ? ["telegram"] : []), ...(twilio?.enabled ? ["whatsapp", "sms", "voice"] : [])];
+  const available = ["dialog", ...(slack?.enabled ? ["slack"] : []), ...(telegram?.enabled ? ["telegram"] : []), ...(twilio?.enabled ? ["whatsapp", "sms", "voice"] : []), ...(teams?.enabled ? ["teams"] : [])];
 
   async function saveSlack(e: any) {
     e.preventDefault(); setSaving(true); setMsg("");
@@ -75,6 +79,17 @@ export default function IntegrationsPage() {
   async function toggleTwilio() {
     if (!twilio) return;
     try { await apiJson(`/channels/${twilio.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !twilio.enabled }) }); load(); } catch (e: any) { alert(e.message); }
+  }
+  async function saveTeams(e: any) {
+    e.preventDefault(); setTmSaving(true); setTmMsg("");
+    try {
+      await apiJson("/channels/teams", { method: "POST", body: JSON.stringify({ appId: tm.appId || undefined, appPassword: tm.appPassword || undefined, enabled: true }) });
+      setTm({ appId: "", appPassword: "" }); setTmMsg("Saved."); load();
+    } catch (e: any) { alert(e.message); } finally { setTmSaving(false); }
+  }
+  async function toggleTeams() {
+    if (!teams) return;
+    try { await apiJson(`/channels/${teams.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !teams.enabled }) }); load(); } catch (e: any) { alert(e.message); }
   }
 
   function addStep() { setChain([...chain, { channel: available[0] || "dialog", windowSec: 60 }]); }
@@ -191,6 +206,42 @@ export default function IntegrationsPage() {
                   <li>Set the number's (and WhatsApp sender's) <b className="text-foreground">inbound webhook</b> to <code>https://&lt;host&gt;/aireins/api/v1/twilio/inbound?s=&lt;secret&gt;</code> (HTTP POST).</li>
                   <li>On the server set <code>TWILIO_WEBHOOK_SECRET=&lt;secret&gt;</code>, <code>ENABLE_TWILIO_DELIVERY=1</code>, and — for <b>voice</b> calls — <code>TWILIO_PUBLIC_BASE=https://&lt;host&gt;/aireins/api</code>; then restart.</li>
                   <li>Each employee saves their <b>phone number</b> on <b>My Agent</b>, then add WhatsApp/SMS to the escalation ladder below.</li>
+                </ol>
+              </details>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <div className="flex items-center justify-between p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#4B53BC] text-sm font-bold text-white">T</div>
+                <div><h3 className="font-semibold tracking-tight">Microsoft Teams</h3><p className="text-sm text-muted-foreground">{teams ? (teams.hasAppId && teams.hasAppPassword ? "Connected" : "Partially configured") : "Not connected"}</p></div>
+              </div>
+              <div className="flex items-center gap-2">
+                {teams && <Badge variant={teams.enabled ? "success" : "muted"}>{teams.enabled ? "enabled" : "disabled"}</Badge>}
+                {teams && <Switch checked={teams.enabled} onCheckedChange={toggleTeams} />}
+              </div>
+            </div>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                <span className="flex items-center gap-2">App ID {teams?.hasAppId ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+                <span className="flex items-center gap-2">App password {teams?.hasAppPassword ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+              </div>
+              <form onSubmit={saveTeams} className="space-y-3 border-t pt-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5"><Label>Microsoft App ID</Label><Input value={tm.appId} onChange={(e) => setTm({ ...tm, appId: e.target.value })} placeholder={teams?.hasAppId ? "•••••• (keep)" : "00000000-0000-…"} className="font-mono" /></div>
+                  <div className="space-y-1.5"><Label>App password / client secret</Label><Input value={tm.appPassword} onChange={(e) => setTm({ ...tm, appPassword: e.target.value })} placeholder={teams?.hasAppPassword ? "•••••• (keep)" : "client secret"} className="font-mono" /></div>
+                </div>
+                <div className="flex items-center gap-3"><Button type="submit" disabled={tmSaving}>{tmSaving ? "Saving…" : "Save Teams"}</Button>{tmMsg && <span className="text-sm text-emerald-600">{tmMsg}</span>}</div>
+              </form>
+              <details className="text-xs">
+                <summary className="cursor-pointer text-primary font-medium">Setup (Azure Bot) &amp; messaging endpoint</summary>
+                <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+                  <li>In the <b className="text-foreground">Azure Portal</b> create an <b>Azure Bot</b> → copy its <b>Microsoft App ID</b> + create a <b>client secret</b>; paste both above.</li>
+                  <li>Set the bot's <b className="text-foreground">messaging endpoint</b> to <code>https://&lt;host&gt;/aireins/api/v1/teams/messages?s=&lt;secret&gt;</code>.</li>
+                  <li>Enable the <b>Microsoft Teams</b> channel on the bot and install it for your users.</li>
+                  <li>On the server set <code>TEAMS_WEBHOOK_SECRET=&lt;secret&gt;</code> + <code>ENABLE_TEAMS_DELIVERY=1</code>; restart.</li>
+                  <li>Each employee links via <b>My Agent → Microsoft Teams</b> (get a code, send it to the bot), then add Teams to the ladder.</li>
                 </ol>
               </details>
             </CardContent>

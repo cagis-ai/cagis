@@ -16,6 +16,7 @@ export default function MyAgentPage() {
   const [slackId, setSlackId] = useState("");
   const [telegramId, setTelegramId] = useState("");
   const [phone, setPhone] = useState("");
+  const [teamsCode, setTeamsCode] = useState("");
   const [pw, setPw] = useState({ currentPassword: "", newPassword: "" });
   const [msg, setMsg] = useState("");
 
@@ -39,6 +40,9 @@ export default function MyAgentPage() {
   async function savePhone(e: any) {
     e.preventDefault();
     try { await apiJson("/me/phone", { method: "POST", body: JSON.stringify({ phone }) }); setMsg("Phone number saved."); loadMe(); } catch (e: any) { alert(e.message); }
+  }
+  async function getTeamsCode() {
+    try { const r = await apiJson("/me/teams/code", { method: "POST" }); setTeamsCode(r.code); } catch (e: any) { alert(e.message); }
   }
   async function changePw(e: any) {
     e.preventDefault();
@@ -159,6 +163,22 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
             <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+14155551234" className="font-mono" />
             <Button type="submit">Save</Button>
           </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><MessageSquare className="h-4 w-4" /> Microsoft Teams</CardTitle>
+          <CardDescription>Link Teams to get approvals there. {me.hasTeams ? <Badge variant="success">linked</Badge> : <Badge variant="muted">not linked</Badge>}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <Button variant="outline" onClick={getTeamsCode}>Get link code</Button>
+          {teamsCode && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2"><code className="rounded-md border bg-secondary px-3 py-2 font-mono text-sm">{teamsCode}</code><Button type="button" variant="outline" size="sm" onClick={() => copy(teamsCode)}>Copy</Button></div>
+              <p className="text-xs text-muted-foreground">Open your org's Reins bot in Microsoft Teams and send it this code (within 10 minutes) to link this account.</p>
+            </div>
+          )}
         </CardContent>
       </Card>
 

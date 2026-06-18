@@ -7,6 +7,7 @@ import { QuestionsService } from "../questions/questions.service";
 import { dmUser, updateMessage } from "./slack-api";
 import * as tg from "../telegram/telegram-api";
 import * as twilio from "../twilio/twilio-api";
+import * as teams from "../teams/teams-api";
 
 type PresentInfo = { toolName?: string; subject?: string; summary?: string; risk?: string; cwd?: string };
 
@@ -46,6 +47,7 @@ export class DispatcherService implements OnModuleInit {
   private readonly enabledSlack = process.env.ENABLE_SLACK_DELIVERY === "1";
   private readonly enabledTelegram = process.env.ENABLE_TELEGRAM_DELIVERY === "1";
   private readonly enabledTwilio = process.env.ENABLE_TWILIO_DELIVERY === "1";
+  private readonly enabledTeams = process.env.ENABLE_TEAMS_DELIVERY === "1";
   private readonly msgRefs = new Map<string, { botToken: string; channel: string; ts: string }>();
   private readonly askMsgRefs = new Map<string, { botToken: string; channel: string; ts: string }>();
   private readonly qText = new Map<string, string>();
@@ -72,8 +74,8 @@ export class DispatcherService implements OnModuleInit {
       this.settle(id, decision, decidedBy).catch((e) => this.log.warn(`slack settle failed: ${e.message}`));
       this.settleTelegram(id, decision, decidedBy).catch((e) => this.log.warn(`telegram settle failed: ${e.message}`));
     });
-    if (!this.enabledSlack && !this.enabledTelegram && !this.enabledTwilio) {
-      this.log.log("Delivery DORMANT (set ENABLE_SLACK_DELIVERY / ENABLE_TELEGRAM_DELIVERY / ENABLE_TWILIO_DELIVERY = 1)");
+    if (!this.enabledSlack && !this.enabledTelegram && !this.enabledTwilio && !this.enabledTeams) {
+      this.log.log("Delivery DORMANT (set ENABLE_SLACK_DELIVERY / ENABLE_TELEGRAM_DELIVERY / ENABLE_TWILIO_DELIVERY / ENABLE_TEAMS_DELIVERY = 1)");
       return;
     }
     if (this.enabledSlack) await this.startSockets();
@@ -396,6 +398,59 @@ export class DispatcherService implements OnModuleInit {
     if (decision) this.approvals.resolve(approvalId, decision, "twilio:voice").catch(() => {});
   }
 
+  // ---------------- Microsoft Teams (Bot Framework) ----------------
+  private async presentTeams(approvalId: string, orgId: string, userId: string, info: PresentInfo): Promise<boolean> {
+    try {
+      const ch = await this.channels.findEnabledTeams(orgId);
+      const cfg: any = ch?.config || {};
+      const user = await this.users.findById(userId);
+      const ref: any = user?.teamsRef;
+      if (!cfg.app_id || !cfg.app_password || !ref?.serviceUrl || !ref?.conversationId) return false;
+      const token = await teams.getToken(cfg.app_id, cfg.app_password);
+      if (!token) return false;
+      const detail = [info.toolName ? `Tool: ${info.toolName}` : null, info.subject ? `Action: ${truncate(info.subject, 200)}` : null, info.risk ? `Risk: ${info.risk}` : null]
+        .filter(Boolean)
+        .join("\n");
+      return teams.sendActivity(ref.serviceUrl, token, ref.conversationId, teams.approvalCard(`⚠️ An AI agent needs your approval\n${detail}`, approvalId));
+    } catch (e: any) {
+      this.log.error(`teams present ${approvalId} failed: ${e.message}`);
+      return false;
+    }
+  }
+
+  // Inbound Teams activity (public webhook): an Approve/Deny card submit → resolve; a plain
+  // message containing the user's link code → store the conversation reference on that user.
+  async handleTeamsActivity(activity: any) {
+    try {
+      const val = activity?.value;
+      if (val && val.approvalId && (val.action === "approve" || val.action === "deny")) {
+        await this.approvals.resolve(val.approvalId, val.action === "approve" ? "allow" : "deny", "teams");
+        return;
+      }
+      if (activity?.type !== "message") return;
+      const serviceUrl = activity.serviceUrl;
+      const conversationId = activity.conversation?.id;
+      if (!serviceUrl || !conversationId) return;
+      const botId = String(activity.recipient?.id || "").replace(/^28:/, "");
+      const ch = await this.channels.findTeamsByAppId(botId);
+      const cfg: any = ch?.config || {};
+      if (!cfg.app_id || !cfg.app_password) return;
+      const token = await teams.getToken(cfg.app_id, cfg.app_password);
+      const code = String(activity.text || "").trim().toUpperCase().replace(/[^0-9A-F]/g, "");
+      const user = code ? await this.users.findByTeamsLinkCode(code) : null;
+      let reply: string;
+      if (user) {
+        await this.users.setTeamsRef(user.id, { serviceUrl, conversationId });
+        reply = "✅ Linked! You'll receive Reins approval requests here.";
+      } else {
+        reply = "👋 Reins bot. Get a link code from the dashboard → My Agent → Microsoft Teams, then send it here.";
+      }
+      if (token) await teams.sendActivity(serviceUrl, token, conversationId, teams.textActivity(reply));
+    } catch (e: any) {
+      this.log.warn(`teams activity skipped: ${e.message}`);
+    }
+  }
+
   // ---------------- public, multi-channel ----------------
   async present(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
     if (this.enabledSlack) await this.presentSlack(approvalId, orgId, userId, info);
@@ -408,6 +463,7 @@ export class DispatcherService implements OnModuleInit {
     if (channel === "telegram" && this.enabledTelegram) return this.presentTelegram(approvalId, orgId, userId, info);
     if ((channel === "sms" || channel === "whatsapp") && this.enabledTwilio) return this.presentTwilio(channel, approvalId, orgId, userId, info);
     if (channel === "voice" && this.enabledTwilio) return this.presentTwilioVoice(approvalId, orgId, userId);
+    if (channel === "teams" && this.enabledTeams) return this.presentTeams(approvalId, orgId, userId, info);
     return false;
   }
 
