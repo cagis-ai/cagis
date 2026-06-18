@@ -7,10 +7,21 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Dialog } from "@/components/ui/dialog";
 import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 
 const statusVariant = (s: string) =>
   s === "allow" ? "success" : s === "deny" ? "destructive" : s === "pending" ? "warning" : "muted";
+
+const Field = ({ label, value }: { label: string; value: any }) => (
+  <div><div className="text-xs text-muted-foreground">{label}</div><div className="text-sm">{value || "—"}</div></div>
+);
+const Block = ({ label, value, mono }: { label: string; value: any; mono?: boolean }) => (
+  <div>
+    <div className="text-xs text-muted-foreground mb-1">{label}</div>
+    <div className={cn("rounded-md border bg-secondary px-3 py-2 text-sm whitespace-pre-wrap break-words max-h-48 overflow-auto", mono && "font-mono text-xs")}>{value || "—"}</div>
+  </div>
+);
 
 // Who/what made the decision.
 function decidedBadge(r: any) {
@@ -31,6 +42,7 @@ export default function AuditPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<any>(null);
 
   function load() {
     setLoading(true);
@@ -43,7 +55,7 @@ export default function AuditPage() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, page]);
 
   async function decide(id: string, decision: string) {
-    try { await apiJson(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision }) }); load(); }
+    try { await apiJson(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision }) }); setSelected(null); load(); }
     catch (e: any) { alert(e.message); }
   }
 
@@ -100,7 +112,7 @@ export default function AuditPage() {
               <THead><TR className="border-b"><TH>When</TH><TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH><TH></TH></TR></THead>
               <TBody>
                 {data.rows.map((r) => (
-                  <TR key={r.id}>
+                  <TR key={r.id} onClick={() => setSelected(r)} className="cursor-pointer hover:bg-secondary/50">
                     <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.createdAt).toLocaleString()}</TD>
                     <TD className="font-medium">{r.toolName || "—"}</TD>
                     <TD className="max-w-[200px] truncate text-muted-foreground" title={r.subject || ""}>{r.subject || r.summary || "—"}</TD>
@@ -110,7 +122,7 @@ export default function AuditPage() {
                     <TD className="max-w-[170px] truncate text-xs text-muted-foreground" title={r.reason || ""}>{r.reason || "—"}</TD>
                     <TD className="text-right">
                       {r.status === "pending" && (
-                        <span className="flex gap-1 justify-end">
+                        <span className="flex gap-1 justify-end" onClick={(e) => e.stopPropagation()}>
                           <Button size="sm" onClick={() => decide(r.id, "allow")}>Allow</Button>
                           <Button size="sm" variant="destructive" onClick={() => decide(r.id, "deny")}>Deny</Button>
                         </span>
@@ -137,6 +149,33 @@ export default function AuditPage() {
           </Button>
         </span>
       </div>
+
+      <Dialog open={!!selected} onClose={() => setSelected(null)} title="Decision detail" description={selected?.toolName || ""}>
+        {selected && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="When" value={new Date(selected.createdAt).toLocaleString()} />
+              <Field label="Resolved" value={selected.resolvedAt ? new Date(selected.resolvedAt).toLocaleString() : "—"} />
+              <Field label="Tool" value={selected.toolName} />
+              <Field label="Risk" value={selected.risk ? <Badge variant={selected.risk === "high" ? "destructive" : selected.risk === "medium" ? "warning" : "muted"}>{selected.risk}</Badge> : "—"} />
+              <Field label="Decision" value={<Badge variant={statusVariant(selected.status)}>{selected.status}</Badge>} />
+              <Field label="Decided by" value={decidedBadge(selected)} />
+              <Field label="Source" value={selected.source} />
+              <Field label="Session" value={selected.sessionId} />
+            </div>
+            <Block label="Action / subject" value={selected.subject || selected.summary} mono />
+            {selected.summary && selected.subject && <Block label="Summary" value={selected.summary} />}
+            <Block label="Reason" value={selected.reason} />
+            {selected.cwd && <Block label="Working directory" value={selected.cwd} mono />}
+            {selected.status === "pending" && (
+              <div className="flex justify-end gap-2 pt-1">
+                <Button onClick={() => decide(selected.id, "allow")}>Allow</Button>
+                <Button variant="destructive" onClick={() => decide(selected.id, "deny")}>Deny</Button>
+              </div>
+            )}
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

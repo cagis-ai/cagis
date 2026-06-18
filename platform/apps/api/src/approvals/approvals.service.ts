@@ -31,6 +31,7 @@ export class ApprovalsService {
       subject: a.subject,
       risk: a.risk,
       cwd: a.cwd,
+      sessionId: a.sessionId,
       status: a.status,
       decidedBy: a.decidedBy,
       reason: a.reason,
