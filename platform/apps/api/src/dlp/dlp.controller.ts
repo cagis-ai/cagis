@@ -52,10 +52,19 @@ export class DlpController {
   }
 
   @Get("detections")
-  list(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+  list(@Req() req: any, @Query() q: any) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
-    const orgId = resolveOrg(req.user, org);
+    const orgId = resolveOrg(req.user, q?.org);
     if (!orgId) throw new BadRequestException("org required");
-    return this.dlp.list(orgId, Number(days) || 30);
+    return this.dlp.list(orgId, {
+      page: Number(q?.page) || 1,
+      pageSize: Number(q?.pageSize) || 25,
+      from: q?.from || undefined,
+      to: q?.to || undefined,
+      employee: q?.employee || undefined,
+      detector: q?.detector || undefined,
+      source: q?.source || undefined,
+      action: q?.action || undefined,
+    });
   }
 }

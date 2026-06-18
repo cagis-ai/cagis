@@ -8,7 +8,8 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { RefreshCw, ShieldCheck, Play, Plus, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { RefreshCw, ShieldCheck, Play, Plus, Trash2, ArrowRight } from "lucide-react";
 
 type DetectorPolicy = { id: string; name: string; category: string; action: string; custom?: boolean };
 type Hit = { detector: string; category: string; count: number };
@@ -26,7 +27,6 @@ const ACTION_HELP: Record<string, string> = {
 export default function DlpPage() {
   const [detectors, setDetectors] = useState<DetectorPolicy[]>([]);
   const [actions, setActions] = useState<string[]>([]);
-  const [detections, setDetections] = useState<any[]>([]);
   const [text, setText] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -37,10 +37,9 @@ export default function DlpPage() {
 
   function load() {
     setErr("");
-    Promise.all([
-      apiJson<{ actions: string[]; detectors: DetectorPolicy[] }>("/dlp/policy").catch(() => ({ actions: [], detectors: [] })),
-      apiJson<any[]>("/detections").catch(() => []),
-    ]).then(([p, det]) => { setDetectors(p.detectors); setActions(p.actions); setDetections(det); }).catch((e) => setErr(e.message));
+    apiJson<{ actions: string[]; detectors: DetectorPolicy[] }>("/dlp/policy")
+      .then((p) => { setDetectors(p.detectors); setActions(p.actions); })
+      .catch((e) => setErr(e.message));
   }
   useEffect(() => { load(); }, []);
 
@@ -140,30 +139,9 @@ export default function DlpPage() {
         </CardContent>
       </Card>
 
-      <div>
-        <h2 className="text-sm font-semibold text-muted-foreground mb-2">Recent detections</h2>
-        <Card>
-          <CardContent className="p-0">
-            <Table>
-              <THead><TR className="border-b"><TH>When</TH><TH>Source</TH><TH>Detector</TH><TH>Count</TH><TH>Action</TH></TR></THead>
-              <TBody>
-                {detections.map((d) => (
-                  <TR key={d.id}>
-                    <TD className="text-muted-foreground whitespace-nowrap">{new Date(d.ts).toLocaleString()}</TD>
-                    <TD>{d.source || "—"}</TD>
-                    <TD className="font-medium">{d.detector}</TD>
-                    <TD className="tabular-nums">{d.count}</TD>
-                    <TD><Badge variant="muted">{d.action || "logged"}</Badge></TD>
-                  </TR>
-                ))}
-                {detections.length === 0 && (
-                  <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No detections yet.</TD></TR>
-                )}
-              </TBody>
-            </Table>
-          </CardContent>
-        </Card>
-      </div>
+      <Link href="/dashboard/dlp/detections" className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+        View all detections <ArrowRight className="h-4 w-4" />
+      </Link>
     </div>
   );
 }

@@ -103,8 +103,29 @@ export class DlpService {
     if (rows.length) await this.detections.bulkCreate(rows as any);
   }
 
-  async list(orgId: string, days = 30) {
-    const since = new Date(Date.now() - days * 86400000);
-    return this.detections.findAll({ where: { orgId, ts: { [Op.gte]: since } }, order: [["ts", "DESC"]], limit: 500 });
+  // Paginated + filtered detections, plus distinct facet values for the filter dropdowns.
+  async list(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; detector?: string; source?: string; action?: string } = {}) {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
+    const where: any = { orgId };
+    const ts: any = {};
+    if (opts.from) ts[Op.gte] = new Date(opts.from);
+    if (opts.to) ts[Op.lte] = new Date(opts.to);
+    if (Object.keys(ts).length) where.ts = ts;
+    if (opts.employee) where.userEmail = opts.employee;
+    if (opts.detector) where.detector = opts.detector;
+    if (opts.source) where.source = opts.source;
+    if (opts.action) where.action = opts.action;
+
+    const { rows, count } = await this.detections.findAndCountAll({ where, order: [["ts", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize });
+    const distinct = async (attr: string) =>
+      (await this.detections.findAll({ where: { orgId }, attributes: [attr], group: [attr], raw: true })).map((r: any) => r[attr]).filter((v) => v != null).sort();
+    return {
+      rows,
+      total: count,
+      page,
+      pageSize,
+      facets: { employees: await distinct("userEmail"), detectors: await distinct("detector"), sources: await distinct("source") },
+    };
   }
 }

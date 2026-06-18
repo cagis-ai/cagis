@@ -6,13 +6,15 @@ import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye } from "lucide-react";
 
-const NAV: Record<string, { href: string; label: string; icon: any }[]> = {
+type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
+const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }] };
+const NAV: Record<string, NavItem[]> = {
   member: [{ href: "/dashboard", label: "My Agent", icon: User }],
   tenant_admin: [
     { href: "/dashboard", label: "My Agent", icon: User },
     { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
-    { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye },
+    DLP_ITEM,
     { href: "/dashboard/team", label: "Team", icon: Users },
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
     { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
@@ -23,7 +25,7 @@ const NAV: Record<string, { href: string; label: string; icon: any }[]> = {
     { href: "/dashboard/tenants", label: "Tenants", icon: Building2 },
     { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
-    { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye },
+    DLP_ITEM,
   ],
 };
 
@@ -69,18 +71,36 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           {nav.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
+            const inSection = pathname === item.href || pathname.startsWith(item.href + "/");
             return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  active ? "bg-primary text-white" : "text-sidebar-foreground hover:bg-white/10 hover:text-white",
+              <div key={item.href}>
+                <Link
+                  href={item.href}
+                  className={cn(
+                    "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                    active ? "bg-primary text-white" : "text-sidebar-foreground hover:bg-white/10 hover:text-white",
+                  )}
+                >
+                  <Icon className="h-4 w-4" />
+                  {item.label}
+                </Link>
+                {item.children && inSection && (
+                  <div className="ml-7 mt-1 space-y-1 border-l border-white/10 pl-3">
+                    {item.children.map((c) => (
+                      <Link
+                        key={c.href}
+                        href={c.href}
+                        className={cn(
+                          "block rounded-md px-3 py-1.5 text-sm transition-colors",
+                          pathname === c.href ? "bg-primary/80 text-white" : "text-sidebar-foreground hover:bg-white/10 hover:text-white",
+                        )}
+                      >
+                        {c.label}
+                      </Link>
+                    ))}
+                  </div>
                 )}
-              >
-                <Icon className="h-4 w-4" />
-                {item.label}
-              </Link>
+              </div>
             );
           })}
         </nav>
