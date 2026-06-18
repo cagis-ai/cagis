@@ -12,6 +12,13 @@ export const DETECTORS: Detector[] = [
   { id: "private_key", name: "Private key block", category: "secret", rx: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----)?/g },
   { id: "jwt", name: "JWT", category: "secret", rx: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
   { id: "api_key", name: "Generic API key/token", category: "secret", rx: /\b(?:sk|pk|rk|api|key|token|secret)[-_][A-Za-z0-9]{16,}\b/gi },
+  { id: "slack_token", name: "Slack token", category: "secret", rx: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
+  { id: "github_token", name: "GitHub token", category: "secret", rx: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
+  { id: "google_api_key", name: "Google API key", category: "secret", rx: /\bAIza[0-9A-Za-z_-]{35}/g },
+  // Assignment-style secrets (DB_PASSWORD=…, aws_secret_access_key: …). Lookbehind so only the
+  // VALUE is matched/tokenized, not the variable name. No leading \b — the keyword is often
+  // preceded by an underscore (DB_PASSWORD). Min 6 chars to skip "secret: true" noise.
+  { id: "secret_assignment", name: "Assigned secret/password", category: "secret", rx: /(?<=(?:secret_access_key|password|passwd|pwd|client_secret|api_secret|secret|access_token|auth_token|private_token)["']?\s*[:=]\s*["']?)[^\s"']{6,}/gi },
 ];
 
 export function scanWith(text: string, detectors: { id: string; category: string; rx: RegExp }[]): { detector: string; category: string; count: number }[] {

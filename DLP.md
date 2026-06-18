@@ -7,7 +7,7 @@ two exceptions (OTEL direct mode and the LLM gateway) are called out explicitly 
 
 ## Detectors
 
-Eight regex detectors, defined once and mirrored between server and hooks:
+Twelve regex detectors, defined once and mirrored between server and hooks:
 
 - Server: [`platform/apps/api/src/dlp/detectors.ts`](platform/apps/api/src/dlp/detectors.ts)
 - Hooks/collector: [`plugin/hooks/detectors.mjs`](plugin/hooks/detectors.mjs) (keep in sync)
@@ -16,6 +16,8 @@ Eight regex detectors, defined once and mirrored between server and hooks:
 |----|----------|-------|
 | `email`, `phone`, `credit_card`, `ssn` | pii | log-only by default; `credit_card` is regex-only (no Luhn) → may over-match |
 | `aws_key`, `private_key`, `jwt`, `api_key` | secret | block / redact / escalate; `private_key` spans the full BEGIN..END PEM block |
+| `slack_token`, `github_token`, `google_api_key` | secret | distinctive-prefix tokens (`xox…`, `ghp_/gho_/…`, `github_pat_`, `AIza…`) |
+| `secret_assignment` | secret | assignment-style secrets — `DB_PASSWORD=…`, `aws_secret_access_key: …`, `client_secret=…`. Lookbehind matches **only the value** (the variable name is left intact); ≥6 chars to skip `secret: true` noise |
 
 Detections are recorded metadata-only (`meta = null`) and surfaced on the **PII / DLP**
 dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST /v1/dlp/event`
