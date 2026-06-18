@@ -4,6 +4,7 @@ import { PolicyService } from "../policy/policy.service";
 import { ApprovalsService } from "../approvals/approvals.service";
 import { QuestionsService } from "../questions/questions.service";
 import { DispatcherService } from "../slack/dispatcher.service";
+import { DlpService } from "../dlp/dlp.service";
 
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
 // (`req.agent`), not the dashboard JWT.
@@ -15,6 +16,7 @@ export class GatewayController {
     private readonly approvals: ApprovalsService,
     private readonly questions: QuestionsService,
     private readonly dispatcher: DispatcherService,
+    private readonly dlp: DlpService,
   ) {}
 
   // Agent asks the human a free-form question (delivered to Slack) and blocks for the
@@ -35,6 +37,9 @@ export class GatewayController {
   }
 
   // Tier 1: instant policy decision (allow/deny/ask) — the hook calls this first.
+  // Action-level DLP overlay: `b.dlp` is metadata-only findings ([{detector,category,count}])
+  // the hook scanned locally. We record them (never the matched value) and upgrade an
+  // auto-allow to "ask" when a secret is present, so credentials never slip through silently.
   @Post("policy/evaluate")
   async evaluate(@Req() req: any, @Body() b: any) {
     const result = await this.policy.evaluate(req.agent.orgId, {
@@ -42,8 +47,30 @@ export class GatewayController {
       subject: b?.subject || b?.summary,
       risk: b?.risk,
     });
+    let decision = result.decision;
+    let reason = result.matchedRule?.description || `default ${decision}`;
+
+    const hits = Array.isArray(b?.dlp) ? b.dlp.filter((h: any) => h && h.detector) : [];
+    if (hits.length) {
+      const secrets = hits.filter((h: any) => h.category === "secret").map((h: any) => h.detector);
+      const escalated = secrets.length > 0 && decision === "allow";
+      if (escalated) {
+        decision = "ask";
+        reason = `DLP: secret detected (${secrets.join(", ")})`;
+      }
+      this.dlp
+        .record(
+          req.agent.orgId,
+          b?.toolName || "claude-code",
+          req.agent.username || null,
+          hits.map((h: any) => ({ detector: h.detector, count: Number(h.count) || 1 })),
+          escalated ? "escalated" : "logged",
+        )
+        .catch(() => {});
+    }
+
     // Log instant auto-decisions to the audit (fire-and-forget — no added latency).
-    if (result.decision === "allow" || result.decision === "deny") {
+    if (decision === "allow" || decision === "deny") {
       this.approvals
         .logAuto({
           orgId: req.agent.orgId,
@@ -51,12 +78,12 @@ export class GatewayController {
           toolName: b?.toolName,
           subject: b?.subject || b?.summary,
           risk: b?.risk,
-          decision: result.decision,
-          reason: result.matchedRule?.description || `default ${result.decision}`,
+          decision,
+          reason,
         })
         .catch(() => {});
     }
-    return result;
+    return { ...result, decision, reason, dlp: hits.length ? { hits, secrets: hits.filter((h: any) => h.category === "secret").length } : undefined };
   }
 
   // Tier 3: escalate. Create the approval, then walk the org's escalation ladder

@@ -20,9 +20,9 @@ export class DlpService {
     return scanText(text);
   }
 
-  async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[]) {
+  async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged") {
     const now = new Date();
-    const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action: "logged", count: h.count, userEmail, meta: null }));
+    const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action, count: h.count, userEmail, meta: null }));
     if (rows.length) await this.detections.bulkCreate(rows as any);
   }
 

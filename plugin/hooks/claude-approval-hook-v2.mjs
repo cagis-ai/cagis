@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
+import { scanText } from "./detectors.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -84,6 +85,22 @@ function describe(toolName, input) {
   }
 }
 function safeJson(obj) { try { return JSON.stringify(obj, null, 2); } catch { return String(obj); } }
+
+// The full text to DLP-scan for a given tool's input — the command, file content, fetched
+// URL+prompt, etc. Scanned locally; only match metadata (no values) leaves the machine.
+function scannableText(toolName, input) {
+  switch (toolName) {
+    case "Bash": return input.command || "";
+    case "Write": return `${input.file_path || ""}\n${input.content || ""}`;
+    case "Edit": return `${input.file_path || ""}\n${input.old_string || ""}\n${input.new_string || ""}`;
+    case "MultiEdit":
+      return `${input.file_path || ""}\n` + (Array.isArray(input.edits) ? input.edits.map((e) => `${e.old_string || ""}\n${e.new_string || ""}`).join("\n") : "");
+    case "NotebookEdit": return input.new_source || "";
+    case "WebFetch": return `${input.url || ""}\n${input.prompt || ""}`;
+    case "Task": return `${input.description || ""}\n${input.prompt || ""}`;
+    default: return safeJson(input); // mcp__* and anything else: scan the whole input
+  }
+}
 function osStr(s) { return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
 
 function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
@@ -111,24 +128,26 @@ function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
   });
 }
 
-// Platform policy. Returns 'allow'|'deny'|'ask', or null if unreachable.
-async function serverEvaluate(toolName, subject, risk) {
+// Platform policy. Returns 'allow'|'deny'|'ask', or null if unreachable. `dlp` is the
+// metadata-only DLP findings ([{detector,category,count}]) — the server records them and
+// may upgrade the decision (e.g. secret detected → ask).
+async function serverEvaluate(toolName, subject, risk, dlp) {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 6000);
     const res = await fetch(EVALUATE_URL, {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ toolName, subject, risk }),
+      body: JSON.stringify({ toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined }),
       signal: ctrl.signal,
     });
     clearTimeout(t);
-    if (!res.ok) return { decision: null, dialog: null };
+    if (!res.ok) return { decision: null, dialog: null, reason: null };
     const data = await res.json();
     const decision = ["allow", "deny", "ask"].includes(data.decision) ? data.decision : null;
-    return { decision, dialog: data.dialog || null };
+    return { decision, dialog: data.dialog || null, reason: data.reason || null };
   } catch {
-    return { decision: null, dialog: null };
+    return { decision: null, dialog: null, reason: null };
   }
 }
 
@@ -188,14 +207,24 @@ async function main() {
 
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
-  const { summary, subject, risk } = describe(toolName, toolInput);
+  let { summary, subject, risk } = describe(toolName, toolInput);
+
+  // Action-level DLP: scan the tool input LOCALLY for PII/secrets. Only the match metadata
+  // (detector + count, never the value) is sent on. A secret in the action annotates the
+  // human-facing prompt and lets the server upgrade an auto-allow to "ask".
+  const dlpHits = scanText(scannableText(toolName, toolInput));
+  const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
+  if (dlpHits.length) summary = `${summary}  [DLP: ${dlpHits.map((h) => `${h.detector}×${h.count}`).join(", ")}]`;
 
   // 1) Platform policy (server), with offline fallback to local policy.json.
-  const evald = await serverEvaluate(toolName, subject, risk);
+  const evald = await serverEvaluate(toolName, subject, risk, dlpHits);
   let effect = evald.decision;
-  if (effect === null) effect = localEvaluate(toolName, subject);
-  if (effect === "allow") emit("allow", "Auto-approved by policy.");
-  if (effect === "deny") emit("deny", "Auto-denied by policy.");
+  if (effect === null) {
+    effect = localEvaluate(toolName, subject);
+    if (effect === "allow" && dlpSecrets.length) effect = "ask"; // offline: don't auto-allow a secret leak
+  }
+  if (effect === "allow") emit("allow", evald.reason || "Auto-approved by policy.");
+  if (effect === "deny") emit("deny", evald.reason || "Auto-denied by policy.");
 
   // 2) ask -> local desktop dialog. Honor the tenant's dialog config from the server
   //    (enabled + window); fall back to the env settings if absent (older API / offline).
