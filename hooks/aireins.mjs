@@ -33,7 +33,8 @@ function run(script, args) {
 function status() {
   const cfg = loadJson(join(AIREINS, "config.json"), {});
   const env = loadJson(join(HOME, ".claude", "settings.json"), {}).env || {};
-  const version = loadJson(join(DIR, "..", ".claude-plugin", "plugin.json"), {}).version || "?";
+  // Bundle layout (../.claude-plugin/plugin.json) or staged-CLI layout (./plugin.json).
+  const version = (loadJson(join(DIR, "..", ".claude-plugin", "plugin.json"), null) || loadJson(join(DIR, "plugin.json"), {})).version || "?";
   const caps = loadJson(join(AIREINS, "capabilities.json"), {});
 
   let vault = 0;
@@ -58,6 +59,7 @@ function install() {
   const cli = join(AIREINS, "cli");
   mkdirSync(cli, { recursive: true });
   for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
+  try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
   const target = join(cli, "aireins.mjs");
   const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
   for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
