@@ -231,8 +231,8 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
           </div>
 
           <div className="space-y-1">
-            <p className="font-semibold">3 — Set your notification channel (above) &amp; restart Claude Code</p>
-            <p className="text-muted-foreground text-xs">Done. Risky actions pop a desktop dialog; unanswered ones escalate to your configured channel(s). Your agent can also ask you questions via the <code>ask_human</code> tool.</p>
+            <p className="font-semibold">3 — Set your notification channel above &amp; restart Claude Code</p>
+            <p className="text-muted-foreground text-xs">Done. Risky actions pop a desktop dialog on your machine; if you don't answer, they escalate through your org's configured channels (Slack, Telegram, WhatsApp, SMS, voice, or Teams — whatever your admin set up). Your agent can also ask you questions via the <code>ask_human</code> tool.</p>
           </div>
 
           <details className="text-xs border-t pt-3">
