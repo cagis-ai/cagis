@@ -14,12 +14,18 @@ export const DETECTORS: Detector[] = [
   { id: "api_key", name: "Generic API key/token", category: "secret", rx: /\b(?:sk|pk|rk|api|key|token|secret)[-_][A-Za-z0-9]{16,}\b/gi },
 ];
 
-export function scanText(text: string): { detector: string; category: string; count: number }[] {
+export function scanWith(text: string, detectors: { id: string; category: string; rx: RegExp }[]): { detector: string; category: string; count: number }[] {
   const s = String(text || "");
   const out: { detector: string; category: string; count: number }[] = [];
-  for (const d of DETECTORS) {
-    const m = s.match(d.rx);
-    if (m && m.length) out.push({ detector: d.id, category: d.category, count: m.length });
+  for (const d of detectors) {
+    try {
+      const m = s.match(d.rx);
+      if (m && m.length) out.push({ detector: d.id, category: d.category, count: m.length });
+    } catch { /* skip a bad custom regex */ }
   }
   return out;
+}
+
+export function scanText(text: string) {
+  return scanWith(text, DETECTORS);
 }

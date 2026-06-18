@@ -93,3 +93,6 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS capabilities jsonb;
 
 -- Org-level capability toggles (effective = org AND user; absent = enabled).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
+
+-- Admin-defined custom DLP detectors (per org).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;

@@ -6,9 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { RefreshCw, ShieldCheck, Play } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { RefreshCw, ShieldCheck, Play, Plus, Trash2 } from "lucide-react";
 
-type DetectorPolicy = { id: string; name: string; category: string; action: string };
+type DetectorPolicy = { id: string; name: string; category: string; action: string; custom?: boolean };
 type Hit = { detector: string; category: string; count: number };
 const catVariant = (c: string) => (c === "secret" ? "destructive" : "warning");
 const ACTION_HELP: Record<string, string> = {
@@ -30,6 +32,8 @@ export default function DlpPage() {
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState("");
   const [err, setErr] = useState("");
+  const [cd, setCd] = useState({ name: "", category: "pii", pattern: "" });
+  const [adding, setAdding] = useState(false);
 
   function load() {
     setErr("");
@@ -47,6 +51,17 @@ export default function DlpPage() {
     try { await apiJson("/dlp/policy", { method: "PUT", body: JSON.stringify({ detector, action }) }); }
     catch (e: any) { setErr(e.message); load(); }
     finally { setSaving(""); }
+  }
+
+  async function addCustom(e: any) {
+    e.preventDefault(); setAdding(true); setErr("");
+    try { await apiJson("/dlp/detectors", { method: "POST", body: JSON.stringify(cd) }); setCd({ name: "", category: "pii", pattern: "" }); load(); }
+    catch (e: any) { setErr(e.message); }
+    finally { setAdding(false); }
+  }
+  async function removeCustom(id: string) {
+    if (!confirm("Delete this custom detector?")) return;
+    try { await apiJson(`/dlp/detectors/${id}`, { method: "DELETE" }); load(); } catch (e: any) { alert(e.message); }
   }
 
   async function scan() {
@@ -74,11 +89,11 @@ export default function DlpPage() {
         <CardContent className="p-0">
           <div className="flex items-center gap-2 px-4 pt-4 pb-2 text-sm font-medium"><ShieldCheck className="h-4 w-4" /> Detector policy</div>
           <Table>
-            <THead><TR className="border-b"><TH>Detector</TH><TH>Type</TH><TH>Action</TH><TH>What it does</TH></TR></THead>
+            <THead><TR className="border-b"><TH>Detector</TH><TH>Type</TH><TH>Action</TH><TH>What it does</TH><TH></TH></TR></THead>
             <TBody>
               {detectors.map((d) => (
                 <TR key={d.id}>
-                  <TD className="font-medium">{d.name}</TD>
+                  <TD className="font-medium">{d.name}{d.custom && <Badge variant="primary" className="ml-2">custom</Badge>}</TD>
                   <TD><Badge variant={catVariant(d.category)}>{d.category}</Badge></TD>
                   <TD>
                     <select
@@ -91,12 +106,19 @@ export default function DlpPage() {
                     </select>
                   </TD>
                   <TD className="text-xs text-muted-foreground">{ACTION_HELP[d.action] || ""}</TD>
+                  <TD className="text-right">{d.custom && <Button variant="ghost" size="sm" onClick={() => removeCustom(d.id)} title="Delete custom detector"><Trash2 className="h-4 w-4 text-destructive" /></Button>}</TD>
                 </TR>
               ))}
-              {detectors.length === 0 && <TR><TD colSpan={4} className="text-center text-muted-foreground py-8">No detectors loaded.</TD></TR>}
+              {detectors.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No detectors loaded.</TD></TR>}
             </TBody>
           </Table>
-          <p className="px-4 py-3 text-xs text-muted-foreground border-t">
+          <form onSubmit={addCustom} className="flex flex-wrap items-end gap-2 border-t px-4 py-3">
+            <div className="flex-1 min-w-[140px]"><label className="text-xs text-muted-foreground">Custom detector name</label><Input value={cd.name} onChange={(e) => setCd({ ...cd, name: e.target.value })} placeholder="e.g. Employee ID" className="h-8" required /></div>
+            <div><label className="text-xs text-muted-foreground">Type</label><Select value={cd.category} onChange={(e) => setCd({ ...cd, category: e.target.value })} className="h-8"><option value="pii">pii</option><option value="secret">secret</option></Select></div>
+            <div className="flex-1 min-w-[180px]"><label className="text-xs text-muted-foreground">Regex pattern</label><Input value={cd.pattern} onChange={(e) => setCd({ ...cd, pattern: e.target.value })} placeholder="EMP-\d{5}" className="h-8 font-mono" required /></div>
+            <Button type="submit" size="sm" disabled={adding || !cd.name.trim() || !cd.pattern.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add"}</Button>
+          </form>
+          <p className="px-4 pb-3 text-xs text-muted-foreground">
             Prompts can only be blocked or allowed (Claude Code can't rewrite a prompt) — so mask/redact/tokenize apply to <strong>tool output</strong>; on a prompt they log. Changes apply to each machine on its next session.
           </p>
         </CardContent>

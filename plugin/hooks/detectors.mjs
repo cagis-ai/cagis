@@ -14,10 +14,22 @@ export const DETECTORS = [
   { id: "api_key", category: "secret", rx: /\b(?:sk|pk|rk|api|key|token|secret)[-_][A-Za-z0-9]{16,}\b/gi },
 ];
 
+// Admin-defined custom detectors, loaded from the cache by each hook before scanning.
+let CUSTOM = [];
+export function setCustomDetectors(list) {
+  CUSTOM = [];
+  for (const c of list || []) {
+    let flags = String(c.flags || "g");
+    if (!flags.includes("g")) flags += "g";
+    try { CUSTOM.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", rx: new RegExp(c.pattern, flags) }); } catch { /* skip bad regex */ }
+  }
+}
+const allDetectors = () => [...DETECTORS, ...CUSTOM];
+
 export function scanText(text) {
   const s = String(text || "");
   const out = [];
-  for (const d of DETECTORS) {
+  for (const d of allDetectors()) {
     const m = s.match(d.rx);
     if (m && m.length) out.push({ detector: d.id, category: d.category, count: m.length });
   }
@@ -30,7 +42,7 @@ export function scanText(text) {
 export function redact(text, redactCategories = ["secret"]) {
   let s = String(text || "");
   const hits = [];
-  for (const d of DETECTORS) {
+  for (const d of allDetectors()) {
     let count = 0;
     s = s.replace(d.rx, (m) => {
       count++;
@@ -64,7 +76,7 @@ export function processOutput(text, overrides = {}, secretBaseline = "tokenize")
   const hits = [];
   const map = {};
   let block = false;
-  for (const d of DETECTORS) {
+  for (const d of allDetectors()) {
     const action = overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
     if (action === "allow") continue;
     let count = 0;
@@ -83,7 +95,7 @@ export function processPrompt(text, overrides = {}) {
   const s = String(text || "");
   const hits = [];
   let block = false;
-  for (const d of DETECTORS) {
+  for (const d of allDetectors()) {
     const action = overrides[d.id] || (d.category === "secret" ? "block" : "log");
     if (action === "allow") continue;
     const mm = s.match(d.rx);
@@ -101,7 +113,7 @@ export function tokenizeSecrets(text) {
   let s = String(text || "");
   const hits = [];
   const map = {};
-  for (const d of DETECTORS) {
+  for (const d of allDetectors()) {
     let count = 0;
     s = s.replace(d.rx, (m) => {
       count++;

@@ -6,6 +6,7 @@ import { QuestionsService } from "../questions/questions.service";
 import { DispatcherService } from "../slack/dispatcher.service";
 import { DlpService } from "../dlp/dlp.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
+import { scanWith } from "../dlp/detectors";
 
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
 // (`req.agent`), not the dashboard JWT.
@@ -149,10 +150,10 @@ export class GatewayController {
     return { ok: true, recorded: hits.length };
   }
 
-  // Per-detector action overrides for the hooks (prompt/output enforcement). Metadata only.
+  // Per-detector action overrides + custom detectors for the hooks (prompt/output enforcement).
   @Post("dlp/policy")
   async dlpPolicy(@Req() req: any) {
-    return { overrides: await this.dlp.getPolicy(req.agent.orgId) };
+    return { overrides: await this.dlp.getPolicy(req.agent.orgId), customDetectors: await this.dlp.customDetectors(req.agent.orgId) };
   }
 
   // OTEL raw-body audit ingest (direct/egress mode). Claude Code with OTEL_LOG_RAW_API_BODIES=1
@@ -164,9 +165,10 @@ export class GatewayController {
     if (!req.agent.capabilities?.audit) return {};
     try {
       const records = otlpLogRecords(b).slice(0, 200);
+      const dets = await this.dlp.allDetectorRx(req.agent.orgId);
       const agg: Record<string, Record<string, number>> = {};
       for (const r of records) {
-        const hits = this.dlp.scan(String(r.text || "").slice(0, 1_000_000));
+        const hits = scanWith(String(r.text || "").slice(0, 1_000_000), dets);
         if (!hits.length) continue;
         const src = otlpSource(r.event);
         agg[src] = agg[src] || {};

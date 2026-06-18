@@ -14,8 +14,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
-import { scanText } from "./detectors.mjs";
-import { readVault } from "./vault.mjs";
+import { scanText, setCustomDetectors } from "./detectors.mjs";
+import { readVault, readCustomDetectors } from "./vault.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE !== "0"; // default on; "0" disables detokenization
@@ -240,9 +240,10 @@ async function main() {
     }
   }
 
-  // Action-level DLP: scan the tool input LOCALLY for PII/secrets. Only the match metadata
-  // (detector + count, never the value) is sent on. A secret in the action annotates the
-  // human-facing prompt and lets the server upgrade an auto-allow to "ask".
+  // Action-level DLP: scan the tool input LOCALLY for PII/secrets (built-in + org custom). Only
+  // the match metadata (detector + count, never the value) is sent on. A secret in the action
+  // annotates the human-facing prompt and lets the server upgrade an auto-allow to "ask".
+  setCustomDetectors(readCustomDetectors());
   const dlpHits = scanText(scannableText(toolName, scanInput));
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
   if (dlpHits.length) summary = `${summary}  [DLP: ${dlpHits.map((h) => `${h.detector}×${h.count}`).join(", ")}]`;

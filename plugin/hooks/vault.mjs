@@ -48,3 +48,12 @@ export function writeCapabilities(caps) {
   try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(CAPS_FILE, JSON.stringify(caps || {})); } catch { /* best-effort */ }
 }
 export const capEnabled = (caps, name) => caps?.[name] !== false;
+
+// Admin-defined custom detectors, cached by SessionStart and loaded by the scanning hooks.
+const DETECTORS_FILE = join(homedir(), ".aireins", "custom-detectors.json");
+export function readCustomDetectors() {
+  try { return JSON.parse(readFileSync(DETECTORS_FILE, "utf8")) || []; } catch { return []; }
+}
+export function writeCustomDetectors(list) {
+  try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(DETECTORS_FILE, JSON.stringify(Array.isArray(list) ? list : [])); } catch { /* best-effort */ }
+}

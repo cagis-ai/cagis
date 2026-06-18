@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Put, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Put, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { DlpService, DLP_ACTIONS } from "./dlp.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
@@ -16,13 +16,25 @@ export class DlpController {
   }
 
   @Get("dlp/detectors")
-  detectors() {
-    return this.dlp.detectorList();
+  async detectors(@Req() req: any, @Query("org") org?: string) {
+    return this.dlp.detectorList(this.orgId(req, org));
+  }
+
+  // Add a custom detector (admin-defined regex). Body: { name, category, pattern, flags? }.
+  @Post("dlp/detectors")
+  async addDetector(@Req() req: any, @Body() b: any) {
+    return this.dlp.addCustomDetector(this.orgId(req, b?.org), b || {});
+  }
+
+  @Delete("dlp/detectors/:id")
+  async removeDetector(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    await this.dlp.removeCustomDetector(this.orgId(req, org), id);
+    return { ok: true };
   }
 
   @Post("dlp/test")
-  test(@Body() b: any) {
-    return { hits: this.dlp.scan(b?.text || "") };
+  async test(@Req() req: any, @Body() b: any) {
+    return { hits: await this.dlp.scan(b?.text || "", this.orgId(req, b?.org)) };
   }
 
   // Per-detector action policy (org-admin). GET → detectors + effective action + the allowed
