@@ -1,6 +1,6 @@
 {
   "name": "aireins",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
   "author": {
     "name": "Dinesh Kandakatla"
@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_INVENTORY_URL=${user_config.api_base}/v1/inventory node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-inventory.mjs\"",
+            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_API_BASE=${user_config.api_base} AIREINS_INVENTORY_URL=${user_config.api_base}/v1/inventory node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-inventory.mjs\"",
             "timeout": 15
           }
         ]

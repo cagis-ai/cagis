@@ -352,12 +352,13 @@ non-secret and identical for everyone; the **agent token** is per-employee.
 
 ### What's plugin-native vs what needs config
 
-- **Plugin-native (automatic once the plugin is enabled + a token is present):** approval
-  gating, ask-a-human, notifications, inventory, and all DLP enforcement — action-input,
-  prompt (block), and output (tokenize-by-default with detok-on-approve). Nothing else needed.
-- **Needs the OTEL env set before Claude Code starts (a Claude Code limitation — no plugin can
-  set it):** usage/cost metrics and the full-context raw-body DLP audit. Delivered via MDM or
-  the per-machine setup below.
+Once the plugin is enabled with a token, **everything is automatic — no env file, no flag, no
+setup command:** approval gating, ask-a-human, notifications, inventory, all DLP enforcement
+(action-input, prompt block, output tokenize-by-default), **and** usage/cost + full-context
+raw-body audit. The SessionStart hook auto-provisions the OTEL env into `~/.claude/settings.json`
+from the install-time token + base URL (direct mode → `<base>/v1/otlp`); telemetry is live from
+the next Claude Code session. Opt out per machine with `~/.aireins/config.json` `"otel": false`
+(or `AIREINS_OTEL_AUTO=0`); MDM managed settings still take precedence if you'd rather centralize.
 
 ### Path A — MDM / managed settings (zero-touch for developers)
 
@@ -395,12 +396,11 @@ OTEL changes require a **Claude Code restart** to take effect.
 ```bash
 claude plugin marketplace add dinesh2648/AIReins   # or your fork
 claude plugin install aireins@aireins              # enter token + server URL when prompted
-node <plugin>/hooks/aireins-otel-setup.mjs on      # optional: telemetry, DIRECT to your server (no daemon)
-#                                          on --collector   # zero-egress variant (runs a local daemon)
 ```
 
-`aireins-otel-setup.mjs off` reverses the telemetry setup. The core (gating + DLP) works from
-the plugin install alone; the setup script is only for the OTEL audit/usage tier — and direct
-mode (default) leaves nothing running in the background.
+That's it — telemetry (usage + raw-body audit) auto-provisions on the next session, direct to
+your server. The `aireins-otel-setup.mjs` script is now only for opting into the **zero-egress
+collector** (`on --collector`) or turning telemetry **off** (`off`); the default direct mode
+needs no command and runs nothing in the background.
 
 See [`DLP.md`](../DLP.md) for the full DLP tier reference.
