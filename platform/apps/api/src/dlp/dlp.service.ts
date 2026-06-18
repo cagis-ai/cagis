@@ -104,28 +104,47 @@ export class DlpService {
   }
 
   // Paginated + filtered detections, plus distinct facet values for the filter dropdowns.
-  async list(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; detector?: string; source?: string; action?: string } = {}) {
+  // Filters: date range, employee, detector, source, action (tokenize/mask/redact/block/…),
+  // and category (pii|secret). Category isn't stored per row — it's derived from the detector.
+  async list(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; detector?: string; source?: string; action?: string; category?: string } = {}) {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
+
+    // detector → category, so we can both filter by category and annotate each row for display.
+    const dets = await this.detectorList(orgId);
+    const catOf: Record<string, string> = {};
+    for (const d of dets) catOf[d.id] = d.category;
+
     const where: any = { orgId };
     const ts: any = {};
     if (opts.from) ts[Op.gte] = new Date(opts.from);
     if (opts.to) ts[Op.lte] = new Date(opts.to);
     if (Object.keys(ts).length) where.ts = ts;
     if (opts.employee) where.userEmail = opts.employee;
-    if (opts.detector) where.detector = opts.detector;
     if (opts.source) where.source = opts.source;
     if (opts.action) where.action = opts.action;
+    if (opts.category) {
+      let ids = dets.filter((d) => d.category === opts.category).map((d) => d.id);
+      if (opts.detector) ids = ids.includes(opts.detector) ? [opts.detector] : [];
+      where.detector = { [Op.in]: ids.length ? ids : ["__none__"] }; // sentinel → matches nothing
+    } else if (opts.detector) {
+      where.detector = opts.detector;
+    }
 
     const { rows, count } = await this.detections.findAndCountAll({ where, order: [["ts", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize });
     const distinct = async (attr: string) =>
       (await this.detections.findAll({ where: { orgId }, attributes: [attr], group: [attr], raw: true })).map((r: any) => r[attr]).filter((v) => v != null).sort();
     return {
-      rows,
+      rows: rows.map((r: any) => ({ ...r.toJSON(), category: catOf[r.detector] ?? null })),
       total: count,
       page,
       pageSize,
-      facets: { employees: await distinct("userEmail"), detectors: await distinct("detector"), sources: await distinct("source") },
+      facets: {
+        employees: await distinct("userEmail"),
+        detectors: await distinct("detector"),
+        sources: await distinct("source"),
+        actions: await distinct("action"),
+      },
     };
   }
 }

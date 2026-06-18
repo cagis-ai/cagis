@@ -65,6 +65,7 @@ export class DlpController {
       detector: q?.detector || undefined,
       source: q?.source || undefined,
       action: q?.action || undefined,
+      category: q?.category || undefined,
     });
   }
 }
