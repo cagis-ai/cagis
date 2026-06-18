@@ -27,16 +27,17 @@ dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST 
 |---------|-----------|:--------------:|-------------|:--------------:|
 | Action inputs (command, file write, fetch, MCP args) | `PreToolUse` hook | ✅ | secret → escalate to `ask`; PII logged | none |
 | User prompt | `UserPromptSubmit` hook | ✅ | secret → **block**; PII logged | none |
-| Tool output (into model context) | `PostToolUse` hook | ✅ | secret → **redact** or **tokenize**; PII logged | none |
-| Token put-back (reversible) | vault + detok-on-approve (`AIREINS_DLP_TOKENIZE=1`) | ✅ opt-in | real value re-injected only on an approved action | none |
+| Tool output (into model context) | `PostToolUse` hook | ✅ | secret → **tokenize** (default) or redact (`AIREINS_DLP_TOKENIZE=0`); PII logged | none |
+| Token put-back (reversible) | vault + detok-on-approve (default on) | ✅ | real value re-injected only on an approved action | none |
 | Full request/response — **audit** | OTEL raw bodies → local collector | daemon + setup script | visibility only | **none** (collector scans locally) |
 | Full request/response — **audit (direct)** | OTEL raw bodies → `/v1/otlp/v1/logs` | settings env | visibility only | **yes** (bodies hit the server, scan-and-discard) |
 | Full request — **real-time enforce** | LLM gateway | ❌ separate infra | block / redact / tokenize the assembled request | **yes** (gateway is a full MITM) |
 
-Reversible tokenization round-trip: `PostToolUse` swaps a secret for a stable token
-(`RNS_<hash>`) and stashes the real value in a session-local vault (`~/.aireins/vault/`,
-chmod 600); `PreToolUse` re-injects the real value via `updatedInput` **only on an approved
-action**; `SessionEnd` wipes the vault. The model and the server only ever see the token.
+Reversible tokenization is the **default** for output secrets (no env needed): `PostToolUse`
+swaps a secret for a stable token (`RNS_<hash>`) and stashes the real value in a session-local
+vault (`~/.aireins/vault/`, chmod 600); `PreToolUse` re-injects the real value via
+`updatedInput` **only on an approved action**; `SessionEnd` wipes the vault. The model and the
+server only ever see the token. Set `AIREINS_DLP_TOKENIZE=0` for destructive redaction instead.
 
 OTEL collector setup is turnkey: `node <plugin>/hooks/aireins-otel-setup.mjs on` (and `off`).
 It points `ANTHROPIC`-unrelated `OTEL_*` env at a local collector daemon that scans bodies and

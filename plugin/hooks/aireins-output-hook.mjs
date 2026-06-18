@@ -2,10 +2,10 @@
 // Claude Code PostToolUse hook — DLP on tool RESULTS before they enter the model's context.
 // Scans the tool output locally for secrets (API key, private key, JWT, AWS key) and PII.
 //
-//   Default mode: secrets are REDACTED destructively ([REDACTED:<id>]) — gone for good.
-//   Tokenize mode (AIREINS_DLP_TOKENIZE=1): secrets are replaced with a stable token
-//     (RNS_xxx) and the real value is stashed in a session-local vault, so the PreToolUse
-//     hook can re-inject it at execution. The model still never sees the plaintext.
+//   Default (tokenize): secrets are replaced with a stable token (RNS_xxx) and the real value
+//     is stashed in a session-local vault, so the PreToolUse hook can re-inject it at
+//     execution (the model still never sees the plaintext). The vault is wiped on SessionEnd.
+//   Set AIREINS_DLP_TOKENIZE=0 to fall back to destructive redaction ([REDACTED:<id>]).
 //
 // PII is always log-only. Only {detector,count} metadata is reported — the matched value
 // never leaves the machine. Fail-open: any error leaves the output untouched.
@@ -23,7 +23,7 @@ const CFG = loadCfg();
 const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
 const DLP_URL = process.env.AIREINS_DLP_URL || process.env.AIACTIONS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
-const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE === "1";
+const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE !== "0"; // default on; "0" → destructive redaction
 
 async function report(toolName, hits, action) {
   if (!TOKEN || !hits.length) return;

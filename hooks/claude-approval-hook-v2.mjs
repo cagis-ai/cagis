@@ -18,7 +18,7 @@ import { scanText } from "./detectors.mjs";
 import { readVault } from "./vault.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE === "1";
+const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE !== "0"; // default on; "0" disables detokenization
 
 // Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
 function loadCfg() {
