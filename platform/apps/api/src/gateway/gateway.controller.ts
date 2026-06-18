@@ -126,6 +126,18 @@ export class GatewayController {
     return { decision: onTimeout, approvalId: id, timedOut: true };
   }
 
+  // DLP detection ingest for the prompt (UserPromptSubmit) and output (PostToolUse) hooks.
+  // Metadata only — `dlp` is [{detector,count}]; the matched value never reaches here.
+  @Post("dlp/event")
+  async dlpEvent(@Req() req: any, @Body() b: any) {
+    const raw = Array.isArray(b?.dlp) ? b.dlp : Array.isArray(b?.hits) ? b.hits : [];
+    const hits = raw.filter((h: any) => h && h.detector).map((h: any) => ({ detector: String(h.detector), count: Number(h.count) || 1 }));
+    if (hits.length) {
+      await this.dlp.record(req.agent.orgId, String(b?.source || "prompt"), req.agent.username || null, hits, String(b?.action || "logged"));
+    }
+    return { ok: true, recorded: hits.length };
+  }
+
   // Notification-only (idle / non-blocking waits).
   @Post("notify")
   async notify(@Req() req: any, @Body() b: any) {

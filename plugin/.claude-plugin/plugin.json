@@ -1,6 +1,6 @@
 {
   "name": "aireins",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
   "author": { "name": "Dinesh Kandakatla" },
   "homepage": "https://github.com/dinesh2648/AIReins",
@@ -20,6 +20,17 @@
     }
   },
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_DLP_URL=${user_config.api_base}/v1/dlp/event node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-prompt-hook.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*",
@@ -28,6 +39,18 @@
             "type": "command",
             "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_POLICY_URL=${user_config.api_base}/v1/policy/evaluate AIREINS_APPROVALS_URL=${user_config.api_base}/v1/approvals node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
             "timeout": 300
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env AIREINS_TOKEN=${user_config.agent_token} AIREINS_DLP_URL=${user_config.api_base}/v1/dlp/event node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-output-hook.mjs\"",
+            "timeout": 30
           }
         ]
       }

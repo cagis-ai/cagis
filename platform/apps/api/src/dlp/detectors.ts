@@ -9,7 +9,7 @@ export const DETECTORS: Detector[] = [
   { id: "credit_card", name: "Credit card", category: "pii", rx: /\b(?:\d[ -]*?){13,19}\b/g },
   { id: "ssn", name: "US SSN", category: "pii", rx: /\b\d{3}-\d{2}-\d{4}\b/g },
   { id: "aws_key", name: "AWS access key", category: "secret", rx: /\bAKIA[0-9A-Z]{16}\b/g },
-  { id: "private_key", name: "Private key block", category: "secret", rx: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g },
+  { id: "private_key", name: "Private key block", category: "secret", rx: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----)?/g },
   { id: "jwt", name: "JWT", category: "secret", rx: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
   { id: "api_key", name: "Generic API key/token", category: "secret", rx: /\b(?:sk|pk|rk|api|key|token|secret)[-_][A-Za-z0-9]{16,}\b/gi },
 ];
