@@ -11,3 +11,76 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_chat_id  text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS phone             text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS teams_ref         jsonb;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS teams_link_code   text;
+
+-- ===== Governance control-plane (merged from AIControlPanel) — all org-scoped =====
+
+-- Inventory: machines + the AI assets (agents/skills/MCP/hooks/automations) on them.
+CREATE TABLE IF NOT EXISTS devices (
+  id text PRIMARY KEY,
+  org_id uuid NOT NULL,
+  hostname text NOT NULL,
+  os text, os_version text,
+  user_id uuid, user_email text,
+  last_seen_at timestamptz,
+  created_at timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS devices_org_host ON devices(org_id, hostname);
+
+CREATE TABLE IF NOT EXISTS assets (
+  id text PRIMARY KEY,
+  org_id uuid NOT NULL,
+  device_id text,
+  type text NOT NULL,
+  name text NOT NULL,
+  owner_email text,
+  source text,
+  risk_level text,
+  first_seen_at timestamptz,
+  last_seen_at timestamptz,
+  meta jsonb,
+  created_at timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS assets_uniq ON assets(org_id, device_id, type, name);
+
+-- Usage / cost (OTLP telemetry + provider pollers).
+CREATE TABLE IF NOT EXISTS usage_events (
+  id text PRIMARY KEY,
+  org_id uuid NOT NULL,
+  ts timestamptz NOT NULL DEFAULT now(),
+  provider text, source text, user_email text, model text,
+  input_tokens integer DEFAULT 0, output_tokens integer DEFAULT 0,
+  cache_read_tokens integer DEFAULT 0, cache_write_tokens integer DEFAULT 0,
+  cost_usd numeric(12,6) DEFAULT 0,
+  channel text, meta jsonb
+);
+CREATE INDEX IF NOT EXISTS usage_events_org_ts ON usage_events(org_id, ts);
+
+CREATE TABLE IF NOT EXISTS seats (
+  id text PRIMARY KEY, org_id uuid NOT NULL,
+  provider text, user_email text, plan text, status text,
+  last_active_at timestamptz, monthly_cost_usd numeric(10,2),
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS connectors (
+  id text PRIMARY KEY, org_id uuid NOT NULL,
+  type text, name text, config_encrypted text,
+  status text DEFAULT 'active', last_sync_at timestamptz, last_error text,
+  created_at timestamptz DEFAULT now()
+);
+
+-- DLP: policies (detector → action) + detection log (metadata only).
+CREATE TABLE IF NOT EXISTS dlp_policies (
+  id text PRIMARY KEY, org_id uuid NOT NULL,
+  name text, description text, enabled boolean DEFAULT true,
+  priority integer DEFAULT 100, channels jsonb, rules jsonb,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS detections (
+  id text PRIMARY KEY, org_id uuid NOT NULL,
+  ts timestamptz NOT NULL DEFAULT now(),
+  source text, channel text, detector text, action text,
+  count integer DEFAULT 1, user_email text, meta jsonb
+);
+CREATE INDEX IF NOT EXISTS detections_org_ts ON detections(org_id, ts);

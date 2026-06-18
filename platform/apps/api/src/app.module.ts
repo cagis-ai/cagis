@@ -12,6 +12,9 @@ import { ApprovalsModule } from "./approvals/approvals.module";
 import { SlackModule } from "./slack/slack.module";
 import { OnboardingModule } from "./onboarding/onboarding.module";
 import { GatewayModule } from "./gateway/gateway.module";
+import { InventoryModule } from "./inventory/inventory.module";
+import { UsageModule } from "./usage/usage.module";
+import { DlpModule } from "./dlp/dlp.module";
 
 @Module({
   imports: [
@@ -32,6 +35,9 @@ import { GatewayModule } from "./gateway/gateway.module";
     SlackModule,
     OnboardingModule,
     GatewayModule,
+    InventoryModule,
+    UsageModule,
+    DlpModule,
   ],
   controllers: [HealthController, DownloadController],
 })

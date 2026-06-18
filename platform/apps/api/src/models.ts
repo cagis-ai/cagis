@@ -76,4 +76,106 @@ export class Approval extends Model {
   @Column(DataType.DATE) resolvedAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval];
+// ===== Governance control-plane (merged from AIControlPanel) — all org-scoped =====
+
+@Table({ tableName: "devices", timestamps: false, underscored: true })
+export class Device extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) hostname: string;
+  @Column(DataType.TEXT) os: string;
+  @Column(DataType.TEXT) osVersion: string;
+  @Column(DataType.UUID) userId: string;
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.DATE) lastSeenAt: Date;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+@Table({ tableName: "assets", timestamps: false, underscored: true })
+export class Asset extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) deviceId: string;
+  @Column(DataType.TEXT) type: string; // skill|agent|mcp_server|hook|ai_app|ide_extension|automation
+  @Column(DataType.TEXT) name: string;
+  @Column(DataType.TEXT) ownerEmail: string;
+  @Column(DataType.TEXT) source: string;
+  @Column(DataType.TEXT) riskLevel: string; // low|medium|high
+  @Column(DataType.DATE) firstSeenAt: Date;
+  @Column(DataType.DATE) lastSeenAt: Date;
+  @Column(DataType.JSONB) meta: any;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+@Table({ tableName: "usage_events", timestamps: false, underscored: true })
+export class UsageEvent extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.DATE) ts: Date;
+  @Column(DataType.TEXT) provider: string;
+  @Column(DataType.TEXT) source: string; // otel|admin_api|gateway
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.TEXT) model: string;
+  @Column(DataType.INTEGER) inputTokens: number;
+  @Column(DataType.INTEGER) outputTokens: number;
+  @Column(DataType.INTEGER) cacheReadTokens: number;
+  @Column(DataType.INTEGER) cacheWriteTokens: number;
+  @Column(DataType.DECIMAL(12, 6)) costUsd: number;
+  @Column(DataType.TEXT) channel: string;
+  @Column(DataType.JSONB) meta: any;
+}
+
+@Table({ tableName: "seats", timestamps: false, underscored: true })
+export class Seat extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) provider: string;
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.TEXT) plan: string;
+  @Column(DataType.TEXT) status: string;
+  @Column(DataType.DATE) lastActiveAt: Date;
+  @Column(DataType.DECIMAL(10, 2)) monthlyCostUsd: number;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+@Table({ tableName: "connectors", timestamps: false, underscored: true })
+export class Connector extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) type: string;
+  @Column(DataType.TEXT) name: string;
+  @Column(DataType.TEXT) configEncrypted: string;
+  @Column(DataType.TEXT) status: string;
+  @Column(DataType.DATE) lastSyncAt: Date;
+  @Column(DataType.TEXT) lastError: string;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+@Table({ tableName: "dlp_policies", timestamps: false, underscored: true })
+export class DlpPolicy extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) name: string;
+  @Column(DataType.TEXT) description: string;
+  @Column(DataType.BOOLEAN) enabled: boolean;
+  @Column(DataType.INTEGER) priority: number;
+  @Column(DataType.JSONB) channels: any;
+  @Column(DataType.JSONB) rules: any; // [{detector, action}]
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+@Table({ tableName: "detections", timestamps: false, underscored: true })
+export class Detection extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.DATE) ts: Date;
+  @Column(DataType.TEXT) source: string;
+  @Column(DataType.TEXT) channel: string;
+  @Column(DataType.TEXT) detector: string;
+  @Column(DataType.TEXT) action: string; // logged|masked|blocked
+  @Column(DataType.INTEGER) count: number;
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.JSONB) meta: any;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection];

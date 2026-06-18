@@ -4,12 +4,15 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye } from "lucide-react";
 
 const NAV: Record<string, { href: string; label: string; icon: any }[]> = {
   member: [{ href: "/dashboard", label: "My Agent", icon: User }],
   tenant_admin: [
     { href: "/dashboard", label: "My Agent", icon: User },
+    { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
+    { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
+    { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye },
     { href: "/dashboard/team", label: "Team", icon: Users },
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
     { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
@@ -18,6 +21,9 @@ const NAV: Record<string, { href: string; label: string; icon: any }[]> = {
   super_admin: [
     { href: "/dashboard", label: "My Agent", icon: User },
     { href: "/dashboard/tenants", label: "Tenants", icon: Building2 },
+    { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
+    { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
+    { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye },
   ],
 };
 
