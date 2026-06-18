@@ -4,7 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
 const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }] };
@@ -14,6 +14,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard", label: "My Agent", icon: User },
     { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
+    { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
     DLP_ITEM,
     { href: "/dashboard/team", label: "Team", icon: Users },
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
@@ -25,6 +26,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard/tenants", label: "Tenants", icon: Building2 },
     { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
+    { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
     DLP_ITEM,
   ],
 };

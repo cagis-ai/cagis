@@ -15,6 +15,7 @@ import { GatewayModule } from "./gateway/gateway.module";
 import { InventoryModule } from "./inventory/inventory.module";
 import { UsageModule } from "./usage/usage.module";
 import { DlpModule } from "./dlp/dlp.module";
+import { ConnectorsModule } from "./connectors/connectors.module";
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { DlpModule } from "./dlp/dlp.module";
     InventoryModule,
     UsageModule,
     DlpModule,
+    ConnectorsModule,
   ],
   controllers: [HealthController, DownloadController],
 })
