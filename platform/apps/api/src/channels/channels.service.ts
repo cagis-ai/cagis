@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Channel } from "../models";
 import { generateId } from "../common/crypto";
+import { randomBytes } from "node:crypto";
 
 @Injectable()
 export class ChannelsService {
@@ -22,6 +23,7 @@ export class ChannelsService {
       whatsappFrom: cfg.whatsapp_from || null,
       hasAppId: !!cfg.app_id,
       hasAppPassword: !!cfg.app_password,
+      webhookSecret: cfg.webhook_secret || null, // per-org URL secret for the public webhook (twilio/teams)
       createdAt: c.createdAt,
     };
   }
@@ -93,6 +95,7 @@ export class ChannelsService {
     if (data.authToken) cfg.auth_token = data.authToken;
     if (data.smsFrom !== undefined && data.smsFrom !== "") cfg.sms_from = data.smsFrom;
     if (data.whatsappFrom !== undefined && data.whatsappFrom !== "") cfg.whatsapp_from = data.whatsappFrom;
+    if (!cfg.webhook_secret) cfg.webhook_secret = randomBytes(16).toString("hex");
     if (existing) {
       await this.channels.update({ config: cfg, enabled: data.enabled ?? existing.enabled }, { where: { id: existing.id } });
       return existing.id;
@@ -118,6 +121,7 @@ export class ChannelsService {
     const cfg: any = existing?.config ? { ...(existing.config as any) } : {};
     if (data.appId) cfg.app_id = data.appId;
     if (data.appPassword) cfg.app_password = data.appPassword;
+    if (!cfg.webhook_secret) cfg.webhook_secret = randomBytes(16).toString("hex");
     if (existing) {
       await this.channels.update({ config: cfg, enabled: data.enabled ?? existing.enabled }, { where: { id: existing.id } });
       return existing.id;
@@ -134,5 +138,12 @@ export class ChannelsService {
   async findTeamsByAppId(appId: string) {
     const rows = await this.channels.findAll({ where: { type: "teams", enabled: true } });
     return rows.find((c) => (c.config as any)?.app_id === appId) || null;
+  }
+
+  // Resolve any enabled channel by its per-org webhook secret (public-webhook auth).
+  async findBySecret(secret: string) {
+    if (!secret) return null;
+    const rows = await this.channels.findAll({ where: { enabled: true } });
+    return rows.find((c) => (c.config as any)?.webhook_secret === secret) || null;
   }
 }

@@ -11,6 +11,7 @@ import { Select } from "@/components/ui/select";
 import { Slack, Send, ArrowUp, ArrowDown, Trash2, Plus } from "lucide-react";
 
 const CHANNEL_LABELS: Record<string, string> = { dialog: "Desktop dialog", slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", voice: "Voice call", teams: "MS Teams" };
+const API = process.env.NEXT_PUBLIC_API_URL || "";
 
 export default function IntegrationsPage() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -190,6 +191,12 @@ export default function IntegrationsPage() {
                 {twilio?.smsFrom && <span className="text-muted-foreground">SMS from {twilio.smsFrom}</span>}
                 {twilio?.whatsappFrom && <span className="text-muted-foreground">WhatsApp from {twilio.whatsappFrom}</span>}
               </div>
+              {twilio?.webhookSecret && (
+                <div className="space-y-1 rounded-md border bg-secondary p-2 text-xs">
+                  <div className="text-muted-foreground">Set this as the number's (&amp; WhatsApp sender's) inbound webhook in Twilio:</div>
+                  <code className="block break-all">{API}/v1/twilio/inbound?s={twilio.webhookSecret}</code>
+                </div>
+              )}
               <form onSubmit={saveTwilio} className="space-y-3 border-t pt-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5"><Label>Account SID</Label><Input value={tw.accountSid} onChange={(e) => setTw({ ...tw, accountSid: e.target.value })} placeholder={twilio?.hasSid ? "•••••• (keep)" : "ACxxxxxxxx"} className="font-mono" /></div>
@@ -203,8 +210,8 @@ export default function IntegrationsPage() {
                 <summary className="cursor-pointer text-primary font-medium">Setup &amp; inbound webhook</summary>
                 <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
                   <li>From the <b className="text-foreground">Twilio Console</b>: copy your <b>Account SID</b> + <b>Auth Token</b>; add an SMS-capable number and/or enable the <b>WhatsApp sender</b>.</li>
-                  <li>Set the number's (and WhatsApp sender's) <b className="text-foreground">inbound webhook</b> to <code>https://&lt;host&gt;/aireins/api/v1/twilio/inbound?s=&lt;secret&gt;</code> (HTTP POST).</li>
-                  <li>On the server set <code>TWILIO_WEBHOOK_SECRET=&lt;secret&gt;</code>, <code>ENABLE_TWILIO_DELIVERY=1</code>, and — for <b>voice</b> calls — <code>TWILIO_PUBLIC_BASE=https://&lt;host&gt;/aireins/api</code>; then restart.</li>
+                  <li>Set the number's (and WhatsApp sender's) <b className="text-foreground">inbound webhook</b> to the per-org URL shown above (HTTP POST).</li>
+                  <li>On the server set <code>ENABLE_TWILIO_DELIVERY=1</code> and — for <b>voice</b> — <code>TWILIO_PUBLIC_BASE=https://&lt;host&gt;/aireins/api</code>; restart. (The webhook secret is per-org — no shared env secret.)</li>
                   <li>Each employee saves their <b>phone number</b> on <b>My Agent</b>, then add WhatsApp/SMS to the escalation ladder below.</li>
                 </ol>
               </details>
@@ -227,6 +234,12 @@ export default function IntegrationsPage() {
                 <span className="flex items-center gap-2">App ID {teams?.hasAppId ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
                 <span className="flex items-center gap-2">App password {teams?.hasAppPassword ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
               </div>
+              {teams?.webhookSecret && (
+                <div className="space-y-1 rounded-md border bg-secondary p-2 text-xs">
+                  <div className="text-muted-foreground">Set this as the Azure Bot's messaging endpoint:</div>
+                  <code className="block break-all">{API}/v1/teams/messages?s={teams.webhookSecret}</code>
+                </div>
+              )}
               <form onSubmit={saveTeams} className="space-y-3 border-t pt-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5"><Label>Microsoft App ID</Label><Input value={tm.appId} onChange={(e) => setTm({ ...tm, appId: e.target.value })} placeholder={teams?.hasAppId ? "•••••• (keep)" : "00000000-0000-…"} className="font-mono" /></div>
@@ -238,9 +251,9 @@ export default function IntegrationsPage() {
                 <summary className="cursor-pointer text-primary font-medium">Setup (Azure Bot) &amp; messaging endpoint</summary>
                 <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
                   <li>In the <b className="text-foreground">Azure Portal</b> create an <b>Azure Bot</b> → copy its <b>Microsoft App ID</b> + create a <b>client secret</b>; paste both above.</li>
-                  <li>Set the bot's <b className="text-foreground">messaging endpoint</b> to <code>https://&lt;host&gt;/aireins/api/v1/teams/messages?s=&lt;secret&gt;</code>.</li>
+                  <li>Set the bot's <b className="text-foreground">messaging endpoint</b> to the per-org URL shown above.</li>
                   <li>Enable the <b>Microsoft Teams</b> channel on the bot and install it for your users.</li>
-                  <li>On the server set <code>TEAMS_WEBHOOK_SECRET=&lt;secret&gt;</code> + <code>ENABLE_TEAMS_DELIVERY=1</code>; restart.</li>
+                  <li>On the server set <code>ENABLE_TEAMS_DELIVERY=1</code> (and optionally <code>TEAMS_VALIDATE_JWT=1</code> to verify the Bot Framework JWT); restart. (Webhook secret is per-org — no shared env secret.)</li>
                   <li>Each employee links via <b>My Agent → Microsoft Teams</b> (get a code, send it to the bot), then add Teams to the ladder.</li>
                 </ol>
               </details>

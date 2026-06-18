@@ -381,25 +381,13 @@ export class DispatcherService implements OnModuleInit {
       const cfg: any = ch?.config || {};
       const user = await this.users.findById(userId);
       const base = (process.env.TWILIO_PUBLIC_BASE || "").replace(/\/+$/, "");
-      const secret = process.env.TWILIO_WEBHOOK_SECRET || "";
-      if (!cfg.account_sid || !cfg.auth_token || !cfg.sms_from || !user?.phone || !base) return false;
-      const url = `${base}/v1/twilio/voice/${approvalId}?s=${encodeURIComponent(secret)}`;
+      if (!cfg.account_sid || !cfg.auth_token || !cfg.sms_from || !cfg.webhook_secret || !user?.phone || !base) return false;
+      const url = `${base}/v1/twilio/voice/${approvalId}?s=${encodeURIComponent(cfg.webhook_secret)}`;
       return twilio.makeCall(cfg.account_sid, cfg.auth_token, cfg.sms_from, user.phone, url);
     } catch (e: any) {
       this.log.error(`twilio voice ${approvalId} failed: ${e.message}`);
       return false;
     }
-  }
-
-  // Verify an inbound Twilio request's X-Twilio-Signature. Returns false ONLY when a signature
-  // is present but invalid (→ reject); true otherwise (no signature / unresolved token → the
-  // caller still requires the URL secret, so this is strict-when-possible defense-in-depth).
-  async verifyTwilio(publicUrl: string, params: any, signature: string): Promise<boolean> {
-    if (!signature) return true;
-    const ch = await this.channels.findTwilioByNumber(params?.To || "");
-    const authToken = (ch?.config as any)?.auth_token;
-    if (!authToken) return true; // can't resolve token → rely on the URL secret
-    return twilio.validateSignature(authToken, publicUrl, params, signature);
   }
 
   // DTMF from the voice Gather webhook → resolve (1 = approve, 2 = deny).

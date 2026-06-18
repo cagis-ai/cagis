@@ -5,13 +5,15 @@ import { ApprovalsModule } from "../approvals/approvals.module";
 import { QuestionsModule } from "../questions/questions.module";
 import { SlackModule } from "../slack/slack.module";
 import { AgentTokenGuard } from "../common/agent-token.guard";
+import { WebhookThrottleGuard } from "../common/webhook-throttle.guard";
+import { ChannelsModule } from "../channels/channels.module";
 import { GatewayController } from "./gateway.controller";
 import { TwilioController } from "./twilio.controller";
 import { TeamsController } from "./teams.controller";
 
 @Module({
-  imports: [UsersModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule],
-  providers: [AgentTokenGuard],
+  imports: [UsersModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule, ChannelsModule],
+  providers: [AgentTokenGuard, WebhookThrottleGuard],
   controllers: [GatewayController, TwilioController, TeamsController],
 })
 export class GatewayModule {}

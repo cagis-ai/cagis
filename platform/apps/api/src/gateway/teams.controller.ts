@@ -1,26 +1,27 @@
-import { Body, Controller, Headers, Post, Query, Res } from "@nestjs/common";
+import { Body, Controller, Headers, Post, Query, Res, UseGuards } from "@nestjs/common";
 import { Response } from "express";
 import { DispatcherService } from "../slack/dispatcher.service";
+import { ChannelsService } from "../channels/channels.service";
 import { verifyInboundJwt } from "../teams/teams-api";
+import { WebhookThrottleGuard } from "../common/webhook-throttle.guard";
 
-// PUBLIC Bot Framework messaging endpoint — set as the Azure Bot's endpoint (with
-// ?s=<TEAMS_WEBHOOK_SECRET>). Two layers: the URL secret as a cheap first gate, and (opt-in via
-// TEAMS_VALIDATE_JWT=1) cryptographic validation of the Bot Framework JWT. NOT behind the
-// AgentTokenGuard — Teams can't send an agent token.
+// PUBLIC Bot Framework messaging endpoint (no agent token). Auth = a PER-ORG URL secret (?s=…)
+// that resolves the org's channel, PLUS (opt-in via TEAMS_VALIDATE_JWT=1) the Bot Framework
+// JWT validated against that org's app id. Rate-limited per IP.
 @Controller("v1/teams")
+@UseGuards(WebhookThrottleGuard)
 export class TeamsController {
-  constructor(private readonly dispatcher: DispatcherService) {}
+  constructor(private readonly dispatcher: DispatcherService, private readonly channels: ChannelsService) {}
 
   @Post("messages")
   async messages(@Query("s") s: string, @Headers("authorization") auth: string, @Body() b: any, @Res() res: Response) {
-    const secret = process.env.TEAMS_WEBHOOK_SECRET || "";
-    if (!secret || s !== secret) {
+    const ch: any = await this.channels.findBySecret(s);
+    if (!ch || ch.type !== "teams") {
       res.status(403).send();
       return;
     }
     if (process.env.TEAMS_VALIDATE_JWT === "1") {
-      const appId = String(b?.recipient?.id || "").replace(/^28:/, "");
-      if (!(await verifyInboundJwt(auth || "", appId))) {
+      if (!(await verifyInboundJwt(auth || "", ch.config?.app_id || ""))) {
         res.status(403).send();
         return;
       }
