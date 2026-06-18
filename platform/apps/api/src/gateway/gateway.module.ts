@@ -6,10 +6,11 @@ import { QuestionsModule } from "../questions/questions.module";
 import { SlackModule } from "../slack/slack.module";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { GatewayController } from "./gateway.controller";
+import { TwilioController } from "./twilio.controller";
 
 @Module({
   imports: [UsersModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule],
   providers: [AgentTokenGuard],
-  controllers: [GatewayController],
+  controllers: [GatewayController, TwilioController],
 })
 export class GatewayModule {}

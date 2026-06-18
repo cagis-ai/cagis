@@ -10,8 +10,8 @@ import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/ui/select";
 import { Slack, Send, ArrowUp, ArrowDown, Trash2, Plus } from "lucide-react";
 
-const CHANNEL_LABELS: Record<string, string> = { slack: "Slack", telegram: "Telegram" };
-const CHANNEL_OPTS = ["slack", "telegram"]; // channels that deliver today
+const CHANNEL_LABELS: Record<string, string> = { slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS" };
+const CHANNEL_OPTS = ["slack", "telegram", "whatsapp", "sms"]; // channels that deliver today
 
 export default function IntegrationsPage() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -24,6 +24,9 @@ export default function IntegrationsPage() {
   const [tgBot, setTgBot] = useState("");
   const [tgSaving, setTgSaving] = useState(false);
   const [tgMsg, setTgMsg] = useState("");
+  const [tw, setTw] = useState({ accountSid: "", authToken: "", smsFrom: "", whatsappFrom: "" });
+  const [twSaving, setTwSaving] = useState(false);
+  const [twMsg, setTwMsg] = useState("");
   const [chain, setChain] = useState<{ channel: string; windowSec: number }[]>([]);
   const [chainSaving, setChainSaving] = useState(false);
   const [chainMsg, setChainMsg] = useState("");
@@ -36,6 +39,7 @@ export default function IntegrationsPage() {
   useEffect(() => { load(); }, []);
   const slack = channels.find((c) => c.type === "slack");
   const telegram = channels.find((c) => c.type === "telegram");
+  const twilio = channels.find((c) => c.type === "twilio");
 
   async function saveSlack(e: any) {
     e.preventDefault(); setSaving(true); setMsg("");
@@ -58,6 +62,17 @@ export default function IntegrationsPage() {
   async function toggleTelegram() {
     if (!telegram) return;
     try { await apiJson(`/channels/${telegram.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !telegram.enabled }) }); load(); } catch (e: any) { alert(e.message); }
+  }
+  async function saveTwilio(e: any) {
+    e.preventDefault(); setTwSaving(true); setTwMsg("");
+    try {
+      await apiJson("/channels/twilio", { method: "POST", body: JSON.stringify({ accountSid: tw.accountSid || undefined, authToken: tw.authToken || undefined, smsFrom: tw.smsFrom || undefined, whatsappFrom: tw.whatsappFrom || undefined, enabled: true }) });
+      setTw({ accountSid: "", authToken: "", smsFrom: "", whatsappFrom: "" }); setTwMsg("Saved."); load();
+    } catch (e: any) { alert(e.message); } finally { setTwSaving(false); }
+  }
+  async function toggleTwilio() {
+    if (!twilio) return;
+    try { await apiJson(`/channels/${twilio.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !twilio.enabled }) }); load(); } catch (e: any) { alert(e.message); }
   }
 
   function addStep() { setChain([...chain, { channel: CHANNEL_OPTS[0], windowSec: 60 }]); }
@@ -135,6 +150,45 @@ export default function IntegrationsPage() {
                 <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
                   <li>In Telegram, message <b className="text-foreground">@BotFather</b> → <code>/newbot</code> → name it. Copy the <b>bot token</b> and paste it above.</li>
                   <li>Each employee opens the bot and sends it any message — it replies with their <b>chat ID</b>; they paste that on <b>My Agent → Telegram</b>.</li>
+                </ol>
+              </details>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <div className="flex items-center justify-between p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#F22F46] text-xs font-bold text-white">TW</div>
+                <div><h3 className="font-semibold tracking-tight">Twilio · WhatsApp / SMS</h3><p className="text-sm text-muted-foreground">{twilio ? (twilio.hasSid && twilio.hasAuthToken ? "Connected" : "Partially configured") : "Not connected"}</p></div>
+              </div>
+              <div className="flex items-center gap-2">
+                {twilio && <Badge variant={twilio.enabled ? "success" : "muted"}>{twilio.enabled ? "enabled" : "disabled"}</Badge>}
+                {twilio && <Switch checked={twilio.enabled} onCheckedChange={toggleTwilio} />}
+              </div>
+            </div>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                <span className="flex items-center gap-2">Account SID {twilio?.hasSid ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+                <span className="flex items-center gap-2">Auth token {twilio?.hasAuthToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+                {twilio?.smsFrom && <span className="text-muted-foreground">SMS from {twilio.smsFrom}</span>}
+                {twilio?.whatsappFrom && <span className="text-muted-foreground">WhatsApp from {twilio.whatsappFrom}</span>}
+              </div>
+              <form onSubmit={saveTwilio} className="space-y-3 border-t pt-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5"><Label>Account SID</Label><Input value={tw.accountSid} onChange={(e) => setTw({ ...tw, accountSid: e.target.value })} placeholder={twilio?.hasSid ? "•••••• (keep)" : "ACxxxxxxxx"} className="font-mono" /></div>
+                  <div className="space-y-1.5"><Label>Auth token</Label><Input value={tw.authToken} onChange={(e) => setTw({ ...tw, authToken: e.target.value })} placeholder={twilio?.hasAuthToken ? "•••••• (keep)" : "your auth token"} className="font-mono" /></div>
+                  <div className="space-y-1.5"><Label>SMS from number</Label><Input value={tw.smsFrom} onChange={(e) => setTw({ ...tw, smsFrom: e.target.value })} placeholder="+14155551234" className="font-mono" /></div>
+                  <div className="space-y-1.5"><Label>WhatsApp from</Label><Input value={tw.whatsappFrom} onChange={(e) => setTw({ ...tw, whatsappFrom: e.target.value })} placeholder="+14155238886" className="font-mono" /></div>
+                </div>
+                <div className="flex items-center gap-3"><Button type="submit" disabled={twSaving}>{twSaving ? "Saving…" : "Save Twilio"}</Button>{twMsg && <span className="text-sm text-emerald-600">{twMsg}</span>}</div>
+              </form>
+              <details className="text-xs">
+                <summary className="cursor-pointer text-primary font-medium">Setup &amp; inbound webhook</summary>
+                <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+                  <li>From the <b className="text-foreground">Twilio Console</b>: copy your <b>Account SID</b> + <b>Auth Token</b>; add an SMS-capable number and/or enable the <b>WhatsApp sender</b>.</li>
+                  <li>Set the number's (and WhatsApp sender's) <b className="text-foreground">inbound webhook</b> to <code>https://&lt;host&gt;/aireins/api/v1/twilio/inbound?s=&lt;secret&gt;</code> (HTTP POST).</li>
+                  <li>On the server set <code>TWILIO_WEBHOOK_SECRET=&lt;secret&gt;</code> and <code>ENABLE_TWILIO_DELIVERY=1</code>, then restart.</li>
+                  <li>Each employee saves their <b>phone number</b> on <b>My Agent</b>, then add WhatsApp/SMS to the escalation ladder below.</li>
                 </ol>
               </details>
             </CardContent>

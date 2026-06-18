@@ -36,6 +36,18 @@ export class ChannelsController {
     return { id };
   }
 
+  @Post("twilio")
+  async twilio(@Req() req: any, @Body() b: any) {
+    const id = await this.channels.upsertTwilio(this.orgId(req, b?.org), {
+      accountSid: b?.accountSid,
+      authToken: b?.authToken,
+      smsFrom: b?.smsFrom,
+      whatsappFrom: b?.whatsappFrom,
+      enabled: b?.enabled,
+    });
+    return { id };
+  }
+
   @Patch(":id")
   async patch(@Req() req: any, @Param("id") id: string, @Body() b: any) {
     await this.channels.setEnabled(this.orgId(req, b?.org), id, b?.enabled !== false);

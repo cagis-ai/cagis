@@ -26,6 +26,7 @@ export class User extends Model {
   @Column(DataType.UUID) orgId: string;
   @Column(DataType.TEXT) slackUserId: string;
   @Column(DataType.TEXT) telegramChatId: string;
+  @Column(DataType.TEXT) phone: string;
   @Column(DataType.TEXT) apiTokenHash: string;
   @Column(DataType.DATE) createdAt: Date;
 }

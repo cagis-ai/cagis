@@ -95,6 +95,12 @@ export class UsersController {
     return { ok: true };
   }
 
+  @Post("me/phone")
+  async phone(@Req() req: any, @Body() b: any) {
+    await this.users.setPhone(req.user.sub, (b?.phone || "").trim() || null);
+    return { ok: true };
+  }
+
   @Post("me/password")
   async password(@Req() req: any, @Body() b: any) {
     if (!b?.currentPassword || !b?.newPassword) throw new BadRequestException("currentPassword and newPassword required");

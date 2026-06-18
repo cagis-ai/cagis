@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Key, MessageSquare, Lock, RefreshCw, Send } from "lucide-react";
+import { Copy, Key, MessageSquare, Lock, RefreshCw, Send, Phone } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 
@@ -15,11 +15,12 @@ export default function MyAgentPage() {
   const [token, setToken] = useState(""); // raw token, shown once after generation
   const [slackId, setSlackId] = useState("");
   const [telegramId, setTelegramId] = useState("");
+  const [phone, setPhone] = useState("");
   const [pw, setPw] = useState({ currentPassword: "", newPassword: "" });
   const [msg, setMsg] = useState("");
 
   function loadMe() {
-    apiJson("/auth/me").then((m) => { setMe(m); setSlackId(m.slackUserId || ""); setTelegramId(m.telegramChatId || ""); }).catch(() => {});
+    apiJson("/auth/me").then((m) => { setMe(m); setSlackId(m.slackUserId || ""); setTelegramId(m.telegramChatId || ""); setPhone(m.phone || ""); }).catch(() => {});
   }
   useEffect(() => { loadMe(); }, []);
 
@@ -34,6 +35,10 @@ export default function MyAgentPage() {
   async function saveTelegram(e: any) {
     e.preventDefault();
     try { await apiJson("/me/telegram", { method: "POST", body: JSON.stringify({ telegramChatId: telegramId }) }); setMsg("Telegram chat ID saved."); loadMe(); } catch (e: any) { alert(e.message); }
+  }
+  async function savePhone(e: any) {
+    e.preventDefault();
+    try { await apiJson("/me/phone", { method: "POST", body: JSON.stringify({ phone }) }); setMsg("Phone number saved."); loadMe(); } catch (e: any) { alert(e.message); }
   }
   async function changePw(e: any) {
     e.preventDefault();
@@ -141,6 +146,19 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
               <li>Paste that number above and Save.</li>
             </ol>
           </details>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><Phone className="h-4 w-4" /> Phone number</CardTitle>
+          <CardDescription>For WhatsApp / SMS / voice approvals — E.164 format (e.g. +14155551234). Used if your org's ladder includes Twilio channels.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={savePhone} className="flex gap-2 max-w-md">
+            <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+14155551234" className="font-mono" />
+            <Button type="submit">Save</Button>
+          </form>
         </CardContent>
       </Card>
 

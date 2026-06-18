@@ -6,6 +6,7 @@ import { ApprovalsService } from "../approvals/approvals.service";
 import { QuestionsService } from "../questions/questions.service";
 import { dmUser, updateMessage } from "./slack-api";
 import * as tg from "../telegram/telegram-api";
+import * as twilio from "../twilio/twilio-api";
 
 type PresentInfo = { toolName?: string; subject?: string; summary?: string; risk?: string; cwd?: string };
 
@@ -44,6 +45,7 @@ export class DispatcherService implements OnModuleInit {
   private readonly log = new Logger("Dispatcher");
   private readonly enabledSlack = process.env.ENABLE_SLACK_DELIVERY === "1";
   private readonly enabledTelegram = process.env.ENABLE_TELEGRAM_DELIVERY === "1";
+  private readonly enabledTwilio = process.env.ENABLE_TWILIO_DELIVERY === "1";
   private readonly msgRefs = new Map<string, { botToken: string; channel: string; ts: string }>();
   private readonly askMsgRefs = new Map<string, { botToken: string; channel: string; ts: string }>();
   private readonly qText = new Map<string, string>();
@@ -53,6 +55,8 @@ export class DispatcherService implements OnModuleInit {
   private readonly tgAskRefs = new Map<string, { token: string; chatId: string | number; messageId: number }>();
   private readonly tgAskByMsg = new Map<number, string>();
   private readonly tgPollers = new Map<string, { stop: boolean }>();
+  // Twilio: normalized phone -> approvalId we last messaged; the inbound reply resolves it.
+  private readonly phoneToApproval = new Map<string, string>();
 
   constructor(
     private readonly channels: ChannelsService,
@@ -68,8 +72,8 @@ export class DispatcherService implements OnModuleInit {
       this.settle(id, decision, decidedBy).catch((e) => this.log.warn(`slack settle failed: ${e.message}`));
       this.settleTelegram(id, decision, decidedBy).catch((e) => this.log.warn(`telegram settle failed: ${e.message}`));
     });
-    if (!this.enabledSlack && !this.enabledTelegram) {
-      this.log.log("Delivery DORMANT (set ENABLE_SLACK_DELIVERY=1 and/or ENABLE_TELEGRAM_DELIVERY=1)");
+    if (!this.enabledSlack && !this.enabledTelegram && !this.enabledTwilio) {
+      this.log.log("Delivery DORMANT (set ENABLE_SLACK_DELIVERY / ENABLE_TELEGRAM_DELIVERY / ENABLE_TWILIO_DELIVERY = 1)");
       return;
     }
     if (this.enabledSlack) await this.startSockets();
@@ -334,6 +338,40 @@ export class DispatcherService implements OnModuleInit {
     await tg.editMessage(r.token, r.chatId, r.messageId, `✅ You answered: ${truncate(answer || "(no answer)", 300)}`);
   }
 
+  // ---------------- Twilio (SMS / WhatsApp) ----------------
+  private async presentTwilio(mode: "sms" | "whatsapp", approvalId: string, orgId: string, userId: string, info: PresentInfo): Promise<boolean> {
+    try {
+      const ch = await this.channels.findEnabledTwilio(orgId);
+      const cfg: any = ch?.config || {};
+      const user = await this.users.findById(userId);
+      if (!cfg.account_sid || !cfg.auth_token || !user?.phone) return false;
+      const wa = (n: string) => (n.startsWith("whatsapp:") ? n : `whatsapp:${n}`);
+      const from = mode === "whatsapp" ? (cfg.whatsapp_from ? wa(cfg.whatsapp_from) : "") : cfg.sms_from || "";
+      if (!from) return false;
+      const to = mode === "whatsapp" ? wa(user.phone) : user.phone;
+      const detail = [info.toolName ? `Tool: ${info.toolName}` : null, info.subject ? `Action: ${truncate(info.subject, 180)}` : null, info.risk ? `Risk: ${info.risk}` : null]
+        .filter(Boolean)
+        .join(" | ");
+      const body = `Reins: an AI agent needs your approval. ${detail}\nReply ALLOW or DENY.`;
+      const ok = await twilio.sendMessage(cfg.account_sid, cfg.auth_token, from, to, body);
+      if (ok) this.phoneToApproval.set(twilio.normalizePhone(user.phone), approvalId);
+      return ok;
+    } catch (e: any) {
+      this.log.error(`twilio present ${approvalId} failed: ${e.message}`);
+      return false;
+    }
+  }
+
+  // Inbound SMS/WhatsApp reply (from the public webhook) → resolve the approval last sent to that phone.
+  handleTwilioReply(from: string, body: string) {
+    const phone = twilio.normalizePhone(from);
+    const decision = twilio.parseDecision(body);
+    const approvalId = this.phoneToApproval.get(phone);
+    if (!decision || !approvalId) return;
+    this.phoneToApproval.delete(phone);
+    this.approvals.resolve(approvalId, decision, `twilio:${phone}`).catch(() => {});
+  }
+
   // ---------------- public, multi-channel ----------------
   async present(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
     if (this.enabledSlack) await this.presentSlack(approvalId, orgId, userId, info);
@@ -344,6 +382,7 @@ export class DispatcherService implements OnModuleInit {
   async presentVia(channel: string, approvalId: string, orgId: string, userId: string, info: PresentInfo): Promise<boolean> {
     if (channel === "slack" && this.enabledSlack) return this.presentSlack(approvalId, orgId, userId, info);
     if (channel === "telegram" && this.enabledTelegram) return this.presentTelegram(approvalId, orgId, userId, info);
+    if ((channel === "sms" || channel === "whatsapp") && this.enabledTwilio) return this.presentTwilio(channel, approvalId, orgId, userId, info);
     return false;
   }
 

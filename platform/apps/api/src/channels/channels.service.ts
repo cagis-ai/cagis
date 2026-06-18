@@ -16,6 +16,10 @@ export class ChannelsService {
       enabled: c.enabled,
       hasBotToken: !!cfg.bot_token,
       hasAppToken: !!cfg.app_token,
+      hasSid: !!cfg.account_sid,
+      hasAuthToken: !!cfg.auth_token,
+      smsFrom: cfg.sms_from || null,
+      whatsappFrom: cfg.whatsapp_from || null,
       createdAt: c.createdAt,
     };
   }
@@ -78,5 +82,24 @@ export class ChannelsService {
   // All enabled Telegram channels across orgs — used to start delivery pollers.
   allEnabledTelegram() {
     return this.channels.findAll({ where: { type: "telegram", enabled: true } });
+  }
+
+  async upsertTwilio(orgId: string, data: { accountSid?: string; authToken?: string; smsFrom?: string; whatsappFrom?: string; enabled?: boolean }) {
+    const existing = await this.channels.findOne({ where: { orgId, type: "twilio" } });
+    const cfg: any = existing?.config ? { ...(existing.config as any) } : {};
+    if (data.accountSid) cfg.account_sid = data.accountSid;
+    if (data.authToken) cfg.auth_token = data.authToken;
+    if (data.smsFrom !== undefined && data.smsFrom !== "") cfg.sms_from = data.smsFrom;
+    if (data.whatsappFrom !== undefined && data.whatsappFrom !== "") cfg.whatsapp_from = data.whatsappFrom;
+    if (existing) {
+      await this.channels.update({ config: cfg, enabled: data.enabled ?? existing.enabled }, { where: { id: existing.id } });
+      return existing.id;
+    }
+    const created = await this.channels.create({ id: generateId(), orgId, type: "twilio", config: cfg, enabled: data.enabled ?? true, createdAt: new Date() } as any);
+    return created.id;
+  }
+
+  findEnabledTwilio(orgId: string) {
+    return this.channels.findOne({ where: { orgId, type: "twilio", enabled: true } });
   }
 }
