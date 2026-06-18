@@ -10,8 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/ui/select";
 import { Slack, Send, ArrowUp, ArrowDown, Trash2, Plus } from "lucide-react";
 
-const CHANNEL_LABELS: Record<string, string> = { slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", voice: "Voice call" };
-const CHANNEL_OPTS = ["slack", "telegram", "whatsapp", "sms", "voice"]; // channels that deliver today
+const CHANNEL_LABELS: Record<string, string> = { dialog: "Desktop dialog", slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", voice: "Voice call" };
 
 export default function IntegrationsPage() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -40,6 +39,9 @@ export default function IntegrationsPage() {
   const slack = channels.find((c) => c.type === "slack");
   const telegram = channels.find((c) => c.type === "telegram");
   const twilio = channels.find((c) => c.type === "twilio");
+  // Only connected + enabled channels appear in the ladder. The desktop dialog is always
+  // available (it runs on the developer's machine — no setup).
+  const available = ["dialog", ...(slack?.enabled ? ["slack"] : []), ...(telegram?.enabled ? ["telegram"] : []), ...(twilio?.enabled ? ["whatsapp", "sms", "voice"] : [])];
 
   async function saveSlack(e: any) {
     e.preventDefault(); setSaving(true); setMsg("");
@@ -75,7 +77,7 @@ export default function IntegrationsPage() {
     try { await apiJson(`/channels/${twilio.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !twilio.enabled }) }); load(); } catch (e: any) { alert(e.message); }
   }
 
-  function addStep() { setChain([...chain, { channel: CHANNEL_OPTS[0], windowSec: 60 }]); }
+  function addStep() { setChain([...chain, { channel: available[0] || "dialog", windowSec: 60 }]); }
   function updateStep(i: number, patch: any) { setChain(chain.map((s, idx) => (idx === i ? { ...s, ...patch } : s))); }
   function removeStep(i: number) { setChain(chain.filter((_, idx) => idx !== i)); }
   function move(i: number, dir: number) {
@@ -198,9 +200,9 @@ export default function IntegrationsPage() {
             <CardHeader>
               <CardTitle className="text-base">Escalation ladder</CardTitle>
               <CardDescription>
-                If no one answers the desktop dialog, Reins tries these channels <b>in order</b> — each waits its window
-                before falling through to the next, then your on-timeout policy decides. Leave empty to notify all enabled
-                channels at once.
+                Reins tries these steps <b>in order</b> — each waits its window before falling through to the next, then
+                your on-timeout policy decides. Add <b>Desktop dialog</b> as a step (it runs on the developer's machine);
+                only channels you've connected &amp; enabled above appear here. Empty = notify all enabled channels at once.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -208,8 +210,8 @@ export default function IntegrationsPage() {
               {chain.map((s, i) => (
                 <div key={i} className="flex items-center gap-2">
                   <span className="w-5 text-xs text-muted-foreground">{i + 1}.</span>
-                  <Select value={s.channel} onChange={(e) => updateStep(i, { channel: e.target.value })} className="h-9 w-40">
-                    {CHANNEL_OPTS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c] || c}</option>)}
+                  <Select value={s.channel} onChange={(e) => updateStep(i, { channel: e.target.value })} className="h-9 w-44">
+                    {Array.from(new Set([s.channel, ...available])).map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c] || c}{available.includes(c) ? "" : " (disabled)"}</option>)}
                   </Select>
                   <span className="text-sm text-muted-foreground">wait</span>
                   <Input type="number" min={5} max={600} value={s.windowSec} onChange={(e) => updateStep(i, { windowSec: Number(e.target.value) })} className="h-9 w-20" />
@@ -224,7 +226,7 @@ export default function IntegrationsPage() {
                 <Button size="sm" onClick={saveChain} disabled={chainSaving}>{chainSaving ? "Saving…" : "Save ladder"}</Button>
                 {chainMsg && <span className="text-sm text-emerald-600">{chainMsg}</span>}
               </div>
-              <p className="text-xs text-muted-foreground border-t pt-3">The desktop dialog at the developer's machine is always tried first (~25s). Only channels you've connected &amp; enabled above will deliver.</p>
+              <p className="text-xs text-muted-foreground border-t pt-3">Tip: put <b>Desktop dialog</b> first so at-desk approvals resolve instantly, then add remote channels as fallback. Disabling a channel above removes it from the options here. (Desktop-dialog control needs plugin v1.2.0+ on the developer's machine.)</p>
             </CardContent>
           </Card>
 

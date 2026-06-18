@@ -123,11 +123,12 @@ async function serverEvaluate(toolName, subject, risk) {
       signal: ctrl.signal,
     });
     clearTimeout(t);
-    if (!res.ok) return null;
+    if (!res.ok) return { decision: null, dialog: null };
     const data = await res.json();
-    return ["allow", "deny", "ask"].includes(data.decision) ? data.decision : null;
+    const decision = ["allow", "deny", "ask"].includes(data.decision) ? data.decision : null;
+    return { decision, dialog: data.dialog || null };
   } catch {
-    return null;
+    return { decision: null, dialog: null };
   }
 }
 
@@ -190,14 +191,18 @@ async function main() {
   const { summary, subject, risk } = describe(toolName, toolInput);
 
   // 1) Platform policy (server), with offline fallback to local policy.json.
-  let effect = await serverEvaluate(toolName, subject, risk);
+  const evald = await serverEvaluate(toolName, subject, risk);
+  let effect = evald.decision;
   if (effect === null) effect = localEvaluate(toolName, subject);
   if (effect === "allow") emit("allow", "Auto-approved by policy.");
   if (effect === "deny") emit("deny", "Auto-denied by policy.");
 
-  // 2) ask -> local desktop dialog.
-  if (LOCAL_PROMPT !== "off") {
-    const local = await askLocalDialog(toolName, summary, subject, risk, LOCAL_TIMEOUT_SEC);
+  // 2) ask -> local desktop dialog. Honor the tenant's dialog config from the server
+  //    (enabled + window); fall back to the env settings if absent (older API / offline).
+  const dialogOn = evald.dialog ? !!evald.dialog.enabled : LOCAL_PROMPT !== "off";
+  const dialogSec = (evald.dialog && evald.dialog.windowSec) || LOCAL_TIMEOUT_SEC;
+  if (dialogOn) {
+    const local = await askLocalDialog(toolName, summary, subject, risk, dialogSec);
     if (local === "allow") emit("allow", "Approved locally (desktop dialog).");
     if (local === "deny") emit("deny", "Denied locally (desktop dialog).");
   }

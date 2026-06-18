@@ -115,7 +115,7 @@ export class ApprovalsService {
     const chain = org?.escalationChain;
     if (!Array.isArray(chain)) return [];
     return chain
-      .filter((s: any) => s && typeof s.channel === "string")
+      .filter((s: any) => s && typeof s.channel === "string" && s.channel !== "dialog")
       .map((s: any) => ({ channel: s.channel, windowSec: Number(s.windowSec) || 60 }));
   }
 

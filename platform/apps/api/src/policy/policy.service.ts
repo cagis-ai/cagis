@@ -81,6 +81,13 @@ export class PolicyService {
     const subject = input.subject || "";
     const reqRank = this.riskRank(input.risk);
 
+    // Desktop-dialog tier config for the hook, derived from the escalation chain:
+    // no chain → dialog on (25s, legacy); chain has a "dialog" step → on with its window;
+    // chain without "dialog" → off (escalate straight to the remote channels).
+    const chain = Array.isArray(org?.escalationChain) ? (org!.escalationChain as any[]) : [];
+    const dlg = chain.find((s: any) => s?.channel === "dialog");
+    const dialog = chain.length === 0 ? { enabled: true, windowSec: 25 } : dlg ? { enabled: true, windowSec: Number(dlg.windowSec) || 25 } : { enabled: false, windowSec: 0 };
+
     for (const r of rules) {
       if (!r.enabled) continue;
       if (r.toolPattern && r.toolPattern !== "*") {
@@ -98,20 +105,20 @@ export class PolicyService {
         }
       }
       if (r.maxRisk && reqRank > this.riskRank(r.maxRisk)) continue;
-      return { decision: r.effect, matchedRule: { id: r.id, description: r.description } };
+      return { decision: r.effect, matchedRule: { id: r.id, description: r.description }, dialog };
     }
     // Risk-based auto-decision — applies when no explicit rule matched.
     const rp = (org?.riskPolicy as any) || {};
     const riskEffect = rp[input.risk || ""];
     if (["allow", "deny", "ask"].includes(riskEffect)) {
-      return { decision: riskEffect, matchedRule: { id: null, description: `${input.risk} risk → ${riskEffect}` } };
+      return { decision: riskEffect, matchedRule: { id: null, description: `${input.risk} risk → ${riskEffect}` }, dialog };
     }
-    return { decision: org?.defaultEffect || "ask", matchedRule: null };
+    return { decision: org?.defaultEffect || "ask", matchedRule: null, dialog };
   }
 
   // Ordered escalation ladder: [{channel, windowSec}]. Validates channels + clamps windows.
   async setEscalationChain(orgId: string, chain: any[]) {
-    const ALLOWED = ["slack", "telegram", "whatsapp", "sms", "voice", "teams"];
+    const ALLOWED = ["dialog", "slack", "telegram", "whatsapp", "sms", "voice", "teams"];
     const clean = Array.isArray(chain)
       ? chain
           .filter((s) => s && ALLOWED.includes(s.channel))
