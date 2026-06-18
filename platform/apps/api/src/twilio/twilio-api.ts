@@ -1,6 +1,24 @@
 // Twilio REST helper — zero-dep (global fetch + Basic auth). Sends SMS / WhatsApp messages.
 // Replies arrive via the inbound webhook (TwilioController), so Twilio needs a PUBLIC URL —
 // unlike Slack (Socket Mode) and Telegram (long-poll).
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// Validate the X-Twilio-Signature header: HMAC-SHA1 of (full request URL + POST params sorted
+// by key, name+value concatenated), base64, keyed by the account Auth Token. Verified against
+// Twilio's documented test vector.
+export function validateSignature(authToken: string, url: string, params: Record<string, any>, signature: string): boolean {
+  if (!authToken || !signature) return false;
+  let data = url;
+  for (const k of Object.keys(params || {}).sort()) data += k + (params[k] ?? "");
+  const expected = createHmac("sha1", authToken).update(Buffer.from(data, "utf8")).digest("base64");
+  try {
+    const a = Buffer.from(expected);
+    const b = Buffer.from(signature);
+    return a.length === b.length && timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
 
 export function normalizePhone(p: string): string {
   return String(p || "").replace(/^whatsapp:/i, "").replace(/[^\d+]/g, "");

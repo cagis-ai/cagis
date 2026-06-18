@@ -1,9 +1,46 @@
 // Microsoft Bot Framework helper — zero-dep (global fetch). Sends PROACTIVE Teams messages
 // (Adaptive Cards) with an app-only token. Teams pushes inbound activities (card submits + the
 // link message) to a PUBLIC webhook (TeamsController). Untested scaffold — needs an Azure Bot.
-import { randomBytes } from "node:crypto";
+import { randomBytes, createPublicKey, verify as cryptoVerify } from "node:crypto";
 
 let cache: { appId: string; token: string; exp: number } = { appId: "", token: "", exp: 0 };
+let jwksCache: { exp: number; keys: any[] } = { exp: 0, keys: [] };
+
+async function getJwks(): Promise<any[]> {
+  if (jwksCache.exp > Date.now() && jwksCache.keys.length) return jwksCache.keys;
+  try {
+    const cfg: any = await (await fetch("https://login.botframework.com/v1/.well-known/openidconfiguration")).json();
+    const jwks: any = await (await fetch(cfg.jwks_uri)).json();
+    jwksCache = { exp: Date.now() + 12 * 3600 * 1000, keys: jwks.keys || [] };
+    return jwksCache.keys;
+  } catch {
+    return jwksCache.keys;
+  }
+}
+
+// Validate the Bot Framework JWT on an inbound activity (Authorization: Bearer …): RS256
+// signature against the live JWKS, issuer = https://api.botframework.com, audience = our bot's
+// app id, not expired. Returns false on any failure. Zero-dep (node:crypto JWK keys).
+export async function verifyInboundJwt(authHeader: string, expectedAppId: string): Promise<boolean> {
+  try {
+    const m = /^Bearer\s+(.+)$/i.exec(authHeader || "");
+    if (!m) return false;
+    const parts = m[1].split(".");
+    if (parts.length !== 3) return false;
+    const [h, p, sig] = parts;
+    const header: any = JSON.parse(Buffer.from(h, "base64url").toString("utf8"));
+    const payload: any = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+    if (payload.iss !== "https://api.botframework.com") return false;
+    if (expectedAppId && payload.aud !== expectedAppId) return false;
+    if (typeof payload.exp === "number" && payload.exp * 1000 < Date.now() - 60000) return false;
+    const jwk = (await getJwks()).find((k: any) => k.kid === header.kid);
+    if (!jwk) return false;
+    const pub = createPublicKey({ key: jwk, format: "jwk" });
+    return cryptoVerify("RSA-SHA256", Buffer.from(`${h}.${p}`), pub, Buffer.from(sig, "base64url"));
+  } catch {
+    return false;
+  }
+}
 
 // Short code the user sends to the bot to link their Teams conversation to their account.
 export function linkCode(): string {

@@ -105,6 +105,14 @@ export class ChannelsService {
     return this.channels.findOne({ where: { orgId, type: "twilio", enabled: true } });
   }
 
+  // Resolve the Twilio channel that owns an inbound number (sms_from / whatsapp_from) — used to
+  // pick the Auth Token for X-Twilio-Signature validation.
+  async findTwilioByNumber(number: string) {
+    const n = String(number || "").replace(/^whatsapp:/i, "");
+    const rows = await this.channels.findAll({ where: { type: "twilio", enabled: true } });
+    return rows.find((c) => [(c.config as any)?.sms_from, (c.config as any)?.whatsapp_from].some((f) => f && String(f).replace(/^whatsapp:/i, "") === n)) || null;
+  }
+
   async upsertTeams(orgId: string, data: { appId?: string; appPassword?: string; enabled?: boolean }) {
     const existing = await this.channels.findOne({ where: { orgId, type: "teams" } });
     const cfg: any = existing?.config ? { ...(existing.config as any) } : {};

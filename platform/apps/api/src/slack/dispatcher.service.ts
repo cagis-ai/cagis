@@ -391,6 +391,17 @@ export class DispatcherService implements OnModuleInit {
     }
   }
 
+  // Verify an inbound Twilio request's X-Twilio-Signature. Returns false ONLY when a signature
+  // is present but invalid (→ reject); true otherwise (no signature / unresolved token → the
+  // caller still requires the URL secret, so this is strict-when-possible defense-in-depth).
+  async verifyTwilio(publicUrl: string, params: any, signature: string): Promise<boolean> {
+    if (!signature) return true;
+    const ch = await this.channels.findTwilioByNumber(params?.To || "");
+    const authToken = (ch?.config as any)?.auth_token;
+    if (!authToken) return true; // can't resolve token → rely on the URL secret
+    return twilio.validateSignature(authToken, publicUrl, params, signature);
+  }
+
   // DTMF from the voice Gather webhook → resolve (1 = approve, 2 = deny).
   handleVoiceGather(approvalId: string, digits: string) {
     const d = String(digits || "").trim();
