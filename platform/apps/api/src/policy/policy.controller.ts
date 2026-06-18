@@ -53,6 +53,13 @@ export class PolicyController {
     return { ok: true, onTimeout };
   }
 
+  // Ordered escalation ladder for this org: body.chain = [{channel, windowSec}, …].
+  @Put("escalation")
+  async setEscalation(@Req() req: any, @Body() b: any) {
+    const chain = await this.policy.setEscalationChain(this.orgId(req, b?.org), b?.chain || []);
+    return { ok: true, chain };
+  }
+
   // Auto-decision per risk level (low/medium/high). effect not in allow/deny/ask clears it.
   @Put("risk")
   async setRisk(@Req() req: any, @Body() b: any) {

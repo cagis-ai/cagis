@@ -134,20 +134,25 @@ export class DispatcherService implements OnModuleInit {
     }
   }
 
-  private async presentSlack(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
+  private async presentSlack(approvalId: string, orgId: string, userId: string, info: PresentInfo): Promise<boolean> {
     try {
       const ch = await this.channels.findEnabledSlack(orgId);
       const botToken = (ch?.config as any)?.bot_token;
       const user = await this.users.findById(userId);
       if (!botToken || !user?.slackUserId) {
         this.log.warn(`slack: cannot deliver ${approvalId}: missing ${!botToken ? "channel" : "slack id"}`);
-        return;
+        return false;
       }
       const mention = `<@${user.slackUserId}>`;
       const ref = await dmUser(botToken, user.slackUserId, `🔔 ${mention} approval needed: ${info.toolName || "tool"}`, approvalBlocks(approvalId, info, mention));
-      if (ref) this.msgRefs.set(approvalId, { botToken, channel: ref.channel, ts: ref.ts });
+      if (ref) {
+        this.msgRefs.set(approvalId, { botToken, channel: ref.channel, ts: ref.ts });
+        return true;
+      }
+      return false;
     } catch (e: any) {
       this.log.error(`present ${approvalId} failed: ${e.message}`);
+      return false;
     }
   }
 
@@ -249,12 +254,12 @@ export class DispatcherService implements OnModuleInit {
     })().catch((e) => this.log.error(`telegram poll failed for ${orgId}: ${e?.message || e}`));
   }
 
-  private async presentTelegram(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
+  private async presentTelegram(approvalId: string, orgId: string, userId: string, info: PresentInfo): Promise<boolean> {
     try {
       const ch = await this.channels.findEnabledTelegram(orgId);
       const token = (ch?.config as any)?.bot_token;
       const user = await this.users.findById(userId);
-      if (!token || !user?.telegramChatId) return;
+      if (!token || !user?.telegramChatId) return false;
       const lines = [
         `Tool: ${info.toolName || "?"}`,
         info.subject ? `Action: ${truncate(info.subject, 300)}` : null,
@@ -266,9 +271,14 @@ export class DispatcherService implements OnModuleInit {
       const ref = await tg.sendMessage(token, user.telegramChatId, `⚠️ An AI agent needs your approval\n${lines}`, [
         [{ text: "✅ Approve", data: `approve:${approvalId}` }, { text: "⛔ Deny", data: `deny:${approvalId}` }],
       ]);
-      if (ref) this.tgRefs.set(approvalId, { token, chatId: ref.chatId, messageId: ref.messageId });
+      if (ref) {
+        this.tgRefs.set(approvalId, { token, chatId: ref.chatId, messageId: ref.messageId });
+        return true;
+      }
+      return false;
     } catch (e: any) {
       this.log.error(`telegram present ${approvalId} failed: ${e.message}`);
+      return false;
     }
   }
 
@@ -322,6 +332,13 @@ export class DispatcherService implements OnModuleInit {
   async present(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
     if (this.enabledSlack) await this.presentSlack(approvalId, orgId, userId, info);
     if (this.enabledTelegram) await this.presentTelegram(approvalId, orgId, userId, info);
+  }
+
+  // Deliver to a single named channel (used by the escalation ladder). Returns whether delivered.
+  async presentVia(channel: string, approvalId: string, orgId: string, userId: string, info: PresentInfo): Promise<boolean> {
+    if (channel === "slack" && this.enabledSlack) return this.presentSlack(approvalId, orgId, userId, info);
+    if (channel === "telegram" && this.enabledTelegram) return this.presentTelegram(approvalId, orgId, userId, info);
+    return false;
   }
 
   async notify(orgId: string, userId: string, text: string) {

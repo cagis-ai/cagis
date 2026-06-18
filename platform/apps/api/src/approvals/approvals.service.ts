@@ -109,6 +109,16 @@ export class ApprovalsService {
     return org?.onTimeout || "deny";
   }
 
+  // Ordered escalation ladder [{channel, windowSec}], or [] for legacy broadcast-to-all.
+  async getEscalationChain(orgId: string): Promise<{ channel: string; windowSec: number }[]> {
+    const org = await this.orgs.findByPk(orgId);
+    const chain = org?.escalationChain;
+    if (!Array.isArray(chain)) return [];
+    return chain
+      .filter((s: any) => s && typeof s.channel === "string")
+      .map((s: any) => ({ channel: s.channel, windowSec: Number(s.windowSec) || 60 }));
+  }
+
   // decided: "escalated" (default — hide auto-decided), "auto" (policy only), "all".
   private decidedWhere(decided?: string): any {
     if (decided === "auto") return { decidedBy: "policy" };

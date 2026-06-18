@@ -17,6 +17,7 @@ export class PolicyService {
       defaultEffect: org?.defaultEffect || "ask",
       onTimeout: org?.onTimeout || "deny",
       riskPolicy: (org?.riskPolicy as any) || {},
+      escalationChain: (org?.escalationChain as any) || [],
       rules: rules.map((r) => ({
         id: r.id,
         position: r.position,
@@ -106,6 +107,18 @@ export class PolicyService {
       return { decision: riskEffect, matchedRule: { id: null, description: `${input.risk} risk → ${riskEffect}` } };
     }
     return { decision: org?.defaultEffect || "ask", matchedRule: null };
+  }
+
+  // Ordered escalation ladder: [{channel, windowSec}]. Validates channels + clamps windows.
+  async setEscalationChain(orgId: string, chain: any[]) {
+    const ALLOWED = ["slack", "telegram", "whatsapp", "sms", "voice", "teams"];
+    const clean = Array.isArray(chain)
+      ? chain
+          .filter((s) => s && ALLOWED.includes(s.channel))
+          .map((s) => ({ channel: s.channel, windowSec: Math.min(Math.max(Number(s.windowSec) || 60, 5), 600) }))
+      : [];
+    await this.orgs.update({ escalationChain: clean }, { where: { id: orgId } });
+    return clean;
   }
 
   // Set (or clear, when effect is null/"") the auto-decision for a risk level.

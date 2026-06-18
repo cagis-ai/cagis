@@ -59,35 +59,42 @@ export class GatewayController {
     return result;
   }
 
-  // Tier 3: escalate. Create the approval, then wait for a decision (dashboard /
-  // Slack) or fall back to the org's on-timeout behavior.
+  // Tier 3: escalate. Create the approval, then walk the org's escalation ladder
+  // (or broadcast to all channels if no ladder is set), falling back to on-timeout.
   @Post("approvals")
   async approval(@Req() req: any, @Body() b: any) {
     const timeoutMs = Math.min(Math.max(Number(b?.timeoutMs) || 120000, 1000), 600000);
-    const id = await this.approvals.create({
-      orgId: req.agent.orgId,
-      userId: req.agent.id,
-      source: b?.source || "claude-code",
-      toolName: b?.toolName,
-      summary: b?.summary,
-      subject: b?.subject,
-      risk: b?.risk,
-      cwd: b?.cwd,
-      sessionId: b?.sessionId,
-    });
+    const orgId = req.agent.orgId;
+    const userId = req.agent.id;
+    const info = { toolName: b?.toolName, subject: b?.subject, summary: b?.summary, risk: b?.risk, cwd: b?.cwd };
+    const id = await this.approvals.create({ orgId, userId, source: b?.source || "claude-code", ...info, sessionId: b?.sessionId });
 
-    // Deliver to Slack (DM with Approve/Deny buttons) — no-op while delivery is dormant.
-    await this.dispatcher.present(id, req.agent.orgId, req.agent.id, {
-      toolName: b?.toolName,
-      subject: b?.subject,
-      summary: b?.summary,
-      risk: b?.risk,
-      cwd: b?.cwd,
-    });
-    const decided = await this.approvals.awaitDecision(id, timeoutMs);
+    const chain = await this.approvals.getEscalationChain(orgId);
+    let decided: string | null;
+    if (!chain.length) {
+      // Legacy: broadcast to every enabled channel at once, one timeout window.
+      await this.dispatcher.present(id, orgId, userId, info);
+      decided = await this.approvals.awaitDecision(id, timeoutMs);
+    } else {
+      // Ordered ladder: deliver step 1 now, schedule each later step at its predecessor's
+      // window, and wait once for the total (capped at the hook's timeout). Cancel pending
+      // deliveries the moment a decision arrives from any channel.
+      let total = chain.reduce((s, st) => s + st.windowSec, 0) * 1000;
+      total = Math.min(total, timeoutMs);
+      const timers: any[] = [];
+      this.dispatcher.presentVia(chain[0].channel, id, orgId, userId, info).catch(() => {});
+      let at = 0;
+      for (let i = 1; i < chain.length; i++) {
+        at += chain[i - 1].windowSec * 1000;
+        const ch = chain[i].channel;
+        timers.push(setTimeout(() => this.dispatcher.presentVia(ch, id, orgId, userId, info).catch(() => {}), at));
+      }
+      decided = await this.approvals.awaitDecision(id, total);
+      timers.forEach(clearTimeout);
+    }
     if (decided) return { decision: decided, approvalId: id };
 
-    const onTimeout = await this.approvals.getOrgTimeout(req.agent.orgId);
+    const onTimeout = await this.approvals.getOrgTimeout(orgId);
     await this.approvals.resolve(id, onTimeout, "timeout");
     return { decision: onTimeout, approvalId: id, timedOut: true };
   }
