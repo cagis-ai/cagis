@@ -30,6 +30,7 @@ function genPassword(len = 14) {
 
 export default function TeamPage() {
   const [users, setUsers] = useState<any[]>([]);
+  const [orgCaps, setOrgCaps] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -48,9 +49,19 @@ export default function TeamPage() {
 
   function load() {
     setLoading(true);
-    apiJson("/users").then(setUsers).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    Promise.all([apiJson<any[]>("/users"), apiJson<any>("/org/capabilities").catch(() => ({ capabilities: {} }))])
+      .then(([u, o]) => { setUsers(u); setOrgCaps(o.capabilities || {}); })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoading(false));
   }
   useEffect(() => { load(); }, []);
+
+  async function toggleOrgCap(key: string) {
+    const enabled = orgCaps[key] === false; // off → enable; on → disable
+    setOrgCaps((c) => ({ ...c, [key]: enabled })); // optimistic
+    try { await apiJson("/org/capabilities", { method: "PUT", body: JSON.stringify({ capability: key, enabled }) }); }
+    catch (e: any) { alert(e.message); load(); }
+  }
 
   async function add(e: any) {
     e.preventDefault(); setSaving(true); setErr("");
@@ -102,6 +113,34 @@ export default function TeamPage() {
         </div>
       </div>
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+
+      <Card>
+        <CardContent className="py-5 space-y-3">
+          <div>
+            <div className="text-sm font-medium">Organization capabilities</div>
+            <p className="text-xs text-muted-foreground">Off here = off for everyone, and hidden from the per-employee toggles below.</p>
+          </div>
+          <span className="flex flex-wrap gap-1.5">
+            {CAPS.map((c) => {
+              const on = orgCaps[c.key] !== false;
+              return (
+                <button
+                  key={c.key}
+                  onClick={() => toggleOrgCap(c.key)}
+                  title={`${on ? "Disable" : "Enable"} ${c.label} org-wide`}
+                  className={cn(
+                    "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    on ? "border-primary/20 bg-primary/10 text-primary" : "border-transparent bg-muted text-muted-foreground line-through",
+                  )}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+          </span>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardContent className="p-0">
           {loading ? (
@@ -121,7 +160,7 @@ export default function TeamPage() {
                     </TD>
                     <TD>
                       <span className="flex flex-wrap gap-1">
-                        {CAPS.map((c) => {
+                        {CAPS.filter((c) => orgCaps[c.key] !== false).map((c) => {
                           const on = u.capabilities?.[c.key] !== false;
                           return (
                             <button

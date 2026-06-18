@@ -54,6 +54,26 @@ export class UsersController {
     return this.users.updateRole(id, role);
   }
 
+  // Org-wide capability toggles. Disabling here turns the capability off for EVERYONE in the org
+  // (and the per-user toggle for it is hidden). gate / dlp / audit / ask / inventory.
+  @Get("org/capabilities")
+  async getOrgCaps(@Req() req: any, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return { capabilities: await this.users.getOrgCapabilities(orgId) };
+  }
+
+  @Put("org/capabilities")
+  async setOrgCaps(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    if (!b?.capability) throw new BadRequestException("capability required");
+    const capabilities = await this.users.setOrgCapability(orgId, String(b.capability), b?.enabled !== false);
+    return { ok: true, capabilities };
+  }
+
   // Enable/disable a capability for one user (gate / dlp / audit / ask / inventory). Disabling
   // makes the agent work as normal for that capability. Same admin scoping as update/remove.
   @Put("users/:id/capabilities")

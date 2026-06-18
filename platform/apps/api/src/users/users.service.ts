@@ -1,9 +1,9 @@
 import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { User } from "../models";
+import { User, Org } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId } from "../common/crypto";
 
-// Per-user capability toggles. Absent/true = enabled; only an explicit `false` disables.
+// Capability toggles (org + per-user). Absent/true = enabled; only an explicit `false` disables.
 export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory"];
 export function effectiveCaps(stored: any): Record<string, boolean> {
   return Object.fromEntries(CAPABILITIES.map((c) => [c, stored?.[c] !== false]));
@@ -11,7 +11,32 @@ export function effectiveCaps(stored: any): Record<string, boolean> {
 
 @Injectable()
 export class UsersService {
-  constructor(@InjectModel(User) private readonly users: typeof User) {}
+  constructor(
+    @InjectModel(User) private readonly users: typeof User,
+    @InjectModel(Org) private readonly orgs: typeof Org,
+  ) {}
+
+  // Org-level toggles (apply to everyone in the org).
+  async getOrgCapabilities(orgId: string): Promise<Record<string, boolean>> {
+    const org = await this.orgs.findByPk(orgId);
+    return effectiveCaps(org?.capabilities);
+  }
+  async setOrgCapability(orgId: string, capability: string, enabled: boolean) {
+    if (!CAPABILITIES.includes(capability)) throw new BadRequestException("unknown capability");
+    const org = await this.orgs.findByPk(orgId);
+    const caps = { ...((org?.capabilities as any) || {}) };
+    if (enabled) delete caps[capability]; else caps[capability] = false;
+    await this.orgs.update({ capabilities: caps }, { where: { id: orgId } });
+    return effectiveCaps(caps);
+  }
+
+  // What the agent actually gets: a capability is on only if BOTH org and user allow it.
+  async effectiveCapabilities(user: User): Promise<Record<string, boolean>> {
+    const org = await this.orgs.findByPk(user.orgId);
+    const orgCaps = effectiveCaps(org?.capabilities);
+    const userCaps = effectiveCaps(user.capabilities);
+    return Object.fromEntries(CAPABILITIES.map((c) => [c, orgCaps[c] && userCaps[c]]));
+  }
 
   private publicView(u: User) {
     return {

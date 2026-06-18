@@ -90,3 +90,6 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_policy jsonb;
 
 -- Per-user capability toggles (UI-configurable; absent = enabled).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS capabilities jsonb;
+
+-- Org-level capability toggles (effective = org AND user; absent = enabled).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
