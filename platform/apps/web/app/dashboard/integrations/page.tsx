@@ -7,7 +7,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { Slack } from "lucide-react";
+import { Select } from "@/components/ui/select";
+import { Slack, Send, ArrowUp, ArrowDown, Trash2, Plus } from "lucide-react";
+
+const CHANNEL_LABELS: Record<string, string> = { slack: "Slack", telegram: "Telegram" };
+const CHANNEL_OPTS = ["slack", "telegram"]; // channels that deliver today
 
 export default function IntegrationsPage() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -17,80 +21,179 @@ export default function IntegrationsPage() {
   const [app, setApp] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [tgBot, setTgBot] = useState("");
+  const [tgSaving, setTgSaving] = useState(false);
+  const [tgMsg, setTgMsg] = useState("");
+  const [chain, setChain] = useState<{ channel: string; windowSec: number }[]>([]);
+  const [chainSaving, setChainSaving] = useState(false);
+  const [chainMsg, setChainMsg] = useState("");
 
   function load() {
     setLoading(true);
     apiJson("/channels").then(setChannels).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    apiJson("/policy").then((p) => setChain(Array.isArray(p.escalationChain) ? p.escalationChain : [])).catch(() => {});
   }
   useEffect(() => { load(); }, []);
   const slack = channels.find((c) => c.type === "slack");
+  const telegram = channels.find((c) => c.type === "telegram");
 
-  async function save(e: any) {
+  async function saveSlack(e: any) {
     e.preventDefault(); setSaving(true); setMsg("");
     try {
       await apiJson("/channels/slack", { method: "POST", body: JSON.stringify({ botToken: bot || undefined, appToken: app || undefined, enabled: true }) });
       setBot(""); setApp(""); setMsg("Saved."); load();
     } catch (e: any) { alert(e.message); } finally { setSaving(false); }
   }
-  async function toggle() {
+  async function toggleSlack() {
     if (!slack) return;
     try { await apiJson(`/channels/${slack.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !slack.enabled }) }); load(); } catch (e: any) { alert(e.message); }
   }
+  async function saveTelegram(e: any) {
+    e.preventDefault(); setTgSaving(true); setTgMsg("");
+    try {
+      await apiJson("/channels/telegram", { method: "POST", body: JSON.stringify({ botToken: tgBot || undefined, enabled: true }) });
+      setTgBot(""); setTgMsg("Saved."); load();
+    } catch (e: any) { alert(e.message); } finally { setTgSaving(false); }
+  }
+  async function toggleTelegram() {
+    if (!telegram) return;
+    try { await apiJson(`/channels/${telegram.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !telegram.enabled }) }); load(); } catch (e: any) { alert(e.message); }
+  }
 
-  const status = slack ? (slack.hasBotToken && slack.hasAppToken ? "Connected" : "Partially configured") : "Not connected";
+  function addStep() { setChain([...chain, { channel: CHANNEL_OPTS[0], windowSec: 60 }]); }
+  function updateStep(i: number, patch: any) { setChain(chain.map((s, idx) => (idx === i ? { ...s, ...patch } : s))); }
+  function removeStep(i: number) { setChain(chain.filter((_, idx) => idx !== i)); }
+  function move(i: number, dir: number) {
+    const j = i + dir;
+    if (j < 0 || j >= chain.length) return;
+    const next = [...chain]; [next[i], next[j]] = [next[j], next[i]]; setChain(next);
+  }
+  async function saveChain() {
+    setChainSaving(true); setChainMsg("");
+    try { await apiJson("/policy/escalation", { method: "PUT", body: JSON.stringify({ chain }) }); setChainMsg("Ladder saved."); }
+    catch (e: any) { alert(e.message); } finally { setChainSaving(false); }
+  }
+
+  const slackStatus = slack ? (slack.hasBotToken && slack.hasAppToken ? "Connected" : "Partially configured") : "Not connected";
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Integrations</h1>
-        <p className="text-muted-foreground">Where approval requests are delivered.</p>
+        <p className="text-muted-foreground">Where approval requests are delivered — and in what order.</p>
       </div>
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
       ) : (
-        <Card>
-          <div className="flex items-center justify-between p-6 pb-3">
-            <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-[#4A154B] p-2 text-white"><Slack className="h-5 w-5" /></div>
-              <div><h3 className="font-semibold tracking-tight">Slack</h3><p className="text-sm text-muted-foreground">{status}</p></div>
+        <>
+          <Card>
+            <div className="flex items-center justify-between p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="rounded-lg bg-[#4A154B] p-2 text-white"><Slack className="h-5 w-5" /></div>
+                <div><h3 className="font-semibold tracking-tight">Slack</h3><p className="text-sm text-muted-foreground">{slackStatus}</p></div>
+              </div>
+              <div className="flex items-center gap-2">
+                {slack && <Badge variant={slack.enabled ? "success" : "muted"}>{slack.enabled ? "enabled" : "disabled"}</Badge>}
+                {slack && <Switch checked={slack.enabled} onCheckedChange={toggleSlack} />}
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              {slack && <Badge variant={slack.enabled ? "success" : "muted"}>{slack.enabled ? "enabled" : "disabled"}</Badge>}
-              {slack && <Switch checked={slack.enabled} onCheckedChange={toggle} />}
+            <CardContent className="space-y-4">
+              <div className="flex gap-6 text-sm">
+                <span className="flex items-center gap-2">Bot token {slack?.hasBotToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+                <span className="flex items-center gap-2">App token {slack?.hasAppToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+              </div>
+              <form onSubmit={saveSlack} className="space-y-3 border-t pt-4">
+                <div className="space-y-1.5"><Label>Bot token (xoxb-…)</Label><Input value={bot} onChange={(e) => setBot(e.target.value)} placeholder={slack?.hasBotToken ? "•••••• (leave blank to keep current)" : "xoxb-…"} className="font-mono" /></div>
+                <div className="space-y-1.5"><Label>App-level token (xapp-…)</Label><Input value={app} onChange={(e) => setApp(e.target.value)} placeholder={slack?.hasAppToken ? "•••••• (leave blank to keep current)" : "xapp-…"} className="font-mono" /></div>
+                <div className="flex items-center gap-3"><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save Slack tokens"}</Button>{msg && <span className="text-sm text-emerald-600">{msg}</span>}</div>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <div className="flex items-center justify-between p-6 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="rounded-lg bg-[#229ED9] p-2 text-white"><Send className="h-5 w-5" /></div>
+                <div><h3 className="font-semibold tracking-tight">Telegram</h3><p className="text-sm text-muted-foreground">{telegram ? (telegram.hasBotToken ? "Connected" : "Partially configured") : "Not connected"}</p></div>
+              </div>
+              <div className="flex items-center gap-2">
+                {telegram && <Badge variant={telegram.enabled ? "success" : "muted"}>{telegram.enabled ? "enabled" : "disabled"}</Badge>}
+                {telegram && <Switch checked={telegram.enabled} onCheckedChange={toggleTelegram} />}
+              </div>
             </div>
-          </div>
-          <CardContent className="space-y-4">
-            <div className="flex gap-6 text-sm">
-              <span className="flex items-center gap-2">Bot token {slack?.hasBotToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
-              <span className="flex items-center gap-2">App token {slack?.hasAppToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
-            </div>
-            <form onSubmit={save} className="space-y-3 border-t pt-4">
-              <div className="space-y-1.5"><Label>Bot token (xoxb-…)</Label><Input value={bot} onChange={(e) => setBot(e.target.value)} placeholder={slack?.hasBotToken ? "•••••• (leave blank to keep current)" : "xoxb-…"} className="font-mono" /></div>
-              <div className="space-y-1.5"><Label>App-level token (xapp-…)</Label><Input value={app} onChange={(e) => setApp(e.target.value)} placeholder={slack?.hasAppToken ? "•••••• (leave blank to keep current)" : "xapp-…"} className="font-mono" /></div>
-              <div className="flex items-center gap-3"><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save Slack tokens"}</Button>{msg && <span className="text-sm text-emerald-600">{msg}</span>}</div>
-            </form>
-          </CardContent>
-        </Card>
+            <CardContent className="space-y-4">
+              <div className="flex gap-6 text-sm">
+                <span className="flex items-center gap-2">Bot token {telegram?.hasBotToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
+              </div>
+              <form onSubmit={saveTelegram} className="space-y-3 border-t pt-4">
+                <div className="space-y-1.5"><Label>Bot token (from @BotFather)</Label><Input value={tgBot} onChange={(e) => setTgBot(e.target.value)} placeholder={telegram?.hasBotToken ? "•••••• (leave blank to keep current)" : "123456:ABC-…"} className="font-mono" /></div>
+                <div className="flex items-center gap-3"><Button type="submit" disabled={tgSaving}>{tgSaving ? "Saving…" : "Save Telegram bot"}</Button>{tgMsg && <span className="text-sm text-emerald-600">{tgMsg}</span>}</div>
+              </form>
+              <details className="text-xs">
+                <summary className="cursor-pointer text-primary font-medium">How to create the Telegram bot</summary>
+                <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+                  <li>In Telegram, message <b className="text-foreground">@BotFather</b> → <code>/newbot</code> → name it. Copy the <b>bot token</b> and paste it above.</li>
+                  <li>Each employee opens the bot and sends it any message — it replies with their <b>chat ID</b>; they paste that on <b>My Agent → Telegram</b>.</li>
+                </ol>
+              </details>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Escalation ladder</CardTitle>
+              <CardDescription>
+                If no one answers the desktop dialog, Reins tries these channels <b>in order</b> — each waits its window
+                before falling through to the next, then your on-timeout policy decides. Leave empty to notify all enabled
+                channels at once.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {chain.length === 0 && <p className="text-sm text-muted-foreground">No ladder set — all enabled channels are notified together.</p>}
+              {chain.map((s, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="w-5 text-xs text-muted-foreground">{i + 1}.</span>
+                  <Select value={s.channel} onChange={(e) => updateStep(i, { channel: e.target.value })} className="h-9 w-40">
+                    {CHANNEL_OPTS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c] || c}</option>)}
+                  </Select>
+                  <span className="text-sm text-muted-foreground">wait</span>
+                  <Input type="number" min={5} max={600} value={s.windowSec} onChange={(e) => updateStep(i, { windowSec: Number(e.target.value) })} className="h-9 w-20" />
+                  <span className="text-sm text-muted-foreground">sec</span>
+                  <Button variant="ghost" size="sm" onClick={() => move(i, -1)} disabled={i === 0}><ArrowUp className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="sm" onClick={() => move(i, 1)} disabled={i === chain.length - 1}><ArrowDown className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="sm" onClick={() => removeStep(i)}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                </div>
+              ))}
+              <div className="flex items-center gap-3 pt-1">
+                <Button variant="outline" size="sm" onClick={addStep}><Plus className="h-4 w-4" /> Add step</Button>
+                <Button size="sm" onClick={saveChain} disabled={chainSaving}>{chainSaving ? "Saving…" : "Save ladder"}</Button>
+                {chainMsg && <span className="text-sm text-emerald-600">{chainMsg}</span>}
+              </div>
+              <p className="text-xs text-muted-foreground border-t pt-3">The desktop dialog at the developer's machine is always tried first (~25s). Only channels you've connected &amp; enabled above will deliver.</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">How to get your Slack tokens</CardTitle>
+              <CardDescription>One-time setup, ~3 minutes — you create a private Slack app for your workspace.</CardDescription>
+            </CardHeader>
+            <CardContent className="text-sm">
+              <ol className="list-decimal space-y-3 pl-5 text-muted-foreground marker:font-semibold marker:text-foreground">
+                <li>Go to <a className="text-primary underline" href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a> → <b className="text-foreground">Create New App</b> → <b className="text-foreground">From scratch</b>. Name it (e.g. “Reins”) and pick your workspace.</li>
+                <li>Left sidebar → <b className="text-foreground">Socket Mode</b> → turn <b>Enable Socket Mode</b> on.</li>
+                <li><b className="text-foreground">OAuth &amp; Permissions</b> → <b>Bot Token Scopes</b> → add: <code>chat:write</code>, <code>im:write</code>, <code>users:read</code>.</li>
+                <li>Top of that page → <b className="text-foreground">Install to Workspace</b> → Allow. Copy the <b>Bot User OAuth Token</b> (<code>xoxb-…</code>) above.</li>
+                <li><b className="text-foreground">Basic Information</b> → <b>App-Level Tokens</b> → <b>Generate Token and Scopes</b> → add <code>connections:write</code> → copy the <code>xapp-…</code> token above.</li>
+                <li><b className="text-foreground">Interactivity &amp; Shortcuts</b> → toggle <b>Interactivity</b> on. (No Request URL — Socket Mode handles it.)</li>
+                <li>Click <b className="text-foreground">Save Slack tokens</b>. Approvals then DM each employee who set their Slack member ID on <b>My Agent</b>.</li>
+              </ol>
+              <p className="text-xs text-muted-foreground border-t mt-4 pt-3">Twilio (WhatsApp / SMS / voice) and Microsoft Teams are coming as additional channels — each tenant connects its own.</p>
+            </CardContent>
+          </Card>
+        </>
       )}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">How to get your Slack tokens</CardTitle>
-          <CardDescription>One-time setup, ~3 minutes — you create a private Slack app for your workspace.</CardDescription>
-        </CardHeader>
-        <CardContent className="text-sm">
-          <ol className="list-decimal space-y-3 pl-5 text-muted-foreground marker:font-semibold marker:text-foreground">
-            <li>Go to <a className="text-primary underline" href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a> → <b className="text-foreground">Create New App</b> → <b className="text-foreground">From scratch</b>. Name it (e.g. “Reins”) and pick your workspace.</li>
-            <li>Left sidebar → <b className="text-foreground">Socket Mode</b> → turn <b>Enable Socket Mode</b> on.</li>
-            <li><b className="text-foreground">OAuth &amp; Permissions</b> → <b>Bot Token Scopes</b> → add an OAuth scope for each: <code>chat:write</code>, <code>im:write</code>, <code>users:read</code>.</li>
-            <li>Top of that page → <b className="text-foreground">Install to Workspace</b> → Allow. Copy the <b>Bot User OAuth Token</b> (<code>xoxb-…</code>) and paste it as the <b>Bot token</b> above.</li>
-            <li><b className="text-foreground">Basic Information</b> → <b>App-Level Tokens</b> → <b>Generate Token and Scopes</b> → add scope <code>connections:write</code> → Generate → copy the <code>xapp-…</code> token and paste it as the <b>App-level token</b> above.</li>
-            <li><b className="text-foreground">Interactivity &amp; Shortcuts</b> → toggle <b>Interactivity</b> on. (No Request URL needed — Socket Mode handles it.)</li>
-            <li>Click <b className="text-foreground">Save Slack tokens</b> above. Approvals then DM each employee who has set their Slack member ID on <b>My Agent</b>.</li>
-          </ol>
-          <p className="text-xs text-muted-foreground border-t mt-4 pt-3">Microsoft Teams and Telegram are coming as additional channels — each tenant connects its own.</p>
-        </CardContent>
-      </Card>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Key, MessageSquare, Lock, RefreshCw } from "lucide-react";
+import { Copy, Key, MessageSquare, Lock, RefreshCw, Send } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 
@@ -14,11 +14,12 @@ export default function MyAgentPage() {
   const [me, setMe] = useState<any>(null);
   const [token, setToken] = useState(""); // raw token, shown once after generation
   const [slackId, setSlackId] = useState("");
+  const [telegramId, setTelegramId] = useState("");
   const [pw, setPw] = useState({ currentPassword: "", newPassword: "" });
   const [msg, setMsg] = useState("");
 
   function loadMe() {
-    apiJson("/auth/me").then((m) => { setMe(m); setSlackId(m.slackUserId || ""); }).catch(() => {});
+    apiJson("/auth/me").then((m) => { setMe(m); setSlackId(m.slackUserId || ""); setTelegramId(m.telegramChatId || ""); }).catch(() => {});
   }
   useEffect(() => { loadMe(); }, []);
 
@@ -29,6 +30,10 @@ export default function MyAgentPage() {
   async function saveSlack(e: any) {
     e.preventDefault();
     try { await apiJson("/me/slack", { method: "POST", body: JSON.stringify({ slackUserId: slackId }) }); setMsg("Slack member ID saved."); loadMe(); } catch (e: any) { alert(e.message); }
+  }
+  async function saveTelegram(e: any) {
+    e.preventDefault();
+    try { await apiJson("/me/telegram", { method: "POST", body: JSON.stringify({ telegramChatId: telegramId }) }); setMsg("Telegram chat ID saved."); loadMe(); } catch (e: any) { alert(e.message); }
   }
   async function changePw(e: any) {
     e.preventDefault();
@@ -113,6 +118,27 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
               <li>Open Slack → click your <b className="text-foreground">profile picture</b> (top-right) → <b className="text-foreground">Profile</b>.</li>
               <li>Click the <b className="text-foreground">⋯ (More)</b> button → <b className="text-foreground">Copy member ID</b>.</li>
               <li>It looks like <code>U01ABCDEF</code>. Paste it above and Save.</li>
+            </ol>
+          </details>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><Send className="h-4 w-4" /> Telegram chat ID</CardTitle>
+          <CardDescription>Where your Telegram approval messages are sent (optional — used if your org's escalation ladder includes Telegram).</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <form onSubmit={saveTelegram} className="flex gap-2 max-w-md">
+            <Input value={telegramId} onChange={(e) => setTelegramId(e.target.value)} placeholder="123456789" className="font-mono" />
+            <Button type="submit">Save</Button>
+          </form>
+          <details className="text-xs">
+            <summary className="cursor-pointer text-primary font-medium">How to find your Telegram chat ID</summary>
+            <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
+              <li>Open your org's Reins bot in Telegram (ask your admin for its name/link).</li>
+              <li>Send it <b className="text-foreground">any message</b> — it replies with your <b className="text-foreground">chat ID</b> (a number).</li>
+              <li>Paste that number above and Save.</li>
             </ol>
           </details>
         </CardContent>

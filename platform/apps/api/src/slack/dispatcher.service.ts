@@ -238,12 +238,18 @@ export class DispatcherService implements OnModuleInit {
               if (id && (action === "approve" || action === "deny")) {
                 await this.approvals.resolve(id, action === "approve" ? "allow" : "deny", `telegram:${who}`);
               }
-            } else if (u.message?.reply_to_message) {
-              const qId = this.tgAskByMsg.get(u.message.reply_to_message.message_id);
-              if (qId) {
-                const answer = u.message.text || "";
-                this.questions.resolve(qId, answer);
-                this.settleQuestionTelegram(qId, answer).catch(() => {});
+            } else if (u.message) {
+              const msg = u.message;
+              if (msg.reply_to_message) {
+                const qId = this.tgAskByMsg.get(msg.reply_to_message.message_id);
+                if (qId) {
+                  const answer = msg.text || "";
+                  this.questions.resolve(qId, answer);
+                  this.settleQuestionTelegram(qId, answer).catch(() => {});
+                }
+              } else if (msg.chat?.id) {
+                // Any direct message → reply with the chat id so the user can register it on My Agent.
+                tg.sendMessage(token, msg.chat.id, `👋 Reins bot here. Your Telegram chat ID is:\n${msg.chat.id}\n\nPaste it into the dashboard → My Agent → Telegram to receive approval requests here.`).catch(() => {});
               }
             }
           } catch (e: any) {
