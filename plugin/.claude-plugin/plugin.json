@@ -1,10 +1,18 @@
 {
   "name": "aireins",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
-  "author": { "name": "Dinesh Kandakatla" },
+  "author": {
+    "name": "Dinesh Kandakatla"
+  },
   "homepage": "https://github.com/dinesh2648/AIReins",
-  "keywords": ["approval", "human-in-the-loop", "slack", "governance", "security"],
+  "keywords": [
+    "approval",
+    "human-in-the-loop",
+    "slack",
+    "governance",
+    "security"
+  ],
   "userConfig": {
     "agent_token": {
       "type": "string",
@@ -92,7 +100,9 @@
   "mcpServers": {
     "aireins": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"],
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"
+      ],
       "env": {
         "AIREINS_TOKEN": "${user_config.agent_token}",
         "AIREINS_ASK_URL": "${user_config.api_base}/v1/ask"

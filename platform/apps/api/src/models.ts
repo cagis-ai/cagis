@@ -10,6 +10,7 @@ export class Org extends Model {
   @Column(DataType.TEXT) defaultEffect: string;
   @Column(DataType.TEXT) onTimeout: string;
   @Column(DataType.JSONB) riskPolicy: any; // { low?: effect, medium?: effect, high?: effect }
+  @Column(DataType.JSONB) dlpPolicy: any; // per-detector action override { [detectorId]: "allow"|"log"|"mask"|"redact"|"tokenize"|"block" }
   // Ordered fallback ladder for escalations, e.g. [{channel:"telegram",windowSec:60},{channel:"voice",windowSec:60}].
   // null/empty → deliver to all enabled channels at once with the org timeout (legacy behavior).
   @Column(DataType.JSONB) escalationChain: any;

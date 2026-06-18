@@ -51,23 +51,24 @@ export class GatewayController {
     let decision = result.decision;
     let reason = result.matchedRule?.description || `default ${decision}`;
 
-    const hits = Array.isArray(b?.dlp) ? b.dlp.filter((h: any) => h && h.detector) : [];
-    if (hits.length) {
-      const secrets = hits.filter((h: any) => h.category === "secret").map((h: any) => h.detector);
-      const escalated = secrets.length > 0 && decision === "allow";
-      if (escalated) {
+    const rawHits = Array.isArray(b?.dlp) ? b.dlp.filter((h: any) => h && h.detector) : [];
+    if (rawHits.length) {
+      const overrides = await this.dlp.getPolicy(req.agent.orgId);
+      // Action surface: a detector escalates when its effective action is "block" (explicit
+      // override, or default for secrets). "allow" overrides are dropped entirely.
+      const hits = rawHits.filter((h: any) => overrides[h.detector] !== "allow");
+      const escSet = new Set(
+        hits.filter((h: any) => (overrides[h.detector] ? overrides[h.detector] === "block" : h.category === "secret")).map((h: any) => h.detector),
+      );
+      if (escSet.size && decision === "allow") {
         decision = "ask";
-        reason = `DLP: secret detected (${secrets.join(", ")})`;
+        reason = `DLP: ${[...escSet].join(", ")} → review`;
       }
-      this.dlp
-        .record(
-          req.agent.orgId,
-          b?.toolName || "claude-code",
-          req.agent.username || null,
-          hits.map((h: any) => ({ detector: h.detector, count: Number(h.count) || 1 })),
-          escalated ? "escalated" : "logged",
-        )
-        .catch(() => {});
+      const toRows = (hs: any[]) => hs.map((h: any) => ({ detector: h.detector, count: Number(h.count) || 1 }));
+      const esc = hits.filter((h: any) => escSet.has(h.detector));
+      const logged = hits.filter((h: any) => !escSet.has(h.detector));
+      if (esc.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(esc), "escalated").catch(() => {});
+      if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged").catch(() => {});
     }
 
     // Log instant auto-decisions to the audit (fire-and-forget — no added latency).
@@ -84,7 +85,7 @@ export class GatewayController {
         })
         .catch(() => {});
     }
-    return { ...result, decision, reason, dlp: hits.length ? { hits, secrets: hits.filter((h: any) => h.category === "secret").length } : undefined };
+    return { ...result, decision, reason, dlp: rawHits.length ? { hits: rawHits } : undefined };
   }
 
   // Tier 3: escalate. Create the approval, then walk the org's escalation ladder
@@ -137,6 +138,12 @@ export class GatewayController {
       await this.dlp.record(req.agent.orgId, String(b?.source || "prompt"), req.agent.username || null, hits, String(b?.action || "logged"));
     }
     return { ok: true, recorded: hits.length };
+  }
+
+  // Per-detector action overrides for the hooks (prompt/output enforcement). Metadata only.
+  @Post("dlp/policy")
+  async dlpPolicy(@Req() req: any) {
+    return { overrides: await this.dlp.getPolicy(req.agent.orgId) };
   }
 
   // OTEL raw-body audit ingest (direct/egress mode). Claude Code with OTEL_LOG_RAW_API_BODIES=1

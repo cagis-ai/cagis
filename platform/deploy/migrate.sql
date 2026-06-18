@@ -84,3 +84,6 @@ CREATE TABLE IF NOT EXISTS detections (
   count integer DEFAULT 1, user_email text, meta jsonb
 );
 CREATE INDEX IF NOT EXISTS detections_org_ts ON detections(org_id, ts);
+
+-- Per-detector DLP action overrides (UI-configurable).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_policy jsonb;

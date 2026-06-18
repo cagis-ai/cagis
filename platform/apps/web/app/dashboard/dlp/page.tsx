@@ -8,41 +8,62 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { RefreshCw, ShieldCheck, Play } from "lucide-react";
 
-type Detector = { id: string; name: string; category: string };
+type DetectorPolicy = { id: string; name: string; category: string; action: string };
 type Hit = { detector: string; category: string; count: number };
 const catVariant = (c: string) => (c === "secret" ? "destructive" : "warning");
+const ACTION_HELP: Record<string, string> = {
+  default: "secret → block (prompt) / tokenize (output); PII → log",
+  allow: "ignore — no action, not even logged",
+  log: "record the detection, take no action",
+  mask: "partial reveal in output (AKIA***5c); prompt logs",
+  redact: "replace with [REDACTED] in output; prompt logs",
+  tokenize: "reversible token + local vault in output; prompt logs",
+  block: "block the prompt / suppress the output / escalate the action",
+};
 
 export default function DlpPage() {
-  const [detectors, setDetectors] = useState<Detector[]>([]);
+  const [detectors, setDetectors] = useState<DetectorPolicy[]>([]);
+  const [actions, setActions] = useState<string[]>([]);
   const [detections, setDetections] = useState<any[]>([]);
   const [text, setText] = useState("");
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [saving, setSaving] = useState("");
   const [err, setErr] = useState("");
 
   function load() {
     setErr("");
     Promise.all([
-      apiJson<Detector[]>("/dlp/detectors").catch(() => []),
+      apiJson<{ actions: string[]; detectors: DetectorPolicy[] }>("/dlp/policy").catch(() => ({ actions: [], detectors: [] })),
       apiJson<any[]>("/detections").catch(() => []),
-    ]).then(([d, det]) => { setDetectors(d); setDetections(det); }).catch((e) => setErr(e.message));
+    ]).then(([p, det]) => { setDetectors(p.detectors); setActions(p.actions); setDetections(det); }).catch((e) => setErr(e.message));
   }
   useEffect(() => { load(); }, []);
 
-  async function scan() {
-    setScanning(true);
+  async function setAction(detector: string, action: string) {
+    setSaving(detector);
     setErr("");
+    setDetectors((ds) => ds.map((d) => (d.id === detector ? { ...d, action } : d))); // optimistic
+    try { await apiJson("/dlp/policy", { method: "PUT", body: JSON.stringify({ detector, action }) }); }
+    catch (e: any) { setErr(e.message); load(); }
+    finally { setSaving(""); }
+  }
+
+  async function scan() {
+    setScanning(true); setErr("");
     try { const r = await apiJson<{ hits: Hit[] }>("/dlp/test", { method: "POST", body: JSON.stringify({ text }) }); setHits(r.hits); }
     catch (e: any) { setErr(e.message); }
     finally { setScanning(false); }
   }
+
+  const OPTIONS = ["default", ...actions];
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">PII / DLP</h1>
-          <p className="text-muted-foreground">Detect secrets and personal data in your agents' inputs and outputs. Detections are logged as metadata only — never the matched value.</p>
+          <p className="text-muted-foreground">Configure what each detector does to your agents' prompts, tool outputs, and actions. Detections are logged as metadata only — never the matched value.</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
       </div>
@@ -50,30 +71,48 @@ export default function DlpPage() {
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
       <Card>
-        <CardContent className="py-5 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="h-4 w-4" /> Active detectors <span className="text-muted-foreground font-normal">({detectors.length})</span></div>
-          <div className="flex flex-wrap gap-1.5">
-            {detectors.map((d) => (
-              <Badge key={d.id} variant={catVariant(d.category)}>{d.name}</Badge>
-            ))}
-            {detectors.length === 0 && <span className="text-sm text-muted-foreground">No detectors loaded.</span>}
-          </div>
+        <CardContent className="p-0">
+          <div className="flex items-center gap-2 px-4 pt-4 pb-2 text-sm font-medium"><ShieldCheck className="h-4 w-4" /> Detector policy</div>
+          <Table>
+            <THead><TR className="border-b"><TH>Detector</TH><TH>Type</TH><TH>Action</TH><TH>What it does</TH></TR></THead>
+            <TBody>
+              {detectors.map((d) => (
+                <TR key={d.id}>
+                  <TD className="font-medium">{d.name}</TD>
+                  <TD><Badge variant={catVariant(d.category)}>{d.category}</Badge></TD>
+                  <TD>
+                    <select
+                      value={d.action}
+                      disabled={saving === d.id}
+                      onChange={(e) => setAction(d.id, e.target.value)}
+                      className="h-8 rounded-md border bg-background px-2 text-sm capitalize"
+                    >
+                      {OPTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
+                    </select>
+                  </TD>
+                  <TD className="text-xs text-muted-foreground">{ACTION_HELP[d.action] || ""}</TD>
+                </TR>
+              ))}
+              {detectors.length === 0 && <TR><TD colSpan={4} className="text-center text-muted-foreground py-8">No detectors loaded.</TD></TR>}
+            </TBody>
+          </Table>
+          <p className="px-4 py-3 text-xs text-muted-foreground border-t">
+            Prompts can only be blocked or allowed (Claude Code can't rewrite a prompt) — so mask/redact/tokenize apply to <strong>tool output</strong>; on a prompt they log. Changes apply to each machine on its next session.
+          </p>
         </CardContent>
       </Card>
 
       <Card>
         <CardContent className="py-5 space-y-3">
           <div className="text-sm font-medium">Test a detector</div>
-          <Textarea rows={4} placeholder="Paste text to scan for PII / secrets…" value={text} onChange={(e) => setText(e.target.value)} />
+          <Textarea rows={3} placeholder="Paste text to scan for PII / secrets…" value={text} onChange={(e) => setText(e.target.value)} />
           <div className="flex items-center gap-3">
             <Button size="sm" onClick={scan} disabled={scanning || !text.trim()}><Play className="h-4 w-4" /> {scanning ? "Scanning…" : "Scan"}</Button>
             {hits && <span className="text-sm text-muted-foreground">{hits.length === 0 ? "No matches — clean." : `${hits.length} detector${hits.length === 1 ? "" : "s"} matched`}</span>}
           </div>
           {hits && hits.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-1">
-              {hits.map((h) => (
-                <Badge key={h.detector} variant={catVariant(h.category)}>{h.detector} ×{h.count}</Badge>
-              ))}
+              {hits.map((h) => <Badge key={h.detector} variant={catVariant(h.category)}>{h.detector} ×{h.count}</Badge>)}
             </div>
           )}
         </CardContent>
@@ -96,9 +135,7 @@ export default function DlpPage() {
                   </TR>
                 ))}
                 {detections.length === 0 && (
-                  <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">
-                    No detections yet. Action-level scanning of agent tool inputs runs through the Reins approval hook — coming online next.
-                  </TD></TR>
+                  <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No detections yet.</TD></TR>
                 )}
               </TBody>
             </Table>

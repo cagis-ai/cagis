@@ -48,6 +48,53 @@ export function tokenFor(value) {
   return "RNS_" + createHash("sha256").update(String(value)).digest("hex").slice(0, 10);
 }
 
+// Partial mask: keep a few edge chars, hide the middle. For DLP "mask" action.
+export function maskValue(s) {
+  s = String(s);
+  return s.length <= 6 ? "***" : s.slice(0, 4) + "***" + s.slice(-2);
+}
+
+// Per-detector action resolution + apply, governed by the org policy `overrides`
+// ({ detectorId: action }). Absent → baseline. Actions: allow|log|mask|redact|tokenize|block.
+
+// OUTPUT surface (PostToolUse): can rewrite the result. Baseline: secret→`secretBaseline`
+// (tokenize unless forced to redact), PII→log. Returns { text, hits, map, block }.
+export function processOutput(text, overrides = {}, secretBaseline = "tokenize") {
+  let s = String(text || "");
+  const hits = [];
+  const map = {};
+  let block = false;
+  for (const d of DETECTORS) {
+    const action = overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
+    if (action === "allow") continue;
+    let count = 0;
+    if (action === "mask") s = s.replace(d.rx, (m) => { count++; return maskValue(m); });
+    else if (action === "redact") s = s.replace(d.rx, () => { count++; return `[REDACTED:${d.id}]`; });
+    else if (action === "tokenize") s = s.replace(d.rx, (m) => { count++; const t = tokenFor(m); map[t] = m; return t; });
+    else { const mm = s.match(d.rx); count = mm ? mm.length : 0; if (action === "block" && count) block = true; }
+    if (count) hits.push({ detector: d.id, category: d.category, count, action });
+  }
+  return { text: s, hits, map, block };
+}
+
+// PROMPT surface (UserPromptSubmit): cannot rewrite, only block or allow. Baseline: secret→block,
+// PII→log. Any non-"block"/"allow" override degrades to log (you can't mask a prompt in place).
+export function processPrompt(text, overrides = {}) {
+  const s = String(text || "");
+  const hits = [];
+  let block = false;
+  for (const d of DETECTORS) {
+    const action = overrides[d.id] || (d.category === "secret" ? "block" : "log");
+    if (action === "allow") continue;
+    const mm = s.match(d.rx);
+    if (!mm || !mm.length) continue;
+    const blocks = action === "block";
+    if (blocks) block = true;
+    hits.push({ detector: d.id, category: d.category, count: mm.length, action: blocks ? "blocked" : "logged" });
+  }
+  return { hits, block };
+}
+
 // Scan + replace SECRET matches with stable tokens (PII is only counted, left in place).
 // Returns { text, hits, map } where map is { token: realValue } for the caller's vault.
 export function tokenizeSecrets(text) {

@@ -1,19 +1,49 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Detection } from "../models";
+import { Detection, Org } from "../models";
 import { generateId } from "../common/crypto";
 import { DETECTORS, scanText } from "./detectors";
 import { Op } from "sequelize";
 
-// DLP scan engine (metadata-only logging — never persists the matched value). Used by the
-// /dlp/test playground now; the PreToolUse hook will call scan() on tool inputs (action-DLP)
-// and record() detections in a follow-up.
+// Per-detector enforcement actions an admin can set. "default" (or absent) = built-in baseline
+// (secret → block on prompt / tokenize on output / escalate on action; PII → log).
+export const DLP_ACTIONS = ["allow", "log", "mask", "redact", "tokenize", "block"];
+
+// DLP scan engine (metadata-only logging — never persists the matched value) + the per-org
+// detector-action policy that the dashboard edits and the hooks enforce.
 @Injectable()
 export class DlpService {
-  constructor(@InjectModel(Detection) private readonly detections: typeof Detection) {}
+  constructor(
+    @InjectModel(Detection) private readonly detections: typeof Detection,
+    @InjectModel(Org) private readonly orgs: typeof Org,
+  ) {}
 
   detectorList() {
     return DETECTORS.map((d) => ({ id: d.id, name: d.name, category: d.category }));
+  }
+
+  // Raw per-detector override map { detectorId: action }. Absent detector = default baseline.
+  async getPolicy(orgId: string): Promise<Record<string, string>> {
+    const org = await this.orgs.findByPk(orgId);
+    return (org?.dlpPolicy as any) || {};
+  }
+
+  // Detectors annotated with their effective action ("default" when no override) — for the UI.
+  async policyView(orgId: string) {
+    const overrides = await this.getPolicy(orgId);
+    return DETECTORS.map((d) => ({ id: d.id, name: d.name, category: d.category, action: overrides[d.id] || "default" }));
+  }
+
+  // Set (action in DLP_ACTIONS) or clear (action "default"/null/empty) one detector's override.
+  async setDetectorAction(orgId: string, detector: string, action: string | null) {
+    if (!DETECTORS.some((d) => d.id === detector)) throw new BadRequestException("unknown detector");
+    const org = await this.orgs.findByPk(orgId);
+    const map = { ...((org?.dlpPolicy as any) || {}) };
+    if (action && DLP_ACTIONS.includes(action)) map[detector] = action;
+    else if (action && action !== "default") throw new BadRequestException("invalid action");
+    else delete map[detector]; // "default"/null → remove the override
+    await this.orgs.update({ dlpPolicy: map }, { where: { id: orgId } });
+    return map;
   }
 
   scan(text: string) {

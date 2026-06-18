@@ -27,3 +27,13 @@ export function mergeVault(sessionId, entries) {
 export function clearVault(sessionId) {
   try { rmSync(vaultPath(sessionId), { force: true }); } catch { /* ignore */ }
 }
+
+// Per-detector DLP action overrides, cached locally by the SessionStart hook and read by the
+// prompt/output hooks. Org-wide (not per-session). Missing → {} (hooks fall back to baseline).
+const POLICY_FILE = join(homedir(), ".aireins", "dlp-policy.json");
+export function readDlpPolicy() {
+  try { return JSON.parse(readFileSync(POLICY_FILE, "utf8")) || {}; } catch { return {}; }
+}
+export function writeDlpPolicy(overrides) {
+  try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(POLICY_FILE, JSON.stringify(overrides || {})); } catch { /* best-effort */ }
+}

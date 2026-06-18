@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // Claude Code UserPromptSubmit hook — DLP on the user's prompt BEFORE it reaches the model.
-// Scans locally: a secret (API key, private key, JWT, AWS key) BLOCKS the prompt; PII is
-// logged. Only {detector,category,count} metadata is reported — the prompt never leaves
-// the machine. Fail-open: any error allows the prompt (never wedge the user's session).
+// Applies the org's per-detector policy (cached at ~/.aireins/dlp-policy.json by SessionStart).
+// A prompt can't be rewritten, so per detector: action "block" → block the prompt; anything
+// else (mask/redact/tokenize/log) → log and allow; "allow" → ignore. Baseline: secret→block,
+// PII→log. Only {detector,count} metadata is reported. Fail-open: any error allows the prompt.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { scanText } from "./detectors.mjs";
+import { processPrompt } from "./detectors.mjs";
+import { readDlpPolicy } from "./vault.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -16,7 +18,6 @@ const CFG = loadCfg();
 const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
 const DLP_URL = process.env.AIREINS_DLP_URL || process.env.AIACTIONS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
-const BLOCK_SECRETS = (process.env.AIREINS_DLP_PROMPT_BLOCK || "1") !== "0"; // default: block secrets
 
 async function report(hits, action) {
   if (!TOKEN || !hits.length) return;
@@ -42,22 +43,21 @@ async function readStdin() {
 async function main() {
   let payload = {};
   try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); } // unparseable → allow
-  const hits = scanText(payload.prompt || "");
+  const { hits, block } = processPrompt(payload.prompt || "", readDlpPolicy());
   if (!hits.length) process.exit(0); // clean → allow silently
 
-  const secrets = hits.filter((h) => h.category === "secret").map((h) => h.detector);
-  if (BLOCK_SECRETS && secrets.length) {
-    await report(hits, "blocked");
-    process.stdout.write(
-      JSON.stringify({
-        decision: "block",
-        reason: `Reins DLP blocked this prompt — it contains a secret (${secrets.join(", ")}). Remove the credential and resend; rotate it if it was exposed.`,
-      }),
-    );
-    process.exit(0);
+  // Report grouped by action (blocked vs logged).
+  const groups = {};
+  for (const h of hits) (groups[h.action] = groups[h.action] || []).push(h);
+  for (const [action, hs] of Object.entries(groups)) await report(hs, action);
+
+  if (block) {
+    const blocked = hits.filter((h) => h.action === "blocked").map((h) => h.detector).join(", ");
+    process.stdout.write(JSON.stringify({
+      decision: "block",
+      reason: `Reins DLP blocked this prompt — it contains ${blocked}. Remove it and resend; rotate the credential if it was a secret.`,
+    }));
   }
-  // PII (or secrets when blocking disabled): log, allow.
-  await report(hits, "logged");
   process.exit(0);
 }
 
