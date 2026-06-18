@@ -10,8 +10,8 @@ import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/ui/select";
 import { Slack, Send, ArrowUp, ArrowDown, Trash2, Plus } from "lucide-react";
 
-const CHANNEL_LABELS: Record<string, string> = { slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS" };
-const CHANNEL_OPTS = ["slack", "telegram", "whatsapp", "sms"]; // channels that deliver today
+const CHANNEL_LABELS: Record<string, string> = { slack: "Slack", telegram: "Telegram", whatsapp: "WhatsApp", sms: "SMS", voice: "Voice call" };
+const CHANNEL_OPTS = ["slack", "telegram", "whatsapp", "sms", "voice"]; // channels that deliver today
 
 export default function IntegrationsPage() {
   const [channels, setChannels] = useState<any[]>([]);
@@ -187,7 +187,7 @@ export default function IntegrationsPage() {
                 <ol className="list-decimal space-y-1.5 pl-5 mt-2 text-muted-foreground marker:text-foreground">
                   <li>From the <b className="text-foreground">Twilio Console</b>: copy your <b>Account SID</b> + <b>Auth Token</b>; add an SMS-capable number and/or enable the <b>WhatsApp sender</b>.</li>
                   <li>Set the number's (and WhatsApp sender's) <b className="text-foreground">inbound webhook</b> to <code>https://&lt;host&gt;/aireins/api/v1/twilio/inbound?s=&lt;secret&gt;</code> (HTTP POST).</li>
-                  <li>On the server set <code>TWILIO_WEBHOOK_SECRET=&lt;secret&gt;</code> and <code>ENABLE_TWILIO_DELIVERY=1</code>, then restart.</li>
+                  <li>On the server set <code>TWILIO_WEBHOOK_SECRET=&lt;secret&gt;</code>, <code>ENABLE_TWILIO_DELIVERY=1</code>, and — for <b>voice</b> calls — <code>TWILIO_PUBLIC_BASE=https://&lt;host&gt;/aireins/api</code>; then restart.</li>
                   <li>Each employee saves their <b>phone number</b> on <b>My Agent</b>, then add WhatsApp/SMS to the escalation ladder below.</li>
                 </ol>
               </details>

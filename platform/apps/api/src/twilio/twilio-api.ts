@@ -14,6 +14,26 @@ export function parseDecision(body: string): "allow" | "deny" | null {
   return null;
 }
 
+// Place a voice call; Twilio fetches TwiML from twimlUrl when it connects.
+export async function makeCall(sid: string, token: string, from: string, to: string, twimlUrl: string): Promise<boolean> {
+  try {
+    const auth = Buffer.from(`${sid}:${token}`).toString("base64");
+    const params = new URLSearchParams({ From: from, To: to, Url: twimlUrl });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
+      method: "POST",
+      headers: { authorization: `Basic ${auth}`, "content-type": "application/x-www-form-urlencoded" },
+      body: params,
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function sendMessage(sid: string, token: string, from: string, to: string, body: string): Promise<boolean> {
   try {
     const auth = Buffer.from(`${sid}:${token}`).toString("base64");

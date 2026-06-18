@@ -372,6 +372,30 @@ export class DispatcherService implements OnModuleInit {
     this.approvals.resolve(approvalId, decision, `twilio:${phone}`).catch(() => {});
   }
 
+  // Place a voice call; the approvalId is carried in the TwiML callback URL (no phone map needed).
+  private async presentTwilioVoice(approvalId: string, orgId: string, userId: string): Promise<boolean> {
+    try {
+      const ch = await this.channels.findEnabledTwilio(orgId);
+      const cfg: any = ch?.config || {};
+      const user = await this.users.findById(userId);
+      const base = (process.env.TWILIO_PUBLIC_BASE || "").replace(/\/+$/, "");
+      const secret = process.env.TWILIO_WEBHOOK_SECRET || "";
+      if (!cfg.account_sid || !cfg.auth_token || !cfg.sms_from || !user?.phone || !base) return false;
+      const url = `${base}/v1/twilio/voice/${approvalId}?s=${encodeURIComponent(secret)}`;
+      return twilio.makeCall(cfg.account_sid, cfg.auth_token, cfg.sms_from, user.phone, url);
+    } catch (e: any) {
+      this.log.error(`twilio voice ${approvalId} failed: ${e.message}`);
+      return false;
+    }
+  }
+
+  // DTMF from the voice Gather webhook → resolve (1 = approve, 2 = deny).
+  handleVoiceGather(approvalId: string, digits: string) {
+    const d = String(digits || "").trim();
+    const decision = d === "1" ? "allow" : d === "2" ? "deny" : null;
+    if (decision) this.approvals.resolve(approvalId, decision, "twilio:voice").catch(() => {});
+  }
+
   // ---------------- public, multi-channel ----------------
   async present(approvalId: string, orgId: string, userId: string, info: PresentInfo) {
     if (this.enabledSlack) await this.presentSlack(approvalId, orgId, userId, info);
@@ -383,6 +407,7 @@ export class DispatcherService implements OnModuleInit {
     if (channel === "slack" && this.enabledSlack) return this.presentSlack(approvalId, orgId, userId, info);
     if (channel === "telegram" && this.enabledTelegram) return this.presentTelegram(approvalId, orgId, userId, info);
     if ((channel === "sms" || channel === "whatsapp") && this.enabledTwilio) return this.presentTwilio(channel, approvalId, orgId, userId, info);
+    if (channel === "voice" && this.enabledTwilio) return this.presentTwilioVoice(approvalId, orgId, userId);
     return false;
   }
 
