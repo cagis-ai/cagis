@@ -15,6 +15,7 @@ import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFil
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline/promises";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -88,8 +89,41 @@ function install() {
   console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
 }
 
+// Interactive (or flag-driven) setup: write ~/.aireins/config.json with the server URL + agent
+// token, which the hooks read as the source of truth (so the plugin works even if Claude Code's
+// install prompt didn't fire). Verifies the token against the server before finishing.
+async function configCmd(args) {
+  const cfgPath = join(AIREINS, "config.json");
+  const cfg = loadJson(cfgPath, {});
+  const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+  let url = flag("--url");
+  let token = flag("--token");
+  const defaultUrl = cfg.apiBase || "https://test-hrms.setupinsaudi.com/aireins/api";
+  if (url === undefined || token === undefined) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    if (url === undefined) url = (await rl.question(`Reins server URL [${defaultUrl}]: `)).trim() || defaultUrl;
+    if (token === undefined) token = (await rl.question("Reins agent token (Dashboard → My Agent → Generate token): ")).trim();
+    rl.close();
+  }
+  url = String(url || defaultUrl).replace(/\/+$/, "");
+  if (!token) { console.error("No token provided — config unchanged."); process.exit(1); }
+  mkdirSync(AIREINS, { recursive: true });
+  writeFileSync(cfgPath, JSON.stringify({ ...cfg, apiBase: url, token }, null, 2));
+  try { chmodSync(cfgPath, 0o600); } catch { /* best-effort */ }
+  console.log(`\nSaved ${cfgPath} (chmod 600)`);
+  console.log(`  server : ${url}`);
+  console.log(`  token  : set (${token.slice(0, 8)}…)`);
+  try {
+    const r = await fetch(`${url}/v1/capabilities`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" });
+    console.log(r.ok ? "  ✓ verified against the server." : `  ⚠ server returned HTTP ${r.status} — double-check the token/URL.`);
+  } catch (e) { console.log(`  ⚠ couldn't reach the server: ${String(e?.message || e)}`); }
+  console.log("\nRestart Claude Code so the hooks pick this up.");
+  process.exit(0);
+}
+
 function help() {
   console.log("Reins CLI\n");
+  console.log("  aireins config                 set your server URL + agent token (interactive; also --url/--token)");
   console.log("  aireins reveal RNS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
@@ -99,6 +133,7 @@ function help() {
 }
 
 switch (cmd) {
+  case "config": configCmd(rest); break;
   case "reveal": run("aireins-reveal.mjs", rest); break;
   case "otel": run("aireins-otel-setup.mjs", rest); break;
   case "sync": run("aireins-inventory.mjs", rest); break;

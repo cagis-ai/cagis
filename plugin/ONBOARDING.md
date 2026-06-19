@@ -1,0 +1,74 @@
+# Reins — employee onboarding
+
+Reins governs your AI coding agent (Claude Code): human approval for risky actions, PII/secret
+DLP, and audit. It runs as a Claude Code plugin. Setup is ~2 minutes.
+
+## 1. Install the plugin
+
+In Claude Code:
+
+```
+/plugin marketplace add dinesh2648/AIReins
+/plugin install aireins@aireins
+```
+
+On install you should be **prompted for two values**:
+
+| Field | What to enter |
+|-------|---------------|
+| **Reins agent token** | Reins dashboard → **My Agent → Generate token** (starts `aia_…`) |
+| **Reins server URL** | Pre-filled with your org's URL — confirm it (e.g. `https://…/aireins/api`) |
+
+## 2. If you weren't prompted (or to change it later)
+
+Claude Code only prompts on the interactive `/plugin` flow, and never re-prompts on upgrade. If
+the token/URL aren't set, the plugin tells you (a "Reins — setup needed" notification, and the
+assistant will mention it). Configure it directly:
+
+```
+aireins config      # prompts for URL + token, verifies against the server
+```
+
+> First time only: run `aireins install` once to put the `aireins` command on your PATH.
+
+Non-interactive (scripts/MDM):
+
+```
+aireins config --url https://your-org/aireins/api --token aia_xxx
+```
+
+Or hand-write `~/.aireins/config.json` (chmod 600):
+
+```json
+{ "apiBase": "https://your-org/aireins/api", "token": "aia_xxx" }
+```
+
+## 3. Restart Claude Code
+
+Telemetry/audit env is read at startup, so **quit and reopen Claude Code** once after configuring.
+
+## 4. Verify
+
+```
+aireins status
+```
+
+You should see your server URL, `agent token: set`, and (if your org enabled audit) `telemetry: on`.
+Then a risky action (e.g. `git push`) should route to your approver per your org's policy.
+
+## What Reins does once configured
+
+- **Approval gating** — risky tool calls are allowed / asked / denied per your org policy (Slack/desktop).
+- **PII / DLP** — secrets in tool output are tokenized (`RNS_…`) before the model/server see them; recover locally with `aireins reveal RNS_…`.
+- **Audit** — if your org enables it, prompts/responses are captured (redacted) for review.
+
+Everything is gated by your org's capability + plan settings; an admin controls what's on.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "Reins — setup needed" notification | Run `aireins config` (or set the token via `/plugin`). |
+| `aireins: command not found` | Run `aireins install` (adds it to `~/.local/bin`; ensure that's on `PATH`). |
+| `aireins status` shows old version | Re-run `aireins install` after a plugin update (it reads the real installed version). |
+| Nothing happens on risky actions | Confirm `agent token: set` in `aireins status`; restart Claude Code. |
