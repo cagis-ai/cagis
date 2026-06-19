@@ -30,11 +30,22 @@ function run(script, args) {
   child.on("close", (code) => process.exit(code || 0));
 }
 
+// The ACTUAL installed plugin version (authoritative — from Claude Code's registry), so a stale
+// staged CLI snapshot doesn't misreport. Falls back to the bundled/staged plugin.json.
+function pluginVersion() {
+  try {
+    const ip = loadJson(join(HOME, ".claude", "plugins", "installed_plugins.json"), {});
+    for (const [k, v] of Object.entries(ip.plugins || {})) {
+      if (/aireins/i.test(k)) { const inst = Array.isArray(v) ? v[0] : v; if (inst && inst.version) return inst.version; }
+    }
+  } catch { /* fall through */ }
+  return (loadJson(join(DIR, "..", ".claude-plugin", "plugin.json"), null) || loadJson(join(DIR, "plugin.json"), {})).version || "?";
+}
+
 function status() {
   const cfg = loadJson(join(AIREINS, "config.json"), {});
   const env = loadJson(join(HOME, ".claude", "settings.json"), {}).env || {};
-  // Bundle layout (../.claude-plugin/plugin.json) or staged-CLI layout (./plugin.json).
-  const version = (loadJson(join(DIR, "..", ".claude-plugin", "plugin.json"), null) || loadJson(join(DIR, "plugin.json"), {})).version || "?";
+  const version = pluginVersion();
   const caps = loadJson(join(AIREINS, "capabilities.json"), {});
 
   let vault = 0;
