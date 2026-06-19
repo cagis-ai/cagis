@@ -25,6 +25,7 @@ function Tile({ label, value, sub }: { label: string; value: string; sub?: strin
 export default function AdoptionPage() {
   const [data, setData] = useState<Data>({ rows: [], latest: null });
   const [users, setUsers] = useState<any[]>([]);
+  const [breakdowns, setBreakdowns] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
 
@@ -32,6 +33,7 @@ export default function AdoptionPage() {
     setLoading(true); setErr("");
     apiJson<Data>("/connectors/engagement").then((d) => setData({ rows: d.rows || [], latest: d.latest || null })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
     apiJson<{ rows: any[] }>("/connectors/user-activity?pageSize=50").then((d) => setUsers(d.rows || [])).catch(() => {});
+    apiJson<any>("/connectors/adoption-breakdowns").then(setBreakdowns).catch(() => {});
   }
   useEffect(() => { load(); }, []);
 
@@ -101,7 +103,7 @@ export default function AdoptionPage() {
         <div className="text-sm font-medium mb-2">Per-employee activity <span className="text-xs font-normal text-muted-foreground">(last 7 days · only employees with Hosted AI enabled)</span></div>
         <Card><CardContent className="p-0">
           <Table>
-            <THead><TR className="border-b"><TH>Date</TH><TH>Employee</TH><TH>Chat msgs</TH><TH>Convos</TH><TH>CC sessions</TH><TH>Commits</TH><TH>PRs</TH><TH>Cowork</TH></TR></THead>
+            <THead><TR className="border-b"><TH>Date</TH><TH>Employee</TH><TH>Chat msgs</TH><TH>Convos</TH><TH>CC sessions</TH><TH>Commits</TH><TH>PRs</TH><TH>Cowork</TH><TH>Cost</TH></TR></THead>
             <TBody>
               {users.map((r) => (
                 <TR key={r.id}>
@@ -113,13 +115,39 @@ export default function AdoptionPage() {
                   <TD className="tabular-nums">{nf(r.ccCommits)}</TD>
                   <TD className="tabular-nums">{nf(r.ccPullRequests)}</TD>
                   <TD className="tabular-nums">{nf(r.coworkActions)}</TD>
+                  <TD className="tabular-nums">${Number(r.costUsd || 0).toFixed(2)}</TD>
                 </TR>
               ))}
-              {users.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No per-employee activity. Enable Hosted AI for employees + Sync the Enterprise analytics connector.</TD></TR>}
+              {users.length === 0 && <TR><TD colSpan={9} className="text-center text-muted-foreground py-8">No per-employee activity. Enable Hosted AI for employees + Sync the Enterprise analytics connector.</TD></TR>}
             </TBody>
           </Table>
         </CardContent></Card>
       </div>
+
+      {breakdowns?.configured && (
+        <div className="grid md:grid-cols-3 gap-4">
+          <BreakdownCard title="Top skills" rows={breakdowns.skills} cols={["Skill", "Users"]} render={(s: any) => [s.name, nf(s.users)]} />
+          <BreakdownCard title="Top connectors" rows={breakdowns.connectors} cols={["Connector", "Users"]} render={(s: any) => [s.name, nf(s.users)]} />
+          <BreakdownCard title="Top chat projects" rows={breakdowns.projects} cols={["Project", "Msgs"]} render={(s: any) => [s.name, nf(s.messages)]} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BreakdownCard({ title, rows, cols, render }: { title: string; rows: any[]; cols: string[]; render: (r: any) => any[] }) {
+  return (
+    <div>
+      <div className="text-sm font-medium mb-2">{title}</div>
+      <Card><CardContent className="p-0">
+        <Table>
+          <THead><TR className="border-b"><TH>{cols[0]}</TH><TH>{cols[1]}</TH></TR></THead>
+          <TBody>
+            {(rows || []).slice(0, 10).map((r, i) => { const c = render(r); return <TR key={i}><TD className="font-medium truncate max-w-[180px]" title={c[0]}>{c[0]}</TD><TD className="tabular-nums">{c[1]}</TD></TR>; })}
+            {(!rows || rows.length === 0) && <TR><TD colSpan={2} className="text-center text-muted-foreground py-6 text-sm">None.</TD></TR>}
+          </TBody>
+        </Table>
+      </CardContent></Card>
     </div>
   );
 }

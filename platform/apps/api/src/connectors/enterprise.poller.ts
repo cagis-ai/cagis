@@ -67,7 +67,7 @@ export type UserActivityRow = {
   date: Date; actorEmail: string | null; actorUserId: string | null;
   chatMessages: number; chatConversations: number; chatProjects: number; skillsUsed: number; connectorsUsed: number;
   ccSessions: number; ccCommits: number; ccPullRequests: number; ccLinesAdded: number; ccLinesRemoved: number;
-  coworkActions: number; webSearches: number; meta: any;
+  coworkActions: number; webSearches: number; costUsd: number; meta: any;
 };
 
 export function mapUserActivity(r: any, dayISO: string): UserActivityRow {
@@ -85,6 +85,7 @@ export function mapUserActivity(r: any, dayISO: string): UserActivityRow {
     ccSessions: num(cc?.distinct_session_count), ccCommits: num(cc?.commit_count), ccPullRequests: num(cc?.pull_request_count),
     ccLinesAdded: num(cc?.lines_of_code?.added_count), ccLinesRemoved: num(cc?.lines_of_code?.removed_count),
     coworkActions: num(cw?.action_count), webSearches: num(r?.web_search_count),
+    costUsd: 0, // stamped from /user_cost_report by the caller
     meta: r,
   };
 }
@@ -115,4 +116,56 @@ export async function syncUserActivity(apiKey: string, baseUrl: string | undefin
     for (const r of await fetchUserActivityDay(base, headers, dayISO)) rows.push(mapUserActivity(r, dayISO));
   }
   return rows;
+}
+
+// Per-user cost by day → { "YYYY-MM-DD|email": usd }. /user_cost_report bucket_width=1d, summed
+// across cost_type fan-out rows. amount is a decimal string in CENTS. Best-effort (additive).
+export async function fetchUserCostMap(apiKey: string, baseUrl: string | undefined, days: number): Promise<Record<string, number>> {
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const now = Date.now();
+  const startISO = new Date(now - (3 + Math.max(1, days)) * 86400000).toISOString();
+  const endISO = new Date(now - 2 * 86400000).toISOString();
+  const cents: Record<string, number> = {};
+  let page: string | null = null;
+  for (let i = 0; i < 50; i++) {
+    const qs = new URLSearchParams({ starting_at: startISO, ending_at: endISO, bucket_width: "1d", limit: "1000" });
+    if (page) qs.set("page", page);
+    const body = await fetchJson(`${base}/v1/organizations/analytics/user_cost_report?${qs}`, headers, "Enterprise Analytics user cost");
+    for (const r of Array.isArray(body?.data) ? body.data : []) {
+      const email = r?.actor?.email ? String(r.actor.email).toLowerCase() : "";
+      const day = String(r?.starting_at || "").slice(0, 10);
+      if (!email || !day) continue;
+      cents[`${day}|${email}`] = (cents[`${day}|${email}`] || 0) + num(r?.amount);
+    }
+    if (body?.next_page) page = String(body.next_page);
+    else break;
+  }
+  const usd: Record<string, number> = {};
+  for (const k of Object.keys(cents)) usd[k] = Number((cents[k] / 100).toFixed(6));
+  return usd;
+}
+
+// Org-level adoption breakdowns (live snapshot for one finalized day): top skills, connectors,
+// chat projects. Aggregate counts only → no per-employee gating. One page each (top N).
+export async function fetchAdoptionBreakdowns(apiKey: string, baseUrl: string | undefined) {
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const day = ymd(new Date(Date.now() - 3 * 86400000));
+  const errors: Record<string, string> = {};
+  const get = async (path: string, label: string) => {
+    try { const b = await fetchJson(`${base}${path}?date=${day}&limit=100`, headers, label); return Array.isArray(b?.data) ? b.data : []; }
+    catch (e: any) { errors[label] = String(e?.message || e).slice(0, 120); return []; }
+  };
+  const skillsRaw = await get("/v1/organizations/analytics/skills", "skills");
+  const connRaw = await get("/v1/organizations/analytics/connectors", "connectors");
+  const projRaw = await get("/v1/organizations/analytics/apps/chat/projects", "projects");
+  const u = (x: any) => num(x);
+  return {
+    day,
+    skills: skillsRaw.map((r: any) => ({ name: r?.skill_name || r?.name || "(skill)", users: u(r?.distinct_user_count), chat: u(r?.chat_metrics?.distinct_conversation_skill_used_count), code: u(r?.claude_code_metrics?.distinct_session_skill_used_count), cowork: u(r?.cowork_metrics?.distinct_session_skill_used_count) })),
+    connectors: connRaw.map((r: any) => ({ name: r?.connector_name || "(connector)", users: u(r?.distinct_user_count), chat: u(r?.chat_metrics?.distinct_conversation_connector_used_count), code: u(r?.claude_code_metrics?.distinct_session_connector_used_count) })),
+    projects: projRaw.map((r: any) => ({ name: r?.project_name || "(project)", users: u(r?.distinct_user_count), conversations: u(r?.distinct_conversation_count), messages: u(r?.message_count) })),
+    errors,
+  };
 }

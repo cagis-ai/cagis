@@ -5,7 +5,7 @@ import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { syncAnthropic, syncWindow } from "./anthropic.poller";
 import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity, listOrgs, fetchOrgGovernance } from "./compliance.poller";
 import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
-import { engagementStart, syncEngagement, syncUserActivity } from "./enterprise.poller";
+import { engagementStart, syncEngagement, syncUserActivity, fetchUserCostMap, fetchAdoptionBreakdowns } from "./enterprise.poller";
 import { effectiveCaps } from "../users/users.service";
 import { Op, fn, col } from "sequelize";
 
@@ -228,13 +228,16 @@ export class ConnectorsService {
         { updateOnDuplicate: ["assignedSeats", "dau", "wau", "mau", "dailyAdoptionRate", "weeklyAdoptionRate", "monthlyAdoptionRate", "coworkDau", "coworkWau", "coworkMau", "pendingInvites"] },
       );
     }
-    // Per-user activity (enabled employees only).
+    // Per-user activity (enabled employees only), enriched with per-user cost (best-effort).
     const allow = new Set(await this.enabledEmployeeEmails(orgId));
     const ua = (await syncUserActivity(cfg.apiKey, cfg.baseUrl, 7)).filter((r) => r.actorEmail && allow.has(r.actorEmail.toLowerCase()));
+    let costMap: Record<string, number> = {};
+    try { costMap = await fetchUserCostMap(cfg.apiKey, cfg.baseUrl, 7); } catch { /* cost is additive — keep activity if it fails */ }
+    for (const r of ua) r.costUsd = costMap[`${r.date.toISOString().slice(0, 10)}|${(r.actorEmail || "").toLowerCase()}`] || 0;
     if (ua.length) {
       await this.userActivity.bulkCreate(
         ua.map((r) => ({ id: generateId(), orgId, provider: "anthropic", createdAt: new Date(), ...r })) as any,
-        { updateOnDuplicate: ["actorUserId", "chatMessages", "chatConversations", "chatProjects", "skillsUsed", "connectorsUsed", "ccSessions", "ccCommits", "ccPullRequests", "ccLinesAdded", "ccLinesRemoved", "coworkActions", "webSearches", "meta"] },
+        { updateOnDuplicate: ["actorUserId", "chatMessages", "chatConversations", "chatProjects", "skillsUsed", "connectorsUsed", "ccSessions", "ccCommits", "ccPullRequests", "ccLinesAdded", "ccLinesRemoved", "coworkActions", "webSearches", "costUsd", "meta"] },
       );
     }
     return { end: new Date(), summary: { events: rows.length, userActivityRows: ua.length, enabledEmployees: allow.size, since: start } };
@@ -255,6 +258,16 @@ export class ConnectorsService {
     });
     const employees = (await this.userActivity.findAll({ where: { orgId }, attributes: ["actorEmail"], group: ["actorEmail"], raw: true })).map((r: any) => r.actorEmail).filter(Boolean).sort();
     return { rows, total: count, page, pageSize, facets: { employees } };
+  }
+
+  // Live-read org adoption breakdowns (top skills / connectors / chat projects) via the Enterprise
+  // analytics connector key. Aggregate counts → no gating. {configured:false} if no connector.
+  async adoptionBreakdowns(orgId: string) {
+    const c = await this.connectors.findOne({ where: { orgId, type: "enterprise_analytics" } });
+    if (!c) return { configured: false as const };
+    let cfg: any = {};
+    try { cfg = JSON.parse(decryptSecret(c.configEncrypted)); } catch { throw new BadRequestException("connector config unreadable"); }
+    return { configured: true as const, ...(await fetchAdoptionBreakdowns(cfg.apiKey, cfg.baseUrl)) };
   }
 
   // Engagement rows for the dashboard (most recent first) + the latest-day snapshot.

@@ -205,8 +205,10 @@ CREATE TABLE IF NOT EXISTS user_activity_days (
   cc_lines_removed    integer DEFAULT 0,
   cowork_actions      integer DEFAULT 0,
   web_searches        integer DEFAULT 0,
+  cost_usd            numeric(12,6) DEFAULT 0,
   meta                jsonb,
   created_at          timestamptz DEFAULT now()
 );
+ALTER TABLE user_activity_days ADD COLUMN IF NOT EXISTS cost_usd numeric(12,6) DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS user_activity_uniq ON user_activity_days(org_id, provider, date, actor_email);
 CREATE INDEX IF NOT EXISTS user_activity_org_date ON user_activity_days(org_id, date);

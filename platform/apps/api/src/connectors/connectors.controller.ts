@@ -71,6 +71,12 @@ export class ConnectorsController {
     return this.connectors.orgGovernance(this.orgId(req, org));
   }
 
+  // Live-read org adoption breakdowns (top skills / connectors / chat projects).
+  @Get("adoption-breakdowns")
+  adoptionBreakdowns(@Req() req: any, @Query("org") org?: string) {
+    return this.connectors.adoptionBreakdowns(this.orgId(req, org));
+  }
+
   @Post()
   create(@Req() req: any, @Body() b: any) {
     return this.connectors.create(this.orgId(req, b?.org), b || {});

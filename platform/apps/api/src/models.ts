@@ -291,6 +291,7 @@ export class UserActivityDay extends Model {
   @Column(DataType.INTEGER) ccLinesRemoved: number;
   @Column(DataType.INTEGER) coworkActions: number;
   @Column(DataType.INTEGER) webSearches: number;
+  @Column(DataType.DECIMAL(12, 6)) costUsd: number; // from /user_cost_report (per user/day)
   @Column(DataType.JSONB) meta: any;
   @Column(DataType.DATE) createdAt: Date;
 }
