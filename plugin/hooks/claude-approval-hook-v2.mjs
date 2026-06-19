@@ -32,7 +32,11 @@ const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POL
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || CFG.token || "";
 const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
 const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
-const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 285_000);
+// Self-limit a touch under Claude Code's PreToolUse `timeout` (plugin.json: 600s) so the hook
+// returns its own decision before Claude Code kills it. This is the TOTAL budget (local dialog +
+// remote escalation ladder); the server caps the ladder's total wait at what we pass here. At
+// 590s it accommodates e.g. a 60s dialog + a 480s Slack rung (= 540s) with headroom.
+const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 590_000);
 const POLICY_FILE = process.env.AIREINS_POLICY_FILE || process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
 const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
 const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
