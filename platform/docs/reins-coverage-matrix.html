@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reins Coverage Matrix</title>
+<style>
+  :root{
+    --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; --card:#fff;
+    --indigo:#4f46e5; --indigo-soft:#eef2ff;
+    --green:#16a34a; --green-bg:#f0fdf4; --amber:#d97706; --amber-bg:#fffbeb; --red:#dc2626; --red-bg:#fef2f2;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.5;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:920px;margin:0 auto;padding:0 20px 64px}
+  header{background:#0f172a;color:#fff;padding:28px 0 26px;margin-bottom:28px}
+  header .wrap{padding-bottom:0}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.01em;font-size:18px}
+  .brand .dot{width:22px;height:22px;border-radius:6px;background:var(--indigo);display:inline-flex;align-items:center;justify-content:center;font-size:13px}
+  h1{font-size:26px;line-height:1.2;margin:16px 0 8px;letter-spacing:-.02em}
+  header p{margin:0;color:#cbd5e1;max-width:60ch}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:34px 0 12px}
+  .principle{background:var(--indigo-soft);border:1px solid #e0e7ff;border-radius:12px;padding:16px 18px;color:#312e81}
+  .principle b{color:var(--indigo)}
+  .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+  table{border-collapse:collapse;width:100%;min-width:680px;font-size:14px}
+  th,td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  thead th{background:#f1f5f9;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600}
+  tbody tr:last-child td{border-bottom:none}
+  .surface{font-weight:600}
+  .surface small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:2px}
+  .pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap}
+  .full{background:var(--green-bg);color:var(--green)}
+  .partial{background:var(--amber-bg);color:var(--amber)}
+  .none{background:var(--red-bg);color:var(--red)}
+  .mech{font-size:13px;color:var(--muted)}
+  .legend{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 0}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h3{margin:0 0 6px;font-size:14px}
+  .card p{margin:0;font-size:13px;color:var(--muted)}
+  .tick{font-size:12px;font-weight:700}
+  .rec{background:#0f172a;color:#fff;border-radius:12px;padding:20px 22px}
+  .rec h3{margin:0 0 10px;font-size:16px}
+  .rec ul{margin:0;padding-left:18px}
+  .rec li{margin:6px 0;color:#e2e8f0;font-size:14px}
+  .rec b{color:#fff}
+  footer{margin-top:34px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:16px}
+  code{background:#f1f5f9;padding:1px 5px;border-radius:5px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand"><span class="dot">🛡️</span> Reins</div>
+    <h1>Where Reins governs your AI agents</h1>
+    <p>Reins enforces policy at the point where the agent runs your code. This is the coverage map across Anthropic's surfaces — what we <b>enforce</b>, what we can only <b>see</b>, and what is <b>out of reach</b>.</p>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="principle">
+    <b>The principle —</b> Reins works by running inside the agent's harness: it intercepts and rewrites tool calls, scans prompts and outputs, and gates risky actions <i>before</i> they happen. That requires a surface that runs <b>your</b> hook code on the user's machine. Hosted surfaces run only Anthropic's code, so they can be observed but not controlled.
+  </div>
+
+  <h2>Coverage by surface</h2>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr><th>Surface</th><th>Reins coverage</th><th>Enforcement mechanism</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="surface">Claude Code <small>CLI, IDE, Desktop "Code" tab</small></td>
+          <td><span class="pill full">● Full enforcement</span></td>
+          <td class="mech">PreToolUse / PostToolUse / prompt hooks, local MCP, OTEL audit, base-URL proxy</td>
+        </tr>
+        <tr>
+          <td class="surface">claude.ai <small>web app</small></td>
+          <td><span class="pill partial">◐ Visibility only</span></td>
+          <td class="mech">No hooks / no custom MCP / no proxy. Activity metadata via Anthropic Compliance API only</td>
+        </tr>
+        <tr>
+          <td class="surface">Claude Desktop &amp; Mobile <small>"Chat" surface</small></td>
+          <td><span class="pill partial">◐ Visibility only</span></td>
+          <td class="mech">Hooks exist only in the Code tab, not Chat. Metadata via Compliance API</td>
+        </tr>
+        <tr>
+          <td class="surface">Cowork <small>agentic mode</small></td>
+          <td><span class="pill none">○ Out of scope</span></td>
+          <td class="mech">No client-installable hooks; per Anthropic, also excluded from Audit Logs / Compliance API</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="legend">
+    <span class="pill full">● Full</span> agent actions gated &amp; DLP-enforced in real time
+    <span class="pill partial">◐ Visibility</span> metadata only, no control
+    <span class="pill none">○ None</span> neither enforce nor audit
+  </div>
+
+  <h2>Capability detail — Claude Code vs. hosted surfaces</h2>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr><th>Capability</th><th>Claude Code</th><th>claude.ai / Chat</th><th>Cowork</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Approval gating (block / ask on risky actions)</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>DLP scan &amp; reversible tokenization of secrets</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Raw-body / prompt &amp; output audit</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Inventory &amp; usage / cost telemetry</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--amber)">◐ via Compliance/usage API</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Admin &amp; resource activity log (who did what)</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--amber)">◐ Compliance API</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>What "visibility only" means</h2>
+  <div class="cards">
+    <div class="card"><h3>You get (metadata)</h3><p>Members added/removed, API keys created, file &amp; skill create / download / delete, workspace changes — via Anthropic's Compliance API.</p></div>
+    <div class="card"><h3>You do NOT get</h3><p>Prompts, model responses, or chat content. No DLP on message content, no tokenization, no approval gating on hosted surfaces.</p></div>
+    <div class="card"><h3>So it's for…</h3><p>Org-wide "AI activity" oversight and audit trails — <b>visibility, not control</b>. Enforcement still requires Claude Code.</p></div>
+  </div>
+
+  <h2>Recommendation</h2>
+  <div class="rec">
+    <h3>For governed, regulated, or sensitive work — standardize on Claude Code.</h3>
+    <ul>
+      <li>It's the only surface where Reins can <b>enforce</b> policy (gate actions, redact/tokenize secrets, audit prompts &amp; outputs) — not just observe.</li>
+      <li><b>Cowork is a blind spot</b> — not only can Reins not enforce on it, Anthropic's own audit logs reportedly exclude it. Restrict it for regulated workflows.</li>
+      <li>Pair Claude Code enforcement with <b>Compliance-API ingestion</b> to keep an org-wide activity view across claude.ai / Chat — control where you can, visibility everywhere else.</li>
+    </ul>
+  </div>
+
+  <footer>
+    Coverage reflects Anthropic surface capabilities as understood at publication. Claude Code hook / MCP / proxy behavior is from official Claude Code docs (high confidence); Cowork specifics and the audit-exclusion detail are from secondary reporting on a recent research preview — confirm with Anthropic before contractual use. "Visibility" depends on the customer holding an Anthropic Enterprise plan with Compliance API access.
+  </footer>
+
+</div>
+</body>
+</html>
