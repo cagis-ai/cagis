@@ -56,7 +56,7 @@
   <div class="wrap">
     <div class="brand"><span class="dot">🛡️</span> Reins</div>
     <h1>Where Reins governs your AI agents</h1>
-    <p>Reins enforces policy at the point where the agent runs your code. This is the coverage map across Anthropic's surfaces — what we <b>enforce</b>, what we can only <b>see</b>, and what is <b>out of reach</b>.</p>
+    <p>Reins <b>enforces</b> on the surface that runs its code (Claude Code) and now <b>sees</b> the hosted surfaces (claude.ai / Chat) through Anthropic's Analytics &amp; Compliance APIs — all shipped. This is the coverage map: enforce, see, or out of reach.</p>
   </div>
 </header>
 
@@ -80,13 +80,13 @@
         </tr>
         <tr>
           <td class="surface">claude.ai <small>web app</small></td>
-          <td><span class="pill partial">◐ Visibility only</span></td>
-          <td class="mech">No hooks / no custom MCP / no proxy. Activity metadata via Anthropic Compliance API only</td>
+          <td><span class="pill partial">◐ Visibility — built</span></td>
+          <td class="mech">No hooks / MCP / proxy. Shipped: Activity, Org governance, Adoption + per-employee analytics &amp; cost, via the Compliance &amp; Analytics APIs</td>
         </tr>
         <tr>
           <td class="surface">Claude Desktop &amp; Mobile <small>"Chat" surface</small></td>
-          <td><span class="pill partial">◐ Visibility only</span></td>
-          <td class="mech">Hooks exist only in the Code tab, not Chat. Metadata via Compliance API</td>
+          <td><span class="pill partial">◐ Visibility — built</span></td>
+          <td class="mech">Hooks exist only in the Code tab, not Chat. Same shipped visibility via the Compliance &amp; Analytics APIs</td>
         </tr>
         <tr>
           <td class="surface">Cowork <small>agentic mode</small></td>
@@ -102,27 +102,39 @@
     <span class="pill none">○ None</span> neither enforce nor audit
   </div>
 
-  <h2>Capability detail — Claude Code vs. hosted surfaces</h2>
+  <h2>Capability detail — what's shipped per surface</h2>
   <div class="scroll">
     <table>
       <thead>
-        <tr><th>Capability</th><th>Claude Code</th><th>claude.ai / Chat</th><th>Cowork</th></tr>
+        <tr><th>Capability</th><th>Claude Code <small style="font-weight:400">(enforce)</small></th><th>claude.ai / Chat <small style="font-weight:400">(see)</small></th><th>Cowork</th></tr>
       </thead>
       <tbody>
         <tr><td>Approval gating (block / ask on risky actions)</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
         <tr><td>DLP scan &amp; reversible tokenization of secrets</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
-        <tr><td>Raw-body / prompt &amp; output audit</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
-        <tr><td>Inventory &amp; usage / cost telemetry</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--amber)">◐ via Compliance/usage API</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
-        <tr><td>Admin &amp; resource activity log (who did what)</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--amber)">◐ Compliance API</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Forensic content capture (retained, redacted bodies)</td><td><span class="tick" style="color:var(--green)">✓ Forensic review</span></td><td><span class="tick" style="color:var(--red)">✗</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Claude Code productivity (sessions, LoC, commits, tool accept)</td><td><span class="tick" style="color:var(--green)">✓ Claude Code</span></td><td><span class="tick" style="color:var(--muted)">—</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Usage &amp; cost telemetry</td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--green)">✓ Usage &amp; cost</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Admin &amp; resource activity log (who did what)</td><td><span class="tick" style="color:var(--green)">✓ Audit</span></td><td><span class="tick" style="color:var(--green)">✓ Activity</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Effective org settings / roles / groups (attestation)</td><td><span class="tick" style="color:var(--muted)">—</span></td><td><span class="tick" style="color:var(--green)">✓ Org governance</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Engagement &amp; adoption (DAU/WAU/MAU, seat adoption)</td><td><span class="tick" style="color:var(--muted)">—</span></td><td><span class="tick" style="color:var(--green)">✓ Adoption</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
+        <tr><td>Per-employee analytics &amp; cost <small style="font-weight:400">(enabled employees only)</small></td><td><span class="tick" style="color:var(--green)">✓</span></td><td><span class="tick" style="color:var(--green)">✓ Adoption</span></td><td><span class="tick" style="color:var(--red)">✗</span></td></tr>
       </tbody>
     </table>
   </div>
+  <div class="legend"><span class="pill full">✓ Name</span> shipped — the dashboard it lands in</div>
 
-  <h2>What "visibility only" means</h2>
+  <h2>What's shipped — the Reins visibility layer</h2>
+  <p style="color:var(--muted);font-size:14px;margin:-2px 0 14px">Admin configures a provider key per connector (encrypted at rest); each lands in a dashboard. Anthropic first; the connector pattern extends to other providers.</p>
   <div class="cards">
-    <div class="card"><h3>You get (metadata)</h3><p>Members added/removed, API keys created, file &amp; skill create / download / delete, workspace changes — via Anthropic's Compliance API.</p></div>
-    <div class="card"><h3>You do NOT get</h3><p>Prompts, model responses, or chat content. No DLP on message content, no tokenization, no approval gating on hosted surfaces.</p></div>
-    <div class="card"><h3>So it's for…</h3><p>Org-wide "AI activity" oversight and audit trails — <b>visibility, not control</b>. Enforcement still requires Claude Code.</p></div>
+    <div class="card"><h3>Activity</h3><p>Admin &amp; resource events (members, API keys, files, skills) from the Compliance API. <b>Only enabled employees</b> are fetched — disabled employees' data is never requested (server-side allow-list).</p></div>
+    <div class="card"><h3>Org governance</h3><p>Effective org settings (data retention, content redaction, SSO, IP allowlist), roles &amp; groups — live-read for attestation, via Compliance Org Data.</p></div>
+    <div class="card"><h3>Adoption</h3><p>Org-wide engagement (DAU/WAU/MAU, seat adoption, Cowork) + per-employee activity &amp; cost + top skills / connectors / projects, via Enterprise Analytics.</p></div>
+    <div class="card"><h3>Claude Code</h3><p>Per-developer productivity — sessions, lines of code, commits, PRs, tool acceptance, estimated cost — via the Claude Code Analytics API.</p></div>
+    <div class="card"><h3>Usage &amp; cost</h3><p>Token usage &amp; spend over time from the Admin API.</p></div>
+    <div class="card"><h3>Forensic review <small style="font-weight:400;color:var(--muted)">(Claude Code only)</small></h3><p>The one place content is retained: flagged (or all) LLM bodies, <b>redacted &amp; encrypted at rest</b> — secrets tokenized, recoverable only on the employee's machine.</p></div>
+  </div>
+  <div class="principle" style="margin-top:14px">
+    <b>Still the hard line —</b> on hosted surfaces you get <b>metadata and aggregates, never prompt/response content</b>. Message content is only ever retained on Claude Code, via the redacted Forensic tier. Per-employee data (activity, cost) is gated by the <b>Hosted AI</b> toggle — disabled employees are excluded.
   </div>
 
   <h2>Recommendation</h2>
@@ -131,12 +143,12 @@
     <ul>
       <li>It's the only surface where Reins can <b>enforce</b> policy (gate actions, redact/tokenize secrets, audit prompts &amp; outputs) — not just observe.</li>
       <li><b>Cowork is a blind spot</b> — not only can Reins not enforce on it, Anthropic's own audit logs reportedly exclude it. Restrict it for regulated workflows.</li>
-      <li>Pair Claude Code enforcement with <b>Compliance-API ingestion</b> to keep an org-wide activity view across claude.ai / Chat — control where you can, visibility everywhere else.</li>
+      <li><b>Control where you can, see everywhere else</b> — Claude Code enforcement is now paired with shipped visibility across claude.ai / Chat (Activity, Org governance, Adoption, Claude Code &amp; per-employee analytics).</li>
     </ul>
   </div>
 
   <footer>
-    Coverage reflects Anthropic surface capabilities as understood at publication. Claude Code hook / MCP / proxy behavior is from official Claude Code docs (high confidence); Cowork specifics and the audit-exclusion detail are from secondary reporting on a recent research preview — confirm with Anthropic before contractual use. "Visibility" depends on the customer holding an Anthropic Enterprise plan with Compliance API access.
+    Coverage reflects Anthropic surface capabilities and Reins' shipped state at publication. Claude Code hook / MCP / proxy behavior is from official Claude Code docs (high confidence); the visibility connectors are verified against the live Analytics &amp; Compliance API docs (endpoint paths validated; live data pending each org's keys). Cowork specifics + the audit-exclusion detail are from secondary reporting on a recent research preview — confirm with Anthropic before contractual use. Hosted-surface visibility requires an Anthropic Enterprise plan with Analytics / Compliance API access.
   </footer>
 
 </div>
