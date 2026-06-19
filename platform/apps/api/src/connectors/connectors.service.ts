@@ -95,8 +95,8 @@ export class ConnectorsService {
   // Turn an opaque scope/permission error into actionable "use this key type" guidance.
   private keyHint(type: string, err: string): string {
     if (!/Missing required scopes|permission_error|read:analytics|read:compliance/i.test(err)) return "";
-    if (type === "enterprise_analytics") return "  → This needs an Analytics API key (scope read:analytics), created in claude.ai → Organization settings → API by the primary owner — NOT an Admin key.";
-    if (type === "compliance_anthropic") return "  → This needs a Compliance Access key (sk-ant-api01-…, scopes read:compliance_org_data + read:compliance_user_data + read:compliance_activities), created in claude.ai — NOT an Admin key.";
+    if (type === "enterprise_analytics") return "  → Requires a Claude ENTERPRISE plan + an Analytics API key (read:analytics) from claude.ai → Org settings → API (primary owner). Not available on Team/Pro, and an Admin key (api:admin) can't call it.";
+    if (type === "compliance_anthropic") return "  → Requires a Claude ENTERPRISE plan + a Compliance Access key (sk-ant-api01-…) from claude.ai. Not available on Team/Pro, and an Admin key (api:admin) can't call it.";
     return "";
   }
 

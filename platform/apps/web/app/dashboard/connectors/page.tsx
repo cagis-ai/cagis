@@ -20,7 +20,7 @@ const TYPES: Record<string, { name: string; keyLabel: string; placeholder: strin
   },
   compliance_anthropic: {
     name: "Claude activity (Compliance API)", keyLabel: "Compliance Access key", placeholder: "sk-ant-api01-…",
-    help: "Compliance Access key (read:compliance_org_data + user_data + activities). Pulls hosted-surface activity (claude.ai/Chat) → appears in Activity. Fetches ONLY employees with Hosted AI enabled; manual sync.",
+    help: "⚠️ Requires a Claude ENTERPRISE plan (not Team/Pro). Compliance Access key (read:compliance_org_data + user_data + activities) from claude.ai. Pulls hosted-surface activity (claude.ai/Chat) → Activity. Fetches ONLY employees with Hosted AI enabled; manual sync.",
   },
   claude_code_analytics: {
     name: "Claude Code analytics", keyLabel: "Anthropic Admin API key", placeholder: "sk-ant-admin01-…",
@@ -28,7 +28,7 @@ const TYPES: Record<string, { name: string; keyLabel: string; placeholder: strin
   },
   enterprise_analytics: {
     name: "Claude Enterprise analytics", keyLabel: "Analytics API key", placeholder: "read:analytics key",
-    help: "Analytics key (claude.ai → Organization settings → API, primary owner). Pulls org-wide engagement & adoption → appears in Adoption. Aggregate counts only.",
+    help: "⚠️ Requires a Claude ENTERPRISE plan (not Team/Pro). Analytics key from claude.ai → Organization settings → API (primary owner). Pulls org-wide engagement & adoption → appears in Adoption. Aggregate counts only.",
   },
 };
 
@@ -105,8 +105,8 @@ export default function ConnectorsPage() {
                 <Select value={form.type} onChange={(e) => pickType(e.target.value)}>
                   <option value="anthropic_admin">Claude — usage &amp; cost</option>
                   <option value="claude_code_analytics">Claude Code — analytics</option>
-                  <option value="enterprise_analytics">Claude Enterprise — adoption</option>
-                  <option value="compliance_anthropic">Claude — activity (Compliance)</option>
+                  <option value="enterprise_analytics">Claude Enterprise — adoption (Enterprise plan)</option>
+                  <option value="compliance_anthropic">Claude — activity / Compliance (Enterprise plan)</option>
                 </Select>
               </div>
               <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
