@@ -86,9 +86,18 @@ export class ConnectorsService {
       await this.connectors.update({ status: "active", lastSyncAt: result.end, lastError: null }, { where: { id } });
       return result.summary;
     } catch (e: any) {
-      await this.connectors.update({ status: "error", lastError: String(e?.message || e).slice(0, 300) }, { where: { id } });
-      throw new BadRequestException(`Sync failed: ${String(e?.message || e).slice(0, 200)}`);
+      const msg = (String(e?.message || e) + this.keyHint(c.type, String(e?.message || e))).slice(0, 400);
+      await this.connectors.update({ status: "error", lastError: msg }, { where: { id } });
+      throw new BadRequestException(`Sync failed: ${msg.slice(0, 280)}`);
     }
+  }
+
+  // Turn an opaque scope/permission error into actionable "use this key type" guidance.
+  private keyHint(type: string, err: string): string {
+    if (!/Missing required scopes|permission_error|read:analytics|read:compliance/i.test(err)) return "";
+    if (type === "enterprise_analytics") return "  → This needs an Analytics API key (scope read:analytics), created in claude.ai → Organization settings → API by the primary owner — NOT an Admin key.";
+    if (type === "compliance_anthropic") return "  → This needs a Compliance Access key (sk-ant-api01-…, scopes read:compliance_org_data + read:compliance_user_data + read:compliance_activities), created in claude.ai — NOT an Admin key.";
+    return "";
   }
 
   // Usage/cost path (replace this provider's admin_api events in the window, then insert fresh).
