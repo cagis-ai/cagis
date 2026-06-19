@@ -30,9 +30,14 @@ export function otlpLogRecords(body: any): { event: string; text: string }[] {
   return out;
 }
 
-// Map a verbose event name to a short detection source label.
-export function otlpSource(event: string): string {
+// Map an OTLP log to a short detection source label. Prefer the event name; if Claude Code's
+// envelope doesn't carry a recognizable one (it often arrives generic), infer request vs response
+// from the body content — request bodies carry a `messages` array, responses carry `stop_reason`.
+export function otlpSource(event: string, body?: string): string {
   if (/response/i.test(event)) return "otel:response";
   if (/request|prompt/i.test(event)) return "otel:request";
+  const b = String(body || "");
+  if (/"stop_reason"|"output_tokens"|"stop_sequence"/.test(b)) return "otel:response";
+  if (/"messages"\s*:\s*\[/.test(b)) return "otel:request";
   return "otel";
 }

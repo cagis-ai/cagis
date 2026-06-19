@@ -199,7 +199,7 @@ export class GatewayController {
       for (const r of records) {
         const text = String(r.text || "").slice(0, 1_000_000);
         const hits = scanWith(text, dets);
-        const src = otlpSource(r.event);
+        const src = otlpSource(r.event, text);
         if (keepBodies && (pol!.mode === "all" || hits.length)) {
           await this.dlp.storeBody(req.agent.orgId, req.agent.username || null, src, text, hits, dets, pol!.retentionDays);
         }
