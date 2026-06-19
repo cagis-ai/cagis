@@ -19,10 +19,13 @@ surfaces — those remain Claude-Code-only (see `reins-coverage-matrix.html`). I
   same `org AND user` framework (default enabled; org-disable hides the employee pill).
 - **Manual sync only.** No scheduled/auto poll — an admin clicks **Sync now**. (Auto-poll is a later,
   separate decision.)
-- **Per-employee exclusion is honored at ingest.** The provider API is *org-wide* (one admin key
-  returns everyone's events), so "don't fetch a disabled employee's data" is enforced by **dropping
-  events whose actor has `hosted_visibility` disabled before anything is stored** — opted-out
-  employees' activity is never persisted. (See §4.)
+- **Per-employee exclusion is enforced SERVER-SIDE — disabled employees' data is never fetched.**
+  The Anthropic Compliance API (`GET /v1/compliance/activities`) accepts an **`actor_ids[]`
+  allow-list**, so the poller requests **only the enabled employees' Anthropic user-ids** and the
+  provider returns only their events. Disabled employees' activity is never transmitted to us — not
+  "fetched then dropped." **Fail-closed:** if the actor filter is missing/rejected or no ids resolve,
+  store nothing. Requires a one-time **email → user_id** resolution (Reins keys employees by email;
+  the filter is by `user_id`). (See §4.)
 
 ---
 
@@ -103,10 +106,12 @@ EXISTS compliance_events (...)` block (idempotent, same convention as the other 
   provides one — prefer the native cursor for completeness). Page until drained or a sane cap.
 - **Idempotent upsert** on `externalId` so overlapping windows never double-insert.
 - **Trigger:** **manual only** — admin clicks `Sync now`. No scheduled poll in Phase 1 (decided).
-- **Per-employee exclusion at ingest:** load the set of org users with `hosted_visibility` disabled;
-  **skip any event whose actor is in that set** before insert. The org-wide API can't filter per-user,
-  so the filter lives in the poller — opted-out employees' events are never written. Re-enabling an
-  employee only affects *future* syncs (we don't back-fill what we chose not to store).
+- **Per-employee exclusion — server-side allow-list:** fetch with `actor_ids[]` = the *enabled*
+  employees' Anthropic user-ids, so disabled employees' events are **never returned/fetched** (not
+  fetched-then-dropped). Resolve email→user_id from the `actor.email_address`/`actor.user_id` on
+  prior events or an org member-list endpoint, cached per org. **Fail-closed:** if the filter would be
+  empty/unresolved or the param is rejected, store nothing. Belt-and-suspenders: also drop, at ingest,
+  any event whose actor isn't a currently-enabled employee. Re-enabling only affects future syncs.
 - **Failure:** write `lastError` on the connector row, leave `lastSyncAt` unchanged so the next
   run retries the same window. Never throw to the UI.
 - **Rate limits / lookback:** confirm against docs; the CSV export has a capped lookback, so for
@@ -146,7 +151,12 @@ Nav: add under the admin section (`dashboard/layout.tsx` NAV), e.g. **Activity**
 
 ## 8. Open questions (confirm before building)
 
-1. Exact Compliance API base path, auth header, and whether it's cursor- or timestamp-paginated.
+1. ~~Exact base path / auth / pagination / per-actor filter?~~ ✅ **RESOLVED (verify at build):**
+   `GET /v1/compliance/activities`; `x-api-key` (Compliance Access Key `sk-ant-api01-…` or Admin key
+   `sk-ant-admin01-…`); cursor pagination (`after_id`/`before_id`, `limit`≤5000); **`actor_ids[]`
+   allow-list** for server-side per-user filtering; `created_at[gte/lte]`, `activity_types[]`. Events
+   carry `actor.email_address` + `actor.user_id`. **Must re-confirm the exact param names against live
+   docs before relying on them — a silently-ignored filter would fetch everyone, so fail-closed.**
 2. Event schema — do events carry a usable `surface`/origin field, or must we infer it? (If not, drop the `surface` column or mark `unknown`.)
 3. Plan gating — is Compliance API Enterprise-only? Surface a clear "requires Enterprise" message if the key 403s.
 4. Rate limits + max lookback window (drives backfill strategy / CSV import need).
