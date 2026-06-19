@@ -77,6 +77,23 @@ export class UsersController {
     return { ok: true, plan: await this.users.setPlan(orgId, String(b?.plan || "team")) };
   }
 
+  // Org-managed Claude Code permission rules (auto-allow / deny / ask), synced to employees.
+  @Get("org/permissions")
+  async getPerms(@Req() req: any, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getPermissions(orgId);
+  }
+
+  @Put("org/permissions")
+  async setPerms(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    return { ok: true, ...(await this.users.setPermissions(orgId, b || {})) };
+  }
+
   @Put("org/capabilities")
   async setOrgCaps(@Req() req: any, @Body() b: any) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();

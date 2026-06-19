@@ -103,6 +103,9 @@ ALTER TABLE policy_rules ADD COLUMN IF NOT EXISTS risk_effects jsonb;
 -- Tenant plan tier ("team" | "enterprise"; absent → team) — gates Enterprise-only connectors.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS plan text;
 
+-- Org-managed Claude Code permission rules synced to employees: { allow|deny|ask: string[] }.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS permission_policy jsonb;
+
 -- Forensic content-review tier: org policy + retained (redacted, encrypted) flagged LLM bodies.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS forensics_policy jsonb;
 CREATE TABLE IF NOT EXISTS audit_bodies (

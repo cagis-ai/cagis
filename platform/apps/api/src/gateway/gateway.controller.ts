@@ -5,6 +5,7 @@ import { ApprovalsService } from "../approvals/approvals.service";
 import { QuestionsService } from "../questions/questions.service";
 import { DispatcherService } from "../slack/dispatcher.service";
 import { DlpService } from "../dlp/dlp.service";
+import { UsersService } from "../users/users.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 import { scanWith } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
@@ -37,6 +38,7 @@ export class GatewayController {
     private readonly questions: QuestionsService,
     private readonly dispatcher: DispatcherService,
     private readonly dlp: DlpService,
+    private readonly users: UsersService,
   ) {}
 
   // Agent asks the human a free-form question (delivered to Slack) and blocks for the
@@ -72,6 +74,13 @@ export class GatewayController {
   @Post("plugin/version")
   pluginVersion() {
     return { latest: latestPluginVersion() };
+  }
+
+  // Org-managed Claude Code permission rules ({ allow, deny, ask }) for the SessionStart hook to
+  // merge into ~/.claude/settings.json — the org's allowlist/denylist propagates to every machine.
+  @Post("permissions")
+  permissions(@Req() req: any) {
+    return this.users.getPermissions(req.agent.orgId);
   }
 
   @Post("policy/evaluate")

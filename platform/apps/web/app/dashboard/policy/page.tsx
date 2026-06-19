@@ -1,5 +1,6 @@
 "use client";
 import { PolicyManager } from "@/components/policy-manager";
+import { PermissionManager } from "@/components/permission-manager";
 
 export default function PolicyPage() {
   return (
@@ -9,6 +10,7 @@ export default function PolicyPage() {
         <p className="text-muted-foreground">Auto-decide common calls; everything else escalates for approval.</p>
       </div>
       <PolicyManager />
+      <PermissionManager />
     </div>
   );
 }

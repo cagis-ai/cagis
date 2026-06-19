@@ -15,6 +15,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) customDetectors: any; // admin-defined DLP detectors [{ id, name, category, pattern, flags? }]
   @Column(DataType.JSONB) forensicsPolicy: any; // forensic content-review tier { mode: flagged|all, form: redacted|raw, retentionDays }
   @Column(DataType.TEXT) plan: string; // "team" | "enterprise" (absent → team) — gates Enterprise-only connectors/dashboards
+  @Column(DataType.JSONB) permissionPolicy: any; // Claude Code permission rules synced to employees: { allow|deny|ask: string[] }
   // Ordered fallback ladder for escalations, e.g. [{channel:"telegram",windowSec:60},{channel:"voice",windowSec:60}].
   // null/empty → deliver to all enabled channels at once with the org timeout (legacy behavior).
   @Column(DataType.JSONB) escalationChain: any;

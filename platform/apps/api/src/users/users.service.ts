@@ -49,6 +49,22 @@ export class UsersService {
     return next;
   }
 
+  // Org-managed Claude Code permission rules ({ allow, deny, ask } of rule strings like
+  // "Bash(npm audit:*)"), synced to every employee's ~/.claude/settings.json by the SessionStart
+  // hook — so the org controls what auto-allows / hard-denies, not each laptop.
+  async getPermissions(orgId: string): Promise<{ allow: string[]; deny: string[]; ask: string[] }> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.permissionPolicy as any) || {};
+    const arr = (x: any) => (Array.isArray(x) ? x.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim()) : []);
+    return { allow: arr(p.allow), deny: arr(p.deny), ask: arr(p.ask) };
+  }
+  async setPermissions(orgId: string, p: { allow?: any; deny?: any; ask?: any }) {
+    const arr = (x: any) => (Array.isArray(x) ? [...new Set(x.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim()))] : []);
+    const next = { allow: arr(p?.allow), deny: arr(p?.deny), ask: arr(p?.ask) };
+    await this.orgs.update({ permissionPolicy: next }, { where: { id: orgId } });
+    return next;
+  }
+
   // What the agent actually gets: a capability is on only if BOTH org and user allow it.
   async effectiveCapabilities(user: User): Promise<Record<string, boolean>> {
     const org = await this.orgs.findByPk(user.orgId);
