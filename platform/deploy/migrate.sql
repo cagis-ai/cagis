@@ -100,6 +100,9 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;
 -- Per-rule, per-risk effect (low/medium/high → allow|ask|deny).
 ALTER TABLE policy_rules ADD COLUMN IF NOT EXISTS risk_effects jsonb;
 
+-- Tenant plan tier ("team" | "enterprise"; absent → team) — gates Enterprise-only connectors.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS plan text;
+
 -- Forensic content-review tier: org policy + retained (redacted, encrypted) flagged LLM bodies.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS forensics_policy jsonb;
 CREATE TABLE IF NOT EXISTS audit_bodies (

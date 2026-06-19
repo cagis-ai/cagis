@@ -38,6 +38,17 @@ export class UsersService {
     return effectiveCaps(caps);
   }
 
+  // Tenant plan tier — gates Enterprise-only connectors/dashboards. Absent → "team".
+  async getPlan(orgId: string): Promise<string> {
+    const org = await this.orgs.findByPk(orgId);
+    return org?.plan === "enterprise" ? "enterprise" : "team";
+  }
+  async setPlan(orgId: string, plan: string) {
+    const next = plan === "enterprise" ? "enterprise" : "team";
+    await this.orgs.update({ plan: next }, { where: { id: orgId } });
+    return next;
+  }
+
   // What the agent actually gets: a capability is on only if BOTH org and user allow it.
   async effectiveCapabilities(user: User): Promise<Record<string, boolean>> {
     const org = await this.orgs.findByPk(user.orgId);

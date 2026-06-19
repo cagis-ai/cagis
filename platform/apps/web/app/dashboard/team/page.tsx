@@ -33,6 +33,7 @@ function genPassword(len = 14) {
 export default function TeamPage() {
   const [users, setUsers] = useState<any[]>([]);
   const [orgCaps, setOrgCaps] = useState<Record<string, boolean>>({});
+  const [plan, setPlan] = useState("team");
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -56,11 +57,17 @@ export default function TeamPage() {
   function load() {
     setLoading(true);
     Promise.all([apiJson<any[]>("/users"), apiJson<any>("/org/capabilities").catch(() => ({ capabilities: {} }))])
-      .then(([u, o]) => { setUsers(u); setOrgCaps(o.capabilities || {}); })
+      .then(([u, o]) => { setUsers(u); setOrgCaps(o.capabilities || {}); setPlan(o.plan || "team"); })
       .catch((e) => setErr(e.message))
       .finally(() => setLoading(false));
   }
   useEffect(() => { load(); }, []);
+
+  async function changePlan(p: string) {
+    setPlan(p); // optimistic
+    try { await apiJson("/org/plan", { method: "PUT", body: JSON.stringify({ plan: p }) }); }
+    catch (e: any) { alert(e.message); load(); }
+  }
 
   async function toggleOrgCap(key: string) {
     const enabled = orgCaps[key] === false; // off → enable; on → disable
@@ -125,6 +132,19 @@ export default function TeamPage() {
         </div>
       </div>
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+
+      <Card>
+        <CardContent className="py-5 flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-sm font-medium">Plan</div>
+            <p className="text-xs text-muted-foreground max-w-xl">Enterprise unlocks the Analytics &amp; Compliance connectors and the Adoption / Activity / Org governance dashboards (those Anthropic APIs require a Claude Enterprise plan). Set to Enterprise once your org is upgraded.</p>
+          </div>
+          <Select value={plan} onChange={(e) => changePlan(e.target.value)} className="h-9 w-[180px]">
+            <option value="team">Team / Pro</option>
+            <option value="enterprise">Enterprise</option>
+          </Select>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardContent className="py-5 space-y-3">

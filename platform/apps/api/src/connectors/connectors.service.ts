@@ -25,6 +25,9 @@ const TYPES: Record<string, { provider: string; label: string }> = {
   enterprise_analytics: { provider: "anthropic", label: "Claude Enterprise analytics (Analytics API)" },
 };
 
+// Connector types that require a Claude Enterprise plan (their APIs are Enterprise-only).
+const ENTERPRISE_TYPES = new Set(["enterprise_analytics", "compliance_anthropic"]);
+
 @Injectable()
 export class ConnectorsService {
   constructor(
@@ -50,6 +53,10 @@ export class ConnectorsService {
   async create(orgId: string, body: any) {
     const type = String(body?.type || "anthropic_admin");
     if (!TYPES[type]) throw new BadRequestException("unsupported connector type");
+    if (ENTERPRISE_TYPES.has(type)) {
+      const org = await this.orgs.findByPk(orgId);
+      if (org?.plan !== "enterprise") throw new BadRequestException("This connector requires a Claude Enterprise plan. Set the tenant plan to Enterprise (Team page) once your org is upgraded.");
+    }
     const apiKey = String(body?.apiKey || "").trim();
     if (!apiKey) throw new BadRequestException("apiKey required");
     const c = await this.connectors.create({

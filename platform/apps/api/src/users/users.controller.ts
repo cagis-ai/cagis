@@ -64,7 +64,17 @@ export class UsersController {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
     const orgId = resolveOrg(req.user, org);
     if (!orgId) throw new BadRequestException("org required");
-    return { capabilities: await this.users.getOrgCapabilities(orgId) };
+    return { capabilities: await this.users.getOrgCapabilities(orgId), plan: await this.users.getPlan(orgId) };
+  }
+
+  // Tenant plan tier (org-admin): "team" | "enterprise". Enterprise unlocks the Analytics +
+  // Compliance connectors and their dashboards (Adoption / Activity / Org governance).
+  @Put("org/plan")
+  async setPlan(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    return { ok: true, plan: await this.users.setPlan(orgId, String(b?.plan || "team")) };
   }
 
   @Put("org/capabilities")

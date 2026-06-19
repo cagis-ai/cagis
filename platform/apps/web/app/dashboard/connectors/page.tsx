@@ -39,9 +39,13 @@ export default function ConnectorsPage() {
   const [syncing, setSyncing] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const [enterprise, setEnterprise] = useState(false); // assume Team until /auth/me confirms Enterprise
 
   function load() { apiJson<any[]>("/connectors").then(setList).catch((e) => setErr(e.message)); }
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    apiJson<{ plan?: string }>("/auth/me").then((m) => setEnterprise(m?.plan === "enterprise")).catch(() => {});
+  }, []);
 
   function pickType(type: string) { setForm({ type, name: TYPES[type].name, apiKey: "" }); }
 
@@ -105,14 +109,15 @@ export default function ConnectorsPage() {
                 <Select value={form.type} onChange={(e) => pickType(e.target.value)}>
                   <option value="anthropic_admin">Claude — usage &amp; cost</option>
                   <option value="claude_code_analytics">Claude Code — analytics</option>
-                  <option value="enterprise_analytics">Claude Enterprise — adoption (Enterprise plan)</option>
-                  <option value="compliance_anthropic">Claude — activity / Compliance (Enterprise plan)</option>
+                  {enterprise && <option value="enterprise_analytics">Claude Enterprise — adoption</option>}
+                  {enterprise && <option value="compliance_anthropic">Claude — activity / Compliance</option>}
                 </Select>
               </div>
               <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
               <div className="space-y-1.5"><Label>{TYPES[form.type].keyLabel}</Label><Input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={TYPES[form.type].placeholder} required className="font-mono" /></div>
             </div>
             <p className="text-xs text-muted-foreground">{TYPES[form.type].help} Encrypted at rest, never shown again.</p>
+            {!enterprise && <p className="text-xs text-muted-foreground">Enterprise connectors (Adoption, Compliance/Activity) are hidden on the Team plan. An admin can switch the tenant to Enterprise on the <Link href="/dashboard/team" className="underline">Team</Link> page once your org is upgraded.</p>}
             <div className="flex items-center gap-2">
               <Button type="submit" size="sm" disabled={adding || !form.apiKey.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add connector"}</Button>
               {(() => { const dest = form.type === "compliance_anthropic" ? { href: "/dashboard/activity", label: "Activity" } : form.type === "claude_code_analytics" ? { href: "/dashboard/cc-analytics", label: "Claude Code" } : form.type === "enterprise_analytics" ? { href: "/dashboard/adoption", label: "Adoption" } : { href: "/dashboard/usage", label: "Usage & cost" };

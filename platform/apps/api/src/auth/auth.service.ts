@@ -38,6 +38,7 @@ export class AuthService {
       role: user.role,
       orgId: user.orgId,
       orgName: org?.name ?? null,
+      plan: org?.plan === "enterprise" ? "enterprise" : "team",
       slackUserId: user.slackUserId ?? null,
       hasToken: !!user.apiTokenHash,
     };
