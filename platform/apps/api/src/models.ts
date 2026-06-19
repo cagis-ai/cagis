@@ -247,4 +247,26 @@ export class CcAnalyticsDay extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay];
+// Enterprise Analytics: org-wide daily engagement/adoption (Claude Enterprise Analytics API
+// /summaries). Aggregate counts only — no per-user data, so no per-employee gating. One row/day.
+@Table({ tableName: "engagement_days", timestamps: false, underscored: true })
+export class EngagementDay extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) provider: string; // anthropic
+  @Column(DataType.DATE) date: Date;
+  @Column(DataType.INTEGER) assignedSeats: number;
+  @Column(DataType.INTEGER) dau: number;
+  @Column(DataType.INTEGER) wau: number;
+  @Column(DataType.INTEGER) mau: number;
+  @Column(DataType.DECIMAL(6, 2)) dailyAdoptionRate: number;
+  @Column(DataType.DECIMAL(6, 2)) weeklyAdoptionRate: number;
+  @Column(DataType.DECIMAL(6, 2)) monthlyAdoptionRate: number;
+  @Column(DataType.INTEGER) coworkDau: number;
+  @Column(DataType.INTEGER) coworkWau: number;
+  @Column(DataType.INTEGER) coworkMau: number;
+  @Column(DataType.INTEGER) pendingInvites: number;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay];

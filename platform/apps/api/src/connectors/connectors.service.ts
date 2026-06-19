@@ -1,10 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Connector, UsageEvent, ComplianceEvent, CcAnalyticsDay, Org, User } from "../models";
+import { Connector, UsageEvent, ComplianceEvent, CcAnalyticsDay, EngagementDay, Org, User } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { syncAnthropic, syncWindow } from "./anthropic.poller";
-import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity } from "./compliance.poller";
+import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity, listOrgs, fetchOrgGovernance } from "./compliance.poller";
 import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
+import { engagementStart, syncEngagement } from "./enterprise.poller";
 import { effectiveCaps } from "../users/users.service";
 import { Op, fn, col } from "sequelize";
 
@@ -14,10 +15,14 @@ import { Op, fn, col } from "sequelize";
 //    fetched ONLY for employees with `hosted_visibility` enabled (server-side actor allow-list).
 //  - claude_code_analytics: daily Claude Code productivity metrics (Admin API); stored ONLY for
 //    employees with `hosted_visibility` enabled (ingest-side filter — that API has no actor filter).
+//  - enterprise_analytics: org-wide engagement/adoption (Enterprise Analytics API /summaries,
+//    Analytics key). Aggregate counts only → no per-employee gating. Also powers the live-read
+//    org-governance view (settings/roles/groups) when it's a Compliance Access key.
 const TYPES: Record<string, { provider: string; label: string }> = {
   anthropic_admin: { provider: "anthropic", label: "Claude (Anthropic Admin API)" },
   compliance_anthropic: { provider: "anthropic", label: "Claude activity (Compliance API)" },
   claude_code_analytics: { provider: "anthropic", label: "Claude Code analytics (Admin API)" },
+  enterprise_analytics: { provider: "anthropic", label: "Claude Enterprise analytics (Analytics API)" },
 };
 
 @Injectable()
@@ -27,6 +32,7 @@ export class ConnectorsService {
     @InjectModel(UsageEvent) private readonly events: typeof UsageEvent,
     @InjectModel(ComplianceEvent) private readonly compliance: typeof ComplianceEvent,
     @InjectModel(CcAnalyticsDay) private readonly ccDays: typeof CcAnalyticsDay,
+    @InjectModel(EngagementDay) private readonly engagement: typeof EngagementDay,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(User) private readonly users: typeof User,
   ) {}
@@ -73,6 +79,8 @@ export class ConnectorsService {
         ? await this.syncCompliance(orgId, c, cfg)
         : c.type === "claude_code_analytics"
         ? await this.syncCcAnalytics(orgId, c, cfg)
+        : c.type === "enterprise_analytics"
+        ? await this.syncEngagement(orgId, c, cfg)
         : await this.syncUsage(orgId, c, cfg);
       await this.connectors.update({ status: "active", lastSyncAt: result.end, lastError: null }, { where: { id } });
       return result.summary;
@@ -206,5 +214,43 @@ export class ConnectorsService {
       },
       facets: { employees },
     };
+  }
+
+  // Enterprise Analytics: org-wide daily engagement/adoption. Aggregate counts → no per-employee gate.
+  private async syncEngagement(orgId: string, c: Connector, cfg: any) {
+    const start = engagementStart(c.lastSyncAt || null);
+    const rows = await syncEngagement(cfg.apiKey, cfg.baseUrl, start);
+    if (rows.length) {
+      await this.engagement.bulkCreate(
+        rows.map((r) => ({ id: generateId(), orgId, provider: "anthropic", createdAt: new Date(), ...r })) as any,
+        { updateOnDuplicate: ["assignedSeats", "dau", "wau", "mau", "dailyAdoptionRate", "weeklyAdoptionRate", "monthlyAdoptionRate", "coworkDau", "coworkWau", "coworkMau", "pendingInvites"] },
+      );
+    }
+    return { end: new Date(), summary: { events: rows.length, since: start } };
+  }
+
+  // Engagement rows for the dashboard (most recent first) + the latest-day snapshot.
+  async listEngagement(orgId: string, opts: { from?: string; to?: string; limit?: number } = {}) {
+    const where: any = { orgId };
+    const ts: any = {};
+    if (opts.from) ts[Op.gte] = new Date(opts.from);
+    if (opts.to) ts[Op.lte] = new Date(opts.to);
+    if (Object.keys(ts).length) where.date = ts;
+    const rows = await this.engagement.findAll({ where, order: [["date", "DESC"]], limit: Math.min(400, Math.max(1, Number(opts.limit) || 90)) });
+    return { rows, latest: rows[0] || null };
+  }
+
+  // Live-read org governance (Compliance Org Data): effective settings + roles + groups. Uses the
+  // configured Compliance connector's key; nothing is stored. Returns {configured:false} if none.
+  async orgGovernance(orgId: string) {
+    const c = await this.connectors.findOne({ where: { orgId, type: "compliance_anthropic" } });
+    if (!c) return { configured: false as const };
+    let cfg: any = {};
+    try { cfg = JSON.parse(decryptSecret(c.configEncrypted)); } catch { throw new BadRequestException("connector config unreadable"); }
+    const orgs = await listOrgs(cfg.apiKey, cfg.baseUrl);
+    if (!orgs.length) return { configured: true as const, orgs: [], settings: [], roles: [], groups: [], errors: { orgs: "no organizations returned (check key scope)" } };
+    const target = orgs[0];
+    const gov = await fetchOrgGovernance(cfg.apiKey, cfg.baseUrl, target.uuid);
+    return { configured: true as const, org: target, orgs, ...gov };
   }
 }

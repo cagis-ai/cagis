@@ -48,6 +48,20 @@ export class ConnectorsController {
     });
   }
 
+  // Org-wide engagement/adoption (Enterprise Analytics summaries) — aggregate counts.
+  @Get("engagement")
+  engagement(@Req() req: any, @Query() q: any) {
+    return this.connectors.listEngagement(this.orgId(req, q?.org), {
+      from: q?.from || undefined, to: q?.to || undefined, limit: Number(q?.limit) || 90,
+    });
+  }
+
+  // Live-read org governance (Compliance Org Data): effective settings + roles + groups.
+  @Get("org-governance")
+  orgGovernance(@Req() req: any, @Query("org") org?: string) {
+    return this.connectors.orgGovernance(this.orgId(req, org));
+  }
+
   @Post()
   create(@Req() req: any, @Body() b: any) {
     return this.connectors.create(this.orgId(req, b?.org), b || {});

@@ -162,3 +162,25 @@ CREATE TABLE IF NOT EXISTS cc_analytics_days (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS cc_analytics_uniq ON cc_analytics_days(org_id, provider, date, actor_email);
 CREATE INDEX IF NOT EXISTS cc_analytics_org_date ON cc_analytics_days(org_id, date);
+
+-- Enterprise Analytics: org-wide daily engagement/adoption (Claude Enterprise Analytics /summaries).
+CREATE TABLE IF NOT EXISTS engagement_days (
+  id                     text PRIMARY KEY,
+  org_id                 uuid NOT NULL,
+  provider               text,
+  date                   timestamptz,
+  assigned_seats         integer DEFAULT 0,
+  dau                    integer DEFAULT 0,
+  wau                    integer DEFAULT 0,
+  mau                    integer DEFAULT 0,
+  daily_adoption_rate    numeric(6,2) DEFAULT 0,
+  weekly_adoption_rate   numeric(6,2) DEFAULT 0,
+  monthly_adoption_rate  numeric(6,2) DEFAULT 0,
+  cowork_dau             integer DEFAULT 0,
+  cowork_wau             integer DEFAULT 0,
+  cowork_mau             integer DEFAULT 0,
+  pending_invites        integer DEFAULT 0,
+  created_at             timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS engagement_days_uniq ON engagement_days(org_id, provider, date);
+CREATE INDEX IF NOT EXISTS engagement_days_org_date ON engagement_days(org_id, date);

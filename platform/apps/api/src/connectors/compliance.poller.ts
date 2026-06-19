@@ -61,6 +61,35 @@ export async function resolveOrgMembers(apiKey: string, baseUrl?: string): Promi
   return map;
 }
 
+// --- Compliance Org Data (directory + effective settings) — live-read governance views ---
+
+export async function listOrgs(apiKey: string, baseUrl?: string): Promise<{ uuid: string; name: string; createdAt: string }[]> {
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const body = await fetchJson(`${base}/v1/compliance/organizations`, { "x-api-key": apiKey }, "Compliance organizations");
+  return (Array.isArray(body?.data) ? body.data : []).map((o: any) => ({ uuid: String(o?.uuid || ""), name: String(o?.name || ""), createdAt: String(o?.created_at || "") })).filter((o) => o.uuid);
+}
+
+// Effective settings + roles + groups for one org. Each section is independently scope-gated
+// (settings → read:compliance_org_settings, roles/groups → read:compliance_org_data), so each call
+// is tolerant: a section the key can't read comes back empty with an error note rather than failing all.
+export async function fetchOrgGovernance(apiKey: string, baseUrl: string | undefined, orgUuid: string) {
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const headers = { "x-api-key": apiKey };
+  const errors: Record<string, string> = {};
+  const tryGet = async (path: string, label: string) => {
+    try { return await fetchJson(`${base}${path}`, headers, label); } catch (e: any) { errors[label] = String(e?.message || e).slice(0, 120); return null; }
+  };
+  const settings = await tryGet(`/v1/compliance/organizations/${orgUuid}/settings`, "settings");
+  const roles = await tryGet(`/v1/compliance/organizations/${orgUuid}/roles?limit=200`, "roles");
+  const groups = await tryGet(`/v1/compliance/groups?limit=200`, "groups");
+  return {
+    settings: Array.isArray(settings?.settings) ? settings.settings : [],
+    roles: Array.isArray(roles?.data) ? roles.data : [],
+    groups: Array.isArray(groups?.data) ? groups.data : [],
+    errors,
+  };
+}
+
 export type ComplianceRow = {
   externalId: string; ts: Date; actorEmail: string | null; actorUserId: string | null;
   action: string; resourceType: string | null; raw: any;
