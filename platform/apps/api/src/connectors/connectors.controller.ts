@@ -84,7 +84,7 @@ export class ConnectorsController {
 
   @Post(":id/sync")
   sync(@Req() req: any, @Param("id") id: string, @Body() b: any) {
-    return this.connectors.sync(this.orgId(req, b?.org), id);
+    return this.connectors.sync(this.orgId(req, b?.org), id, b?.full === true);
   }
 
   @Delete(":id")

@@ -55,9 +55,9 @@ export default function ConnectorsPage() {
     catch (e: any) { setErr(e.message); }
     finally { setAdding(false); }
   }
-  async function sync(id: string) {
+  async function sync(id: string, full = false) {
     setSyncing(id); setErr(""); setMsg("");
-    try { const r = await apiJson<{ events: number; fetched?: number }>(`/connectors/${id}/sync`, { method: "POST", body: "{}" }); const extra = r.fetched != null && r.fetched !== r.events ? ` (of ${r.fetched} fetched — the rest were filtered out or already stored)` : ""; setMsg(`Synced ${r.events} record${r.events === 1 ? "" : "s"}${extra}.`); load(); }
+    try { const r = await apiJson<{ events: number; fetched?: number }>(`/connectors/${id}/sync`, { method: "POST", body: JSON.stringify({ full }) }); const extra = r.fetched != null && r.fetched !== r.events ? ` (of ${r.fetched} fetched — the rest were filtered out or already stored)` : ""; setMsg(`Synced ${r.events} record${r.events === 1 ? "" : "s"}${extra}.`); load(); }
     catch (e: any) { setErr(e.message); load(); }
     finally { setSyncing(""); }
   }
@@ -92,6 +92,7 @@ export default function ConnectorsPage() {
               </div>
               <div className="flex gap-1">
                 <Button variant="outline" size="sm" onClick={() => sync(c.id)} disabled={syncing === c.id}><RefreshCw className={"h-4 w-4 " + (syncing === c.id ? "animate-spin" : "")} /> {syncing === c.id ? "Syncing…" : "Sync now"}</Button>
+                <Button variant="ghost" size="sm" onClick={() => sync(c.id, true)} disabled={syncing === c.id} title="Re-pull the full 30-day window (ignore last sync)">Backfill</Button>
                 <Button variant="ghost" size="sm" onClick={() => remove(c.id)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button>
               </div>
             </CardContent>

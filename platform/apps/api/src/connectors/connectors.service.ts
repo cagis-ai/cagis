@@ -76,7 +76,9 @@ export class ConnectorsService {
   // Manual sync. Dispatches by connector type. Always fail-closed on error (status=error, no
   // partial guarantee broken — the compliance path refuses to store anything without a valid
   // enabled-employee allow-list).
-  async sync(orgId: string, id: string) {
+  // `full` ignores lastSyncAt and re-pulls the default backfill window (30 days) — used to recover
+  // data the old gating dropped, or to seed a connector created before a fix.
+  async sync(orgId: string, id: string, full = false) {
     const c = await this.connectors.findOne({ where: { id, orgId } });
     if (!c) throw new NotFoundException();
     let cfg: any = {};
@@ -84,12 +86,12 @@ export class ConnectorsService {
     await this.connectors.update({ status: "syncing", lastError: null }, { where: { id } });
     try {
       const result = c.type === "compliance_anthropic"
-        ? await this.syncCompliance(orgId, c, cfg)
+        ? await this.syncCompliance(orgId, c, cfg, full)
         : c.type === "claude_code_analytics"
-        ? await this.syncCcAnalytics(orgId, c, cfg)
+        ? await this.syncCcAnalytics(orgId, c, cfg, full)
         : c.type === "enterprise_analytics"
-        ? await this.syncEngagement(orgId, c, cfg)
-        : await this.syncUsage(orgId, c, cfg);
+        ? await this.syncEngagement(orgId, c, cfg, full)
+        : await this.syncUsage(orgId, c, cfg, full);
       await this.connectors.update({ status: "active", lastSyncAt: result.end, lastError: null }, { where: { id } });
       return result.summary;
     } catch (e: any) {
@@ -108,9 +110,9 @@ export class ConnectorsService {
   }
 
   // Usage/cost path (replace this provider's admin_api events in the window, then insert fresh).
-  private async syncUsage(orgId: string, c: Connector, cfg: any) {
+  private async syncUsage(orgId: string, c: Connector, cfg: any, full = false) {
     const provider = TYPES[c.type]?.provider || c.type;
-    const { start, end } = syncWindow(c.lastSyncAt || null);
+    const { start, end } = syncWindow(full ? null : c.lastSyncAt || null);
     const rows = c.type === "anthropic_admin" ? await syncAnthropic(cfg.apiKey, cfg.baseUrl, start) : [];
     await this.events.destroy({ where: { orgId, provider, source: "admin_api", ts: { [Op.gte]: start } } });
     if (rows.length) await this.events.bulkCreate(rows.map((r) => ({ id: generateId(), orgId, ...r })) as any);
@@ -144,8 +146,8 @@ export class ConnectorsService {
 
   // Compliance/activity path. Fetches ONLY enabled employees' events via the server-side
   // actor_ids[] allow-list — disabled employees' data is never requested. Fail-closed throughout.
-  private async syncCompliance(orgId: string, c: Connector, cfg: any) {
-    const { start, end } = complianceWindow(c.lastSyncAt || null);
+  private async syncCompliance(orgId: string, c: Connector, cfg: any, full = false) {
+    const { start, end } = complianceWindow(full ? null : c.lastSyncAt || null);
 
     // 1) Who is allowed? (enabled employees, by email)
     const enabledEmails = await this.enabledEmployeeEmails(orgId);
@@ -195,8 +197,8 @@ export class ConnectorsService {
 
   // Claude Code analytics path. The API has no actor filter, so we fetch the window then keep ONLY
   // enabled employees' rows at ingest (disabled employees + api-key actors are dropped).
-  private async syncCcAnalytics(orgId: string, c: Connector, cfg: any) {
-    const { start, end } = ccWindow(c.lastSyncAt || null);
+  private async syncCcAnalytics(orgId: string, c: Connector, cfg: any, full = false) {
+    const { start, end } = ccWindow(full ? null : c.lastSyncAt || null);
     const { orgOff, emails: disabled } = await this.disabledEmployeeEmails(orgId);
     const fetched = await syncClaudeCodeAnalytics(cfg.apiKey, cfg.baseUrl, start, end);
     const rows = orgOff ? [] : fetched.filter((r) => !(r.actorEmail && disabled.has(r.actorEmail.toLowerCase())));
@@ -249,8 +251,8 @@ export class ConnectorsService {
 
   // Enterprise Analytics: org-wide engagement/adoption (aggregate → no gate) PLUS per-user activity
   // for the last 7 finalized days (per-person → kept only for enabled employees, ingest-side).
-  private async syncEngagement(orgId: string, c: Connector, cfg: any) {
-    const start = engagementStart(c.lastSyncAt || null);
+  private async syncEngagement(orgId: string, c: Connector, cfg: any, full = false) {
+    const start = engagementStart(full ? null : c.lastSyncAt || null);
     const rows = await syncEngagement(cfg.apiKey, cfg.baseUrl, start);
     if (rows.length) {
       await this.engagement.bulkCreate(
