@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
 
+type Policy = { mode: string; form: string; retentionDays: number };
 type Facets = { employees: string[]; surfaces: string[] };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; facets: Facets };
 const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, facets: { employees: [], surfaces: [] } };
@@ -25,6 +26,8 @@ export default function ForensicBodiesPage() {
   const [selected, setSelected] = useState<any>(null);
   const [body, setBody] = useState<any>(null);
   const [bodyLoading, setBodyLoading] = useState(false);
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState(false);
 
   function load() {
     setLoading(true); setErr("");
@@ -36,7 +39,13 @@ export default function ForensicBodiesPage() {
     apiJson<Data>(`/audit-bodies?${qs.toString()}`).then((d) => setData({ ...EMPTY, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [page, f]);
+  useEffect(() => { apiJson<Policy>("/forensics/policy").then(setPolicy).catch(() => {}); }, []);
 
+  async function savePolicy(patch: Partial<Policy>) {
+    setSavingPolicy(true);
+    try { setPolicy(await apiJson<Policy>("/forensics/policy", { method: "PUT", body: JSON.stringify(patch) })); }
+    catch (e: any) { setErr(e.message); } finally { setSavingPolicy(false); }
+  }
   function set(k: string, v: string) { setPage(1); setF((p) => ({ ...p, [k]: v })); }
   async function openRow(r: any) {
     setSelected(r); setBody(null); setBodyLoading(true);
@@ -57,6 +66,29 @@ export default function ForensicBodiesPage() {
       </div>
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+
+      {policy && (
+        <Card><CardContent className="py-4 flex flex-wrap items-end gap-4">
+          <div className="space-y-1">
+            <div className="text-sm font-medium">Retention policy</div>
+            <p className="text-xs text-muted-foreground max-w-xl">
+              <b>Flagged</b> keeps only bodies with a detected secret/PII. <b>All</b> keeps every prompt/response.
+              Requires employees on <b>audit + forensics</b> with OTEL raw bodies flowing (otherwise nothing arrives to retain).
+            </p>
+          </div>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Capture
+            <Select value={policy.mode} disabled={savingPolicy} onChange={(e) => savePolicy({ mode: e.target.value })} className="h-9 w-[160px]">
+              <option value="flagged">Flagged only</option>
+              <option value="all">All bodies</option>
+            </Select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Retention (days)
+            <Input type="number" min={1} max={365} defaultValue={policy.retentionDays} disabled={savingPolicy}
+              onBlur={(e) => { const v = Number(e.target.value); if (v && v !== policy.retentionDays) savePolicy({ retentionDays: v }); }} className="h-9 w-[120px]" />
+          </label>
+          {policy.mode === "all" && <span className="text-xs text-amber-600 self-center">Storing every body — higher volume.</span>}
+        </CardContent></Card>
+      )}
 
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">From

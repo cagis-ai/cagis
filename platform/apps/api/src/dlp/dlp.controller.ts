@@ -90,4 +90,16 @@ export class DlpController {
     if (!body) throw new NotFoundException();
     return body;
   }
+
+  // Forensic tier policy (org-admin): mode (flagged|all) + retentionDays. mode=all retains every
+  // LLM body (every prompt/response), not just those with a detection.
+  @Get("forensics/policy")
+  getForensics(@Req() req: any, @Query("org") org?: string) {
+    return this.dlp.getForensicsPolicy(this.orgId(req, org));
+  }
+
+  @Put("forensics/policy")
+  setForensics(@Req() req: any, @Body() b: any) {
+    return this.dlp.setForensicsPolicy(this.orgId(req, b?.org), b || {});
+  }
 }

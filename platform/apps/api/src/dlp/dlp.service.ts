@@ -24,10 +24,20 @@ export class DlpService {
   // ---- Forensic content-review tier (redacted, encrypted body retention) ----
 
   // Org policy for the tier. Phase 1: form is always "redacted"; mode/retention configurable.
+  //   mode "flagged" = retain only bodies with a detection; "all" = retain every body.
   async getForensicsPolicy(orgId: string): Promise<{ mode: string; form: string; retentionDays: number }> {
     const org = await this.orgs.findByPk(orgId);
     const p = (org?.forensicsPolicy as any) || {};
     return { mode: p.mode === "all" ? "all" : "flagged", form: "redacted", retentionDays: Number(p.retentionDays) || 30 };
+  }
+
+  async setForensicsPolicy(orgId: string, p: { mode?: string; retentionDays?: number }) {
+    const org = await this.orgs.findByPk(orgId);
+    const next: any = { ...((org?.forensicsPolicy as any) || {}) };
+    if (p?.mode !== undefined) next.mode = p.mode === "all" ? "all" : "flagged";
+    if (p?.retentionDays !== undefined) next.retentionDays = Math.min(365, Math.max(1, Number(p.retentionDays) || 30));
+    await this.orgs.update({ forensicsPolicy: next }, { where: { id: orgId } });
+    return this.getForensicsPolicy(orgId);
   }
 
   // Redact + encrypt + store one flagged body. Called from the OTLP ingest when forensics is on.
