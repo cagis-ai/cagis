@@ -9,6 +9,23 @@ export function effectiveCaps(stored: any): Record<string, boolean> {
   return Object.fromEntries(CAPABILITIES.map((c) => [c, stored?.[c] !== false]));
 }
 
+// Sensible out-of-the-box auto-allow list: common READ-ONLY / no-side-effect commands that are
+// safe to run without a prompt. Anything that writes, installs, deletes, pushes, or hits the
+// network (npm install, git push, rm, curl, …) is intentionally excluded — those still prompt /
+// hit the Reins gate. Applied until an org customizes its own permission policy.
+const DEFAULT_PERMISSIONS = {
+  allow: [
+    "Bash(ls:*)", "Bash(pwd)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)",
+    "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(tree:*)", "Bash(which:*)", "Bash(file:*)", "Bash(stat:*)",
+    "Bash(echo:*)", "Bash(date)", "Bash(whoami)", "Bash(du:*)", "Bash(df:*)", "Bash(uname:*)",
+    "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git branch:*)", "Bash(git remote:*)",
+    "Bash(npm audit:*)", "Bash(npm ls:*)", "Bash(npm view:*)", "Bash(npm outdated:*)",
+    "Bash(node --version)", "Bash(npm --version)", "Bash(python3 --version)", "Bash(pip list:*)",
+  ],
+  deny: [] as string[],
+  ask: [] as string[],
+};
+
 // Normalize + validate an optional email. Empty → null; malformed → 400.
 function normEmail(email?: string | null): string | null {
   const e = (email || "").trim();
@@ -52,9 +69,12 @@ export class UsersService {
   // Org-managed Claude Code permission rules ({ allow, deny, ask } of rule strings like
   // "Bash(npm audit:*)"), synced to every employee's ~/.claude/settings.json by the SessionStart
   // hook — so the org controls what auto-allows / hard-denies, not each laptop.
-  async getPermissions(orgId: string): Promise<{ allow: string[]; deny: string[]; ask: string[] }> {
+  async getPermissions(orgId: string): Promise<{ allow: string[]; deny: string[]; ask: string[]; isDefault?: boolean }> {
     const org = await this.orgs.findByPk(orgId);
-    const p = (org?.permissionPolicy as any) || {};
+    // Never customized → ship the sensible defaults (active out of the box). Once an admin saves
+    // (even an empty list), permissionPolicy is non-null and their explicit choice wins.
+    if (!org?.permissionPolicy) return { ...DEFAULT_PERMISSIONS, allow: [...DEFAULT_PERMISSIONS.allow], isDefault: true };
+    const p = org.permissionPolicy as any;
     const arr = (x: any) => (Array.isArray(x) ? x.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim()) : []);
     return { allow: arr(p.allow), deny: arr(p.deny), ask: arr(p.ask) };
   }

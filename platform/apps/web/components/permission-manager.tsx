@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { X, Plus } from "lucide-react";
 
-type Perms = { allow: string[]; deny: string[]; ask: string[] };
+type ListKey = "allow" | "deny" | "ask";
+type Perms = { allow: string[]; deny: string[]; ask: string[]; isDefault?: boolean };
 const EMPTY: Perms = { allow: [], deny: [], ask: [] };
 
 const LISTS = [
@@ -18,28 +19,29 @@ const LISTS = [
 
 export function PermissionManager() {
   const [perms, setPerms] = useState<Perms>(EMPTY);
+  const [isDefault, setIsDefault] = useState(false);
   const [inputs, setInputs] = useState<Record<string, string>>({ allow: "", ask: "", deny: "" });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
 
-  function load() { apiJson<Perms>("/org/permissions").then((p) => setPerms({ ...EMPTY, ...p })).catch((e) => setErr(e.message)).finally(() => setLoading(false)); }
+  function load() { apiJson<Perms>("/org/permissions").then((p) => { setPerms({ ...EMPTY, ...p }); setIsDefault(!!p.isDefault); }).catch((e) => setErr(e.message)).finally(() => setLoading(false)); }
   useEffect(() => { load(); }, []);
 
   async function save(next: Perms) {
     setSaving(true); setErr(""); setMsg("");
-    try { const r = await apiJson<Perms>("/org/permissions", { method: "PUT", body: JSON.stringify(next) }); setPerms({ allow: r.allow, deny: r.deny, ask: r.ask }); setMsg("Saved — applies to each employee on their next Claude Code session."); }
+    try { const r = await apiJson<Perms>("/org/permissions", { method: "PUT", body: JSON.stringify(next) }); setPerms({ allow: r.allow, deny: r.deny, ask: r.ask }); setIsDefault(false); setMsg("Saved — applies to each employee on their next Claude Code session."); }
     catch (e: any) { setErr(e.message); load(); } finally { setSaving(false); }
   }
-  function add(k: keyof Perms) {
+  function add(k: ListKey) {
     const v = (inputs[k] || "").trim();
     if (!v) return;
     setInputs({ ...inputs, [k]: "" });
     if (perms[k].includes(v)) return;
     save({ ...perms, [k]: [...perms[k], v] });
   }
-  function remove(k: keyof Perms, v: string) { save({ ...perms, [k]: perms[k].filter((x) => x !== v) }); }
+  function remove(k: ListKey, v: string) { save({ ...perms, [k]: perms[k].filter((x) => x !== v) }); }
 
   return (
     <Card>
@@ -50,6 +52,11 @@ export function PermissionManager() {
       <CardContent className="space-y-5">
         {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
         {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+        {!loading && isDefault && (
+          <div className="rounded-md bg-blue-50 text-blue-700 text-sm px-3 py-2">
+            Showing Reins' recommended defaults — common read-only commands that auto-allow so your team isn't prompted for safe actions. These are <b>already active</b> for everyone. Add or remove any rule to make it your org's own policy.
+          </div>
+        )}
         {loading ? (
           <div className="text-sm text-muted-foreground">Loading…</div>
         ) : (
