@@ -54,8 +54,10 @@ export default function MyAgentPage() {
   }
   function copy(t: string) { navigator.clipboard?.writeText(t); setMsg("Copied to clipboard."); }
 
-  const pluginCmd = `/plugin marketplace add dinesh2648/AIReins
-/plugin install aireins@aireins`;
+  const setupSteps = `/plugin marketplace add dinesh2648/AIReins
+/plugin install aireins@aireins
+aireins install        # ← stages the CLI AND walks you through URL + token, verified
+# restart Claude Code`;
 
   const downloadCmd = `mkdir -p ~/.aiactions && \\
 curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-approval-hook-v2.mjs`;
@@ -208,31 +210,21 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
           {!token && !me.hasToken && (
-            <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during install.</div>
+            <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during setup (step 3).</div>
           )}
 
           <div className="space-y-2">
-            <p className="font-semibold">1 — Install the plugin in Claude Code</p>
-            <p className="text-muted-foreground text-xs">Run these <b className="text-foreground">one at a time</b> — paste the first, press Enter and wait for it to finish, then the second. (Pasting both at once fails.)</p>
+            <p className="font-semibold">Setup — run these top to bottom</p>
             <div className="relative">
-              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{pluginCmd}</pre>
-              <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(pluginCmd)}><Copy className="h-4 w-4" /></Button>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{setupSteps}</pre>
+              <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(setupSteps)}><Copy className="h-4 w-4" /></Button>
             </div>
-            <p className="text-muted-foreground text-xs">Local/dev: replace the first line with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>. Already installed an older version? Run <code>/plugin marketplace update</code> then <code>/plugin update aireins</code>, then disable &amp; re-enable it to surface the prompt.</p>
-          </div>
-
-          <div className="space-y-1">
-            <p className="font-semibold">2 — When prompted, paste</p>
-            <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1">
-              <li><b className="text-foreground">Reins agent token</b> → your <code>aia_…</code> token (generated above)</li>
-              <li><b className="text-foreground">Reins server URL</b> → <code>{API}</code></li>
+            <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1.5 marker:text-foreground">
+              <li><b className="text-foreground">Lines 1–2</b> run inside <b className="text-foreground">Claude Code</b> — paste one at a time (wait for the first to finish before the second).</li>
+              <li><b className="text-foreground">Line 3</b> (<code>aireins install</code>) runs in your <b className="text-foreground">terminal</b>. It stages the CLI and prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) and <b className="text-foreground">agent token</b> (the <code>aia_…</code> generated above), then verifies it against the server.</li>
+              <li>Then <b className="text-foreground">restart Claude Code</b> and set your notification channel (above). Risky actions then pop a desktop dialog and escalate through your org's channels; your agent can also ask you questions via the <code>ask_human</code> tool.</li>
             </ul>
-            <p className="text-muted-foreground text-xs">Stored securely in your keychain — never written to a config file.</p>
-          </div>
-
-          <div className="space-y-1">
-            <p className="font-semibold">3 — Set your notification channel above &amp; restart Claude Code</p>
-            <p className="text-muted-foreground text-xs">Done. Risky actions pop a desktop dialog on your machine; if you don't answer, they escalate through your org's configured channels (Slack, Telegram, WhatsApp, SMS, voice, or Teams — whatever your admin set up). Your agent can also ask you questions via the <code>ask_human</code> tool.</p>
+            <p className="text-muted-foreground text-xs">If <code>aireins: command not found</code>, reopen Claude Code once — the plugin puts <code>aireins</code> on your PATH at session start — then re-run line 3. If the <code>/plugin</code> install already prompted you for the token + URL, you can skip line 3. Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
           </div>
 
           <details className="text-xs border-t pt-3">

@@ -1,6 +1,6 @@
 {
   "name": "aireins",
-  "version": "1.17.2",
+  "version": "1.18.0",
   "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
   "author": {
     "name": "Dinesh Kandakatla"
