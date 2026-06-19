@@ -191,11 +191,19 @@ export class GatewayController {
     try {
       const records = otlpLogRecords(b).slice(0, 200);
       const dets = await this.dlp.allDetectorRx(req.agent.orgId);
+      // Forensic content-review tier: when the org+user `forensics` capability is on, retain the
+      // flagged bodies — redacted (secrets→tokens, PII→masked) + encrypted. Off → scan-and-discard.
+      const keepBodies = !!req.agent.capabilities?.forensics;
+      const pol = keepBodies ? await this.dlp.getForensicsPolicy(req.agent.orgId) : null;
       const agg: Record<string, Record<string, number>> = {};
       for (const r of records) {
-        const hits = scanWith(String(r.text || "").slice(0, 1_000_000), dets);
-        if (!hits.length) continue;
+        const text = String(r.text || "").slice(0, 1_000_000);
+        const hits = scanWith(text, dets);
         const src = otlpSource(r.event);
+        if (keepBodies && (pol!.mode === "all" || hits.length)) {
+          await this.dlp.storeBody(req.agent.orgId, req.agent.username || null, src, text, hits, dets, pol!.retentionDays);
+        }
+        if (!hits.length) continue;
         agg[src] = agg[src] || {};
         for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
       }

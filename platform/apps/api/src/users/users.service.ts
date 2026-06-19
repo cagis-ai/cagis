@@ -4,7 +4,7 @@ import { User, Org } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId } from "../common/crypto";
 
 // Capability toggles (org + per-user). Absent/true = enabled; only an explicit `false` disables.
-export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory"];
+export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory", "forensics"];
 export function effectiveCaps(stored: any): Record<string, boolean> {
   return Object.fromEntries(CAPABILITIES.map((c) => [c, stored?.[c] !== false]));
 }

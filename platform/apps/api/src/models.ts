@@ -13,6 +13,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) dlpPolicy: any; // per-detector action override { [detectorId]: "allow"|"log"|"mask"|"redact"|"tokenize"|"block" }
   @Column(DataType.JSONB) capabilities: any; // org-level feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled (org AND user must allow)
   @Column(DataType.JSONB) customDetectors: any; // admin-defined DLP detectors [{ id, name, category, pattern, flags? }]
+  @Column(DataType.JSONB) forensicsPolicy: any; // forensic content-review tier { mode: flagged|all, form: redacted|raw, retentionDays }
   // Ordered fallback ladder for escalations, e.g. [{channel:"telegram",windowSec:60},{channel:"voice",windowSec:60}].
   // null/empty → deliver to all enabled channels at once with the org timeout (legacy behavior).
   @Column(DataType.JSONB) escalationChain: any;
@@ -183,4 +184,21 @@ export class Detection extends Model {
   @Column(DataType.JSONB) meta: any;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection];
+// Forensic content-review tier: retained (redacted, encrypted) LLM bodies that contained a
+// detection. Only stored when the org+user `forensics` capability is on; bodies expire per policy.
+@Table({ tableName: "audit_bodies", timestamps: false, underscored: true })
+export class AuditBody extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.DATE) ts: Date;
+  @Column(DataType.TEXT) surface: string; // otel:request | otel:response
+  @Column(DataType.TEXT) form: string; // redacted | raw
+  @Column(DataType.TEXT) bodyEncrypted: string; // AES-256-GCM ciphertext of the (redacted) body
+  @Column(DataType.JSONB) detections: any; // [{detector,category,count}] summary
+  @Column(DataType.TEXT) sessionId: string;
+  @Column(DataType.DATE) createdAt: Date;
+  @Column(DataType.DATE) expiresAt: Date; // retention horizon — filtered on read, purged later
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody];

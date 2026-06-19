@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 // PII/secret detectors (ported from AIControlPanel). Scaffold = regex match + count; the
 // gateway-grade masking/vault tokenization comes with the gateway phase. Luhn/IBAN checksum
 // validation is a TODO — current credit-card detector is regex-only (may over-match).
@@ -35,4 +37,25 @@ export function scanWith(text: string, detectors: { id: string; category: string
 
 export function scanText(text: string) {
   return scanWith(text, DETECTORS);
+}
+
+// Stable token for a secret value — MUST match the plugin's tokenFor (RNS_ + sha256[:10]) so a
+// redacted stored body's tokens line up with the employee's local vault (`aireins reveal`).
+export function tokenFor(value: string): string {
+  return "RNS_" + createHash("sha256").update(String(value)).digest("hex").slice(0, 10);
+}
+
+function maskValue(s: string): string {
+  s = String(s);
+  return s.length <= 6 ? "***" : s.slice(0, 4) + "***" + s.slice(-2);
+}
+
+// Redact a body for at-rest storage (forensic tier): secrets → stable RNS_ token, PII → masked.
+// The result is reviewable but carries no live secrets.
+export function redactForStorage(text: string, detectors: { id: string; category: string; rx: RegExp }[]): string {
+  let s = String(text || "");
+  for (const d of detectors) {
+    try { s = s.replace(d.rx, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m))); } catch { /* skip bad regex */ }
+  }
+  return s;
 }

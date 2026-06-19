@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Detection, Org } from "../models";
-import { generateId } from "../common/crypto";
-import { DETECTORS, scanText, scanWith } from "./detectors";
+import { Detection, Org, AuditBody } from "../models";
+import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
+import { DETECTORS, scanText, scanWith, redactForStorage } from "./detectors";
 import { Op } from "sequelize";
 
 const slug = (s: string) => "cd_" + String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
@@ -18,7 +18,68 @@ export class DlpService {
   constructor(
     @InjectModel(Detection) private readonly detections: typeof Detection,
     @InjectModel(Org) private readonly orgs: typeof Org,
+    @InjectModel(AuditBody) private readonly auditBodies: typeof AuditBody,
   ) {}
+
+  // ---- Forensic content-review tier (redacted, encrypted body retention) ----
+
+  // Org policy for the tier. Phase 1: form is always "redacted"; mode/retention configurable.
+  async getForensicsPolicy(orgId: string): Promise<{ mode: string; form: string; retentionDays: number }> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.forensicsPolicy as any) || {};
+    return { mode: p.mode === "all" ? "all" : "flagged", form: "redacted", retentionDays: Number(p.retentionDays) || 30 };
+  }
+
+  // Redact + encrypt + store one flagged body. Called from the OTLP ingest when forensics is on.
+  async storeBody(orgId: string, userEmail: string | null, surface: string, rawText: string, hits: any[], dets: any[], retentionDays = 30) {
+    const now = new Date();
+    await this.auditBodies.create({
+      id: generateId(),
+      orgId,
+      userEmail: userEmail || null,
+      ts: now,
+      surface,
+      form: "redacted",
+      bodyEncrypted: encryptSecret(redactForStorage(rawText, dets)),
+      detections: hits,
+      sessionId: null,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + retentionDays * 86400000),
+    } as any);
+  }
+
+  // Paginated list (metadata only — never the encrypted body) of non-expired bodies + facets.
+  async listBodies(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; surface?: string } = {}) {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 25));
+    const where: any = { orgId, expiresAt: { [Op.gt]: new Date() } };
+    const ts: any = {};
+    if (opts.from) ts[Op.gte] = new Date(opts.from);
+    if (opts.to) ts[Op.lte] = new Date(opts.to);
+    if (Object.keys(ts).length) where.ts = ts;
+    if (opts.employee) where.userEmail = opts.employee;
+    if (opts.surface) where.surface = opts.surface;
+    const { rows, count } = await this.auditBodies.findAndCountAll({
+      where, order: [["ts", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize,
+      attributes: { exclude: ["bodyEncrypted"] },
+    });
+    const distinct = async (attr: string) =>
+      (await this.auditBodies.findAll({ where: { orgId }, attributes: [attr], group: [attr], raw: true })).map((r: any) => r[attr]).filter((v) => v != null).sort();
+    return { rows, total: count, page, pageSize, facets: { employees: await distinct("userEmail"), surfaces: await distinct("surface") } };
+  }
+
+  // Decrypt + return one body (org-scoped). The redacted content carries no live secrets.
+  async getBody(orgId: string, id: string) {
+    const b = await this.auditBodies.findOne({ where: { id, orgId } });
+    if (!b) return null;
+    let body = "";
+    try { body = decryptSecret(b.bodyEncrypted); } catch { body = "(unable to decrypt)"; }
+    return { id: b.id, ts: b.ts, userEmail: b.userEmail, surface: b.surface, form: b.form, detections: b.detections, body };
+  }
+
+  async purgeExpiredBodies(): Promise<number> {
+    return this.auditBodies.destroy({ where: { expiresAt: { [Op.lt]: new Date() } } });
+  }
 
   // --- custom detectors (admin-defined, per org) ---
   async customDetectors(orgId: string): Promise<{ id: string; name: string; category: string; pattern: string; flags?: string }[]> {

@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
-const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }] };
+const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] };
 const NAV: Record<string, NavItem[]> = {
   member: [{ href: "/dashboard", label: "My Agent", icon: User }],
   tenant_admin: [

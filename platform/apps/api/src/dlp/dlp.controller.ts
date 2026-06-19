@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Put, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Put, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { DlpService, DLP_ACTIONS } from "./dlp.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
@@ -67,5 +67,27 @@ export class DlpController {
       action: q?.action || undefined,
       category: q?.category || undefined,
     });
+  }
+
+  // Forensic content-review tier (org-admin). List = metadata only; :id decrypts the stored
+  // (redacted) body for review. Never returns live secrets — those are tokenized at rest.
+  @Get("audit-bodies")
+  listBodies(@Req() req: any, @Query() q: any) {
+    const orgId = this.orgId(req, q?.org);
+    return this.dlp.listBodies(orgId, {
+      page: Number(q?.page) || 1,
+      pageSize: Number(q?.pageSize) || 25,
+      from: q?.from || undefined,
+      to: q?.to || undefined,
+      employee: q?.employee || undefined,
+      surface: q?.surface || undefined,
+    });
+  }
+
+  @Get("audit-bodies/:id")
+  async getBody(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    const body = await this.dlp.getBody(this.orgId(req, org), id);
+    if (!body) throw new NotFoundException();
+    return body;
   }
 }

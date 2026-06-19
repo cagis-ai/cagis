@@ -99,3 +99,21 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;
 
 -- Per-rule, per-risk effect (low/medium/high → allow|ask|deny).
 ALTER TABLE policy_rules ADD COLUMN IF NOT EXISTS risk_effects jsonb;
+
+-- Forensic content-review tier: org policy + retained (redacted, encrypted) flagged LLM bodies.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS forensics_policy jsonb;
+CREATE TABLE IF NOT EXISTS audit_bodies (
+  id             text PRIMARY KEY,
+  org_id         uuid NOT NULL,
+  user_email     text,
+  ts             timestamptz NOT NULL DEFAULT now(),
+  surface        text,
+  form           text,
+  body_encrypted text,
+  detections     jsonb,
+  session_id     text,
+  created_at     timestamptz DEFAULT now(),
+  expires_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS audit_bodies_org_ts ON audit_bodies(org_id, ts);
+CREATE INDEX IF NOT EXISTS audit_bodies_expires ON audit_bodies(expires_at);
