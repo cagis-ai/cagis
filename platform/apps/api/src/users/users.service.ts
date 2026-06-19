@@ -15,12 +15,26 @@ export function effectiveCaps(stored: any): Record<string, boolean> {
 // hit the Reins gate. Applied until an org customizes its own permission policy.
 const DEFAULT_PERMISSIONS = {
   allow: [
+    // File & directory inspection
     "Bash(ls:*)", "Bash(pwd)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)",
     "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(tree:*)", "Bash(which:*)", "Bash(file:*)", "Bash(stat:*)",
-    "Bash(echo:*)", "Bash(date)", "Bash(whoami)", "Bash(du:*)", "Bash(df:*)", "Bash(uname:*)",
+    "Bash(realpath:*)", "Bash(readlink:*)", "Bash(basename:*)", "Bash(dirname:*)",
+    // Text / data inspection (read-only; jq prints to stdout)
+    "Bash(diff:*)", "Bash(jq:*)", "Bash(cut:*)", "Bash(uniq:*)",
+    // Shell / system info
+    "Bash(echo:*)", "Bash(date)", "Bash(whoami)", "Bash(id)", "Bash(groups)", "Bash(hostname)", "Bash(uptime)",
+    "Bash(du:*)", "Bash(df:*)", "Bash(uname:*)", "Bash(ps:*)",
+    // Git — read-only
     "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git branch:*)", "Bash(git remote:*)",
+    "Bash(git blame:*)", "Bash(git rev-parse:*)", "Bash(git ls-files:*)", "Bash(git stash list:*)",
+    // Package / toolchain inspection + version checks
     "Bash(npm audit:*)", "Bash(npm ls:*)", "Bash(npm view:*)", "Bash(npm outdated:*)",
-    "Bash(node --version)", "Bash(npm --version)", "Bash(python3 --version)", "Bash(pip list:*)",
+    "Bash(yarn --version)", "Bash(pnpm --version)", "Bash(npm --version)", "Bash(node --version)",
+    "Bash(pip list:*)", "Bash(pip freeze)", "Bash(python --version)", "Bash(python3 --version)",
+    "Bash(go version)", "Bash(cargo --version)", "Bash(rustc --version)", "Bash(java -version)",
+    // Containers / Kubernetes — read-only
+    "Bash(docker ps:*)", "Bash(docker images:*)", "Bash(docker logs:*)", "Bash(docker inspect:*)", "Bash(docker --version)",
+    "Bash(kubectl get:*)", "Bash(kubectl describe:*)", "Bash(kubectl logs:*)",
   ],
   deny: [] as string[],
   ask: [] as string[],
