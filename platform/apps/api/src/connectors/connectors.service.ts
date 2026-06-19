@@ -1,11 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Connector, UsageEvent, ComplianceEvent, CcAnalyticsDay, EngagementDay, Org, User } from "../models";
+import { Connector, UsageEvent, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, Org, User } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { syncAnthropic, syncWindow } from "./anthropic.poller";
 import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity, listOrgs, fetchOrgGovernance } from "./compliance.poller";
 import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
-import { engagementStart, syncEngagement } from "./enterprise.poller";
+import { engagementStart, syncEngagement, syncUserActivity } from "./enterprise.poller";
 import { effectiveCaps } from "../users/users.service";
 import { Op, fn, col } from "sequelize";
 
@@ -33,6 +33,7 @@ export class ConnectorsService {
     @InjectModel(ComplianceEvent) private readonly compliance: typeof ComplianceEvent,
     @InjectModel(CcAnalyticsDay) private readonly ccDays: typeof CcAnalyticsDay,
     @InjectModel(EngagementDay) private readonly engagement: typeof EngagementDay,
+    @InjectModel(UserActivityDay) private readonly userActivity: typeof UserActivityDay,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(User) private readonly users: typeof User,
   ) {}
@@ -216,7 +217,8 @@ export class ConnectorsService {
     };
   }
 
-  // Enterprise Analytics: org-wide daily engagement/adoption. Aggregate counts → no per-employee gate.
+  // Enterprise Analytics: org-wide engagement/adoption (aggregate → no gate) PLUS per-user activity
+  // for the last 7 finalized days (per-person → kept only for enabled employees, ingest-side).
   private async syncEngagement(orgId: string, c: Connector, cfg: any) {
     const start = engagementStart(c.lastSyncAt || null);
     const rows = await syncEngagement(cfg.apiKey, cfg.baseUrl, start);
@@ -226,7 +228,33 @@ export class ConnectorsService {
         { updateOnDuplicate: ["assignedSeats", "dau", "wau", "mau", "dailyAdoptionRate", "weeklyAdoptionRate", "monthlyAdoptionRate", "coworkDau", "coworkWau", "coworkMau", "pendingInvites"] },
       );
     }
-    return { end: new Date(), summary: { events: rows.length, since: start } };
+    // Per-user activity (enabled employees only).
+    const allow = new Set(await this.enabledEmployeeEmails(orgId));
+    const ua = (await syncUserActivity(cfg.apiKey, cfg.baseUrl, 7)).filter((r) => r.actorEmail && allow.has(r.actorEmail.toLowerCase()));
+    if (ua.length) {
+      await this.userActivity.bulkCreate(
+        ua.map((r) => ({ id: generateId(), orgId, provider: "anthropic", createdAt: new Date(), ...r })) as any,
+        { updateOnDuplicate: ["actorUserId", "chatMessages", "chatConversations", "chatProjects", "skillsUsed", "connectorsUsed", "ccSessions", "ccCommits", "ccPullRequests", "ccLinesAdded", "ccLinesRemoved", "coworkActions", "webSearches", "meta"] },
+      );
+    }
+    return { end: new Date(), summary: { events: rows.length, userActivityRows: ua.length, enabledEmployees: allow.size, since: start } };
+  }
+
+  // Paginated per-user activity (enabled employees only — that's all that's stored).
+  async listUserActivity(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string } = {}) {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
+    const where: any = { orgId };
+    const ts: any = {};
+    if (opts.from) ts[Op.gte] = new Date(opts.from);
+    if (opts.to) ts[Op.lte] = new Date(opts.to);
+    if (Object.keys(ts).length) where.date = ts;
+    if (opts.employee) where.actorEmail = opts.employee;
+    const { rows, count } = await this.userActivity.findAndCountAll({
+      where, order: [["date", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize, attributes: { exclude: ["meta"] },
+    });
+    const employees = (await this.userActivity.findAll({ where: { orgId }, attributes: ["actorEmail"], group: ["actorEmail"], raw: true })).map((r: any) => r.actorEmail).filter(Boolean).sort();
+    return { rows, total: count, page, pageSize, facets: { employees } };
   }
 
   // Engagement rows for the dashboard (most recent first) + the latest-day snapshot.

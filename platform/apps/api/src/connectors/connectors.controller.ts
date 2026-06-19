@@ -56,6 +56,15 @@ export class ConnectorsController {
     });
   }
 
+  // Per-user activity (Enterprise Analytics /users) — enabled employees only.
+  @Get("user-activity")
+  userActivity(@Req() req: any, @Query() q: any) {
+    return this.connectors.listUserActivity(this.orgId(req, q?.org), {
+      page: Number(q?.page) || 1, pageSize: Number(q?.pageSize) || 25,
+      from: q?.from || undefined, to: q?.to || undefined, employee: q?.employee || undefined,
+    });
+  }
+
   // Live-read org governance (Compliance Org Data): effective settings + roles + groups.
   @Get("org-governance")
   orgGovernance(@Req() req: any, @Query("org") org?: string) {

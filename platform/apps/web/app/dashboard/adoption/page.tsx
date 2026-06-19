@@ -24,12 +24,14 @@ function Tile({ label, value, sub }: { label: string; value: string; sub?: strin
 
 export default function AdoptionPage() {
   const [data, setData] = useState<Data>({ rows: [], latest: null });
+  const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
 
   function load() {
     setLoading(true); setErr("");
     apiJson<Data>("/connectors/engagement").then((d) => setData({ rows: d.rows || [], latest: d.latest || null })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    apiJson<{ rows: any[] }>("/connectors/user-activity?pageSize=50").then((d) => setUsers(d.rows || [])).catch(() => {});
   }
   useEffect(() => { load(); }, []);
 
@@ -94,6 +96,30 @@ export default function AdoptionPage() {
           )}
         </CardContent>
       </Card>
+
+      <div>
+        <div className="text-sm font-medium mb-2">Per-employee activity <span className="text-xs font-normal text-muted-foreground">(last 7 days · only employees with Hosted AI enabled)</span></div>
+        <Card><CardContent className="p-0">
+          <Table>
+            <THead><TR className="border-b"><TH>Date</TH><TH>Employee</TH><TH>Chat msgs</TH><TH>Convos</TH><TH>CC sessions</TH><TH>Commits</TH><TH>PRs</TH><TH>Cowork</TH></TR></THead>
+            <TBody>
+              {users.map((r) => (
+                <TR key={r.id}>
+                  <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.date).toLocaleDateString()}</TD>
+                  <TD>{r.actorEmail || "—"}</TD>
+                  <TD className="tabular-nums">{nf(r.chatMessages)}</TD>
+                  <TD className="tabular-nums">{nf(r.chatConversations)}</TD>
+                  <TD className="tabular-nums">{nf(r.ccSessions)}</TD>
+                  <TD className="tabular-nums">{nf(r.ccCommits)}</TD>
+                  <TD className="tabular-nums">{nf(r.ccPullRequests)}</TD>
+                  <TD className="tabular-nums">{nf(r.coworkActions)}</TD>
+                </TR>
+              ))}
+              {users.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No per-employee activity. Enable Hosted AI for employees + Sync the Enterprise analytics connector.</TD></TR>}
+            </TBody>
+          </Table>
+        </CardContent></Card>
+      </div>
     </div>
   );
 }

@@ -184,3 +184,29 @@ CREATE TABLE IF NOT EXISTS engagement_days (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS engagement_days_uniq ON engagement_days(org_id, provider, date);
 CREATE INDEX IF NOT EXISTS engagement_days_org_date ON engagement_days(org_id, date);
+
+-- Enterprise Analytics per-user daily activity (/analytics/users). Enabled employees only.
+CREATE TABLE IF NOT EXISTS user_activity_days (
+  id                  text PRIMARY KEY,
+  org_id              uuid NOT NULL,
+  provider            text,
+  date                timestamptz,
+  actor_email         text,
+  actor_user_id       text,
+  chat_messages       integer DEFAULT 0,
+  chat_conversations  integer DEFAULT 0,
+  chat_projects       integer DEFAULT 0,
+  skills_used         integer DEFAULT 0,
+  connectors_used     integer DEFAULT 0,
+  cc_sessions         integer DEFAULT 0,
+  cc_commits          integer DEFAULT 0,
+  cc_pull_requests    integer DEFAULT 0,
+  cc_lines_added      integer DEFAULT 0,
+  cc_lines_removed    integer DEFAULT 0,
+  cowork_actions      integer DEFAULT 0,
+  web_searches        integer DEFAULT 0,
+  meta                jsonb,
+  created_at          timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_activity_uniq ON user_activity_days(org_id, provider, date, actor_email);
+CREATE INDEX IF NOT EXISTS user_activity_org_date ON user_activity_days(org_id, date);

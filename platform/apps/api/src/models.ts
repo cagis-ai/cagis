@@ -269,4 +269,30 @@ export class EngagementDay extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay];
+// Enterprise Analytics per-user daily activity (/analytics/users). Per-person → stored ONLY for
+// employees with `hosted_visibility` enabled (ingest-side filter; that API has no actor filter).
+@Table({ tableName: "user_activity_days", timestamps: false, underscored: true })
+export class UserActivityDay extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) provider: string;
+  @Column(DataType.DATE) date: Date;
+  @Column(DataType.TEXT) actorEmail: string;
+  @Column(DataType.TEXT) actorUserId: string;
+  @Column(DataType.INTEGER) chatMessages: number;
+  @Column(DataType.INTEGER) chatConversations: number;
+  @Column(DataType.INTEGER) chatProjects: number;
+  @Column(DataType.INTEGER) skillsUsed: number;
+  @Column(DataType.INTEGER) connectorsUsed: number;
+  @Column(DataType.INTEGER) ccSessions: number;
+  @Column(DataType.INTEGER) ccCommits: number;
+  @Column(DataType.INTEGER) ccPullRequests: number;
+  @Column(DataType.INTEGER) ccLinesAdded: number;
+  @Column(DataType.INTEGER) ccLinesRemoved: number;
+  @Column(DataType.INTEGER) coworkActions: number;
+  @Column(DataType.INTEGER) webSearches: number;
+  @Column(DataType.JSONB) meta: any;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay];

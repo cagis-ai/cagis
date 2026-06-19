@@ -59,3 +59,60 @@ export async function syncEngagement(apiKey: string, baseUrl: string | undefined
   const body = await fetchJson(`${base}/v1/organizations/analytics/summaries?${qs}`, headers, "Enterprise Analytics summaries");
   return (Array.isArray(body?.summaries) ? body.summaries : []).map(mapSummary);
 }
+
+// --- Per-user activity (GET /v1/organizations/analytics/users) — single-day + cursor paginated.
+// Per-person data → the caller gates to enabled employees (this API has no actor filter). ---
+
+export type UserActivityRow = {
+  date: Date; actorEmail: string | null; actorUserId: string | null;
+  chatMessages: number; chatConversations: number; chatProjects: number; skillsUsed: number; connectorsUsed: number;
+  ccSessions: number; ccCommits: number; ccPullRequests: number; ccLinesAdded: number; ccLinesRemoved: number;
+  coworkActions: number; webSearches: number; meta: any;
+};
+
+export function mapUserActivity(r: any, dayISO: string): UserActivityRow {
+  const u = r?.user || {};
+  const cm = r?.chat_metrics || {};
+  const cc = r?.claude_code_metrics?.core_metrics || {};
+  const cw = r?.cowork_metrics || {};
+  return {
+    date: new Date(dayISO + "T00:00:00Z"),
+    actorEmail: u?.email_address ? String(u.email_address) : null,
+    actorUserId: u?.id ? String(u.id) : null,
+    chatMessages: num(cm?.message_count), chatConversations: num(cm?.distinct_conversation_count),
+    chatProjects: num(cm?.distinct_projects_used_count), skillsUsed: num(cm?.distinct_skills_used_count),
+    connectorsUsed: num(cm?.connectors_used_count),
+    ccSessions: num(cc?.distinct_session_count), ccCommits: num(cc?.commit_count), ccPullRequests: num(cc?.pull_request_count),
+    ccLinesAdded: num(cc?.lines_of_code?.added_count), ccLinesRemoved: num(cc?.lines_of_code?.removed_count),
+    coworkActions: num(cw?.action_count), webSearches: num(r?.web_search_count),
+    meta: r,
+  };
+}
+
+async function fetchUserActivityDay(base: string, headers: Record<string, string>, dayISO: string): Promise<any[]> {
+  const out: any[] = [];
+  let page: string | null = null;
+  for (let i = 0; i < 50; i++) {
+    const qs = new URLSearchParams({ date: dayISO, limit: "1000" });
+    if (page) qs.set("page", page);
+    const body = await fetchJson(`${base}/v1/organizations/analytics/users?${qs}`, headers, "Enterprise Analytics users");
+    for (const r of Array.isArray(body?.data) ? body.data : []) out.push(r);
+    if (body?.next_page) page = String(body.next_page);
+    else break;
+  }
+  return out;
+}
+
+// Pull per-user activity for the last `days` finalized days (3-day lag → start 3 days back).
+export async function syncUserActivity(apiKey: string, baseUrl: string | undefined, days: number): Promise<UserActivityRow[]> {
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const rows: UserActivityRow[] = [];
+  const now = Date.now();
+  for (let i = 3; i < 3 + Math.max(1, days); i++) {
+    const dayISO = ymd(new Date(now - i * 86400000));
+    if (dayISO < EARLIEST) break;
+    for (const r of await fetchUserActivityDay(base, headers, dayISO)) rows.push(mapUserActivity(r, dayISO));
+  }
+  return rows;
+}
