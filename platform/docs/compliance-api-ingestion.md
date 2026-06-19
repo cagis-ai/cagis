@@ -1,6 +1,9 @@
 # Scope: Anthropic Compliance-API ingestion (hosted-surface visibility)
 
-**Status:** design / scoping — not yet built.
+**Status:** **Phase 1 BUILT (2026-06-19)** — `compliance_anthropic` connector, `ComplianceEvent`
+model, server-side `actor_ids[]` allow-list with fail-closed sync, `hosted_visibility` capability,
+Activity page. Verified locally except the live Anthropic fetch (needs a real Compliance key +
+employees whose emails match their Claude accounts). Spec confirmed against the live docs.
 **Goal:** give Reins an org-wide *visibility* layer for the surfaces it cannot enforce on
 (claude.ai web, Claude Desktop/Mobile "Chat"), by ingesting Anthropic's **Compliance API**
 into the dashboard alongside the rich Claude Code telemetry it already has.

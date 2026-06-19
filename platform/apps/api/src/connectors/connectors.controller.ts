@@ -22,6 +22,20 @@ export class ConnectorsController {
     return this.connectors.list(this.orgId(req, org));
   }
 
+  // Hosted-surface activity (claude.ai/Chat) ingested via the Compliance API. Only enabled
+  // employees' events are ever stored, so this view inherently excludes opted-out employees.
+  @Get("activity")
+  activity(@Req() req: any, @Query() q: any) {
+    return this.connectors.listEvents(this.orgId(req, q?.org), {
+      page: Number(q?.page) || 1,
+      pageSize: Number(q?.pageSize) || 25,
+      from: q?.from || undefined,
+      to: q?.to || undefined,
+      employee: q?.employee || undefined,
+      action: q?.action || undefined,
+    });
+  }
+
   @Post()
   create(@Req() req: any, @Body() b: any) {
     return this.connectors.create(this.orgId(req, b?.org), b || {});

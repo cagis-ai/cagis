@@ -117,3 +117,20 @@ CREATE TABLE IF NOT EXISTS audit_bodies (
 );
 CREATE INDEX IF NOT EXISTS audit_bodies_org_ts ON audit_bodies(org_id, ts);
 CREATE INDEX IF NOT EXISTS audit_bodies_expires ON audit_bodies(expires_at);
+
+-- Hosted-surface activity (claude.ai/Chat) ingested from a provider's Compliance API (metadata only).
+CREATE TABLE IF NOT EXISTS compliance_events (
+  id            text PRIMARY KEY,
+  org_id        uuid NOT NULL,
+  external_id   text,
+  provider      text,
+  ts            timestamptz,
+  actor_email   text,
+  actor_user_id text,
+  action        text,
+  resource_type text,
+  raw           jsonb,
+  created_at    timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS compliance_events_ext ON compliance_events(org_id, external_id);
+CREATE INDEX IF NOT EXISTS compliance_events_org_ts ON compliance_events(org_id, ts);

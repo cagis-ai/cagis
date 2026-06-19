@@ -6,14 +6,27 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { RefreshCw, Trash2, Plus, Cable, ArrowRight } from "lucide-react";
 
 const statusVariant = (s: string) => (s === "active" ? "success" : s === "error" ? "destructive" : s === "syncing" ? "warning" : "muted");
 
+// Connector types the admin can add. Each maps to a provider sync path.
+const TYPES: Record<string, { name: string; keyLabel: string; placeholder: string; help: string }> = {
+  anthropic_admin: {
+    name: "Claude (usage & cost)", keyLabel: "Anthropic Admin API key", placeholder: "sk-ant-admin-…",
+    help: "Admin key (Anthropic Console → Settings → Admin keys). Pulls usage_report + cost_report → appears in Usage & cost.",
+  },
+  compliance_anthropic: {
+    name: "Claude activity (Compliance API)", keyLabel: "Compliance / Admin API key", placeholder: "sk-ant-api01-… or sk-ant-admin01-…",
+    help: "Compliance Access key (or Admin key with compliance scope). Pulls hosted-surface activity (claude.ai/Chat) → appears in Activity. Fetches ONLY employees with Hosted AI enabled; manual sync.",
+  },
+};
+
 export default function ConnectorsPage() {
   const [list, setList] = useState<any[]>([]);
-  const [form, setForm] = useState({ name: "Claude (Anthropic)", apiKey: "" });
+  const [form, setForm] = useState({ type: "anthropic_admin", name: TYPES.anthropic_admin.name, apiKey: "" });
   const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState("");
   const [msg, setMsg] = useState("");
@@ -22,15 +35,17 @@ export default function ConnectorsPage() {
   function load() { apiJson<any[]>("/connectors").then(setList).catch((e) => setErr(e.message)); }
   useEffect(() => { load(); }, []);
 
+  function pickType(type: string) { setForm({ type, name: TYPES[type].name, apiKey: "" }); }
+
   async function add(e: any) {
     e.preventDefault(); setAdding(true); setErr(""); setMsg("");
-    try { await apiJson("/connectors", { method: "POST", body: JSON.stringify({ type: "anthropic_admin", name: form.name, apiKey: form.apiKey }) }); setForm({ name: "Claude (Anthropic)", apiKey: "" }); load(); }
+    try { await apiJson("/connectors", { method: "POST", body: JSON.stringify({ type: form.type, name: form.name, apiKey: form.apiKey }) }); setForm({ type: "anthropic_admin", name: TYPES.anthropic_admin.name, apiKey: "" }); load(); }
     catch (e: any) { setErr(e.message); }
     finally { setAdding(false); }
   }
   async function sync(id: string) {
     setSyncing(id); setErr(""); setMsg("");
-    try { const r = await apiJson<{ events: number }>(`/connectors/${id}/sync`, { method: "POST", body: "{}" }); setMsg(`Synced ${r.events} usage record${r.events === 1 ? "" : "s"} from Claude.`); load(); }
+    try { const r = await apiJson<{ events: number }>(`/connectors/${id}/sync`, { method: "POST", body: "{}" }); setMsg(`Synced ${r.events} record${r.events === 1 ? "" : "s"}.`); load(); }
     catch (e: any) { setErr(e.message); load(); }
     finally { setSyncing(""); }
   }
@@ -76,15 +91,21 @@ export default function ConnectorsPage() {
       <Card>
         <CardContent className="py-5">
           <form onSubmit={add} className="space-y-3">
-            <div className="text-sm font-medium">Add Claude (Anthropic) connector</div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="text-sm font-medium">Add connector</div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1.5"><Label>Type</Label>
+                <Select value={form.type} onChange={(e) => pickType(e.target.value)}>
+                  <option value="anthropic_admin">Claude — usage &amp; cost</option>
+                  <option value="compliance_anthropic">Claude — activity (Compliance)</option>
+                </Select>
+              </div>
               <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="space-y-1.5"><Label>Anthropic Admin API key</Label><Input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder="sk-ant-admin-…" required className="font-mono" /></div>
+              <div className="space-y-1.5"><Label>{TYPES[form.type].keyLabel}</Label><Input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={TYPES[form.type].placeholder} required className="font-mono" /></div>
             </div>
-            <p className="text-xs text-muted-foreground">Create an <strong>Admin</strong> key in the Anthropic Console (Settings → Admin keys). It's encrypted at rest and never shown again. Pulls the org's usage_report + cost_report (last 30 days on first sync).</p>
+            <p className="text-xs text-muted-foreground">{TYPES[form.type].help} Encrypted at rest, never shown again.</p>
             <div className="flex items-center gap-2">
               <Button type="submit" size="sm" disabled={adding || !form.apiKey.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add connector"}</Button>
-              <Link href="/dashboard/usage" className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">View Usage &amp; cost <ArrowRight className="h-3.5 w-3.5" /></Link>
+              <Link href={form.type === "compliance_anthropic" ? "/dashboard/activity" : "/dashboard/usage"} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">View {form.type === "compliance_anthropic" ? "Activity" : "Usage & cost"} <ArrowRight className="h-3.5 w-3.5" /></Link>
             </div>
           </form>
         </CardContent>

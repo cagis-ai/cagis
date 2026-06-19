@@ -20,6 +20,7 @@ const CAPS = [
   { key: "ask", label: "Ask" },
   { key: "inventory", label: "Inventory" },
   { key: "forensics", label: "Forensics" },
+  { key: "hosted_visibility", label: "Hosted AI" },
 ];
 
 function genPassword(len = 14) {

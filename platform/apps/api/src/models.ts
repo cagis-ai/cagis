@@ -201,4 +201,22 @@ export class AuditBody extends Model {
   @Column(DataType.DATE) expiresAt: Date; // retention horizon — filtered on read, purged later
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody];
+// Hosted-surface activity (claude.ai / Chat) ingested from a provider's Compliance API. Admin +
+// resource events only — NEVER prompt/response content. Only fetched for employees with the
+// `hosted_visibility` capability enabled (server-side actor_ids[] allow-list).
+@Table({ tableName: "compliance_events", timestamps: false, underscored: true })
+export class ComplianceEvent extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) externalId: string; // provider event id — unique (orgId, externalId) for idempotent upsert
+  @Column(DataType.TEXT) provider: string; // anthropic (extensible: openai, cursor, …)
+  @Column(DataType.DATE) ts: Date;
+  @Column(DataType.TEXT) actorEmail: string;
+  @Column(DataType.TEXT) actorUserId: string;
+  @Column(DataType.TEXT) action: string; // activity type, e.g. admin_api_key_created
+  @Column(DataType.TEXT) resourceType: string; // coarse bucket: api_key|member|workspace|file|skill|other
+  @Column(DataType.JSONB) raw: any;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent];

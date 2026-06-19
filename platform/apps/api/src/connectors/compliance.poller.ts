@@ -1,0 +1,107 @@
+// Anthropic Compliance API poller. Pulls org admin/resource ACTIVITY events (never prompt/response
+// content) and maps them to ComplianceEvent rows. Per-employee exclusion is enforced SERVER-SIDE via
+// the actor_ids[] allow-list — disabled employees' events are never fetched.
+//
+// Spec verified against https://platform.claude.com/docs/en/api/compliance/activities (2026-06-19):
+//   GET /v1/compliance/activities  ·  x-api-key  ·  actor_ids[] (alias user_ids[]) allow-list,
+//   created_at[gte]/[lte] RFC3339, cursor pagination (after_id ← last_id, has_more), limit≤5000.
+//   actor: { type:"user_actor", user_id, email_address, ... }.
+// Re-confirm at first real run; a silently-ignored actor filter must fail closed (see service).
+
+const DEFAULT_BASE = "https://api.anthropic.com";
+const ANTHROPIC_VERSION = "2023-06-01";
+const MAX_PAGES = 50;
+
+async function fetchJson(url: string, headers: Record<string, string>, label: string): Promise<any> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const res = await fetch(url, { headers, signal: ctrl.signal });
+    if (!res.ok) throw new Error(`${label}: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 160)}`);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// Pull window [start, end]; re-pull the last day to catch late-arriving events.
+export function complianceWindow(lastSyncAt: Date | null): { start: Date; end: Date } {
+  const end = new Date();
+  const start = lastSyncAt ? new Date(lastSyncAt.getTime() - 86400000) : new Date(end.getTime() - 30 * 86400000);
+  return { start, end };
+}
+
+// Resolve org members → { emailLower: user_id } via the Admin API. Needed to build the actor
+// allow-list BEFORE fetching activities, so disabled employees are never fetched (not the
+// chicken-and-egg of learning ids from events). Tolerant of pagination/shape drift.
+export async function resolveOrgMembers(apiKey: string, baseUrl?: string): Promise<Record<string, string>> {
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const map: Record<string, string> = {};
+  let after: string | null = null;
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const qs = new URLSearchParams({ limit: "100" });
+    if (after) qs.set("after_id", after);
+    const body = await fetchJson(`${base}/v1/organizations/users?${qs}`, headers, "Anthropic org members");
+    for (const u of Array.isArray(body?.data) ? body.data : []) {
+      const email = String(u?.email || "").toLowerCase();
+      const id = u?.id ? String(u.id) : "";
+      if (email && id) map[email] = id;
+    }
+    if (body?.has_more && body?.last_id) after = String(body.last_id);
+    else break;
+  }
+  return map;
+}
+
+export type ComplianceRow = {
+  externalId: string; ts: Date; actorEmail: string | null; actorUserId: string | null;
+  action: string; resourceType: string | null; raw: any;
+};
+
+// Coarse resource bucket from the activity type (the base event has no explicit resource field).
+function resourceOf(type: string): string {
+  const t = String(type || "").toLowerCase();
+  if (/api_key/.test(t)) return "api_key";
+  if (/user|member|invite|seat/.test(t)) return "member";
+  if (/workspace|org/.test(t)) return "workspace";
+  if (/file/.test(t)) return "file";
+  if (/skill/.test(t)) return "skill";
+  return "other";
+}
+
+// Pure: provider event → ComplianceRow. (No I/O — unit-testable.)
+export function mapActivity(a: any): ComplianceRow {
+  const actor = a?.actor || {};
+  return {
+    externalId: String(a?.id || ""),
+    ts: a?.created_at ? new Date(a.created_at) : new Date(),
+    actorEmail: actor?.email_address ? String(actor.email_address) : null,
+    actorUserId: actor?.user_id ? String(actor.user_id) : null,
+    action: String(a?.type || "unknown"),
+    resourceType: resourceOf(a?.type),
+    raw: a,
+  };
+}
+
+// Fetch activities for ONLY the given actor ids (server-side allow-list). Caller must pass a
+// non-empty actorIds — an empty list here would (per API semantics) return everyone, so the
+// service refuses to call this without ids (fail-closed).
+export async function fetchActivities(apiKey: string, baseUrl: string | undefined, opts: { actorIds: string[]; sinceISO?: string }): Promise<any[]> {
+  if (!opts.actorIds?.length) throw new Error("refusing to fetch without an actor allow-list (would return all members)");
+  const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
+  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const out: any[] = [];
+  let after: string | null = null;
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const qs = new URLSearchParams({ limit: "1000", order: "asc" });
+    if (opts.sinceISO) qs.set("created_at[gte]", opts.sinceISO);
+    for (const id of opts.actorIds) qs.append("actor_ids[]", id);
+    if (after) qs.set("after_id", after);
+    const body = await fetchJson(`${base}/v1/compliance/activities?${qs}`, headers, "Anthropic compliance activities");
+    for (const a of Array.isArray(body?.data) ? body.data : []) out.push(a);
+    if (body?.has_more && body?.last_id) after = String(body.last_id);
+    else break;
+  }
+  return out;
+}

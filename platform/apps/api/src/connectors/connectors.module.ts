@@ -1,12 +1,12 @@
 import { Module } from "@nestjs/common";
 import { SequelizeModule } from "@nestjs/sequelize";
-import { Connector, UsageEvent } from "../models";
+import { Connector, UsageEvent, ComplianceEvent, Org, User } from "../models";
 import { AuthModule } from "../auth/auth.module";
 import { ConnectorsService } from "./connectors.service";
 import { ConnectorsController } from "./connectors.controller";
 
 @Module({
-  imports: [SequelizeModule.forFeature([Connector, UsageEvent]), AuthModule],
+  imports: [SequelizeModule.forFeature([Connector, UsageEvent, ComplianceEvent, Org, User]), AuthModule],
   providers: [ConnectorsService],
   controllers: [ConnectorsController],
 })
