@@ -66,14 +66,16 @@ function status() {
 }
 
 // Stage the whole bundle in a stable location and drop an `aireins` shim on PATH, so the
-// command survives plugin-cache version bumps (re-run after an update to refresh).
-function install() {
+// command survives plugin-cache version bumps (re-run after an update to refresh). Then, unless
+// already configured, offer to set the URL + token right away (one command instead of two).
+async function install(args = []) {
   const cli = join(AIREINS, "cli");
   mkdirSync(cli, { recursive: true });
   for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
   try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
   const target = join(cli, "aireins.mjs");
   const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
+  let shimmed = false;
   for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
     try {
       mkdirSync(dir, { recursive: true });
@@ -83,10 +85,18 @@ function install() {
       console.log(`Installed: 'aireins' → ${sp}`);
       console.log(`CLI staged in ${cli}`);
       if (dir.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
-      return;
+      shimmed = true;
+      break;
     } catch { /* try next dir */ }
   }
-  console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
+  if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
+
+  // Configure now (token + URL) unless it's already set, opted out, or non-interactive.
+  const cfg = loadJson(join(AIREINS, "config.json"), {});
+  if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'aireins config' to change it.`); return; }
+  if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'aireins config' to set your server URL + agent token."); return; }
+  console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
+  await configCmd([]); // prompts, writes ~/.aireins/config.json, verifies, then exits
 }
 
 // Interactive (or flag-driven) setup: write ~/.aireins/config.json with the server URL + agent
@@ -128,7 +138,7 @@ function help() {
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
-  console.log("  aireins install                put an 'aireins' command on your PATH");
+  console.log("  aireins install                put 'aireins' on your PATH, then set up URL + token (--no-config to skip)");
   console.log("  aireins help");
 }
 
@@ -138,6 +148,6 @@ switch (cmd) {
   case "otel": run("aireins-otel-setup.mjs", rest); break;
   case "sync": run("aireins-inventory.mjs", rest); break;
   case "status": status(); break;
-  case "install": install(); break;
+  case "install": install(rest); break;
   default: help();
 }
