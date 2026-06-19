@@ -1,6 +1,6 @@
 {
   "name": "aireins",
-  "version": "1.16.1",
+  "version": "1.17.0",
   "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
   "author": {
     "name": "Dinesh Kandakatla"
@@ -17,14 +17,16 @@
     "agent_token": {
       "type": "string",
       "title": "Reins agent token",
-      "description": "From the Reins dashboard → My Agent → Generate token. (Leave blank if you configure ~/.aireins/config.json instead.)",
-      "sensitive": true
+      "description": "From the Reins dashboard → My Agent → Generate token. Required so the plugin can authenticate to your org.",
+      "sensitive": true,
+      "required": true
     },
     "api_base": {
       "type": "string",
       "title": "Reins server URL",
-      "description": "Your Reins API base URL, no trailing slash.",
-      "default": "https://test-hrms.setupinsaudi.com/aireins/api"
+      "description": "Your Reins API base URL (no trailing slash). Confirm or replace the default.",
+      "default": "https://test-hrms.setupinsaudi.com/aireins/api",
+      "required": true
     }
   },
   "hooks": {
