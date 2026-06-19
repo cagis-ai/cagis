@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Post, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Post, Req, UseGuards } from "@nestjs/common";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { PolicyService } from "../policy/policy.service";
 import { ApprovalsService } from "../approvals/approvals.service";
@@ -40,6 +40,22 @@ export class GatewayController {
     private readonly dlp: DlpService,
     private readonly users: UsersService,
   ) {}
+
+  // Read-only diagnostic: the org's escalation ladder + on-timeout policy, with a flag for
+  // whether the configured windows overflow the hook's blocking budget (hook self-limits at
+  // ~590s, under Claude Code's 600s PreToolUse ceiling). Lets the hook/CLI surface a "your
+  // last rung will be truncated" warning without needing dashboard-admin access.
+  @Get("escalation")
+  async escalation(@Req() req: any) {
+    const orgId = req.agent.orgId;
+    const chain = await this.approvals.getFullChain(orgId);
+    const onTimeout = await this.approvals.getOrgTimeout(orgId);
+    const dialogSec = Number(chain.find((s) => s.channel === "dialog")?.windowSec || 0);
+    const remoteSec = chain.filter((s) => s.channel !== "dialog").reduce((n, s) => n + (Number(s.windowSec) || 0), 0);
+    const totalSec = dialogSec + remoteSec;
+    const hookBudgetSec = 590; // HOOK_TIMEOUT_MS / 1000; Claude Code's PreToolUse ceiling is 600s
+    return { chain, onTimeout, dialogSec, remoteSec, totalSec, hookBudgetSec, truncated: totalSec > hookBudgetSec };
+  }
 
   // Agent asks the human a free-form question (delivered to Slack) and blocks for the
   // typed answer. Different from /approvals (allow/deny) — this returns text.
