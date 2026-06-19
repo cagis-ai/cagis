@@ -53,7 +53,7 @@ export default function ConnectorsPage() {
   }
   async function sync(id: string) {
     setSyncing(id); setErr(""); setMsg("");
-    try { const r = await apiJson<{ events: number }>(`/connectors/${id}/sync`, { method: "POST", body: "{}" }); setMsg(`Synced ${r.events} record${r.events === 1 ? "" : "s"}.`); load(); }
+    try { const r = await apiJson<{ events: number; fetched?: number }>(`/connectors/${id}/sync`, { method: "POST", body: "{}" }); const extra = r.fetched != null && r.fetched !== r.events ? ` (of ${r.fetched} fetched — the rest were filtered out or already stored)` : ""; setMsg(`Synced ${r.events} record${r.events === 1 ? "" : "s"}${extra}.`); load(); }
     catch (e: any) { setErr(e.message); load(); }
     finally { setSyncing(""); }
   }
@@ -82,7 +82,7 @@ export default function ConnectorsPage() {
                   <div className="font-medium">{c.name} <Badge variant={statusVariant(c.status)} className="ml-1">{c.status}</Badge></div>
                   <div className="text-xs text-muted-foreground">
                     {c.provider} · {c.lastSyncAt ? `last synced ${new Date(c.lastSyncAt).toLocaleString()}` : "never synced"}
-                    {c.lastError && <span className="text-destructive"> · {c.lastError.slice(0, 80)}</span>}
+                    {c.lastError && <span className="text-destructive" title={c.lastError}> · {c.lastError.slice(0, 220)}</span>}
                   </div>
                 </div>
               </div>

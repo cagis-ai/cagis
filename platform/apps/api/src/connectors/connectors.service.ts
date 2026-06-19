@@ -112,6 +112,20 @@ export class ConnectorsService {
       .map((u) => String(u.email).toLowerCase());
   }
 
+  // Analytics gating (CC + per-user activity): BLOCK-list, not allow-list. Productivity analytics
+  // is keyed by Claude account email or an API-key name (no email) — an allow-list would drop all
+  // API-key actors and any unmatched email. So instead: org-level off → store nothing; otherwise
+  // store everything EXCEPT employees who explicitly disabled hosted_visibility.
+  private async disabledEmployeeEmails(orgId: string): Promise<{ orgOff: boolean; emails: Set<string> }> {
+    const org = await this.orgs.findByPk(orgId);
+    if (!effectiveCaps(org?.capabilities).hosted_visibility) return { orgOff: true, emails: new Set() };
+    const users = await this.users.findAll({ where: { orgId } });
+    const emails = new Set(
+      users.filter((u) => u.email && !effectiveCaps(u.capabilities).hosted_visibility).map((u) => String(u.email).toLowerCase()),
+    );
+    return { orgOff: false, emails };
+  }
+
   // Compliance/activity path. Fetches ONLY enabled employees' events via the server-side
   // actor_ids[] allow-list — disabled employees' data is never requested. Fail-closed throughout.
   private async syncCompliance(orgId: string, c: Connector, cfg: any) {
@@ -167,16 +181,16 @@ export class ConnectorsService {
   // enabled employees' rows at ingest (disabled employees + api-key actors are dropped).
   private async syncCcAnalytics(orgId: string, c: Connector, cfg: any) {
     const { start, end } = ccWindow(c.lastSyncAt || null);
-    const allow = new Set(await this.enabledEmployeeEmails(orgId)); // lowercased emails
+    const { orgOff, emails: disabled } = await this.disabledEmployeeEmails(orgId);
     const fetched = await syncClaudeCodeAnalytics(cfg.apiKey, cfg.baseUrl, start, end);
-    const rows = fetched.filter((r) => r.actorEmail && allow.has(r.actorEmail.toLowerCase()));
+    const rows = orgOff ? [] : fetched.filter((r) => !(r.actorEmail && disabled.has(r.actorEmail.toLowerCase())));
     if (rows.length) {
       await this.ccDays.bulkCreate(
         rows.map((r) => ({ id: generateId(), orgId, provider: "anthropic", createdAt: new Date(), ...r })) as any,
         { ignoreDuplicates: true },
       );
     }
-    return { end, summary: { events: rows.length, fetched: fetched.length, enabledEmployees: allow.size, window: { from: start, to: end } } };
+    return { end, summary: { events: rows.length, fetched: fetched.length, excludedDisabled: orgOff ? "org-disabled" : disabled.size, window: { from: start, to: end } } };
   }
 
   // Paginated Claude Code analytics + a totals summary for the dashboard tiles (filtered set).
@@ -228,9 +242,9 @@ export class ConnectorsService {
         { updateOnDuplicate: ["assignedSeats", "dau", "wau", "mau", "dailyAdoptionRate", "weeklyAdoptionRate", "monthlyAdoptionRate", "coworkDau", "coworkWau", "coworkMau", "pendingInvites"] },
       );
     }
-    // Per-user activity (enabled employees only), enriched with per-user cost (best-effort).
-    const allow = new Set(await this.enabledEmployeeEmails(orgId));
-    const ua = (await syncUserActivity(cfg.apiKey, cfg.baseUrl, 7)).filter((r) => r.actorEmail && allow.has(r.actorEmail.toLowerCase()));
+    // Per-user activity (exclude explicitly-disabled employees), enriched with per-user cost (best-effort).
+    const { orgOff, emails: disabled } = await this.disabledEmployeeEmails(orgId);
+    const ua = orgOff ? [] : (await syncUserActivity(cfg.apiKey, cfg.baseUrl, 7)).filter((r) => !(r.actorEmail && disabled.has(r.actorEmail.toLowerCase())));
     let costMap: Record<string, number> = {};
     try { costMap = await fetchUserCostMap(cfg.apiKey, cfg.baseUrl, 7); } catch { /* cost is additive — keep activity if it fails */ }
     for (const r of ua) r.costUsd = costMap[`${r.date.toISOString().slice(0, 10)}|${(r.actorEmail || "").toLowerCase()}`] || 0;
@@ -240,7 +254,7 @@ export class ConnectorsService {
         { updateOnDuplicate: ["actorUserId", "chatMessages", "chatConversations", "chatProjects", "skillsUsed", "connectorsUsed", "ccSessions", "ccCommits", "ccPullRequests", "ccLinesAdded", "ccLinesRemoved", "coworkActions", "webSearches", "costUsd", "meta"] },
       );
     }
-    return { end: new Date(), summary: { events: rows.length, userActivityRows: ua.length, enabledEmployees: allow.size, since: start } };
+    return { end: new Date(), summary: { events: rows.length, userActivityRows: ua.length, excludedDisabled: orgOff ? "org-disabled" : disabled.size, since: start } };
   }
 
   // Paginated per-user activity (enabled employees only — that's all that's stored).
