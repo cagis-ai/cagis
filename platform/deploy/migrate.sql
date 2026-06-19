@@ -134,3 +134,31 @@ CREATE TABLE IF NOT EXISTS compliance_events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS compliance_events_ext ON compliance_events(org_id, external_id);
 CREATE INDEX IF NOT EXISTS compliance_events_org_ts ON compliance_events(org_id, ts);
+
+-- Claude Code Analytics: daily per-user productivity metrics (Admin API usage_report/claude_code).
+CREATE TABLE IF NOT EXISTS cc_analytics_days (
+  id                    text PRIMARY KEY,
+  org_id                uuid NOT NULL,
+  provider              text,
+  date                  timestamptz,
+  actor_email           text,
+  customer_type         text,
+  terminal_type         text,
+  num_sessions          integer DEFAULT 0,
+  lines_added           integer DEFAULT 0,
+  lines_removed         integer DEFAULT 0,
+  commits               integer DEFAULT 0,
+  pull_requests         integer DEFAULT 0,
+  tool_accepted         integer DEFAULT 0,
+  tool_rejected         integer DEFAULT 0,
+  input_tokens          integer DEFAULT 0,
+  output_tokens         integer DEFAULT 0,
+  cache_read_tokens     integer DEFAULT 0,
+  cache_creation_tokens integer DEFAULT 0,
+  cost_usd              numeric(12,6) DEFAULT 0,
+  tool_actions          jsonb,
+  models                jsonb,
+  created_at            timestamptz DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cc_analytics_uniq ON cc_analytics_days(org_id, provider, date, actor_email);
+CREATE INDEX IF NOT EXISTS cc_analytics_org_date ON cc_analytics_days(org_id, date);

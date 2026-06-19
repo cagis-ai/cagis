@@ -19,8 +19,12 @@ const TYPES: Record<string, { name: string; keyLabel: string; placeholder: strin
     help: "Admin key (Anthropic Console → Settings → Admin keys). Pulls usage_report + cost_report → appears in Usage & cost.",
   },
   compliance_anthropic: {
-    name: "Claude activity (Compliance API)", keyLabel: "Compliance / Admin API key", placeholder: "sk-ant-api01-… or sk-ant-admin01-…",
-    help: "Compliance Access key (or Admin key with compliance scope). Pulls hosted-surface activity (claude.ai/Chat) → appears in Activity. Fetches ONLY employees with Hosted AI enabled; manual sync.",
+    name: "Claude activity (Compliance API)", keyLabel: "Compliance Access key", placeholder: "sk-ant-api01-…",
+    help: "Compliance Access key (read:compliance_org_data + user_data + activities). Pulls hosted-surface activity (claude.ai/Chat) → appears in Activity. Fetches ONLY employees with Hosted AI enabled; manual sync.",
+  },
+  claude_code_analytics: {
+    name: "Claude Code analytics", keyLabel: "Anthropic Admin API key", placeholder: "sk-ant-admin01-…",
+    help: "Admin key (Anthropic Console → Admin keys). Pulls daily Claude Code productivity metrics → appears in Claude Code. Stores ONLY employees with Hosted AI enabled.",
   },
 };
 
@@ -96,6 +100,7 @@ export default function ConnectorsPage() {
               <div className="space-y-1.5"><Label>Type</Label>
                 <Select value={form.type} onChange={(e) => pickType(e.target.value)}>
                   <option value="anthropic_admin">Claude — usage &amp; cost</option>
+                  <option value="claude_code_analytics">Claude Code — analytics</option>
                   <option value="compliance_anthropic">Claude — activity (Compliance)</option>
                 </Select>
               </div>
@@ -105,7 +110,8 @@ export default function ConnectorsPage() {
             <p className="text-xs text-muted-foreground">{TYPES[form.type].help} Encrypted at rest, never shown again.</p>
             <div className="flex items-center gap-2">
               <Button type="submit" size="sm" disabled={adding || !form.apiKey.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add connector"}</Button>
-              <Link href={form.type === "compliance_anthropic" ? "/dashboard/activity" : "/dashboard/usage"} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">View {form.type === "compliance_anthropic" ? "Activity" : "Usage & cost"} <ArrowRight className="h-3.5 w-3.5" /></Link>
+              {(() => { const dest = form.type === "compliance_anthropic" ? { href: "/dashboard/activity", label: "Activity" } : form.type === "claude_code_analytics" ? { href: "/dashboard/cc-analytics", label: "Claude Code" } : { href: "/dashboard/usage", label: "Usage & cost" };
+                return <Link href={dest.href} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">View {dest.label} <ArrowRight className="h-3.5 w-3.5" /></Link>; })()}
             </div>
           </form>
         </CardContent>

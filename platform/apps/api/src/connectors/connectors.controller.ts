@@ -36,6 +36,18 @@ export class ConnectorsController {
     });
   }
 
+  // Claude Code productivity analytics (daily per-user). Only enabled employees' rows are stored.
+  @Get("cc-analytics")
+  ccAnalytics(@Req() req: any, @Query() q: any) {
+    return this.connectors.listCcAnalytics(this.orgId(req, q?.org), {
+      page: Number(q?.page) || 1,
+      pageSize: Number(q?.pageSize) || 25,
+      from: q?.from || undefined,
+      to: q?.to || undefined,
+      employee: q?.employee || undefined,
+    });
+  }
+
   @Post()
   create(@Req() req: any, @Body() b: any) {
     return this.connectors.create(this.orgId(req, b?.org), b || {});

@@ -219,4 +219,32 @@ export class ComplianceEvent extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent];
+// Claude Code Analytics: daily per-user productivity metrics from the Admin API. One row per
+// (org, provider, day, actor). Extensible to other coding-assistant providers (Cursor/Copilot).
+@Table({ tableName: "cc_analytics_days", timestamps: false, underscored: true })
+export class CcAnalyticsDay extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) provider: string; // anthropic (extensible)
+  @Column(DataType.DATE) date: Date;
+  @Column(DataType.TEXT) actorEmail: string;
+  @Column(DataType.TEXT) customerType: string;
+  @Column(DataType.TEXT) terminalType: string;
+  @Column(DataType.INTEGER) numSessions: number;
+  @Column(DataType.INTEGER) linesAdded: number;
+  @Column(DataType.INTEGER) linesRemoved: number;
+  @Column(DataType.INTEGER) commits: number;
+  @Column(DataType.INTEGER) pullRequests: number;
+  @Column(DataType.INTEGER) toolAccepted: number;
+  @Column(DataType.INTEGER) toolRejected: number;
+  @Column(DataType.INTEGER) inputTokens: number;
+  @Column(DataType.INTEGER) outputTokens: number;
+  @Column(DataType.INTEGER) cacheReadTokens: number;
+  @Column(DataType.INTEGER) cacheCreationTokens: number;
+  @Column(DataType.DECIMAL(12, 6)) costUsd: number;
+  @Column(DataType.JSONB) toolActions: any; // per-tool {accepted,rejected}
+  @Column(DataType.JSONB) models: any; // model_breakdown
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay];

@@ -1,19 +1,23 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Connector, UsageEvent, ComplianceEvent, Org, User } from "../models";
+import { Connector, UsageEvent, ComplianceEvent, CcAnalyticsDay, Org, User } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { syncAnthropic, syncWindow } from "./anthropic.poller";
 import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity } from "./compliance.poller";
+import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
 import { effectiveCaps } from "../users/users.service";
-import { Op } from "sequelize";
+import { Op, fn, col } from "sequelize";
 
 // Provider connectors. Credentials encrypted at rest (configEncrypted).
 //  - anthropic_admin: cost/usage from the Anthropic Usage & Cost Admin API.
 //  - compliance_anthropic: hosted-surface ACTIVITY (claude.ai/Chat) from the Compliance API,
 //    fetched ONLY for employees with `hosted_visibility` enabled (server-side actor allow-list).
+//  - claude_code_analytics: daily Claude Code productivity metrics (Admin API); stored ONLY for
+//    employees with `hosted_visibility` enabled (ingest-side filter — that API has no actor filter).
 const TYPES: Record<string, { provider: string; label: string }> = {
   anthropic_admin: { provider: "anthropic", label: "Claude (Anthropic Admin API)" },
   compliance_anthropic: { provider: "anthropic", label: "Claude activity (Compliance API)" },
+  claude_code_analytics: { provider: "anthropic", label: "Claude Code analytics (Admin API)" },
 };
 
 @Injectable()
@@ -22,6 +26,7 @@ export class ConnectorsService {
     @InjectModel(Connector) private readonly connectors: typeof Connector,
     @InjectModel(UsageEvent) private readonly events: typeof UsageEvent,
     @InjectModel(ComplianceEvent) private readonly compliance: typeof ComplianceEvent,
+    @InjectModel(CcAnalyticsDay) private readonly ccDays: typeof CcAnalyticsDay,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(User) private readonly users: typeof User,
   ) {}
@@ -66,6 +71,8 @@ export class ConnectorsService {
     try {
       const result = c.type === "compliance_anthropic"
         ? await this.syncCompliance(orgId, c, cfg)
+        : c.type === "claude_code_analytics"
+        ? await this.syncCcAnalytics(orgId, c, cfg)
         : await this.syncUsage(orgId, c, cfg);
       await this.connectors.update({ status: "active", lastSyncAt: result.end, lastError: null }, { where: { id } });
       return result.summary;
@@ -145,5 +152,59 @@ export class ConnectorsService {
     const distinct = async (attr: string) =>
       (await this.compliance.findAll({ where: { orgId }, attributes: [attr], group: [attr], raw: true })).map((r: any) => r[attr]).filter((v) => v != null).sort();
     return { rows, total: count, page, pageSize, facets: { employees: await distinct("actorEmail"), actions: await distinct("action") } };
+  }
+
+  // Claude Code analytics path. The API has no actor filter, so we fetch the window then keep ONLY
+  // enabled employees' rows at ingest (disabled employees + api-key actors are dropped).
+  private async syncCcAnalytics(orgId: string, c: Connector, cfg: any) {
+    const { start, end } = ccWindow(c.lastSyncAt || null);
+    const allow = new Set(await this.enabledEmployeeEmails(orgId)); // lowercased emails
+    const fetched = await syncClaudeCodeAnalytics(cfg.apiKey, cfg.baseUrl, start, end);
+    const rows = fetched.filter((r) => r.actorEmail && allow.has(r.actorEmail.toLowerCase()));
+    if (rows.length) {
+      await this.ccDays.bulkCreate(
+        rows.map((r) => ({ id: generateId(), orgId, provider: "anthropic", createdAt: new Date(), ...r })) as any,
+        { ignoreDuplicates: true },
+      );
+    }
+    return { end, summary: { events: rows.length, fetched: fetched.length, enabledEmployees: allow.size, window: { from: start, to: end } } };
+  }
+
+  // Paginated Claude Code analytics + a totals summary for the dashboard tiles (filtered set).
+  async listCcAnalytics(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string } = {}) {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
+    const where: any = { orgId };
+    const ts: any = {};
+    if (opts.from) ts[Op.gte] = new Date(opts.from);
+    if (opts.to) ts[Op.lte] = new Date(opts.to);
+    if (Object.keys(ts).length) where.date = ts;
+    if (opts.employee) where.actorEmail = opts.employee;
+    const { rows, count } = await this.ccDays.findAndCountAll({
+      where, order: [["date", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize,
+      attributes: { exclude: ["toolActions", "models"] },
+    });
+    const t: any = await this.ccDays.findOne({
+      where, raw: true,
+      attributes: [
+        [fn("COALESCE", fn("SUM", col("num_sessions")), 0), "sessions"],
+        [fn("COALESCE", fn("SUM", col("lines_added")), 0), "linesAdded"],
+        [fn("COALESCE", fn("SUM", col("lines_removed")), 0), "linesRemoved"],
+        [fn("COALESCE", fn("SUM", col("commits")), 0), "commits"],
+        [fn("COALESCE", fn("SUM", col("pull_requests")), 0), "pullRequests"],
+        [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"],
+        [fn("COUNT", fn("DISTINCT", col("actor_email"))), "developers"],
+      ],
+    });
+    const employees = (await this.ccDays.findAll({ where: { orgId }, attributes: ["actorEmail"], group: ["actorEmail"], raw: true })).map((r: any) => r.actorEmail).filter(Boolean).sort();
+    return {
+      rows, total: count, page, pageSize,
+      totals: {
+        sessions: Number(t?.sessions) || 0, linesAdded: Number(t?.linesAdded) || 0, linesRemoved: Number(t?.linesRemoved) || 0,
+        commits: Number(t?.commits) || 0, pullRequests: Number(t?.pullRequests) || 0,
+        costUsd: Number(t?.costUsd) || 0, developers: Number(t?.developers) || 0,
+      },
+      facets: { employees },
+    };
   }
 }

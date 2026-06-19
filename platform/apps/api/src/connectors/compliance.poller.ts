@@ -31,25 +31,32 @@ export function complianceWindow(lastSyncAt: Date | null): { start: Date; end: D
   return { start, end };
 }
 
-// Resolve org members → { emailLower: user_id } via the Admin API. Needed to build the actor
-// allow-list BEFORE fetching activities, so disabled employees are never fetched (not the
-// chicken-and-egg of learning ids from events). Tolerant of pagination/shape drift.
+// Resolve org members → { emailLower: user_id } via the Compliance Org Data directory. Needed to
+// build the actor allow-list BEFORE fetching activities, so disabled employees are never fetched.
+// Flow: list orgs under the parent → list each org's users. Requires a Compliance Access Key
+// (sk-ant-api01-…) with read:compliance_org_data + read:compliance_user_data scopes (an Admin key
+// returns 403). Directory pages with next_page/page (not the activity feed's after_id cursor).
 export async function resolveOrgMembers(apiKey: string, baseUrl?: string): Promise<Record<string, string>> {
   const base = (baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
-  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION };
+  const headers = { "x-api-key": apiKey };
   const map: Record<string, string> = {};
-  let after: string | null = null;
-  for (let i = 0; i < MAX_PAGES; i++) {
-    const qs = new URLSearchParams({ limit: "100" });
-    if (after) qs.set("after_id", after);
-    const body = await fetchJson(`${base}/v1/organizations/users?${qs}`, headers, "Anthropic org members");
-    for (const u of Array.isArray(body?.data) ? body.data : []) {
-      const email = String(u?.email || "").toLowerCase();
-      const id = u?.id ? String(u.id) : "";
-      if (email && id) map[email] = id;
+  const orgsBody = await fetchJson(`${base}/v1/compliance/organizations`, headers, "Compliance organizations");
+  for (const o of Array.isArray(orgsBody?.data) ? orgsBody.data : []) {
+    const uuid = o?.uuid ? String(o.uuid) : "";
+    if (!uuid) continue;
+    let pageTok: string | null = null;
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const qs = new URLSearchParams({ limit: "500" });
+      if (pageTok) qs.set("page", pageTok);
+      const body = await fetchJson(`${base}/v1/compliance/organizations/${uuid}/users?${qs}`, headers, "Compliance org users");
+      for (const u of Array.isArray(body?.data) ? body.data : []) {
+        const email = String(u?.email || "").toLowerCase();
+        const id = u?.id ? String(u.id) : "";
+        if (email && id) map[email] = id;
+      }
+      if (body?.has_more && body?.next_page) pageTok = String(body.next_page);
+      else break;
     }
-    if (body?.has_more && body?.last_id) after = String(body.last_id);
-    else break;
   }
   return map;
 }
