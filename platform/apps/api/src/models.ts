@@ -36,6 +36,7 @@ export class User extends Model {
   @Column(DataType.JSONB) teamsRef: any; // Bot Framework conversation reference {serviceUrl, conversationId}
   @Column(DataType.TEXT) teamsLinkCode: string;
   @Column(DataType.TEXT) apiTokenHash: string;
+  @Column(DataType.TEXT) apiTokenEnc: string; // AES-256-GCM of the raw agent token, so admins/self can reveal it later (opt-in convenience; weaker than hash-only)
   @Column(DataType.JSONB) capabilities: any; // per-user feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled
   @Column(DataType.DATE) createdAt: Date;
 }

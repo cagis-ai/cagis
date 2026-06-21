@@ -91,6 +91,10 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_policy jsonb;
 -- Per-user capability toggles (UI-configurable; absent = enabled).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS capabilities jsonb;
 
+-- AES-encrypted copy of the agent token so its value can be revealed in the UI (opt-in; the
+-- hash in api_token_hash remains the source of truth for auth). Null until the next rotate.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token_enc text;
+
 -- Org-level capability toggles (effective = org AND user; absent = enabled).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 

@@ -148,6 +148,32 @@ export class UsersController {
     return { token };
   }
 
+  // Reveal the current raw agent token (decrypted). Self-service. Audit-logged. Returns
+  // { token: null } when there's no revealable copy (token predates this feature → rotate once).
+  @Get("me/token")
+  async revealMyToken(@Req() req: any) {
+    const token = await this.users.revealToken(req.user.sub);
+    this.auditReveal(req.user, req.user.sub, !!token);
+    return { token };
+  }
+
+  // Admin reveals a member's token (same org scoping as other admin ops). Audit-logged.
+  @Get("users/:id/token")
+  async revealUserToken(@Req() req: any, @Param("id") id: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const target = await this.users.findById(id);
+    if (!target || target.role === "super_admin") throw new NotFoundException();
+    if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
+    const token = await this.users.revealToken(id);
+    this.auditReveal(req.user, id, !!token);
+    return { token };
+  }
+
+  // Who revealed whose agent token, and when — captured in server logs (journald).
+  private auditReveal(actor: any, targetId: string, found: boolean) {
+    console.warn(`[token-reveal] actor=${actor?.sub} (${actor?.username || "?"}) target=${targetId} found=${found} at=${new Date().toISOString()}`);
+  }
+
   @Post("me/slack")
   async slack(@Req() req: any, @Body() b: any) {
     await this.users.setSlack(req.user.sub, (b?.slackUserId || "").trim() || null);

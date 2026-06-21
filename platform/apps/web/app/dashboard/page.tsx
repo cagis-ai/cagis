@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Key, MessageSquare, Lock, RefreshCw, Send, Phone } from "lucide-react";
+import { Copy, Key, MessageSquare, Lock, RefreshCw, Send, Phone, Eye } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 
 export default function MyAgentPage() {
   const [me, setMe] = useState<any>(null);
-  const [token, setToken] = useState(""); // raw token, shown once after generation
+  const [token, setToken] = useState(""); // raw token, shown after generation or reveal
+  const [isRevealed, setIsRevealed] = useState(false); // true when `token` came from Reveal (vs fresh rotate)
   const [slackId, setSlackId] = useState("");
   const [telegramId, setTelegramId] = useState("");
   const [phone, setPhone] = useState("");
@@ -31,7 +32,14 @@ export default function MyAgentPage() {
 
   async function rotate() {
     if (!confirm("Generate a new token? Any existing token will stop working.")) return;
-    try { const r = await apiJson("/me/token", { method: "POST" }); setToken(r.token); loadMe(); } catch (e: any) { alert(e.message); }
+    try { const r = await apiJson("/me/token", { method: "POST" }); setToken(r.token); setIsRevealed(false); loadMe(); } catch (e: any) { alert(e.message); }
+  }
+  async function reveal() {
+    try {
+      const r = await apiJson<{ token: string | null }>("/me/token");
+      if (!r.token) { alert("No revealable token yet — click Regenerate once to enable reveal for this account."); return; }
+      setToken(r.token); setIsRevealed(true);
+    } catch (e: any) { alert(e.message); }
   }
   async function saveSlack(e: any) {
     e.preventDefault();
@@ -116,11 +124,15 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
         <CardContent className="space-y-3">
           {token && (
             <div className="rounded-md border bg-secondary p-3">
-              <div className="text-xs text-muted-foreground mb-1">Copy this now — it won't be shown again.</div>
+              <div className="text-xs text-muted-foreground mb-1">{isRevealed ? "Your current agent token:" : "New token generated — copy it into ~/.aireins/config.json (or run aireins config)."}</div>
               <div className="flex items-center gap-2"><code className="flex-1 break-all text-sm">{token}</code><Button size="sm" variant="outline" onClick={() => copy(token)}><Copy className="h-4 w-4" /></Button></div>
             </div>
           )}
-          <Button variant="outline" onClick={rotate}><RefreshCw className="h-4 w-4" /> {me.hasToken ? "Regenerate token" : "Generate token"}</Button>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={rotate}><RefreshCw className="h-4 w-4" /> {me.hasToken ? "Regenerate token" : "Generate token"}</Button>
+            {me.hasToken && <Button variant="outline" onClick={reveal}><Eye className="h-4 w-4" /> Reveal token</Button>}
+          </div>
+          {me.hasToken && <p className="text-xs text-muted-foreground">Reveal shows your existing token&apos;s value (decrypted) so you can re-copy it without rotating. Stored encrypted; reveals are audit-logged.</p>}
         </CardContent>
       </Card>
 

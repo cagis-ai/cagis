@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { User, Org } from "../models";
-import { hashPassword, generateAgentToken, hashToken, generateId } from "../common/crypto";
+import { hashPassword, generateAgentToken, hashToken, generateId, encryptSecret, decryptSecret } from "../common/crypto";
 
 // Capability toggles (org + per-user). Absent/true = enabled; only an explicit `false` disables.
 export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory", "forensics", "hosted_visibility"];
@@ -182,8 +182,19 @@ export class UsersService {
 
   async rotateToken(id: string) {
     const token = generateAgentToken();
-    await this.users.update({ apiTokenHash: hashToken(token) }, { where: { id } });
-    return token; // raw token — shown to the user exactly once
+    // Store the hash (for auth lookups) AND an AES-encrypted copy (so the value can be revealed
+    // later in the UI). The encrypted copy is the convenience/security trade-off the tenant opted
+    // into; auth still verifies against the hash.
+    await this.users.update({ apiTokenHash: hashToken(token), apiTokenEnc: encryptSecret(token) }, { where: { id } });
+    return token; // raw token — also shown once at rotation
+  }
+
+  // Decrypt and return the raw agent token for reveal-in-UI. Null when no encrypted copy exists
+  // (token predates this feature → must rotate to get a revealable one).
+  async revealToken(id: string): Promise<string | null> {
+    const u = await this.users.findByPk(id);
+    if (!u?.apiTokenEnc) return null;
+    try { return decryptSecret(u.apiTokenEnc); } catch { return null; }
   }
 
   async setSlack(id: string, slackUserId: string | null) {
