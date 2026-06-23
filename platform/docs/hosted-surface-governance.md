@@ -68,9 +68,12 @@ connector in claude.ai/Cowork. For each tool call it:
 tools). Built-in Claude tools remain ungateable on hosted surfaces — observe via Layer 1.
 
 `platform/services/mcp-gateway/server.mjs`: zero-dep Node Streamable-HTTP MCP server implementing
-`initialize` / `tools/list` / `tools/call`. Two modes: a demo **gated tool**, or **upstream-proxy
-mode** (`AIREINS_UPSTREAM_CMD`) — it spawns a real stdio upstream MCP, re-exposes its tools, and
-gates each call (policy → approval) before forwarding; `deny`/timeout never reaches the upstream.
+`initialize` / `tools/list` / `tools/call`. Two ways to expose gated tools, sharing one gate:
+- **Inline tools** (`INLINE_TOOLS` registry) — the recommended path for tools **you** own: define a
+  tool + handler; gating runs automatically and your handler executes only after it passes. No proxy.
+- **Upstream-proxy mode** (`AIREINS_UPSTREAM_CMD`) — for MCP servers you DON'T control: spawns a real
+  stdio upstream, re-exposes its tools, gates each call before forwarding; `deny`/timeout never
+  reaches the upstream.
 Production follow-ups: full OAuth dialog, SSE streaming, HTTP-upstream + per-user upstream auth,
 and the pre-approve/retry state store.
 

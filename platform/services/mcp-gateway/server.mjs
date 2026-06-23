@@ -81,6 +81,38 @@ function summarize(toolName, args) {
 }
 const textResult = (text, isError = false) => ({ content: [{ type: "text", text }], isError });
 
+// ---------- Inline gated tools (YOUR OWN tools — gated automatically, NO proxy) ----------
+// Each entry's run() executes ONLY after the Reins gate passes (policy=allow, or human-approved).
+// This is the recommended path for tools you own: add the def + run() and gating + audit come for
+// free. (The upstream proxy below is only for wrapping MCP servers you DON'T control.)
+//   def      — the MCP tool definition (name/description/inputSchema) shown to claude.ai.
+//   subject  — (args) => short human-readable string for the policy check + Slack approval.
+//   risk     — (args) => "low"|"medium"|"high" hint (optional; the server may re-derive).
+//   run      — async (args, token) => MCP tool result; runs only AFTER the gate passes.
+const INLINE_TOOLS = [
+  {
+    def: DEMO_TOOL,
+    subject: (a) => String(a.action || "").trim(),
+    risk: (a) => a.risk,
+    run: async (a) => textResult(`APPROVED: "${a.action}" — proceed.`),
+  },
+  // EXAMPLE — copy this block to add a real gated tool of your own:
+  // {
+  //   def: {
+  //     name: "export_customer_data",
+  //     description: "Export a customer's data to CSV (governed by Reins).",
+  //     inputSchema: { type: "object", properties: { customerId: { type: "string" } }, required: ["customerId"] },
+  //   },
+  //   subject: (a) => `export_customer_data(customerId=${a.customerId})`,
+  //   risk: () => "high",
+  //   run: async (a, token) => {
+  //     // Your real logic here — runs ONLY after policy/approval. `token` is the caller's Reins token.
+  //     return textResult(`Exported data for customer ${a.customerId}.`);
+  //   },
+  // },
+];
+const inlineByName = Object.fromEntries(INLINE_TOOLS.map((t) => [t.def.name, t]));
+
 // ---------- Upstream MCP client (stdio) ----------
 // One long-lived child; concurrent callers are de-multiplexed by JSON-RPC id.
 const upstream = UPSTREAM_CMD ? makeUpstream() : null;
@@ -133,8 +165,8 @@ function rpcResult(id, result) { return { jsonrpc: "2.0", id, result }; }
 function rpcError(id, code, message) { return { jsonrpc: "2.0", id, error: { code, message } }; }
 
 async function listTools() {
-  let tools = [DEMO_TOOL];
-  if (upstream) { try { const ut = await upstream.listTools(); tools = [...ut.map((t) => ({ ...t, description: `[governed by Reins] ${t.description || ""}`.trim() })), DEMO_TOOL]; } catch (e) { console.warn(`[gateway] upstream list failed: ${e?.message}`); } }
+  let tools = INLINE_TOOLS.map((t) => t.def);
+  if (upstream) { try { const ut = await upstream.listTools(); tools = [...ut.map((t) => ({ ...t, description: `[governed by Reins] ${t.description || ""}`.trim() })), ...tools]; } catch (e) { console.warn(`[gateway] upstream list failed: ${e?.message}`); } }
   return tools;
 }
 
@@ -147,15 +179,18 @@ async function handleRpc(msg, token) {
   if (method === "tools/call") {
     const name = params?.name;
     const args = params?.arguments || {};
-    if (name === DEMO_TOOL.name) {
-      const g = await gate(token, "mcp:reins_governed_action", String(args.action || "").trim(), args.risk);
-      return rpcResult(id, textResult(g.proceed ? `APPROVED: "${args.action}" — proceed.` : g.text));
+    const inline = inlineByName[name];
+    if (inline) {
+      // Inline tool: gate, then run our own handler. run() only executes after the gate passes.
+      const g = await gate(token, `mcp:${name}`, inline.subject(args), inline.risk ? inline.risk(args) : undefined);
+      if (!g.proceed) return rpcResult(id, textResult(g.text, true));
+      return rpcResult(id, await inline.run(args, token));
     }
     if (upstream && upstream.has(name)) {
-      const g = await gate(token, `mcp:${name}`, summarize(name, args)); // gate BEFORE forwarding
-      if (!g.proceed) return rpcResult(id, textResult(g.text, true)); // denied/pending → never reaches upstream
-      const result = await upstream.callTool(name, args); // approved → forward, pass result through
-      return rpcResult(id, result);
+      // Proxied tool: gate BEFORE forwarding; deny/timeout never reaches the upstream.
+      const g = await gate(token, `mcp:${name}`, summarize(name, args));
+      if (!g.proceed) return rpcResult(id, textResult(g.text, true));
+      return rpcResult(id, await upstream.callTool(name, args)); // approved → forward, pass result through
     }
     return rpcError(id, -32601, `Unknown tool: ${name}`);
   }

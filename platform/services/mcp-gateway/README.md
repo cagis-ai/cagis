@@ -10,11 +10,34 @@ approval (Slack). See `platform/docs/hosted-surface-governance.md` for the full 
 > wraps. It CANNOT gate Claude's built-in tools (web search, code-exec, file handling) on hosted
 > surfaces — those are observable only via the Compliance/Analytics layer. This is a platform limit.
 
-## Two modes
-- **Demo** (no upstream): exposes one `reins_governed_action` tool that just runs the Reins gate.
-- **Upstream proxy** (set `AIREINS_UPSTREAM_CMD`): connects to a real upstream MCP server, re-exposes
-  **its** tools to claude.ai/Cowork, and **gates each call** (policy → approval) *before* forwarding
-  to the upstream. `deny`/timeout → the call never reaches the upstream. See "Upstream proxy" below.
+## Two ways to expose gated tools
+- **Inline tools (recommended for your own tools):** define a tool + handler in the `INLINE_TOOLS`
+  registry in `server.mjs`; the gateway gates it automatically (policy → Slack approval) and only
+  runs your handler if the gate passes. No proxy, you own the code. The built-in
+  `reins_governed_action` is the worked example — copy the commented template next to it.
+- **Upstream proxy (for MCP servers you DON'T control):** set `AIREINS_UPSTREAM_CMD` to wrap a real
+  upstream MCP server — the gateway re-exposes **its** tools and gates each call *before* forwarding.
+  `deny`/timeout → never reaches the upstream. See "Upstream proxy" below.
+
+Both paths share the same gate (`/v1/policy/evaluate` → on `ask`, `/v1/approvals`), so policy,
+per-user identity, approval, and audit behave identically. Use **inline** for tools you build;
+use the **proxy** only to govern an external MCP you can't add code to.
+
+## Add your own gated tool (inline)
+In `server.mjs`, add to `INLINE_TOOLS`:
+```js
+{
+  def: { name: "deploy_service", description: "Deploy a service (governed by Reins).",
+         inputSchema: { type: "object", properties: { service: { type: "string" } }, required: ["service"] } },
+  subject: (a) => `deploy_service(service=${a.service})`,   // shown in the policy check + Slack approval
+  risk: () => "high",
+  run: async (a, token) => {                                 // runs ONLY after the gate passes
+    // ...your real deploy logic...
+    return { content: [{ type: "text", text: `Deployed ${a.service}.` }] };
+  },
+}
+```
+That's it — the call is policy-checked and (on `ask`) Slack-approved before `run()` ever executes.
 
 ## Run (MVP)
 
