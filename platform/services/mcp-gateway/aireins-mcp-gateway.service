@@ -1,0 +1,24 @@
+# Reins MCP gateway — systemd unit (first-time setup; copy to /etc/systemd/system/).
+#   sudo cp platform/services/mcp-gateway/aireins-mcp-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now aireins-mcp-gateway
+# After this, platform/deploy/deploy-staging.sh restarts + health-checks it automatically.
+# Adjust ExecStart's node path if `which node` differs on the server.
+[Unit]
+Description=Reins MCP gateway (claude.ai/Cowork governed connector)
+After=network.target
+
+[Service]
+Type=simple
+User=aireins
+WorkingDirectory=/srv/AIReins/platform/services/mcp-gateway
+ExecStart=/usr/bin/env node /srv/AIReins/platform/services/mcp-gateway/server.mjs
+Environment=PORT=8092
+Environment=AIREINS_API_BASE=https://test-hrms.setupinsaudi.com/aireins/api
+Environment=AIREINS_GATE_MODE=fast
+Environment=AIREINS_GATE_WINDOW_SEC=45
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -23,6 +23,32 @@ It must be **publicly reachable over HTTPS** for claude.ai/Cowork to connect —
 nginx/TLS (e.g. `https://test-hrms.setupinsaudi.com/aireins/mcp`) like the API. Anthropic's cloud
 calls it from their IP ranges; allowlist if needed.
 
+## First-time server install (staging) — one time
+
+After this, `platform/deploy/deploy-staging.sh` restarts + health-checks the gateway on every deploy.
+
+**1) systemd unit:**
+```bash
+sudo cp /srv/AIReins/platform/services/mcp-gateway/aireins-mcp-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now aireins-mcp-gateway
+curl -fsS http://127.0.0.1:8092/healthz   # -> ok
+```
+
+**2) nginx location** (add to the same server block that proxies `/aireins/api`), then `sudo nginx -t && sudo systemctl reload nginx`:
+```nginx
+location /aireins/mcp {
+    proxy_pass http://127.0.0.1:8092/;     # trailing slash → gateway sees "/"
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;   # pass the user's bearer token through
+    proxy_read_timeout 600s;               # allow the short-window approval long-poll
+    proxy_send_timeout 600s;
+    proxy_buffering off;                    # for future SSE streaming
+}
+```
+The connector URL employees add in claude.ai/Cowork is then `https://<host>/aireins/mcp`
+(shown on the dashboard **My Agent** page).
+
 ### Gate modes (driven by the ~60s claude.ai / ~4min Cowork tool-call timeout)
 - `AIREINS_GATE_MODE=fast` (default): the tool **blocks** up to `AIREINS_GATE_WINDOW_SEC` (default
   45, capped 55) waiting for the Slack approval. Approved in time → proceeds; else returns

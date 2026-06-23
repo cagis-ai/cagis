@@ -88,6 +88,8 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
   }
 }`;
 
+  const MCP_URL = API.replace(/\/api\/?$/, "/mcp"); // Reins MCP gateway = sibling of the API path
+
   if (!me) return <div className="text-muted-foreground">Loading…</div>;
 
   // Show only the channels the admin has enabled for the org; Slack is the fallback when none.
@@ -260,6 +262,28 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
               <p className="text-muted-foreground">Then set your notification channel above and restart Claude Code.</p>
             </div>
           </details>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Use Reins on claude.ai &amp; Cowork <Badge variant="muted">Enterprise</Badge></CardTitle>
+          <CardDescription>Those surfaces have no plugin/hook — so add the <b>Reins MCP gateway</b> as a custom connector. Tools routed through it are gated by your org policy and can require Slack approval, just like Claude Code.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm">
+          <div className="space-y-2">
+            <p className="font-semibold">Connector URL</p>
+            <div className="flex items-center gap-2"><code className="flex-1 break-all rounded-md border bg-secondary px-3 py-2 font-mono text-xs">{MCP_URL}</code><Button size="sm" variant="outline" onClick={() => copy(MCP_URL)}><Copy className="h-4 w-4" /></Button></div>
+          </div>
+          <div className="space-y-2">
+            <p className="font-semibold">Steps</p>
+            <ul className="list-decimal pl-5 text-muted-foreground space-y-1.5 marker:text-foreground">
+              <li><b className="text-foreground">Org owner</b> (once): claude.ai → <b className="text-foreground">Settings → Connectors → Add custom connector</b> → paste the URL above.</li>
+              <li><b className="text-foreground">Each person</b>: open the connector and connect using your <b className="text-foreground">Reins agent token</b> (the same <code>aia_…</code> from the Agent token card above) as the credential — so policy &amp; approvals are per-user.</li>
+              <li>In a chat or Cowork task, the agent calls <code>reins_governed_action</code> before sensitive work → Reins evaluates policy and, if needed, asks you to approve in <b className="text-foreground">Slack</b>, then it proceeds.</li>
+            </ul>
+          </div>
+          <p className="text-muted-foreground text-xs"><b className="text-foreground">What it covers:</b> only tools routed through the gateway. Claude&apos;s built-in tools (web search, code execution, file handling) on these surfaces can&apos;t be gated — they&apos;re monitored under <b className="text-foreground">Hosted governance</b> instead. Approvals here use a short window (claude.ai times out tool calls ~60s; Cowork ~4min), so they don&apos;t run the full Slack ladder.</p>
         </CardContent>
       </Card>
 
