@@ -279,7 +279,7 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
             <p className="font-semibold">Steps</p>
             <ul className="list-decimal pl-5 text-muted-foreground space-y-1.5 marker:text-foreground">
               <li><b className="text-foreground">Org owner</b> (once): claude.ai → <b className="text-foreground">Settings → Connectors → Add custom connector</b> → paste the URL above.</li>
-              <li><b className="text-foreground">Each person</b>: open the connector and connect using your <b className="text-foreground">Reins agent token</b> (the same <code>aia_…</code> from the Agent token card above) as the credential — so policy &amp; approvals are per-user.</li>
+              <li><b className="text-foreground">Each person</b>: when you connect, Reins shows a <b className="text-foreground">login page</b> — paste your <b className="text-foreground">agent token</b> (the <code>aia_…</code> from the Agent token card above). claude.ai then calls tools <b className="text-foreground">as you</b>, so policy &amp; approvals are per-user.</li>
               <li>In a chat or Cowork task, the agent calls <code>reins_governed_action</code> before sensitive work → Reins evaluates policy and, if needed, asks you to approve in <b className="text-foreground">Slack</b>, then it proceeds.</li>
             </ul>
           </div>

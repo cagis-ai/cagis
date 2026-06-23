@@ -83,5 +83,8 @@ and the pre-approve/retry state store.
 - [x] Layer 2 MCP gateway **MVP** (gated tool + approval call, runnable).
 - [x] Layer 2 **upstream-MCP proxy** — wrap a real stdio upstream, gate + forward each of its tools.
 - [x] Layer 1 hosted-surface governance **dashboard** (view over Compliance/Analytics).
-- [ ] Layer 2 production: OAuth flow, SSE, HTTP-upstream + per-user upstream auth, pre-approve persistence.
+- [x] Layer 2 **OAuth 2.1** — 401+WWW-Authenticate, PRM/AS metadata, DCR, PKCE authorize/token; the
+      user pastes their agent token on the login page and it becomes the access token (per-user gating).
+- [ ] Layer 2 production hardening: opaque tokens + store (vs access-token=agent-token), restrict DCR,
+      SSE, HTTP-upstream + per-user upstream auth, pre-approve persistence.
 - [ ] Decide fast-approve vs pre-approve default per tenant; expose in policy UI.

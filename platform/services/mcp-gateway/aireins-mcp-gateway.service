@@ -14,6 +14,8 @@ WorkingDirectory=/srv/AIReins/platform/services/mcp-gateway
 ExecStart=/usr/bin/env node /srv/AIReins/platform/services/mcp-gateway/server.mjs
 Environment=PORT=8092
 Environment=AIREINS_API_BASE=https://test-hrms.setupinsaudi.com/aireins/api
+# Public connector URL — used to build OAuth metadata/redirects. MUST match what users add in claude.ai.
+Environment=AIREINS_GATEWAY_PUBLIC_URL=https://test-hrms.setupinsaudi.com/aireins/mcp
 Environment=AIREINS_GATE_MODE=fast
 Environment=AIREINS_GATE_WINDOW_SEC=45
 # Proxy mode — gate a real upstream MCP server's tools (omit for the demo tool only):

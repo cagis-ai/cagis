@@ -110,20 +110,35 @@ node platform/services/mcp-gateway/server.mjs
 
 ## Connect it in claude.ai / Cowork (Team/Enterprise)
 
-1. Org **Settings → Connectors → Add custom connector** → URL of this server (`/` endpoint).
-2. Auth: each user connects with their **Reins agent token** as the bearer credential (via the
-   connector's OAuth/header), so policy + approval are **per-user**.
-3. In a chat/Cowork task, the model calls `reins_governed_action` before sensitive work; Reins
-   evaluates policy and (if needed) requests Slack approval, then returns the decision.
+1. Org **Settings → Connectors → Add custom connector** → the public URL (e.g.
+   `https://test-hrms.setupinsaudi.com/aireins/mcp`).
+2. **Auth (OAuth):** on connect, claude.ai runs the OAuth flow and opens a **Reins login page** —
+   each user pastes their **Reins agent token** (Dashboard → My Agent → Reveal/Generate). That token
+   becomes the connector's access token, so policy + approval are **per-user**. (claude.ai connectors
+   have no API-key field; OAuth is the only way to authenticate — so the gateway *requires* it.)
+3. In a chat/Cowork task, the model calls a governed tool before sensitive work; Reins evaluates
+   policy and (if needed) requests Slack approval, then proceeds.
 
-## Auth model
-Each request must carry `Authorization: Bearer <reins-agent-token>` (or `x-aiactions-token`). The
-gateway forwards it to `/v1/policy/evaluate` and `/v1/approvals`, so the existing per-user/per-org
-policy, capabilities, and audit all apply unchanged.
+## Auth model (OAuth 2.1)
+claude.ai authenticates custom connectors via **OAuth only** — so the gateway is a minimal OAuth 2.1
+authorization server. On first contact it returns `401` + `WWW-Authenticate` → claude.ai discovers
+`/.well-known/oauth-protected-resource` + `/.well-known/oauth-authorization-server`, registers via
+DCR (`/register`), and sends the user to **`/authorize`** (the login page). The user pastes their
+**Reins agent token**; the gateway validates it against `/v1/capabilities`, then `/token` issues an
+access token that **is** that agent token. Every MCP request then carries `Authorization: Bearer
+<token>`, which the gateway uses for `/v1/policy/evaluate` + `/v1/approvals` — so per-user policy,
+capabilities, and audit apply unchanged.
+
+- Set `AIREINS_GATEWAY_PUBLIC_URL` to the exact public connector URL (used to build the OAuth
+  metadata + redirects). Programmatic clients can still send `Authorization: Bearer <agent-token>`
+  directly and skip the browser flow. `AIREINS_REQUIRE_AUTH=0` disables auth (local testing only).
+- **Security notes (MVP):** DCR is open (any client may register); the access token *is* the agent
+  token (claude.ai stores it — rotate the token to revoke); auth codes live in memory. Harden for
+  prod with opaque tokens + a store + DCR restriction.
 
 ## Production follow-ups (tracked in the design doc)
-- Full **OAuth** authorization-server flow (so claude.ai mints per-user tokens) instead of a raw
-  bearer.
+- **Harden OAuth**: opaque access tokens + a persistent token store (instead of access-token =
+  agent-token), and restrict DCR to claude.ai.
 - **SSE** server→client streaming (this MVP is request/response JSON only).
 - **HTTP-upstream** support + **per-user upstream auth** (proxy mode currently wraps a stdio upstream
   with gateway-level creds).

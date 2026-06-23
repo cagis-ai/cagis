@@ -20,7 +20,7 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID, createHash, randomBytes } from "node:crypto";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_GATEWAY_PORT || 8092);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -28,6 +28,9 @@ const GATE_MODE = (process.env.AIREINS_GATE_MODE || "fast").toLowerCase();
 const GATE_WINDOW_SEC = Math.min(Math.max(Number(process.env.AIREINS_GATE_WINDOW_SEC || 45), 5), 55);
 const UPSTREAM_CMD = process.env.AIREINS_UPSTREAM_CMD || ""; // e.g. "npx -y @modelcontextprotocol/server-filesystem /data"
 const UPSTREAM_ARGS = process.env.AIREINS_UPSTREAM_ARGS || ""; // optional JSON array overriding arg-splitting
+const PUBLIC_URL = String(process.env.AIREINS_GATEWAY_PUBLIC_URL || "https://test-hrms.setupinsaudi.com/aireins/mcp").replace(/\/+$/, ""); // public connector URL (for OAuth metadata)
+const REQUIRE_AUTH = process.env.AIREINS_REQUIRE_AUTH !== "0"; // require OAuth/bearer (default on); "0" = open (testing only)
+const CODES = new Map(); // OAuth authorization codes: code -> { agentToken, challenge, redirectUri, exp }
 const PROTOCOL_VERSION = "2024-11-05";
 const PREAPPROVED = new Set(); // keys of actions a human approved out-of-band (preapprove mode; in-memory MVP)
 
@@ -198,28 +201,85 @@ async function handleRpc(msg, token) {
   return null;
 }
 
-// ---------- HTTP (Streamable HTTP transport) ----------
+// ---------- OAuth 2.1 (so claude.ai prompts each user to authenticate) ----------
+// claude.ai connects custom connectors via OAuth ONLY (no API-key field). Flow: it hits the MCP
+// endpoint → gets 401 + WWW-Authenticate → discovers our metadata → registers (DCR) → sends the user
+// to /authorize (where they paste their Reins agent token) → /token → then every MCP request carries
+// `Authorization: Bearer <token>`. We make the ACCESS TOKEN == the Reins agent token, so downstream
+// gating is unchanged and it's stateless across restarts. (MVP: open DCR; the access token is the
+// agent token claude.ai stores — rotate the token to revoke. Harden for prod: opaque tokens + store.)
+const b64url = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const sha256 = (s) => createHash("sha256").update(s).digest();
 function bearer(req) { const h = String(req.headers["authorization"] || req.headers["x-aiactions-token"] || ""); const m = h.match(/^Bearer\s+(.+)$/i); return (m ? m[1] : h).trim(); }
+function readBody(req) { return new Promise((resolve) => { const c = []; req.on("data", (x) => c.push(x)); req.on("end", () => resolve(Buffer.concat(c).toString("utf8"))); }); }
+function json(res, code, obj, headers = {}) { res.writeHead(code, { "content-type": "application/json", ...headers }).end(JSON.stringify(obj)); }
+async function validReinsToken(token) { if (!token) return false; const r = await reins("/v1/capabilities", token, {}, 8000); return r.status !== 0 && r.status !== 401 && r.status < 500; }
 
-const server = createServer((req, res) => {
-  if (req.method === "GET" && req.url === "/healthz") { res.writeHead(200).end(upstream ? `ok (proxy:${UPSTREAM_TOOLS.length} tools)` : "ok (demo)"); return; }
-  if (req.method === "GET") { res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" }); return; } // SSE stream: MVP sends nothing
-  if (req.method !== "POST") { res.writeHead(405).end(); return; }
+const PRM = { resource: PUBLIC_URL, authorization_servers: [PUBLIC_URL], scopes_supported: ["mcp"], bearer_methods_supported: ["header"] };
+const ASMETA = { issuer: PUBLIC_URL, authorization_endpoint: `${PUBLIC_URL}/authorize`, token_endpoint: `${PUBLIC_URL}/token`, registration_endpoint: `${PUBLIC_URL}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] };
+function loginPage(p, error) {
+  const esc = (s) => String(s || "").replace(/"/g, "&quot;");
+  const hidden = ["client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "response_type"].map((k) => `<input type=hidden name="${k}" value="${esc(p[k])}">`).join("");
+  return `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Reins</title>
+<body style="font-family:system-ui;max-width:460px;margin:8vh auto;padding:0 20px;color:#111">
+<h2>Authorize Reins for Claude</h2>
+<p style="color:#555;line-height:1.5">Paste your <b>Reins agent token</b> (Dashboard → My&nbsp;Agent → Reveal/Generate token). Claude will then call governed tools <b>as you</b> — every call runs your org's policy and approvals.</p>
+${error ? `<p style="color:#b00">${esc(error)}</p>` : ""}
+<form method=POST action="${PUBLIC_URL}/authorize">${hidden}
+<input name=token type=password placeholder="aia_…" required autofocus style="width:100%;padding:11px;font:14px monospace;border:1px solid #ccc;border-radius:8px;box-sizing:border-box">
+<button style="margin-top:12px;width:100%;padding:11px;background:#111;color:#fff;border:0;border-radius:8px;font-size:15px;cursor:pointer">Authorize</button>
+</form></body>`;
+}
+function unauthorized(res) { res.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${PUBLIC_URL}/.well-known/oauth-protected-resource"`, "content-type": "application/json" }).end(JSON.stringify({ error: "invalid_token", error_description: "Authentication required" })); }
+
+// ---------- HTTP (Streamable HTTP transport + OAuth) ----------
+// Path matching uses endsWith so it works whether nginx strips the /aireins/mcp prefix or not.
+const server = createServer(async (req, res) => {
+  let url; try { url = new URL(req.url, "http://gw"); } catch { res.writeHead(400).end(); return; }
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const M = req.method;
+
+  if (M === "GET" && path.endsWith("/healthz")) { res.writeHead(200).end(upstream ? `ok (proxy:${UPSTREAM_TOOLS.length} tools)` : "ok (demo)"); return; }
+  if (M === "GET" && path.endsWith("/.well-known/oauth-protected-resource")) { json(res, 200, PRM); return; }
+  if (M === "GET" && (path.endsWith("/.well-known/oauth-authorization-server") || path.endsWith("/.well-known/openid-configuration"))) { json(res, 200, ASMETA); return; }
+  if (M === "POST" && path.endsWith("/register")) { let m = {}; try { m = JSON.parse((await readBody(req)) || "{}"); } catch {} json(res, 201, { client_id: "reins-" + b64url(randomBytes(9)), redirect_uris: m.redirect_uris || [], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], ...(m.client_name ? { client_name: m.client_name } : {}) }); return; }
+  if (path.endsWith("/authorize")) {
+    if (M === "GET") { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(Object.fromEntries(url.searchParams))); return; }
+    if (M === "POST") {
+      const p = Object.fromEntries(new URLSearchParams(await readBody(req)));
+      const token = (p.token || "").trim();
+      if (!(await validReinsToken(token))) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "That token was rejected — check it in the dashboard and try again.")); return; }
+      if (!p.redirect_uri) { json(res, 400, { error: "invalid_request", error_description: "missing redirect_uri" }); return; }
+      const code = b64url(randomBytes(24));
+      CODES.set(code, { agentToken: token, challenge: p.code_challenge || "", redirectUri: p.redirect_uri, exp: Date.now() + 300000 });
+      const back = new URL(p.redirect_uri); back.searchParams.set("code", code); if (p.state) back.searchParams.set("state", p.state);
+      res.writeHead(302, { location: back.toString() }).end(); return;
+    }
+  }
+  if (M === "POST" && path.endsWith("/token")) {
+    const f = new URLSearchParams(await readBody(req));
+    const rec = CODES.get(f.get("code") || "");
+    if (!rec || rec.exp < Date.now()) { json(res, 400, { error: "invalid_grant" }); return; }
+    CODES.delete(f.get("code"));
+    if (rec.challenge && b64url(sha256(f.get("code_verifier") || "")) !== rec.challenge) { json(res, 400, { error: "invalid_grant", error_description: "PKCE failed" }); return; }
+    json(res, 200, { access_token: rec.agentToken, token_type: "Bearer", scope: "mcp" }); return; // access token == Reins agent token
+  }
+
+  // Everything else is the MCP resource — require auth so claude.ai runs the OAuth flow.
   const token = bearer(req);
-  const chunks = [];
-  req.on("data", (c) => chunks.push(c));
-  req.on("end", async () => {
-    let body; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { res.writeHead(400).end(JSON.stringify(rpcError(null, -32700, "Parse error"))); return; }
-    try {
-      const out = Array.isArray(body) ? (await Promise.all(body.map((m) => handleRpc(m, token)))).filter(Boolean) : await handleRpc(body, token);
-      const headers = { "content-type": "application/json", "mcp-session-id": req.headers["mcp-session-id"] || randomUUID() };
-      if (out === null) { res.writeHead(202, headers).end(); return; }
-      res.writeHead(200, headers).end(JSON.stringify(out));
-    } catch (e) { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(rpcError(body?.id ?? null, -32603, `Internal error: ${e?.message || e}`))); }
-  });
+  if (REQUIRE_AUTH && !token) { unauthorized(res); return; }
+  if (M === "GET") { res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" }); return; }
+  if (M !== "POST") { res.writeHead(405).end(); return; }
+  let body; try { body = JSON.parse((await readBody(req)) || "{}"); } catch { json(res, 400, rpcError(null, -32700, "Parse error")); return; }
+  try {
+    const out = Array.isArray(body) ? (await Promise.all(body.map((m) => handleRpc(m, token)))).filter(Boolean) : await handleRpc(body, token);
+    const headers = { "mcp-session-id": req.headers["mcp-session-id"] || randomUUID() };
+    if (out === null) { res.writeHead(202, headers).end(); return; }
+    json(res, 200, out, headers);
+  } catch (e) { json(res, 200, rpcError(body?.id ?? null, -32603, `Internal error: ${e?.message || e}`)); }
 });
 server.requestTimeout = 0;
 server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
-server.listen(PORT, () => console.log(`[reins-mcp-gateway] :${PORT} → Reins ${REINS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  upstream=${UPSTREAM_CMD ? UPSTREAM_CMD : "(none — demo tool)"}`));
+server.listen(PORT, () => console.log(`[reins-mcp-gateway] :${PORT} → Reins ${REINS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
 if (upstream) upstream.listTools().catch((e) => console.warn(`[gateway] upstream warm-up failed (will retry on first call): ${e?.message}`));
