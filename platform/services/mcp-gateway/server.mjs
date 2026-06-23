@@ -235,8 +235,13 @@ function unauthorized(res) { res.writeHead(401, { "www-authenticate": `Bearer re
 // ---------- HTTP (Streamable HTTP transport + OAuth) ----------
 // Path matching uses endsWith so it works whether nginx strips the /aireins/mcp prefix or not.
 const server = createServer(async (req, res) => {
-  let url; try { url = new URL(req.url, "http://gw"); } catch { res.writeHead(400).end(); return; }
-  const path = url.pathname.replace(/\/+$/, "") || "/";
+  // nginx `proxy_pass …/;` under `location /aireins/mcp` can hand us a leading double slash
+  // (e.g. "//healthz"). Parse the path/query manually + collapse repeated slashes so routing is
+  // robust to that (new URL("//x") would mis-read it as a host and break every public route).
+  const rawUrl = req.url || "/";
+  const qIdx = rawUrl.indexOf("?");
+  const path = (qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl).replace(/\/{2,}/g, "/").replace(/\/+$/, "") || "/";
+  const query = new URLSearchParams(qIdx >= 0 ? rawUrl.slice(qIdx + 1) : "");
   const M = req.method;
 
   if (M === "GET" && path.endsWith("/healthz")) { res.writeHead(200).end(upstream ? `ok (proxy:${UPSTREAM_TOOLS.length} tools)` : "ok (demo)"); return; }
@@ -244,7 +249,7 @@ const server = createServer(async (req, res) => {
   if (M === "GET" && (path.endsWith("/.well-known/oauth-authorization-server") || path.endsWith("/.well-known/openid-configuration"))) { json(res, 200, ASMETA); return; }
   if (M === "POST" && path.endsWith("/register")) { let m = {}; try { m = JSON.parse((await readBody(req)) || "{}"); } catch {} json(res, 201, { client_id: "reins-" + b64url(randomBytes(9)), redirect_uris: m.redirect_uris || [], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], ...(m.client_name ? { client_name: m.client_name } : {}) }); return; }
   if (path.endsWith("/authorize")) {
-    if (M === "GET") { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(Object.fromEntries(url.searchParams))); return; }
+    if (M === "GET") { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(Object.fromEntries(query))); return; }
     if (M === "POST") {
       const p = Object.fromEntries(new URLSearchParams(await readBody(req)));
       const token = (p.token || "").trim();
