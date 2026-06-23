@@ -16,6 +16,9 @@ Environment=PORT=8092
 Environment=AIREINS_API_BASE=https://test-hrms.setupinsaudi.com/aireins/api
 Environment=AIREINS_GATE_MODE=fast
 Environment=AIREINS_GATE_WINDOW_SEC=45
+# Proxy mode — gate a real upstream MCP server's tools (omit for the demo tool only):
+# Environment=AIREINS_UPSTREAM_CMD=npx -y @modelcontextprotocol/server-filesystem /data
+# (for args with spaces use AIREINS_UPSTREAM_ARGS as a JSON array instead)
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

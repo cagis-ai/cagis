@@ -67,15 +67,18 @@ connector in claude.ai/Cowork. For each tool call it:
 **Coverage:** only tools the gateway exposes (the org's sensitive operations / proxied MCP
 tools). Built-in Claude tools remain ungateable on hosted surfaces — observe via Layer 1.
 
-MVP in `platform/services/mcp-gateway/server.mjs`: zero-dep Node Streamable-HTTP MCP server
-implementing `initialize` / `tools/list` / `tools/call`, with a demo **gated tool** that runs the
-Reins approval flow (short window). Production follow-ups: full OAuth dialog, SSE streaming,
-per-tool proxy to an upstream MCP, and the pre-approve/retry state store.
+`platform/services/mcp-gateway/server.mjs`: zero-dep Node Streamable-HTTP MCP server implementing
+`initialize` / `tools/list` / `tools/call`. Two modes: a demo **gated tool**, or **upstream-proxy
+mode** (`AIREINS_UPSTREAM_CMD`) — it spawns a real stdio upstream MCP, re-exposes its tools, and
+gates each call (policy → approval) before forwarding; `deny`/timeout never reaches the upstream.
+Production follow-ups: full OAuth dialog, SSE streaming, HTTP-upstream + per-user upstream auth,
+and the pre-approve/retry state store.
 
 ## Build plan / status
 - [x] Verify MCP connector + timeout + identity constraints (2026-06-23).
 - [x] Design doc (this file).
 - [x] Layer 2 MCP gateway **MVP** (gated tool + approval call, runnable).
+- [x] Layer 2 **upstream-MCP proxy** — wrap a real stdio upstream, gate + forward each of its tools.
 - [x] Layer 1 hosted-surface governance **dashboard** (view over Compliance/Analytics).
-- [ ] Layer 2 production: OAuth flow, SSE, upstream-MCP proxy, pre-approve/retry persistence.
+- [ ] Layer 2 production: OAuth flow, SSE, HTTP-upstream + per-user upstream auth, pre-approve persistence.
 - [ ] Decide fast-approve vs pre-approve default per tenant; expose in policy UI.

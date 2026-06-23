@@ -5,9 +5,16 @@ Claude surfaces (claude.ai web, Chat, Cowork) — which have no client-side hook
 through this connector are run through the org's Reins policy and, when policy says `ask`, a human
 approval (Slack). See `platform/docs/hosted-surface-governance.md` for the full design + limits.
 
-> **Scope:** this gates **only the tools this server exposes** (the `reins_governed_action` tool in
-> the MVP). It CANNOT gate Claude's built-in tools (web search, code-exec, file handling) on hosted
+> **Scope:** this gates **only the tools this server exposes** — either the built-in
+> `reins_governed_action` tool, or (in **proxy mode**) every tool of a real upstream MCP server it
+> wraps. It CANNOT gate Claude's built-in tools (web search, code-exec, file handling) on hosted
 > surfaces — those are observable only via the Compliance/Analytics layer. This is a platform limit.
+
+## Two modes
+- **Demo** (no upstream): exposes one `reins_governed_action` tool that just runs the Reins gate.
+- **Upstream proxy** (set `AIREINS_UPSTREAM_CMD`): connects to a real upstream MCP server, re-exposes
+  **its** tools to claude.ai/Cowork, and **gates each call** (policy → approval) *before* forwarding
+  to the upstream. `deny`/timeout → the call never reaches the upstream. See "Upstream proxy" below.
 
 ## Run (MVP)
 
@@ -57,6 +64,27 @@ The connector URL employees add in claude.ai/Cowork is then `https://<host>/aire
   approval; the human approves out-of-band; the agent re-calls the **same action** and it proceeds.
   No timeout risk. (MVP keeps pre-approval state in memory — production needs a shared store.)
 
+## Upstream proxy (gate a real MCP server's tools)
+
+Point the gateway at any stdio MCP server; it spawns it once, learns its tools via `tools/list`,
+re-exposes them (annotated `[governed by Reins]`), and gates each `tools/call` before forwarding.
+
+```bash
+AIREINS_UPSTREAM_CMD="npx -y @modelcontextprotocol/server-filesystem /data" \
+AIREINS_API_BASE="https://test-hrms.setupinsaudi.com/aireins/api" PORT=8092 \
+node platform/services/mcp-gateway/server.mjs
+# health: curl localhost:8092/healthz  -> ok (proxy:N tools)
+```
+- `AIREINS_UPSTREAM_CMD` — the upstream MCP launch command (split on spaces). For args that contain
+  spaces, set `AIREINS_UPSTREAM_ARGS` to a JSON array instead, e.g. `["-y","@scope/pkg","/my data"]`.
+- Each upstream tool call runs `mcp:<toolname>` through Reins policy + (if `ask`) Slack approval.
+- The built-in `reins_governed_action` tool stays available alongside the proxied tools.
+- In the systemd unit, set `Environment=AIREINS_UPSTREAM_CMD=...` (one gateway per upstream; run
+  multiple units/ports + nginx locations to govern several upstreams).
+
+> MVP transport: the upstream must be **stdio** (one long-lived child; concurrent callers are
+> de-multiplexed by JSON-RPC id). HTTP-upstream + per-user upstream auth are follow-ups.
+
 ## Connect it in claude.ai / Cowork (Team/Enterprise)
 
 1. Org **Settings → Connectors → Add custom connector** → URL of this server (`/` endpoint).
@@ -74,6 +102,6 @@ policy, capabilities, and audit all apply unchanged.
 - Full **OAuth** authorization-server flow (so claude.ai mints per-user tokens) instead of a raw
   bearer.
 - **SSE** server→client streaming (this MVP is request/response JSON only).
-- **Upstream-MCP proxy:** wrap a real upstream MCP server and gate each of ITS tools, instead of the
-  single demo `reins_governed_action`.
+- **HTTP-upstream** support + **per-user upstream auth** (proxy mode currently wraps a stdio upstream
+  with gateway-level creds).
 - **Pre-approve persistence** (Redis/DB) so `preapprove` mode survives restarts + multiple replicas.
