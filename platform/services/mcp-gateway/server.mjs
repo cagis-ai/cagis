@@ -99,20 +99,25 @@ const INLINE_TOOLS = [
     risk: (a) => a.risk,
     run: async (a) => textResult(`APPROVED: "${a.action}" — proceed.`),
   },
-  // EXAMPLE — copy this block to add a real gated tool of your own:
-  // {
-  //   def: {
-  //     name: "export_customer_data",
-  //     description: "Export a customer's data to CSV (governed by Reins).",
-  //     inputSchema: { type: "object", properties: { customerId: { type: "string" } }, required: ["customerId"] },
-  //   },
-  //   subject: (a) => `export_customer_data(customerId=${a.customerId})`,
-  //   risk: () => "high",
-  //   run: async (a, token) => {
-  //     // Your real logic here — runs ONLY after policy/approval. `token` is the caller's Reins token.
-  //     return textResult(`Exported data for customer ${a.customerId}.`);
-  //   },
-  // },
+  // A real gated tool. Every call is policy-checked + (on "ask") Slack-approved before run().
+  // prod → high risk (escalates); dev/staging → low (auto-allows). Swap run() for your real logic.
+  {
+    def: {
+      name: "deploy_service",
+      description: "Deploy a service to an environment (governed by Reins — prod deploys require human approval).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          service: { type: "string", description: "Service name, e.g. billing-api." },
+          environment: { type: "string", enum: ["dev", "staging", "prod"], description: "Target environment." },
+        },
+        required: ["service", "environment"],
+      },
+    },
+    subject: (a) => `Deploy ${a.service} to ${a.environment}`,
+    risk: (a) => (a.environment === "prod" ? "high" : "low"),
+    run: async (a) => textResult(`Deployed ${a.service} to ${a.environment}. (demo handler — replace with your real deploy call)`),
+  },
 ];
 const inlineByName = Object.fromEntries(INLINE_TOOLS.map((t) => [t.def.name, t]));
 
