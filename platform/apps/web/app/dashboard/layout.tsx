@@ -19,6 +19,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
     { href: "/dashboard/activity", label: "Activity", icon: Activity },
     { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark },
+    { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck },
     DLP_ITEM,
     { href: "/dashboard/team", label: "Team", icon: Users },
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
@@ -35,6 +36,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
     { href: "/dashboard/activity", label: "Activity", icon: Activity },
     { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark },
+    { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck },
     DLP_ITEM,
   ],
 };
@@ -68,7 +70,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   // Enterprise-only dashboards (their data comes from Enterprise-plan APIs). Hidden on Team.
-  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance"]);
+  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance"]);
   const nav = (NAV[me.role] || NAV.member).filter((item) => me.plan === "enterprise" || !ENTERPRISE_HREFS.has(item.href));
   const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : "Member";
 

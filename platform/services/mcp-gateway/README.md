@@ -1,0 +1,53 @@
+# Reins MCP gateway
+
+A remote **Streamable-HTTP MCP server** that brings Reins preventive governance to the **hosted**
+Claude surfaces (claude.ai web, Chat, Cowork) — which have no client-side hook. Tools that flow
+through this connector are run through the org's Reins policy and, when policy says `ask`, a human
+approval (Slack). See `platform/docs/hosted-surface-governance.md` for the full design + limits.
+
+> **Scope:** this gates **only the tools this server exposes** (the `reins_governed_action` tool in
+> the MVP). It CANNOT gate Claude's built-in tools (web search, code-exec, file handling) on hosted
+> surfaces — those are observable only via the Compliance/Analytics layer. This is a platform limit.
+
+## Run (MVP)
+
+```bash
+AIREINS_API_BASE="https://test-hrms.setupinsaudi.com/aireins/api" \
+AIREINS_GATE_MODE=fast \
+PORT=8092 \
+node platform/services/mcp-gateway/server.mjs
+# health: curl localhost:8092/healthz
+```
+
+It must be **publicly reachable over HTTPS** for claude.ai/Cowork to connect — put it behind your
+nginx/TLS (e.g. `https://test-hrms.setupinsaudi.com/aireins/mcp`) like the API. Anthropic's cloud
+calls it from their IP ranges; allowlist if needed.
+
+### Gate modes (driven by the ~60s claude.ai / ~4min Cowork tool-call timeout)
+- `AIREINS_GATE_MODE=fast` (default): the tool **blocks** up to `AIREINS_GATE_WINDOW_SEC` (default
+  45, capped 55) waiting for the Slack approval. Approved in time → proceeds; else returns
+  "approve in Slack and retry." Best when approvers respond quickly.
+- `AIREINS_GATE_MODE=preapprove`: the tool returns **immediately** with `pending` + posts the Slack
+  approval; the human approves out-of-band; the agent re-calls the **same action** and it proceeds.
+  No timeout risk. (MVP keeps pre-approval state in memory — production needs a shared store.)
+
+## Connect it in claude.ai / Cowork (Team/Enterprise)
+
+1. Org **Settings → Connectors → Add custom connector** → URL of this server (`/` endpoint).
+2. Auth: each user connects with their **Reins agent token** as the bearer credential (via the
+   connector's OAuth/header), so policy + approval are **per-user**.
+3. In a chat/Cowork task, the model calls `reins_governed_action` before sensitive work; Reins
+   evaluates policy and (if needed) requests Slack approval, then returns the decision.
+
+## Auth model
+Each request must carry `Authorization: Bearer <reins-agent-token>` (or `x-aiactions-token`). The
+gateway forwards it to `/v1/policy/evaluate` and `/v1/approvals`, so the existing per-user/per-org
+policy, capabilities, and audit all apply unchanged.
+
+## Production follow-ups (tracked in the design doc)
+- Full **OAuth** authorization-server flow (so claude.ai mints per-user tokens) instead of a raw
+  bearer.
+- **SSE** server→client streaming (this MVP is request/response JSON only).
+- **Upstream-MCP proxy:** wrap a real upstream MCP server and gate each of ITS tools, instead of the
+  single demo `reins_governed_action`.
+- **Pre-approve persistence** (Redis/DB) so `preapprove` mode survives restarts + multiple replicas.
