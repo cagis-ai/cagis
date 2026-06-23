@@ -84,7 +84,9 @@ and the pre-approve/retry state store.
 - [x] Layer 2 **upstream-MCP proxy** — wrap a real stdio upstream, gate + forward each of its tools.
 - [x] Layer 1 hosted-surface governance **dashboard** (view over Compliance/Analytics).
 - [x] Layer 2 **OAuth 2.1** — 401+WWW-Authenticate, PRM/AS metadata, DCR, PKCE authorize/token; the
-      user pastes their agent token on the login page and it becomes the access token (per-user gating).
-- [ ] Layer 2 production hardening: opaque tokens + store (vs access-token=agent-token), restrict DCR,
-      SSE, HTTP-upstream + per-user upstream auth, pre-approve persistence.
+      user pastes their agent token on the login page (per-user gating).
+- [x] Layer 2 **OAuth hardening** — **opaque** access tokens (`AES-GCM(agent token)`, claude.ai never
+      holds the raw token; bad token → 401 → re-auth) + **DCR/redirect restriction** to claude.ai/Anthropic.
+- [ ] Layer 2 remaining: persistent token/code/pre-approve store (in-memory today), SSE, HTTP-upstream
+      + per-user upstream auth.
 - [ ] Decide fast-approve vs pre-approve default per tenant; expose in policy UI.

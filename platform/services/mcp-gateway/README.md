@@ -129,12 +129,14 @@ access token that **is** that agent token. Every MCP request then carries `Autho
 <token>`, which the gateway uses for `/v1/policy/evaluate` + `/v1/approvals` — so per-user policy,
 capabilities, and audit apply unchanged.
 
-- Set `AIREINS_GATEWAY_PUBLIC_URL` to the exact public connector URL (used to build the OAuth
-  metadata + redirects). Programmatic clients can still send `Authorization: Bearer <agent-token>`
-  directly and skip the browser flow. `AIREINS_REQUIRE_AUTH=0` disables auth (local testing only).
-- **Security notes (MVP):** DCR is open (any client may register); the access token *is* the agent
-  token (claude.ai stores it — rotate the token to revoke); auth codes live in memory. Harden for
-  prod with opaque tokens + a store + DCR restriction.
+- Set `AIREINS_GATEWAY_PUBLIC_URL` (exact public connector URL — builds the OAuth metadata/redirects)
+  and a strong `AIREINS_GATEWAY_SECRET` (the token-seal key; falls back to `SESSION_SECRET`).
+  `AIREINS_DCR_ALLOW` (default `claude.ai,anthropic.com`) restricts which redirect domains may
+  register/authorize. `AIREINS_REQUIRE_AUTH=0` disables auth (local testing only).
+- **Security:** access tokens are **opaque** — `AES-256-GCM(agent token)`, so claude.ai never holds
+  the raw token; an unsealable/expired token → 401 → re-auth. **DCR + redirect URIs are restricted**
+  to the allowed domains. Remaining for scale: auth codes + pre-approve state are in-memory (fine for
+  a single instance); rotate the agent token to revoke a user.
 
 ## Production follow-ups (tracked in the design doc)
 - **Harden OAuth**: opaque access tokens + a persistent token store (instead of access-token =

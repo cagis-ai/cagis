@@ -1,0 +1,48 @@
+# Reins — go-live checklist (first customer: AstroLabs pilot)
+
+Status legend: [ ] pending · [~] in progress · [x] done. Priorities: **P0** = blocker before any
+real use · **P1** = before go-live · **P2** = verify before flipping on · deferred = not a blocker.
+
+## P0 — Security blockers
+- [ ] **Rotate leaked credentials** — the live agent token (`…387326`) and dashboard password were
+      in cleartext during development sessions. Rotate both. *(owner: Dinesh)*
+- [ ] **Strong `SESSION_SECRET` in prod `.env`** — it's the AES key for connector keys + agent-token
+      reveal. Must NOT be the dev default `reins-dev-secret`. *(owner: Dinesh / server)*
+- [x] **MCP gateway OAuth hardening** — opaque (sealed) access tokens so claude.ai never holds the
+      raw agent token; DCR + redirects restricted to claude.ai/Anthropic. *(done; set a strong
+      `AIREINS_GATEWAY_SECRET` on the server, and redeploy the gateway)*
+- [ ] **No secrets in the public repo** (`dinesh2648/AIReins`) — confirm plugin + marketplace carry none.
+
+## P1 — Production / ops
+- [ ] Postgres **backups** (the control plane: policies, audit, tokens).
+- [ ] **Monitoring + alerting** (api / web / gateway health, error rate, approval long-poll failures).
+- [ ] Confirm infra fixes are **permanent**: nginx `proxy_read_timeout ≥600s`, the gateway systemd
+      unit + `/aireins/mcp` nginx location, API `requestTimeout=0` — all survive restart/redeploy.
+- [ ] **Tenant isolation review** — every query org-scoped (critical before tenant #2).
+- [ ] A real **prod environment** (or formally treat staging as prod with the above).
+
+## P1 — Customer enablement
+- [ ] **Tenant setup runbook** — create org + tenant_admin, plan tier, capabilities, risk policy,
+      escalation ladder, on-timeout, Slack delivery + per-user Slack IDs.
+- [ ] **One-command employee onboarding** — pick ONE path (settings.json hooks via `aireins install`,
+      or managed-settings for the fleet) and document it. Resolves the plugin-vs-settings.json
+      tension (plugin doesn't gate the desktop Code tab; settings.json does). This is what every
+      employee touches daily — must be one command + reliable.
+- [ ] **Decide hosted-surface scope** — wire AstroLabs' real tools into the gateway (inline/upstream)
+      for preventive claude.ai/Cowork, OR start hosted as visibility-only (Compliance/Analytics).
+      `deploy_service` is a demo only.
+
+## P2 — Verify before go-live
+- [ ] **DB-backed end-to-end on staging** — approval flow, DLP, analytics ingestion, token reveal
+      (local DB was down during dev).
+- [ ] **Desktop full gated action** — confirm the dialog renders + ladder holds on a real high-risk
+      command (hook firing is proven; the `ask`-path dialog/long-block is not yet).
+- [ ] **Concurrency sanity** for the pilot's user count.
+
+## Deferred (not blockers)
+SSE streaming · HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM
+gateway · SSO · HA / multi-region.
+
+---
+**Minimum to safely flip on for AstroLabs:** all P0 + the employee-onboarding decision + tenant
+config + a DB-backed smoke test. The rest can follow during the pilot.

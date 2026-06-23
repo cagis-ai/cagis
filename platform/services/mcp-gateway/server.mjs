@@ -20,7 +20,7 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { randomUUID, createHash, randomBytes } from "node:crypto";
+import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_GATEWAY_PORT || 8092);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -215,6 +215,18 @@ async function handleRpc(msg, token) {
 // agent token claude.ai stores — rotate the token to revoke. Harden for prod: opaque tokens + store.)
 const b64url = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const sha256 = (s) => createHash("sha256").update(s).digest();
+
+// Opaque access tokens: the token claude.ai stores is AES-256-GCM(agent token) — so the raw agent
+// token never leaves Reins, the token is verifiable, and it's stateless (survives restart). Key from
+// AIREINS_GATEWAY_SECRET (fall back to SESSION_SECRET). Rotating the agent token still revokes access
+// (gate() calls Reins, which 401s the underlying token).
+const GW_KEY = createHash("sha256").update(process.env.AIREINS_GATEWAY_SECRET || process.env.SESSION_SECRET || "reins-dev-secret").digest();
+function seal(s) { const iv = randomBytes(12); const c = createCipheriv("aes-256-gcm", GW_KEY, iv); const ct = Buffer.concat([c.update(String(s), "utf8"), c.final()]); return b64url(Buffer.concat([iv, c.getAuthTag(), ct])); }
+function unseal(blob) { try { const raw = Buffer.from(String(blob || "").replace(/-/g, "+").replace(/_/g, "/"), "base64"); if (raw.length < 29) return null; const d = createDecipheriv("aes-256-gcm", GW_KEY, raw.subarray(0, 12)); d.setAuthTag(raw.subarray(12, 28)); return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString("utf8"); } catch { return null; } }
+
+// Restrict Dynamic Client Registration + OAuth redirects to claude.ai / Anthropic (override via env).
+const DCR_ALLOW = (process.env.AIREINS_DCR_ALLOW || "claude.ai,anthropic.com").split(",").map((s) => s.trim()).filter(Boolean);
+function allowedRedirect(uri) { try { const h = new URL(uri).hostname; return DCR_ALLOW.some((d) => h === d || h.endsWith("." + d)); } catch { return false; } }
 function bearer(req) { const h = String(req.headers["authorization"] || req.headers["x-aiactions-token"] || ""); const m = h.match(/^Bearer\s+(.+)$/i); return (m ? m[1] : h).trim(); }
 function readBody(req) { return new Promise((resolve) => { const c = []; req.on("data", (x) => c.push(x)); req.on("end", () => resolve(Buffer.concat(c).toString("utf8"))); }); }
 function json(res, code, obj, headers = {}) { res.writeHead(code, { "content-type": "application/json", ...headers }).end(JSON.stringify(obj)); }
@@ -252,14 +264,20 @@ const server = createServer(async (req, res) => {
   if (M === "GET" && path.endsWith("/healthz")) { res.writeHead(200).end(upstream ? `ok (proxy:${UPSTREAM_TOOLS.length} tools)` : "ok (demo)"); return; }
   if (M === "GET" && path.endsWith("/.well-known/oauth-protected-resource")) { json(res, 200, PRM); return; }
   if (M === "GET" && (path.endsWith("/.well-known/oauth-authorization-server") || path.endsWith("/.well-known/openid-configuration"))) { json(res, 200, ASMETA); return; }
-  if (M === "POST" && path.endsWith("/register")) { let m = {}; try { m = JSON.parse((await readBody(req)) || "{}"); } catch {} json(res, 201, { client_id: "reins-" + b64url(randomBytes(9)), redirect_uris: m.redirect_uris || [], token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], ...(m.client_name ? { client_name: m.client_name } : {}) }); return; }
+  if (M === "POST" && path.endsWith("/register")) {
+    let m = {}; try { m = JSON.parse((await readBody(req)) || "{}"); } catch {}
+    const uris = Array.isArray(m.redirect_uris) ? m.redirect_uris : [];
+    if (uris.length && !uris.every(allowedRedirect)) { json(res, 400, { error: "invalid_redirect_uri", error_description: `redirect_uris must be on: ${DCR_ALLOW.join(", ")}` }); return; }
+    json(res, 201, { client_id: "reins-" + b64url(randomBytes(9)), redirect_uris: uris, token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], ...(m.client_name ? { client_name: m.client_name } : {}) });
+    return;
+  }
   if (path.endsWith("/authorize")) {
     if (M === "GET") { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(Object.fromEntries(query))); return; }
     if (M === "POST") {
       const p = Object.fromEntries(new URLSearchParams(await readBody(req)));
       const token = (p.token || "").trim();
+      if (!p.redirect_uri || !allowedRedirect(p.redirect_uri)) { json(res, 400, { error: "invalid_request", error_description: "missing or disallowed redirect_uri" }); return; }
       if (!(await validReinsToken(token))) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "That token was rejected — check it in the dashboard and try again.")); return; }
-      if (!p.redirect_uri) { json(res, 400, { error: "invalid_request", error_description: "missing redirect_uri" }); return; }
       const code = b64url(randomBytes(24));
       CODES.set(code, { agentToken: token, challenge: p.code_challenge || "", redirectUri: p.redirect_uri, exp: Date.now() + 300000 });
       const back = new URL(p.redirect_uri); back.searchParams.set("code", code); if (p.state) back.searchParams.set("state", p.state);
@@ -272,11 +290,14 @@ const server = createServer(async (req, res) => {
     if (!rec || rec.exp < Date.now()) { json(res, 400, { error: "invalid_grant" }); return; }
     CODES.delete(f.get("code"));
     if (rec.challenge && b64url(sha256(f.get("code_verifier") || "")) !== rec.challenge) { json(res, 400, { error: "invalid_grant", error_description: "PKCE failed" }); return; }
-    json(res, 200, { access_token: rec.agentToken, token_type: "Bearer", scope: "mcp" }); return; // access token == Reins agent token
+    json(res, 200, { access_token: seal(rec.agentToken), token_type: "Bearer", scope: "mcp" }); return; // opaque: AES(agent token), not the raw token
   }
 
   // Everything else is the MCP resource — require auth so claude.ai runs the OAuth flow.
-  const token = bearer(req);
+  // The bearer is an opaque sealed token → unseal to the real agent token. Unsealable/absent → 401
+  // (claude.ai then re-runs OAuth). With auth off (local testing) the raw bearer passes through.
+  const sealed = bearer(req);
+  const token = unseal(sealed) || (REQUIRE_AUTH ? "" : sealed);
   if (REQUIRE_AUTH && !token) { unauthorized(res); return; }
   if (M === "GET") { res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" }); return; }
   if (M !== "POST") { res.writeHead(405).end(); return; }
