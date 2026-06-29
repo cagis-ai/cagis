@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Post, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Req, UseGuards } from "@nestjs/common";
+import { timingSafeEqual } from "node:crypto";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { PolicyService } from "../policy/policy.service";
 import { ApprovalsService } from "../approvals/approvals.service";
@@ -57,10 +58,16 @@ export class GatewayController {
     return { chain, onTimeout, dialogSec, remoteSec, totalSec, hookBudgetSec, truncated: totalSec > hookBudgetSec };
   }
 
-  // The LLM gateway fetches the org's routing policy here (provider keys decrypted server-side).
-  // Agent-token authenticated, so it's per-org. Returns { enabled:false } when routing is off.
+  // The LLM gateway fetches the org's routing policy here (provider keys DECRYPTED). Because that
+  // exposes secrets, the per-employee agent token alone is NOT enough — the caller must also present
+  // the shared gateway service secret (AIREINS_GATEWAY_SECRET). Fail closed if it's unset/mismatched,
+  // so a bare employee token can never exfiltrate provider keys.
   @Post("routing")
   async routing(@Req() req: any) {
+    const secret = process.env.AIREINS_GATEWAY_SECRET || "";
+    const presented = String(req.headers["x-reins-service"] || "");
+    const ok = secret.length > 0 && presented.length === secret.length && timingSafeEqual(Buffer.from(presented), Buffer.from(secret));
+    if (!ok) throw new ForbiddenException("gateway service secret required");
     return this.users.getRoutingForGateway(req.agent.orgId);
   }
 

@@ -14,6 +14,9 @@ WorkingDirectory=/srv/AIReins/platform/services/llm-gateway
 ExecStart=/usr/bin/env node /srv/AIReins/platform/services/llm-gateway/server.mjs
 Environment=PORT=8093
 Environment=AIREINS_API_BASE=https://test-hrms.setupinsaudi.com/aireins/api
+# Shared service secret — MUST match AIREINS_GATEWAY_SECRET in the API's apps/api/.env. Required so
+# this gateway (not a bare employee token) can fetch decrypted provider keys from /v1/routing.
+Environment=AIREINS_GATEWAY_SECRET=CHANGE-ME-match-the-api-secret
 Restart=always
 RestartSec=3
 NoNewPrivileges=true

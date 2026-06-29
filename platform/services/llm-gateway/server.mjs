@@ -9,17 +9,22 @@
 //   ANTHROPIC_BASE_URL = https://<host>/aireins/llm
 //   ANTHROPIC_API_KEY  = <your Reins agent token>     (the gateway swaps in the real provider key)
 // The gateway reads the agent token, fetches the org's routingPolicy from Reins (POST /v1/routing,
-// provider keys decrypted server-side), proxies the Anthropic Messages request to the primary, and
-// on failure (5xx / 429 / connection) walks the fallback chain. Streaming (SSE) is piped through.
-// Zero deps (Node built-ins). MVP: Anthropic-format providers (baseUrl + key); Bedrock/Vertex
-// adapters are phase-2 (need SigV4 / GCP-OAuth signing — see providerRequest()).
+// authenticated with the shared AIREINS_GATEWAY_SECRET so a bare employee token can't pull provider
+// keys), proxies the Anthropic Messages request to the primary, and on failure (5xx / 429 /
+// timeout / connection) walks the fallback chain. Streaming (SSE) is piped through. Zero deps.
+// MVP: Anthropic-format providers (baseUrl + key); Bedrock/Vertex adapters are phase-2.
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
+import { createHash } from "node:crypto";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
+const GW_SECRET = process.env.AIREINS_GATEWAY_SECRET || ""; // shared with the API; proves "I am the gateway" on /v1/routing
+const CONNECT_TIMEOUT_MS = Number(process.env.AIREINS_LLM_CONNECT_TIMEOUT_MS || 30_000); // first-byte timeout (stream may run long after)
+const MAX_BODY = Number(process.env.AIREINS_LLM_MAX_BODY || 10 * 1024 * 1024); // 10 MB request cap
 const POLICY_TTL_MS = 30_000;
-const policyCache = new Map(); // agentToken -> { policy, exp }
+const policyCache = new Map(); // sha256(agentToken) -> { policy, exp }
+const hashTok = (t) => createHash("sha256").update(String(t)).digest("hex");
 
 function bearer(req) {
   const h = String(req.headers["authorization"] || "");
@@ -27,24 +32,41 @@ function bearer(req) {
   return (m ? m[1] : String(req.headers["x-api-key"] || "")).trim(); // Claude Code sends the key as x-api-key
 }
 
-// Fetch the org's routing policy (with decrypted provider keys) from Reins, keyed by the agent token.
-async function getPolicy(token) {
-  const c = policyCache.get(token);
-  if (c && c.exp > Date.now()) return c.policy;
+// Reject baseUrls that would let an admin exfiltrate the provider key or reach internal services
+// (SSRF). Require HTTPS; block loopback/private/link-local/metadata. Returns the origin or null.
+const ALLOW_INSECURE = process.env.AIREINS_LLM_ALLOW_INSECURE === "1"; // dev/test ONLY — allow http/localhost
+function safeBaseUrl(base) {
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 6000);
-    const r = await fetch(REINS_BASE + "/v1/routing", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}", signal: ctrl.signal });
-    clearTimeout(t);
-    if (!r.ok) return null;
-    const policy = await r.json();
-    policyCache.set(token, { policy, exp: Date.now() + POLICY_TTL_MS });
-    return policy;
+    const u = new URL(base);
+    if (ALLOW_INSECURE) return u.origin;
+    if (u.protocol !== "https:") return null;
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h.endsWith(".internal") || h === "metadata.google.internal") return null;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0)/.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return null;
+    if (h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return null;
+    return u.origin;
   } catch { return null; }
 }
 
-// Resolve the ordered provider chain: primary first, then the fallback list. Each entry is a
-// provider config { name, type, baseUrl, key } from the policy's providers map.
+// Fetch the org routing policy from Reins. Returns { policy } | { error: "auth" | "unavailable" }.
+async function getPolicy(token) {
+  const key = hashTok(token);
+  const c = policyCache.get(key);
+  if (c && c.exp > Date.now()) return { policy: c.policy };
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    const r = await fetch(REINS_BASE + "/v1/routing", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-reins-service": GW_SECRET, "content-type": "application/json" }, body: "{}", signal: ctrl.signal });
+    clearTimeout(t);
+    if (r.status === 401 || r.status === 403) return { error: "auth" };
+    if (!r.ok) return { error: "unavailable" };
+    const policy = await r.json();
+    if (policyCache.size > 1000) policyCache.clear(); // crude bound
+    policyCache.set(key, { policy, exp: Date.now() + POLICY_TTL_MS });
+    return { policy };
+  } catch { return { error: "unavailable" }; }
+}
+
 function resolveChain(policy) {
   const provs = policy.providers || {};
   const names = [policy.primary, ...(Array.isArray(policy.fallback) ? policy.fallback : [])].filter(Boolean);
@@ -52,26 +74,28 @@ function resolveChain(policy) {
   return names.filter((n) => !seen.has(n) && seen.add(n)).map((n) => ({ name: n, ...(provs[n] || {}) })).filter((p) => p.key || p.type === "bedrock" || p.type === "vertex");
 }
 
-// Send the Anthropic Messages request to one provider. MVP supports type "anthropic" (Anthropic
-// Messages over HTTP, x-api-key) — covers api.anthropic.com + any Anthropic-compatible endpoint.
-function providerRequest(provider, bodyBuf, clientHeaders, signal) {
+// Send the Anthropic Messages request to one provider (validated origin). Bedrock/Vertex need
+// SigV4/GCP-OAuth signing — phase-2 (returns 501 → treated as retryable so the chain moves on).
+function providerRequest(provider, origin, bodyBuf, clientHeaders, signal) {
   if (provider.type && provider.type !== "anthropic") {
-    // Bedrock (SigV4) / Vertex (GCP OAuth) need request signing — phase-2 adapters.
-    return Promise.resolve(new Response(JSON.stringify({ error: { type: "reins_provider_unsupported", message: `provider type '${provider.type}' not yet supported (phase 2)` } }), { status: 501, headers: { "content-type": "application/json" } }));
+    return Promise.resolve(new Response(JSON.stringify({ type: "error", error: { type: "reins_provider_unsupported", message: `provider type '${provider.type}' not yet supported (phase 2)` } }), { status: 501, headers: { "content-type": "application/json" } }));
   }
-  const base = String(provider.baseUrl || "https://api.anthropic.com").replace(/\/+$/, "");
-  const headers = {
-    "content-type": "application/json",
-    "anthropic-version": clientHeaders["anthropic-version"] || "2023-06-01",
-    "x-api-key": provider.key,
-  };
+  const headers = { "content-type": "application/json", "anthropic-version": clientHeaders["anthropic-version"] || "2023-06-01", "x-api-key": provider.key };
   if (clientHeaders["anthropic-beta"]) headers["anthropic-beta"] = clientHeaders["anthropic-beta"];
-  return fetch(base + "/v1/messages", { method: "POST", headers, body: bodyBuf, signal });
+  return fetch(origin + "/v1/messages", { method: "POST", headers, body: bodyBuf, signal });
 }
 
+const RELAY_HEADERS = ["cache-control", "request-id", "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining", "retry-after"];
 const isRetryable = (status) => status >= 500 || status === 429 || status === 408;
-const readBody = (req) => new Promise((resolve) => { const c = []; req.on("data", (x) => c.push(x)); req.on("end", () => resolve(Buffer.concat(c))); });
 const errJson = (res, code, type, message) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type, message } }));
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const c = []; let n = 0;
+    req.on("data", (x) => { n += x.length; if (n > MAX_BODY) { reject(new Error("body too large")); req.destroy(); } else c.push(x); });
+    req.on("end", () => resolve(Buffer.concat(c)));
+    req.on("error", reject);
+  });
+}
 
 const server = createServer(async (req, res) => {
   const path = (req.url || "/").split("?")[0].replace(/\/{2,}/g, "/");
@@ -80,36 +104,40 @@ const server = createServer(async (req, res) => {
 
   const token = bearer(req);
   if (!token) { errJson(res, 401, "authentication_error", "Set ANTHROPIC_API_KEY to your Reins agent token."); return; }
-  const policy = await getPolicy(token);
-  if (!policy) { errJson(res, 401, "authentication_error", "Reins: token rejected or routing unavailable."); return; }
+  const { policy, error } = await getPolicy(token);
+  if (error === "auth") { errJson(res, 401, "authentication_error", "Reins: token rejected."); return; }
+  if (error === "unavailable" || !policy) { errJson(res, 503, "reins_unavailable", "Reins routing service unavailable — try again."); return; }
   if (!policy.enabled) { errJson(res, 503, "reins_routing_disabled", "Reins routing is off for your org — remove ANTHROPIC_BASE_URL to use the provider directly."); return; }
 
   const chain = resolveChain(policy);
   if (!chain.length) { errJson(res, 502, "reins_no_providers", "No usable providers configured in your routing policy."); return; }
 
-  const bodyBuf = await readBody(req);
+  let bodyBuf;
+  try { bodyBuf = await readBody(req); } catch { errJson(res, 413, "request_too_large", `Request body exceeds ${MAX_BODY} bytes.`); return; }
   const clientHeaders = { "anthropic-version": req.headers["anthropic-version"], "anthropic-beta": req.headers["anthropic-beta"] };
+
   let last = "";
   for (let i = 0; i < chain.length; i++) {
     const provider = chain[i];
-    try {
-      const ctrl = new AbortController();
-      const up = await providerRequest(provider, bodyBuf, clientHeaders, ctrl.signal);
-      if (isRetryable(up.status) && i < chain.length - 1) { last = `${provider.name}→HTTP ${up.status}`; continue; } // failover before streaming starts
-      // Relay status + body (streaming SSE or JSON) straight through; tag which provider served.
-      const headers = { "content-type": up.headers.get("content-type") || "application/json", "x-reins-provider": provider.name };
-      res.writeHead(up.status, headers);
-      if (up.body) { Readable.fromWeb(up.body).pipe(res); } else { res.end(await up.text()); }
-      return;
-    } catch (e) {
-      last = `${provider.name}→${e?.message || e}`;
-      if (i === chain.length - 1) break;
-    }
+    const origin = safeBaseUrl(String(provider.baseUrl || "https://api.anthropic.com"));
+    if (!origin) { last = `${provider.name}→unsafe baseUrl (need https, non-private host)`; continue; }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), CONNECT_TIMEOUT_MS); // first-byte timeout; cleared once headers arrive
+    let up;
+    try { up = await providerRequest(provider, origin, bodyBuf, clientHeaders, ctrl.signal); clearTimeout(t); }
+    catch (e) { clearTimeout(t); last = `${provider.name}→${e?.message || e}`; continue; }
+    if (isRetryable(up.status) && i < chain.length - 1) { last = `${provider.name}→HTTP ${up.status}`; continue; } // failover before streaming starts
+    const headers = { "content-type": up.headers.get("content-type") || "application/json", "x-reins-provider": provider.name };
+    for (const h of RELAY_HEADERS) { const v = up.headers.get(h); if (v) headers[h] = v; }
+    res.writeHead(up.status, headers);
+    if (up.body) { const s = Readable.fromWeb(up.body); s.on("error", () => { try { res.end(); } catch { /* already closed */ } }); s.pipe(res); }
+    else res.end(await up.text());
+    return;
   }
   errJson(res, 502, "reins_all_providers_failed", `All providers failed (last: ${last}).`);
 });
 
-server.requestTimeout = 0;
+server.requestTimeout = 0; // model streams run long; per-attempt first-byte timeout guards connects
 server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
-server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
+server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));

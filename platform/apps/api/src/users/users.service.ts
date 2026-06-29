@@ -118,6 +118,7 @@ export class UsersService {
       if (!name) continue;
       const type = ["anthropic", "bedrock", "vertex"].includes((pr as any)?.type) ? (pr as any).type : "anthropic";
       const baseUrl = String((pr as any)?.baseUrl || "").trim();
+      if (baseUrl && !/^https:\/\//i.test(baseUrl)) throw new BadRequestException(`provider '${name}' baseUrl must be https:// (got '${baseUrl}')`);
       let keyEnc = cur[name]?.keyEnc; // keep existing unless a fresh (non-masked) key is supplied
       const k = (pr as any)?.key;
       if (typeof k === "string" && k.trim() && !/^[•*]+$/.test(k.trim())) keyEnc = encryptSecret(k.trim());
