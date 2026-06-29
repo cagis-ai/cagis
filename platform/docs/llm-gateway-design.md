@@ -76,7 +76,8 @@ control plane while adding resilience/cost — *governed routing*, not blind rou
    `orgs.routing_policy`; UsersService get/set + `getRoutingForGateway` (decrypt); `GET/PUT
    /org/routing` (admin) + `POST /v1/routing` (gateway).
 3. ✅ **Fallback on 5xx/429/timeout** down the chain; `X-Reins-Provider` header marks who served.
-4. ⏳ Dashboard **Routing** page (enable, primary, provider creds, fallback chain) — Enterprise/opt-in. *(next)*
+4. ✅ Dashboard **Routing** page (`/dashboard/routing`, Enterprise/opt-in) — enable toggle, providers
+   (baseUrl + masked keys), primary select, ordered fallback chips, connect snippet.
 5. ✅ Deploy: systemd unit (`aireins-llm-gateway`) + nginx `/aireins/llm` (README) + deploy-script restart/health.
 
 Phase 2: cost-cap + opt-in cost routing, OpenAI format (Codex), Bedrock(SigV4)/Vertex(OAuth)

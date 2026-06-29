@@ -1,0 +1,144 @@
+"use client";
+import { useEffect, useState } from "react";
+import { apiJson } from "@/lib/api";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { X, Plus, Route } from "lucide-react";
+
+type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
+type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider> };
+const EMPTY: Policy = { enabled: false, primary: "", fallback: [], providers: {} };
+const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
+const MCP = API.replace(/\/api\/?$/, "/llm");
+
+export default function RoutingPage() {
+  const [p, setP] = useState<Policy>(EMPTY);
+  const [keys, setKeys] = useState<Record<string, string>>({}); // new/changed provider keys (blank = keep existing)
+  const [np, setNp] = useState({ name: "", baseUrl: "https://api.anthropic.com", key: "" });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+
+  function load() { apiJson<Policy>("/org/routing").then((d) => setP({ ...EMPTY, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false)); }
+  useEffect(() => { load(); }, []);
+
+  async function save() {
+    setSaving(true); setErr(""); setMsg("");
+    const providers: any = {};
+    for (const [n, pr] of Object.entries(p.providers)) providers[n] = { type: pr.type || "anthropic", baseUrl: pr.baseUrl || "", ...(keys[n]?.trim() ? { key: keys[n].trim() } : {}) };
+    try {
+      const r = await apiJson<Policy>("/org/routing", { method: "PUT", body: JSON.stringify({ enabled: p.enabled, primary: p.primary, fallback: p.fallback, providers }) });
+      setP({ ...EMPTY, ...r }); setKeys({}); setMsg("Saved — the gateway picks it up within ~30s.");
+    } catch (e: any) { setErr(e.message); } finally { setSaving(false); }
+  }
+
+  const names = Object.keys(p.providers);
+  function addProvider() {
+    const name = np.name.trim().replace(/\s+/g, "_");
+    if (!name || p.providers[name]) return;
+    setP({ ...p, providers: { ...p.providers, [name]: { type: "anthropic", baseUrl: np.baseUrl.trim() } }, primary: p.primary || name });
+    if (np.key.trim()) setKeys({ ...keys, [name]: np.key.trim() });
+    setNp({ name: "", baseUrl: "https://api.anthropic.com", key: "" });
+  }
+  function removeProvider(n: string) {
+    const providers = { ...p.providers }; delete providers[n];
+    setP({ ...p, providers, primary: p.primary === n ? "" : p.primary, fallback: p.fallback.filter((f) => f !== n) });
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2"><Route className="h-6 w-6" /> LLM routing</h1>
+        <p className="text-muted-foreground">Opt-in model routing for your org: passthrough to your primary provider, with automatic <b>fallback</b> when it's down or rate-limited.</p>
+      </div>
+
+      {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+      {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+
+      {loading ? <div className="text-sm text-muted-foreground">Loading…</div> : (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center justify-between">
+                <span>Routing {p.enabled ? <Badge variant="success">enabled</Badge> : <Badge variant="muted">off</Badge>}</span>
+                <Button size="sm" variant={p.enabled ? "outline" : "default"} disabled={saving} onClick={() => setP({ ...p, enabled: !p.enabled })}>{p.enabled ? "Turn off" : "Turn on"}</Button>
+              </CardTitle>
+              <CardDescription>Off → the gateway returns 503 and clients use their provider directly. On → requests route per the policy below.</CardDescription>
+            </CardHeader>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Providers</CardTitle>
+              <CardDescription>Anthropic-compatible endpoints (base URL + key). Keys are stored AES-encrypted; leave a key blank to keep the saved one. <span className="text-muted-foreground">Bedrock/Vertex adapters are coming (phase 2).</span></CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {names.length === 0 && <div className="text-sm text-muted-foreground">No providers yet — add your primary below.</div>}
+              {names.map((n) => (
+                <div key={n} className="flex flex-wrap items-center gap-2 border-b pb-3 last:border-0">
+                  <span className="font-mono text-sm w-32 shrink-0">{n}{p.primary === n && <Badge variant="primary" className="ml-1">primary</Badge>}</span>
+                  <Input className="h-9 flex-1 min-w-[200px] font-mono text-xs" value={p.providers[n].baseUrl || ""} placeholder="https://api.anthropic.com" onChange={(e) => setP({ ...p, providers: { ...p.providers, [n]: { ...p.providers[n], baseUrl: e.target.value } } })} />
+                  <Input className="h-9 w-48 font-mono text-xs" type="password" value={keys[n] ?? ""} placeholder={p.providers[n].hasKey ? "•••• set — blank keeps it" : "provider API key"} onChange={(e) => setKeys({ ...keys, [n]: e.target.value })} />
+                  <Button size="sm" variant="ghost" disabled={saving} onClick={() => removeProvider(n)} aria-label={`Remove ${n}`}><X className="h-4 w-4" /></Button>
+                </div>
+              ))}
+              <form onSubmit={(e) => { e.preventDefault(); addProvider(); }} className="flex flex-wrap items-center gap-2 pt-1">
+                <Input className="h-9 w-32" value={np.name} placeholder="name" onChange={(e) => setNp({ ...np, name: e.target.value })} />
+                <Input className="h-9 flex-1 min-w-[200px] font-mono text-xs" value={np.baseUrl} placeholder="base URL" onChange={(e) => setNp({ ...np, baseUrl: e.target.value })} />
+                <Input className="h-9 w-48 font-mono text-xs" type="password" value={np.key} placeholder="API key" onChange={(e) => setNp({ ...np, key: e.target.value })} />
+                <Button type="submit" size="sm" variant="outline"><Plus className="h-4 w-4" /> Add</Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Primary &amp; fallback chain</CardTitle>
+              <CardDescription>Primary serves every request; on 5xx / 429 / timeout it fails over down the fallback chain (in order). Keep fallbacks the <b>same model class</b> (e.g. another Anthropic endpoint) for resilience with no quality change.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <div className="text-sm font-medium">Primary</div>
+                <select className="h-9 rounded-md border bg-background px-2 text-sm" value={p.primary} disabled={!names.length} onChange={(e) => setP({ ...p, primary: e.target.value, fallback: p.fallback.filter((f) => f !== e.target.value) })}>
+                  <option value="">— select —</option>
+                  {names.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-sm font-medium">Fallback chain</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {p.fallback.map((n, i) => (
+                    <Badge key={n} variant="warning" className="font-mono gap-1">{i + 1}. {n}<button type="button" onClick={() => setP({ ...p, fallback: p.fallback.filter((f) => f !== n) })} className="opacity-60 hover:opacity-100"><X className="h-3 w-3" /></button></Badge>
+                  ))}
+                  {p.fallback.length === 0 && <span className="text-xs text-muted-foreground">None — primary only.</span>}
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {names.filter((n) => n !== p.primary && !p.fallback.includes(n)).map((n) => (
+                    <Button key={n} size="sm" variant="outline" className="h-7" onClick={() => setP({ ...p, fallback: [...p.fallback, n] })}><Plus className="h-3 w-3" /> {n}</Button>
+                  ))}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="flex items-center gap-3">
+            <Button onClick={save} disabled={saving}>{saving ? "Saving…" : "Save routing policy"}</Button>
+            <span className="text-xs text-muted-foreground">Provider keys encrypted at rest. Routing uses <b>metered API keys</b>, not a Claude subscription.</span>
+          </div>
+
+          <Card>
+            <CardHeader><CardTitle className="text-base">Connect a coding tool</CardTitle></CardHeader>
+            <CardContent className="text-sm space-y-1">
+              <p>Set in Claude Code / Cursor (per developer):</p>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`ANTHROPIC_BASE_URL=${MCP}\nANTHROPIC_API_KEY=<your Reins agent token>`}</pre>
+              <p className="text-muted-foreground text-xs">The gateway routes as you (per-org policy + fallback) and tags responses with <code>X-Reins-Provider</code>. It's a dependency — turning routing off here makes it return 503 so clients revert to the provider directly.</p>
+            </CardContent>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
