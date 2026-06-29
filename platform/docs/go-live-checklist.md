@@ -24,10 +24,12 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 ## P1 — Customer enablement
 - [ ] **Tenant setup runbook** — create org + tenant_admin, plan tier, capabilities, risk policy,
       escalation ladder, on-timeout, Slack delivery + per-user Slack IDs.
-- [ ] **One-command employee onboarding** — pick ONE path (settings.json hooks via `aireins install`,
-      or managed-settings for the fleet) and document it. Resolves the plugin-vs-settings.json
-      tension (plugin doesn't gate the desktop Code tab; settings.json does). This is what every
-      employee touches daily — must be one command + reliable.
+- [x] **One-command employee onboarding** — `aireins install` now stages the CLI, writes the hooks +
+      `ask_human` MCP into `~/.claude/settings.json` (works in CLI + desktop), disables the plugin's
+      own hooks (single source), and sets URL+token. plugin.json is now self-loading (no `userConfig`
+      gate) so the bootstrap SessionStart can stage `aireins` onto PATH. Flow: `/plugin marketplace
+      add` → `/plugin install` → `aireins install` → restart. *(employees update via re-running
+      `aireins install` after a plugin update; managed-settings fleet-push still TODO)*
 - [ ] **Decide hosted-surface scope** — wire AstroLabs' real tools into the gateway (inline/upstream)
       for preventive claude.ai/Cowork, OR start hosted as visibility-only (Compliance/Analytics).
       `deploy_service` is a demo only.

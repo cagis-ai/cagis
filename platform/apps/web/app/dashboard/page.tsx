@@ -64,7 +64,7 @@ export default function MyAgentPage() {
 
   const setupSteps = `/plugin marketplace add dinesh2648/AIReins
 /plugin install aireins@aireins
-aireins install        # ← stages the CLI AND walks you through URL + token, verified
+aireins install        # ← one command: stages CLI, writes approval hooks (CLI + desktop), sets URL + token
 # restart Claude Code`;
 
   const downloadCmd = `mkdir -p ~/.aiactions && \\
@@ -235,10 +235,10 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
             </div>
             <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1.5 marker:text-foreground">
               <li><b className="text-foreground">Lines 1–2</b> run inside <b className="text-foreground">Claude Code</b> — paste one at a time (wait for the first to finish before the second).</li>
-              <li><b className="text-foreground">Line 3</b> (<code>aireins install</code>) runs in your <b className="text-foreground">terminal</b>. It stages the CLI and prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) and <b className="text-foreground">agent token</b> (the <code>aia_…</code> generated above), then verifies it against the server.</li>
-              <li>Then <b className="text-foreground">restart Claude Code</b> and set your notification channel (above). Risky actions then pop a desktop dialog and escalate through your org's channels; your agent can also ask you questions via the <code>ask_human</code> tool.</li>
+              <li><b className="text-foreground">Line 3</b> (<code>aireins install</code>) runs in your <b className="text-foreground">terminal</b> — this is the one command that finishes setup: it stages the CLI, <b className="text-foreground">writes the approval hooks into <code>~/.claude/settings.json</code></b> (so governance works in both the CLI <i>and</i> the desktop app), registers the <code>ask_human</code> MCP, then prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) + <b className="text-foreground">agent token</b> and verifies it.</li>
+              <li>Then <b className="text-foreground">restart Claude Code</b> and set your notification channel (above). Risky actions pop a desktop dialog and escalate through your org's channels; your agent can also ask you questions via <code>ask_human</code>.</li>
             </ul>
-            <p className="text-muted-foreground text-xs">If <code>aireins: command not found</code>, reopen Claude Code once — the plugin puts <code>aireins</code> on your PATH at session start — then re-run line 3. If the <code>/plugin</code> install already prompted you for the token + URL, you can skip line 3. Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
+            <p className="text-muted-foreground text-xs">If <code>aireins: command not found</code>, reopen Claude Code once — installing the plugin puts <code>aireins</code> on your PATH at session start — then run line 3. Line 3 also <b className="text-foreground">disables the plugin's own hooks</b> so <code>settings.json</code> is the single source (no double prompts). Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
           </div>
 
           <details className="text-xs border-t pt-3">
