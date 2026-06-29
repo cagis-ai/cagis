@@ -22,8 +22,9 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 - [ ] A real **prod environment** (or formally treat staging as prod with the above).
 
 ## P1 — Customer enablement
-- [ ] **Tenant setup runbook** — create org + tenant_admin, plan tier, capabilities, risk policy,
-      escalation ladder, on-timeout, Slack delivery + per-user Slack IDs.
+- [x] **Tenant setup runbook** — `docs/tenant-setup-runbook.md` (org + tenant_admin, plan tier,
+      capabilities, policy, escalation ladder, channels, employees, connectors, hosted-surface scope,
+      rollout, end-to-end verify). *(execute it per real customer)*
 - [x] **One-command employee onboarding** — `aireins install` now stages the CLI, writes the hooks +
       `ask_human` MCP into `~/.claude/settings.json` (works in CLI + desktop), disables the plugin's
       own hooks (single source), and sets URL+token. plugin.json is now self-loading (no `userConfig`
