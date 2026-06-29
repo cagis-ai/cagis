@@ -6,8 +6,12 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 ## P0 — Security blockers
 - [ ] **Rotate leaked credentials** — the live agent token (`…387326`) and dashboard password were
       in cleartext during development sessions. Rotate both. *(owner: Dinesh)*
-- [ ] **Strong `SESSION_SECRET` in prod `.env`** — it's the AES key for connector keys + agent-token
-      reveal. Must NOT be the dev default `reins-dev-secret`. *(owner: Dinesh / server)*
+- [ ] **Strong `SESSION_SECRET` in prod `.env`** — AES key for connector keys + agent-token reveal +
+      routing provider keys, and signs sessions. The API now **refuses to boot in production** if it's
+      unset/weak. `openssl rand -hex 32`. *(owner: Dinesh / server)*
+- [ ] **`AIREINS_GATEWAY_SECRET`** set in `apps/api/.env` **and matching** both gateway systemd units
+      (`aireins-mcp-gateway`, `aireins-llm-gateway`). Without it, `POST /v1/routing` fails closed (403)
+      and **LLM routing won't work** (gateway → 503); MCP token-sealing also uses it. *(owner: server)*
 - [x] **MCP gateway OAuth hardening** — opaque (sealed) access tokens so claude.ai never holds the
       raw agent token; DCR + redirects restricted to claude.ai/Anthropic. *(done; set a strong
       `AIREINS_GATEWAY_SECRET` on the server, and redeploy the gateway)*

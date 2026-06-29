@@ -11,7 +11,8 @@
 # (its restart/health here are soft — skipped until that unit is installed).
 #
 # Channel delivery + secrets are configured in apps/api/.env and the dashboard — NOT here.
-# Required env in apps/api/.env: DATABASE_URL, SESSION_SECRET, HOOKS_DIR, API_PORT, and the
+# Required env in apps/api/.env: DATABASE_URL, SESSION_SECRET (prod fail-fast if weak),
+# AIREINS_GATEWAY_SECRET (must match the gateway units, else LLM routing fails closed), HOOKS_DIR, API_PORT, and the
 # ENABLE_*_DELIVERY / TWILIO_PUBLIC_BASE / TEAMS_VALIDATE_JWT flags (see apps/api/.env.example).
 set -euo pipefail
 
