@@ -29,8 +29,9 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
       `ask_human` MCP into `~/.claude/settings.json` (works in CLI + desktop), disables the plugin's
       own hooks (single source), and sets URL+token. plugin.json is now self-loading (no `userConfig`
       gate) so the bootstrap SessionStart can stage `aireins` onto PATH. Flow: `/plugin marketplace
-      add` → `/plugin install` → `aireins install` → restart. *(employees update via re-running
-      `aireins install` after a plugin update; managed-settings fleet-push still TODO)*
+      add` → `/plugin install` → `aireins install` → restart. *(employees update by re-running
+      `aireins install` after a plugin update. **Decision: per-employee `aireins install` is the
+      pilot path; managed-settings/MDM fleet-push is deferred to post-pilot scale.**)*
 - [ ] **Decide hosted-surface scope** — wire AstroLabs' real tools into the gateway (inline/upstream)
       for preventive claude.ai/Cowork, OR start hosted as visibility-only (Compliance/Analytics).
       `deploy_service` is a demo only.
@@ -43,8 +44,9 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 - [ ] **Concurrency sanity** for the pilot's user count.
 
 ## Deferred (not blockers)
-SSE streaming · HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM
-gateway · SSO · HA / multi-region.
+managed-settings / MDM fleet-push (pilot uses per-employee `aireins install`) · SSE streaming ·
+HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM gateway · SSO ·
+HA / multi-region.
 
 ---
 **Minimum to safely flip on for AstroLabs:** all P0 + the employee-onboarding decision + tenant
