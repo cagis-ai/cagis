@@ -45,12 +45,10 @@ chown -R "$SERVICE_USER:$SERVICE_USER" "$REPO"
 
 say "Restart services"
 systemctl restart aireins-api aireins-web
-# MCP gateway (claude.ai/Cowork connector) — soft: only if its unit is installed.
-if systemctl cat aireins-mcp-gateway >/dev/null 2>&1; then
-  systemctl restart aireins-mcp-gateway
-else
-  echo "(aireins-mcp-gateway unit not installed yet — see platform/services/mcp-gateway/README.md; skipping)"
-fi
+# Add-on gateways — soft: only restart the ones whose unit is installed.
+for unit in aireins-mcp-gateway aireins-llm-gateway; do
+  if systemctl cat "$unit" >/dev/null 2>&1; then systemctl restart "$unit"; else echo "($unit not installed yet — see platform/services/*/README.md; skipping)"; fi
+done
 
 say "Health check"
 ok=0
@@ -64,15 +62,13 @@ if [ "$ok" != 1 ]; then
   exit 1
 fi
 
-# Gateway health — soft (never fails the deploy; it's an optional add-on service).
-GW_STATUS="not installed"
-if systemctl cat aireins-mcp-gateway >/dev/null 2>&1; then
-  gok=0
-  for i in $(seq 1 15); do
-    if curl -fsS "http://127.0.0.1:${GATEWAY_PORT}/healthz" >/dev/null 2>&1; then gok=1; break; fi
-    sleep 1
-  done
-  if [ "$gok" = 1 ]; then GW_STATUS="ok on :${GATEWAY_PORT}"; else GW_STATUS="UNHEALTHY"; echo "WARN: aireins-mcp-gateway not healthy"; journalctl -u aireins-mcp-gateway -n 20 --no-pager || true; fi
-fi
+# Add-on gateway health — soft (never fails the deploy). port → status.
+gw_health() {  # $1=unit $2=port → echoes status
+  if ! systemctl cat "$1" >/dev/null 2>&1; then echo "not installed"; return; fi
+  for i in $(seq 1 15); do if curl -fsS "http://127.0.0.1:$2/healthz" >/dev/null 2>&1; then echo "ok on :$2"; return; fi; sleep 1; done
+  echo "UNHEALTHY"; journalctl -u "$1" -n 20 --no-pager || true
+}
+MCP_STATUS="$(gw_health aireins-mcp-gateway "${GATEWAY_PORT}")"
+LLM_STATUS="$(gw_health aireins-llm-gateway "${LLM_GATEWAY_PORT:-8093}")"
 
-printf '\nDeploy complete.\n  API     : %s/healthz\n  Web     : %s\n  Gateway : %s  (%s/mcp)\n' "$API_BASE" "${API_BASE%/api}" "$GW_STATUS" "${API_BASE%/api}"
+printf '\nDeploy complete.\n  API         : %s/healthz\n  Web         : %s\n  MCP gateway : %s  (%s/mcp)\n  LLM gateway : %s  (%s/llm)\n' "$API_BASE" "${API_BASE%/api}" "$MCP_STATUS" "${API_BASE%/api}" "$LLM_STATUS" "${API_BASE%/api}"

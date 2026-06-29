@@ -57,6 +57,13 @@ export class GatewayController {
     return { chain, onTimeout, dialogSec, remoteSec, totalSec, hookBudgetSec, truncated: totalSec > hookBudgetSec };
   }
 
+  // The LLM gateway fetches the org's routing policy here (provider keys decrypted server-side).
+  // Agent-token authenticated, so it's per-org. Returns { enabled:false } when routing is off.
+  @Post("routing")
+  async routing(@Req() req: any) {
+    return this.users.getRoutingForGateway(req.agent.orgId);
+  }
+
   // Agent asks the human a free-form question (delivered to Slack) and blocks for the
   // typed answer. Different from /approvals (allow/deny) — this returns text.
   @Post("ask")

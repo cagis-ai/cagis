@@ -95,6 +95,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS capabilities jsonb;
 -- hash in api_token_hash remains the source of truth for auth). Null until the next rotate.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token_enc text;
 
+-- LLM gateway routing policy (opt-in model routing/fallback). { enabled, primary, fallback[],
+-- providers{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted at rest.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS routing_policy jsonb;
+
 -- Org-level capability toggles (effective = org AND user; absent = enabled).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 

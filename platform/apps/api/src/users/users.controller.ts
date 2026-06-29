@@ -94,6 +94,23 @@ export class UsersController {
     return { ok: true, ...(await this.users.setPermissions(orgId, b || {})) };
   }
 
+  // LLM gateway routing policy (admin; provider keys masked on read, encrypted on write).
+  @Get("org/routing")
+  async getRouting(@Req() req: any, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getRoutingPolicy(orgId);
+  }
+
+  @Put("org/routing")
+  async setRouting(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    return { ok: true, ...(await this.users.setRoutingPolicy(orgId, b || {})) };
+  }
+
   @Put("org/capabilities")
   async setOrgCaps(@Req() req: any, @Body() b: any) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();

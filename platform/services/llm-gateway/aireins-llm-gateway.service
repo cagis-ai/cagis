@@ -1,0 +1,22 @@
+# Reins LLM gateway — systemd unit (first-time setup; copy to /etc/systemd/system/).
+#   sudo cp platform/services/llm-gateway/aireins-llm-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now aireins-llm-gateway
+# Then add the nginx /aireins/llm location (see README) + reload nginx.
+# deploy-staging.sh restarts + health-checks it on every deploy once installed.
+[Unit]
+Description=Reins LLM gateway (model routing / fallback proxy)
+After=network.target
+
+[Service]
+Type=simple
+User=aireins
+WorkingDirectory=/srv/AIReins/platform/services/llm-gateway
+ExecStart=/usr/bin/env node /srv/AIReins/platform/services/llm-gateway/server.mjs
+Environment=PORT=8093
+Environment=AIREINS_API_BASE=https://test-hrms.setupinsaudi.com/aireins/api
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

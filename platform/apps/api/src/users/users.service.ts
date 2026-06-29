@@ -99,6 +99,54 @@ export class UsersService {
     return next;
   }
 
+  // LLM gateway routing policy. Provider keys are AES-encrypted at rest (keyEnc). Three views:
+  // admin-masked (no keys), gateway-decrypted (real keys, agent-token only), and the setter.
+  async getRoutingPolicy(orgId: string) {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.routingPolicy as any) || {};
+    const providers: Record<string, any> = {};
+    for (const [n, pr] of Object.entries((p.providers as any) || {})) providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", hasKey: !!(pr as any).keyEnc };
+    return { enabled: !!p.enabled, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers };
+  }
+
+  async setRoutingPolicy(orgId: string, body: any) {
+    const org = await this.orgs.findByPk(orgId);
+    const cur = ((org?.routingPolicy as any) || {}).providers || {};
+    const providers: Record<string, any> = {};
+    for (const [n, pr] of Object.entries((body?.providers as any) || {})) {
+      const name = String(n).trim();
+      if (!name) continue;
+      const type = ["anthropic", "bedrock", "vertex"].includes((pr as any)?.type) ? (pr as any).type : "anthropic";
+      const baseUrl = String((pr as any)?.baseUrl || "").trim();
+      let keyEnc = cur[name]?.keyEnc; // keep existing unless a fresh (non-masked) key is supplied
+      const k = (pr as any)?.key;
+      if (typeof k === "string" && k.trim() && !/^[•*]+$/.test(k.trim())) keyEnc = encryptSecret(k.trim());
+      providers[name] = { type, baseUrl, ...(keyEnc ? { keyEnc } : {}) };
+    }
+    const next = {
+      enabled: !!body?.enabled,
+      primary: String(body?.primary || "").trim(),
+      fallback: Array.isArray(body?.fallback) ? body.fallback.filter((x: any) => typeof x === "string" && x.trim()).map((x: string) => x.trim()) : [],
+      providers,
+    };
+    await this.orgs.update({ routingPolicy: next }, { where: { id: orgId } });
+    return this.getRoutingPolicy(orgId);
+  }
+
+  // Gateway-facing: decrypt provider keys so the LLM gateway can call upstream. Agent-token only.
+  async getRoutingForGateway(orgId: string) {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.routingPolicy as any) || {};
+    if (!p.enabled) return { enabled: false };
+    const providers: Record<string, any> = {};
+    for (const [n, pr] of Object.entries((p.providers as any) || {})) {
+      let key = "";
+      try { if ((pr as any).keyEnc) key = decryptSecret((pr as any).keyEnc); } catch { /* leave empty */ }
+      providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", key };
+    }
+    return { enabled: true, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers };
+  }
+
   // What the agent actually gets: a capability is on only if BOTH org and user allow it.
   async effectiveCapabilities(user: User): Promise<Record<string, boolean>> {
     const org = await this.orgs.findByPk(user.orgId);
