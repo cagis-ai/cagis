@@ -33,6 +33,13 @@ const REQUIRE_AUTH = process.env.AIREINS_REQUIRE_AUTH !== "0"; // require OAuth/
 const CODES = new Map(); // OAuth authorization codes: code -> { agentToken, challenge, redirectUri, exp }
 const PROTOCOL_VERSION = "2024-11-05";
 const PREAPPROVED = new Set(); // keys of actions a human approved out-of-band (preapprove mode; in-memory MVP)
+// Bound the in-memory OAuth state so it can't leak memory: sweep expired auth codes + cap the
+// preapprove set. (Single-instance MVP; a shared store is the multi-replica follow-up.)
+setInterval(() => {
+  const now = Date.now();
+  for (const [c, rec] of CODES) if (!rec || rec.exp < now) CODES.delete(c);
+  if (PREAPPROVED.size > 5000) { let i = 0; for (const k of PREAPPROVED) { if (i++ >= 1000) break; PREAPPROVED.delete(k); } }
+}, 60_000).unref();
 
 const DEMO_TOOL = {
   name: "reins_governed_action",
