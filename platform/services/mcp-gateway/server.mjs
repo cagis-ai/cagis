@@ -21,6 +21,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_GATEWAY_PORT || 8092);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -319,5 +320,9 @@ const server = createServer(async (req, res) => {
 server.requestTimeout = 0;
 server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
-server.listen(PORT, () => console.log(`[reins-mcp-gateway] :${PORT} → Reins ${REINS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
+// Only listen when run directly; importing for tests does not start a server.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) server.listen(PORT, () => console.log(`[reins-mcp-gateway] :${PORT} → Reins ${REINS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
+
+export { seal, unseal, allowedRedirect }; // exported for unit tests
 if (upstream) upstream.listTools().catch((e) => console.warn(`[gateway] upstream warm-up failed (will retry on first call): ${e?.message}`));

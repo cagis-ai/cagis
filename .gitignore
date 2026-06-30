@@ -1,29 +1,35 @@
-# dependencies
-node_modules/
-
-# env / secrets (NEVER commit real tokens, DB creds, SESSION_SECRET)
+# Secrets — NEVER commit (this repo is public). Only *.env.example is tracked.
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.local
+**/.env.*.local
+*.pem
+*.key
 
-# build artifacts
-.next/
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build output
 dist/
+**/dist/
+.next/
+**/.next/
+out/
+build/
 *.tsbuildinfo
+**/*.tsbuildinfo
 
-# logs
+# Logs
 *.log
+logs/
 
-# database dumps — contain plaintext Slack tokens + password/token hashes
-*.sql
-# …but the committed schema migration is not a dump
-!platform/deploy/migrate.sql
-
-# OS / editor
+# Runtime / local state
+.aireins/hook-debug.log
+coverage/
 .DS_Store
-
-# Claude Code local project config (not part of the product)
-.claude/
-
-# lean root offline-policy (machine-specific); the plugin's bundled policy.json IS committed
-/hooks/policy.json
+*.swp
+.idea/
+.vscode/

@@ -3,8 +3,9 @@
 #
 #   sudo /srv/AIReins/platform/deploy/deploy-staging.sh
 #
-# This ships UPDATES: pull → migrate DB → install → build api+web → chown → restart
-# (api + web + mcp-gateway) → health.
+# This ships UPDATES: pull → unit tests (gate) → migrate DB → install (npm ci) → build api+web
+# → chown → restart (api + web + gateways) → health. Aborts BEFORE touching the DB or services
+# if the security-critical unit tests fail.
 # FIRST-TIME server setup (Postgres restore, systemd units, nginx + TLS, the nginx
 # `proxy_read_timeout 600s` long-poll fix, and channel credentials) is in platform/DEPLOY.md.
 # The MCP gateway unit + its nginx `/aireins/mcp` location: platform/services/mcp-gateway/README.md
@@ -30,6 +31,17 @@ say "Pull latest code"
 git config --global --add safe.directory "$REPO" >/dev/null 2>&1 || true
 git -C "$REPO" pull --ff-only
 
+say "Unit tests (gate — abort before any mutation if these fail)"
+# Pure node:test over the security-critical logic: the gateways' SSRF / token-sealing / OAuth-
+# redirect guards, the approval-hook risk classifier + detokenize-only-on-allow invariant, and
+# the DLP engine (metadata-only). No DB, no build, no deps — safe to run before migrate/restart.
+# A failure here stops the deploy (set -e) so a broken commit never reaches the running system.
+node --test \
+  "$PLATFORM/services/llm-gateway/server.test.mjs" \
+  "$PLATFORM/services/mcp-gateway/server.test.mjs" \
+  "$REPO/plugin/hooks/claude-approval-hook-v2.test.mjs" \
+  "$REPO/plugin/hooks/detectors.test.mjs"
+
 say "DB migrations (idempotent)"
 DBURL="$(grep -E '^DATABASE_URL=' "$PLATFORM/apps/api/.env" | head -1 | cut -d= -f2- | tr -d '"')"
 [ -n "$DBURL" ] || { echo "ERROR: DATABASE_URL not found in apps/api/.env"; exit 1; }
@@ -37,7 +49,9 @@ psql "$DBURL" -v ON_ERROR_STOP=1 -f "$PLATFORM/deploy/migrate.sql"
 
 say "Install deps + build (API tsc, web with basePath=$BASE_PATH_VAL)"
 cd "$PLATFORM"
-npm install --no-audit --no-fund
+# Reproducible install from the committed lockfile (avoids the dependency-drift class of bugs).
+# Falls back to `npm install` if the lockfile is out of sync, with a warning to reconcile it.
+npm ci --no-audit --no-fund || { echo "WARN: 'npm ci' failed (lockfile drift?) — falling back to 'npm install'. Reconcile platform/package-lock.json."; npm install --no-audit --no-fund; }
 npm --workspace @aireins/api run build
 BASE_PATH="$BASE_PATH_VAL" NEXT_PUBLIC_API_URL="$API_BASE" npm --workspace @aireins/web run build
 

@@ -10,7 +10,7 @@
 // Zero dependencies (Node built-ins only). v2 = new platform contract (camelCase, `decision`).
 
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
@@ -276,4 +276,9 @@ async function main() {
   await escalate(payload, toolName, summary, subject, risk, startedAt);
 }
 
-main();
+// Only run as a hook when executed directly (`node claude-approval-hook-v2.mjs`); importing for
+// unit tests must not consume stdin or contact the server.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main();
+
+export { bashRisk, matchesAny, detokenize, scannableText, describe }; // exported for unit tests

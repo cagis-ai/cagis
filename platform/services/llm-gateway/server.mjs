@@ -16,6 +16,7 @@
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -40,7 +41,7 @@ function safeBaseUrl(base) {
     const u = new URL(base);
     if (ALLOW_INSECURE) return u.origin;
     if (u.protocol !== "https:") return null;
-    const h = u.hostname.toLowerCase();
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, ""); // strip IPv6 brackets so ::1/fc.. match
     if (h === "localhost" || h.endsWith(".internal") || h === "metadata.google.internal") return null;
     if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0)/.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return null;
     if (h === "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return null;
@@ -140,4 +141,9 @@ const server = createServer(async (req, res) => {
 server.requestTimeout = 0; // model streams run long; per-attempt first-byte timeout guards connects
 server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
-server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
+
+// Only listen when run directly (`node server.mjs`); importing for tests does not start a server.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
+
+export { safeBaseUrl, resolveChain, isRetryable }; // exported for unit tests
