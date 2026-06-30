@@ -71,16 +71,29 @@ These have no client hook. Two levers:
   observe-only on these surfaces — a platform limit.
 
 ## 10. Roll out to employees (Claude Code = full governance)
+Employees see this same flow — with copy-paste commands and a self-check — on their **My Agent**
+page (`/dashboard`, the page they land on). Point them there; the steps below are the admin's copy.
+
+**Before each employee starts:** install **Claude Code** (CLI or desktop app) and sign in, then
+**generate an agent token** on the My Agent page (Agent token card) — it's pasted during step 3.
+
 Each employee, once:
 ```
 /plugin marketplace add dinesh2648/AIReins      # in Claude Code
 /plugin install aireins@aireins                 # in Claude Code
 aireins install                                 # in a terminal — stages CLI, writes hooks+MCP, sets token/URL
-# restart Claude Code
+# restart Claude Code, then set a notification channel (Slack member ID etc.) on My Agent
 ```
 `aireins install` writes the hooks into `~/.claude/settings.json` (works in the **CLI and the desktop
-Code tab**) and sets the agent token. Fleet alternative: push via **managed-settings** (MDM) so it's
-non-overridable and no per-laptop command is needed.
+Code tab**), registers the `ask_human` MCP, and sets the agent token. Fleet alternative: push via
+**managed-settings** (MDM) so it's non-overridable and no per-laptop command is needed.
+
+**Employee self-check:** ask Claude Code to do something risky (`git push`, delete a file) → a desktop
+approval dialog should appear and escalate to the chosen channel if unanswered (full e2e in §11).
+
+**Keep updated:** when you ship a Reins update, employees re-run inside Claude Code
+`/plugin marketplace update` → `/plugin update aireins`, then `aireins install` again, and restart.
+Token + channel settings are preserved.
 
 ## 11. Verify end-to-end
 1. In Claude Code, run a gated command (e.g. `git push --force`) → desktop dialog → ignore → **Slack
