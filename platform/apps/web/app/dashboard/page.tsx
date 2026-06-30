@@ -223,6 +223,14 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
           <CardDescription>Recommended: the one-command plugin — installs the approval gate + the ask-a-question tool, with no file editing.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
+          <div className="rounded-md border bg-secondary/50 px-3 py-2.5 text-xs space-y-1.5">
+            <p className="font-semibold text-foreground">Before you start</p>
+            <ul className="list-disc pl-4 text-muted-foreground space-y-1 marker:text-foreground">
+              <li>Install <b className="text-foreground">Claude Code</b> (the CLI or the desktop app) and sign in — that&apos;s the tool Reins governs.</li>
+              <li><b className="text-foreground">Generate your agent token</b> in the card above (you&apos;ll paste it in step 3).</li>
+              <li>Takes ~2 minutes. macOS shows approvals as a desktop dialog; the Slack / phone escalation works on any OS.</li>
+            </ul>
+          </div>
           {!token && !me.hasToken && (
             <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during setup (step 3).</div>
           )}
@@ -239,6 +247,16 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
               <li>Then <b className="text-foreground">restart Claude Code</b> and set your notification channel (above). Risky actions pop a desktop dialog and escalate through your org's channels; your agent can also ask you questions via <code>ask_human</code>.</li>
             </ul>
             <p className="text-muted-foreground text-xs">If <code>aireins: command not found</code>, reopen Claude Code once — installing the plugin puts <code>aireins</code> on your PATH at session start — then run line 3. Line 3 also <b className="text-foreground">disables the plugin's own hooks</b> so <code>settings.json</code> is the single source (no double prompts). Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
+          </div>
+
+          <div className="space-y-2 border-t pt-4">
+            <p className="font-semibold">Check it’s working</p>
+            <p className="text-muted-foreground text-xs">In Claude Code, ask it to do something risky — e.g. <code>git push</code> or deleting a file. Reins should pop a <b className="text-foreground">desktop approval dialog</b>; if you don’t answer in time it escalates to your notification channel (set above), where you can approve or deny. Read-only commands run without a prompt.</p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="font-semibold">Keep it updated</p>
+            <p className="text-muted-foreground text-xs">When your admin ships a Reins update, re-run inside Claude Code: <code>/plugin marketplace update</code> → <code>/plugin update aireins</code>, then <code>aireins install</code> again in your terminal, and restart Claude Code. Your token and channel settings are kept.</p>
           </div>
 
           <details className="text-xs border-t pt-3">
