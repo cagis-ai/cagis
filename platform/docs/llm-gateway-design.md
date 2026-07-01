@@ -79,11 +79,17 @@ control plane while adding resilience/cost — *governed routing*, not blind rou
 4. ✅ Dashboard **Routing** page (`/dashboard/routing`, Enterprise/opt-in) — enable toggle, providers
    (baseUrl + masked keys), primary select, ordered fallback chips, connect snippet.
 5. ✅ Deploy: systemd unit (`aireins-llm-gateway`) + nginx `/aireins/llm` (README) + deploy-script restart/health.
+6. ✅ **Usage metering (P1)** — the gateway extracts token usage from each proxied response
+   (streaming SSE + non-streaming JSON), computes cost via `pricing.mjs` (overridable table), and
+   fire-and-forgets `POST /v1/llm/usage` → a `usage_events` row (`source="gateway"`) that feeds the
+   existing Usage dashboard. Endpoint is gateway-only (agent token **+** `AIREINS_GATEWAY_SECRET`)
+   so a bare employee token can't forge usage/cost. Pure logic unit-tested (`pricing`, `usage-extract`).
 
-Phase 2: cost-cap + opt-in cost routing, OpenAI format (Codex), Bedrock(SigV4)/Vertex(OAuth)
-adapters, token compression, per-model maps, usage/cost recording.
-
-Phase 2: cost-cap + opt-in cost routing, OpenAI format (Codex), token compression, per-model maps.
+Roadmap (turning the failover proxy into a full **governed inference layer**):
+- **P2 — front every tool:** OpenAI-compatible `/v1/chat/completions` + Anthropic↔OpenAI translation;
+  finish Bedrock (SigV4) / Vertex (OAuth) signing. Reaches Codex/Cursor/Copilot/SDKs.
+- **P3 — controls:** per-org/user budgets + quotas + rate-limits (enforced off the P1 usage feed),
+  cost/latency-based routing, model aliases, response/prompt caching, and HA (multi-instance + circuit-breaker).
 
 ## Open decisions (lock before building the MVP)
 1. **Providers for v1 fallback:** Anthropic API + **Bedrock Claude** + **Vertex Claude** (same-model

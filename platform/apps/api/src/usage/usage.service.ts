@@ -45,6 +45,25 @@ export class UsageService {
     return rows.length;
   }
 
+  // One LLM call proxied by the Reins LLM gateway → one usage_events row (source="gateway").
+  // Cost is computed gateway-side (pricing table) and passed in; we clamp/validate here. This is
+  // the metering feed for the Usage dashboard (and, later, per-org budgets).
+  async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any): Promise<void> {
+    const int = (v: any) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; };
+    const money = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Number(n.toFixed(6)) : 0; };
+    await this.events.create({
+      id: generateId(), orgId, ts: new Date(),
+      provider: String(rec?.providerType || "anthropic").slice(0, 40),
+      source: "gateway",
+      userEmail: userEmail || null,
+      model: rec?.model ? String(rec.model).slice(0, 200) : null,
+      inputTokens: int(rec?.input_tokens), outputTokens: int(rec?.output_tokens),
+      cacheReadTokens: int(rec?.cache_read_tokens), cacheWriteTokens: int(rec?.cache_write_tokens),
+      costUsd: money(rec?.cost_usd), channel: String(rec?.channel || "cli").slice(0, 20),
+      meta: { providerName: rec?.provider || null, latencyMs: int(rec?.latency_ms), costMatched: rec?.cost_matched !== false },
+    } as any);
+  }
+
   async summary(orgId: string, days = 30) {
     const since = new Date(Date.now() - days * 86400000);
     const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since } } });

@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { UsersModule } from "../users/users.module";
+import { UsageModule } from "../usage/usage.module";
 import { PolicyModule } from "../policy/policy.module";
 import { ApprovalsModule } from "../approvals/approvals.module";
 import { QuestionsModule } from "../questions/questions.module";
@@ -13,7 +14,7 @@ import { TwilioController } from "./twilio.controller";
 import { TeamsController } from "./teams.controller";
 
 @Module({
-  imports: [UsersModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule, ChannelsModule, DlpModule],
+  imports: [UsersModule, UsageModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule, ChannelsModule, DlpModule],
   providers: [AgentTokenGuard, WebhookThrottleGuard],
   controllers: [GatewayController, TwilioController, TeamsController],
 })

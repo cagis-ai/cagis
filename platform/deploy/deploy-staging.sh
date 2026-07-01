@@ -38,6 +38,8 @@ say "Unit tests (gate — abort before any mutation if these fail)"
 # A failure here stops the deploy (set -e) so a broken commit never reaches the running system.
 node --test \
   "$PLATFORM/services/llm-gateway/server.test.mjs" \
+  "$PLATFORM/services/llm-gateway/pricing.test.mjs" \
+  "$PLATFORM/services/llm-gateway/usage-extract.test.mjs" \
   "$PLATFORM/services/mcp-gateway/server.test.mjs" \
   "$REPO/plugin/hooks/claude-approval-hook-v2.test.mjs" \
   "$REPO/plugin/hooks/detectors.test.mjs"

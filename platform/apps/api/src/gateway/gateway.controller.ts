@@ -7,6 +7,7 @@ import { QuestionsService } from "../questions/questions.service";
 import { DispatcherService } from "../slack/dispatcher.service";
 import { DlpService } from "../dlp/dlp.service";
 import { UsersService } from "../users/users.service";
+import { UsageService } from "../usage/usage.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 import { scanWith } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
@@ -40,6 +41,7 @@ export class GatewayController {
     private readonly dispatcher: DispatcherService,
     private readonly dlp: DlpService,
     private readonly users: UsersService,
+    private readonly usage: UsageService,
   ) {}
 
   // Read-only diagnostic: the org's escalation ladder + on-timeout policy, with a flag for
@@ -69,6 +71,20 @@ export class GatewayController {
     const ok = secret.length > 0 && presented.length === secret.length && timingSafeEqual(Buffer.from(presented), Buffer.from(secret));
     if (!ok) throw new ForbiddenException("gateway service secret required");
     return this.users.getRoutingForGateway(req.agent.orgId);
+  }
+
+  // The LLM gateway reports one usage record per proxied model call → a usage_events row
+  // (source="gateway") that feeds the Usage dashboard. Gateway-only, like /routing: require the
+  // shared service secret in addition to the agent token, so a bare employee token can't forge
+  // usage/cost rows (which would later poison per-org budgets).
+  @Post("llm/usage")
+  async llmUsage(@Req() req: any, @Body() b: any) {
+    const secret = process.env.AIREINS_GATEWAY_SECRET || "";
+    const presented = String(req.headers["x-reins-service"] || "");
+    const ok = secret.length > 0 && presented.length === secret.length && timingSafeEqual(Buffer.from(presented), Buffer.from(secret));
+    if (!ok) throw new ForbiddenException("gateway service secret required");
+    await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.username || null, b || {});
+    return { ok: true };
   }
 
   // Agent asks the human a free-form question (delivered to Slack) and blocks for the

@@ -17,6 +17,8 @@ import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { costFor } from "./pricing.mjs";
+import { parseJsonUsage, makeSseScanner } from "./usage-extract.mjs";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -86,6 +88,31 @@ function providerRequest(provider, origin, bodyBuf, clientHeaders, signal) {
   return fetch(origin + "/v1/messages", { method: "POST", headers, body: bodyBuf, signal });
 }
 
+// Best-effort usage metering: once a proxied call finishes, compute cost and record a
+// usage_events row (source="gateway") via the API. Fire-and-forget — a failure here never
+// affects the already-sent client response. Auth = the caller's agent token + the shared
+// service secret (same trust as POST /v1/routing).
+async function reportUsage(token, provider, usage, latencyMs) {
+  if (!usage || !usage.model) return; // nothing measurable (e.g. an error response)
+  const { costUsd, matched } = costFor(usage.model, usage);
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    await fetch(REINS_BASE + "/v1/llm/usage", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-reins-service": GW_SECRET },
+      body: JSON.stringify({
+        provider: provider.name, providerType: provider.type || "anthropic", model: usage.model,
+        input_tokens: usage.input_tokens || 0, output_tokens: usage.output_tokens || 0,
+        cache_read_tokens: usage.cache_read_tokens || 0, cache_write_tokens: usage.cache_write_tokens || 0,
+        cost_usd: costUsd, cost_matched: matched, latency_ms: latencyMs, channel: "cli",
+      }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+  } catch { /* metering is best-effort; swallow */ }
+}
+
 const RELAY_HEADERS = ["cache-control", "request-id", "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining", "retry-after"];
 const isRetryable = (status) => status >= 500 || status === 429 || status === 408;
 const errJson = (res, code, type, message) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type, message } }));
@@ -128,11 +155,26 @@ const server = createServer(async (req, res) => {
     try { up = await providerRequest(provider, origin, bodyBuf, clientHeaders, ctrl.signal); clearTimeout(t); }
     catch (e) { clearTimeout(t); last = `${provider.name}→${e?.message || e}`; continue; }
     if (isRetryable(up.status) && i < chain.length - 1) { last = `${provider.name}→HTTP ${up.status}`; continue; } // failover before streaming starts
-    const headers = { "content-type": up.headers.get("content-type") || "application/json", "x-reins-provider": provider.name };
+    const ct = up.headers.get("content-type") || "application/json";
+    const headers = { "content-type": ct, "x-reins-provider": provider.name };
     for (const h of RELAY_HEADERS) { const v = up.headers.get(h); if (v) headers[h] = v; }
     res.writeHead(up.status, headers);
-    if (up.body) { const s = Readable.fromWeb(up.body); s.on("error", () => { try { res.end(); } catch { /* already closed */ } }); s.pipe(res); }
-    else res.end(await up.text());
+    const started = Date.now();
+    const meter = (usage) => { if (up.status < 400) reportUsage(token, provider, usage, Date.now() - started); }; // 2xx only
+    if (ct.includes("text/event-stream") && up.body) {
+      // Stream through untouched; observe chunks in parallel to extract usage (no buffering).
+      const scanner = makeSseScanner();
+      const s = Readable.fromWeb(up.body);
+      s.on("data", (c) => { try { scanner.push(c.toString("utf8")); } catch { /* ignore scan errors */ } });
+      s.on("error", () => { try { res.end(); } catch { /* already closed */ } });
+      s.on("end", () => meter(scanner.result()));
+      s.pipe(res);
+    } else {
+      // Non-streaming JSON (small): read once, forward, then meter from the parsed body.
+      const text = up.body ? await up.text() : "";
+      res.end(text);
+      meter(parseJsonUsage(text));
+    }
     return;
   }
   errJson(res, 502, "reins_all_providers_failed", `All providers failed (last: ${last}).`);
