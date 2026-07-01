@@ -1,7 +1,7 @@
 // LLM gateway unit tests — runs on `node --test` (no DB, no tsc; pure security-critical logic).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeBaseUrl, resolveChain, isRetryable } from "./server.mjs";
+import { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage } from "./server.mjs";
 
 test("safeBaseUrl allows https public hosts (origin only)", () => {
   assert.equal(safeBaseUrl("https://api.anthropic.com"), "https://api.anthropic.com");
@@ -44,4 +44,25 @@ test("resolveChain: primary first, fallback order, dedup, drops keyless anthropi
 test("resolveChain keeps bedrock/vertex placeholders (phase-2, no key required yet)", () => {
   const policy = { primary: "aws", fallback: [], providers: { aws: { type: "bedrock" } } };
   assert.deepEqual(resolveChain(policy).map((p) => p.name), ["aws"]);
+});
+
+test("resolveChain is format-aware: anthropic vs openai providers filtered per dialect", () => {
+  const policy = {
+    primary: "cl", fallback: ["oai", "aws"],
+    providers: { cl: { type: "anthropic", key: "k" }, oai: { type: "openai", key: "k" }, aws: { type: "bedrock" } },
+  };
+  // /v1/messages (default) → anthropic + bedrock, NOT the openai provider
+  assert.deepEqual(resolveChain(policy, "anthropic").map((p) => p.name), ["cl", "aws"]);
+  // /v1/chat/completions → only the openai provider
+  assert.deepEqual(resolveChain(policy, "openai").map((p) => p.name), ["oai"]);
+});
+
+test("forceOpenAiStreamUsage injects include_usage only for streaming requests", () => {
+  const streamed = JSON.parse(forceOpenAiStreamUsage(Buffer.from(JSON.stringify({ model: "gpt-4o", stream: true }))).toString());
+  assert.equal(streamed.stream_options.include_usage, true);
+  // non-stream request is untouched
+  const plain = Buffer.from(JSON.stringify({ model: "gpt-4o" }));
+  assert.equal(forceOpenAiStreamUsage(plain).toString(), plain.toString());
+  // garbage body forwarded as-is (no throw)
+  assert.equal(forceOpenAiStreamUsage(Buffer.from("not json")).toString(), "not json");
 });

@@ -2,7 +2,7 @@
 // including events split across chunk boundaries (the fiddly bit).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseJsonUsage, makeSseScanner } from "./usage-extract.mjs";
+import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner } from "./usage-extract.mjs";
 
 test("parseJsonUsage reads usage + model from a non-streaming response", () => {
   const body = JSON.stringify({
@@ -43,4 +43,31 @@ test("SSE scanner returns null before any usage-bearing event (e.g. pings only)"
   const s = makeSseScanner();
   s.push('event: ping\ndata: {"type":"ping"}\n\n');
   assert.equal(s.result(), null);
+});
+
+test("parseOpenAiUsage splits cached from prompt tokens (so cost isn't double-counted)", () => {
+  const body = JSON.stringify({
+    model: "gpt-4o-2024-08-06",
+    usage: { prompt_tokens: 100, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 40 } },
+  });
+  assert.deepEqual(parseOpenAiUsage(body), {
+    model: "gpt-4o-2024-08-06", input_tokens: 60, output_tokens: 30, cache_read_tokens: 40, cache_write_tokens: 0,
+  });
+});
+
+test("parseOpenAiUsage returns null on non-JSON and error payloads", () => {
+  assert.equal(parseOpenAiUsage("nope"), null);
+  assert.equal(parseOpenAiUsage(JSON.stringify({ error: { message: "x" } })), null);
+});
+
+test("OpenAI SSE scanner picks model + final-chunk usage; null if usage never arrives", () => {
+  const s = makeOpenAiSseScanner();
+  s.push('data: {"model":"gpt-4o-mini","choices":[{"delta":{"content":"hi"}}]}\n\n');
+  s.push('data: {"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}\n\n');
+  s.push("data: [DONE]\n\n");
+  assert.deepEqual(s.result(), { model: "gpt-4o-mini", input_tokens: 12, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 });
+
+  const noUsage = makeOpenAiSseScanner();
+  noUsage.push('data: {"model":"gpt-4o-mini","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n');
+  assert.equal(noUsage.result(), null);
 });

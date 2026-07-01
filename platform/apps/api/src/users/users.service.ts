@@ -116,7 +116,7 @@ export class UsersService {
     for (const [n, pr] of Object.entries((body?.providers as any) || {})) {
       const name = String(n).trim();
       if (!name) continue;
-      const type = ["anthropic", "bedrock", "vertex"].includes((pr as any)?.type) ? (pr as any).type : "anthropic";
+      const type = ["anthropic", "openai", "bedrock", "vertex"].includes((pr as any)?.type) ? (pr as any).type : "anthropic";
       const baseUrl = String((pr as any)?.baseUrl || "").trim();
       if (baseUrl && !/^https:\/\//i.test(baseUrl)) throw new BadRequestException(`provider '${name}' baseUrl must be https:// (got '${baseUrl}')`);
       let keyEnc = cur[name]?.keyEnc; // keep existing unless a fresh (non-masked) key is supplied

@@ -86,8 +86,12 @@ control plane while adding resilience/cost — *governed routing*, not blind rou
    so a bare employee token can't forge usage/cost. Pure logic unit-tested (`pricing`, `usage-extract`).
 
 Roadmap (turning the failover proxy into a full **governed inference layer**):
-- **P2 — front every tool:** OpenAI-compatible `/v1/chat/completions` + Anthropic↔OpenAI translation;
-  finish Bedrock (SigV4) / Vertex (OAuth) signing. Reaches Codex/Cursor/Copilot/SDKs.
+- **P2a ✅ — OpenAI surface:** `/v1/chat/completions` passthrough to `openai`-type providers, with
+  failover, usage metering (injects `stream_options.include_usage`), and OpenAI-shaped errors.
+  `resolveChain` is format-aware (anthropic vs openai providers). Codex/OpenAI-SDK tools route via
+  `OPENAI_BASE_URL=<gateway>/v1`. Routing dashboard gained a provider-type selector + dual snippet.
+- **P2b — Bedrock/Vertex signing:** replace the 501 stubs with SigV4 / GCP-OAuth (same-model
+  resilience on the Anthropic path); implement SigV4 against AWS's published test vectors.
 - **P3 — controls:** per-org/user budgets + quotas + rate-limits (enforced off the P1 usage feed),
   cost/latency-based routing, model aliases, response/prompt caching, and HA (multi-instance + circuit-breaker).
 

@@ -60,3 +60,50 @@ export function makeSseScanner() {
     },
   };
 }
+
+// ---- OpenAI Chat Completions shapes -------------------------------------------------------------
+// OpenAI's usage.prompt_tokens INCLUDES cached tokens, so we split input vs cache_read to avoid
+// double-charging (costFor prices them separately). completion_tokens = output.
+function openAiUsage(u, model) {
+  if (!u && !model) return null;
+  const prompt = n(u?.prompt_tokens);
+  const cached = n(u?.prompt_tokens_details?.cached_tokens);
+  return {
+    model: model || undefined,
+    input_tokens: Math.max(0, prompt - cached),
+    output_tokens: n(u?.completion_tokens),
+    cache_read_tokens: cached,
+    cache_write_tokens: 0,
+  };
+}
+
+export function parseOpenAiUsage(text) {
+  let j;
+  try { j = JSON.parse(text); } catch { return null; }
+  if (!j || j.error) return null;
+  return openAiUsage(j.usage, j.model);
+}
+
+// OpenAI streaming only emits usage when the request set stream_options.include_usage:true (the
+// gateway injects that). Chunks are `data: {…}` lines ending with `data: [DONE]`; model is on each
+// chunk, usage on the final one. Returns null if no usage was seen (no token data to record).
+export function makeOpenAiSseScanner() {
+  let buf = "", model, usage = null, seen = false;
+  return {
+    push(chunk) {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        const m = line.match(/^data:\s*(.+)$/);
+        if (!m) continue;
+        const payload = m[1].trim();
+        if (payload === "[DONE]") continue;
+        let ev; try { ev = JSON.parse(payload); } catch { continue; }
+        if (ev.model) model = ev.model;
+        if (ev.usage) { usage = ev.usage; seen = true; }
+      }
+    },
+    result() { return seen ? openAiUsage(usage, model) : null; },
+  };
+}

@@ -18,7 +18,7 @@ import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { costFor } from "./pricing.mjs";
-import { parseJsonUsage, makeSseScanner } from "./usage-extract.mjs";
+import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner } from "./usage-extract.mjs";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -70,22 +70,55 @@ async function getPolicy(token) {
   } catch { return { error: "unavailable" }; }
 }
 
-function resolveChain(policy) {
+// A provider serves one API dialect: openai-type for /v1/chat/completions, anthropic/bedrock/vertex
+// (same model class) for /v1/messages. Filter the chain to providers that speak the requested API.
+function providerCompatible(type, api) {
+  const t = type || "anthropic";
+  return api === "openai" ? t === "openai" : (t === "anthropic" || t === "bedrock" || t === "vertex");
+}
+function resolveChain(policy, api = "anthropic") {
   const provs = policy.providers || {};
   const names = [policy.primary, ...(Array.isArray(policy.fallback) ? policy.fallback : [])].filter(Boolean);
   const seen = new Set();
-  return names.filter((n) => !seen.has(n) && seen.add(n)).map((n) => ({ name: n, ...(provs[n] || {}) })).filter((p) => p.key || p.type === "bedrock" || p.type === "vertex");
+  return names
+    .filter((n) => !seen.has(n) && seen.add(n))
+    .map((n) => ({ name: n, ...(provs[n] || {}) }))
+    .filter((p) => providerCompatible(p.type, api))
+    .filter((p) => p.key || p.type === "bedrock" || p.type === "vertex");
 }
 
-// Send the Anthropic Messages request to one provider (validated origin). Bedrock/Vertex need
-// SigV4/GCP-OAuth signing — phase-2 (returns 501 → treated as retryable so the chain moves on).
-function providerRequest(provider, origin, bodyBuf, clientHeaders, signal) {
+// Send the request to one provider (validated origin), in the dialect the client used.
+//   openai    → POST {origin}/v1/chat/completions, Bearer key   (OpenAI + OpenAI-compatible)
+//   anthropic → POST {origin}/v1/messages, x-api-key             (Anthropic API)
+// Bedrock/Vertex (same-model resilience on the anthropic path) need SigV4 / GCP-OAuth signing —
+// P2b (returns 501 → treated as retryable so the chain moves on).
+function providerRequest(provider, origin, bodyBuf, clientHeaders, signal, api = "anthropic") {
+  if (api === "openai") {
+    return fetch(origin + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${provider.key}` },
+      body: bodyBuf, signal,
+    });
+  }
   if (provider.type && provider.type !== "anthropic") {
-    return Promise.resolve(new Response(JSON.stringify({ type: "error", error: { type: "reins_provider_unsupported", message: `provider type '${provider.type}' not yet supported (phase 2)` } }), { status: 501, headers: { "content-type": "application/json" } }));
+    return Promise.resolve(new Response(JSON.stringify({ type: "error", error: { type: "reins_provider_unsupported", message: `provider type '${provider.type}' not yet supported (P2b: Bedrock/Vertex signing)` } }), { status: 501, headers: { "content-type": "application/json" } }));
   }
   const headers = { "content-type": "application/json", "anthropic-version": clientHeaders["anthropic-version"] || "2023-06-01", "x-api-key": provider.key };
   if (clientHeaders["anthropic-beta"]) headers["anthropic-beta"] = clientHeaders["anthropic-beta"];
   return fetch(origin + "/v1/messages", { method: "POST", headers, body: bodyBuf, signal });
+}
+
+// Ensure OpenAI streaming responses carry usage (only emitted when stream_options.include_usage is
+// set). Parse-and-augment the body; forward as-is on any parse failure or non-stream request.
+function forceOpenAiStreamUsage(bodyBuf) {
+  try {
+    const j = JSON.parse(bodyBuf.toString("utf8"));
+    if (j && j.stream === true && !(j.stream_options && j.stream_options.include_usage)) {
+      j.stream_options = { ...(j.stream_options || {}), include_usage: true };
+      return Buffer.from(JSON.stringify(j));
+    }
+  } catch { /* forward original */ }
+  return bodyBuf;
 }
 
 // Best-effort usage metering: once a proxied call finishes, compute cost and record a
@@ -128,31 +161,39 @@ function readBody(req) {
 const server = createServer(async (req, res) => {
   const path = (req.url || "/").split("?")[0].replace(/\/{2,}/g, "/");
   if (req.method === "GET" && path.endsWith("/healthz")) { res.writeHead(200).end("ok"); return; }
-  if (req.method !== "POST" || !path.endsWith("/v1/messages")) { errJson(res, 404, "not_found", "Reins LLM gateway: POST /v1/messages only"); return; }
+  // Dialect is chosen by the path: OpenAI clients hit /v1/chat/completions, Anthropic /v1/messages.
+  const api = path.endsWith("/v1/chat/completions") ? "openai" : path.endsWith("/v1/messages") ? "anthropic" : null;
+  if (req.method !== "POST" || !api) { errJson(res, 404, "not_found", "Reins LLM gateway: POST /v1/messages (Anthropic) or /v1/chat/completions (OpenAI)."); return; }
+  // Emit errors in the caller's dialect so its SDK can parse them.
+  const emitErr = (code, type, message) => api === "openai"
+    ? res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ error: { message, type, code: type } }))
+    : errJson(res, code, type, message);
 
   const token = bearer(req);
-  if (!token) { errJson(res, 401, "authentication_error", "Set ANTHROPIC_API_KEY to your Reins agent token."); return; }
+  if (!token) { emitErr(401, "authentication_error", "Set your Reins agent token as the API key."); return; }
   const { policy, error } = await getPolicy(token);
-  if (error === "auth") { errJson(res, 401, "authentication_error", "Reins: token rejected."); return; }
-  if (error === "unavailable" || !policy) { errJson(res, 503, "reins_unavailable", "Reins routing service unavailable — try again."); return; }
-  if (!policy.enabled) { errJson(res, 503, "reins_routing_disabled", "Reins routing is off for your org — remove ANTHROPIC_BASE_URL to use the provider directly."); return; }
+  if (error === "auth") { emitErr(401, "authentication_error", "Reins: token rejected."); return; }
+  if (error === "unavailable" || !policy) { emitErr(503, "reins_unavailable", "Reins routing service unavailable — try again."); return; }
+  if (!policy.enabled) { emitErr(503, "reins_routing_disabled", "Reins routing is off for your org — point the client at the provider directly."); return; }
 
-  const chain = resolveChain(policy);
-  if (!chain.length) { errJson(res, 502, "reins_no_providers", "No usable providers configured in your routing policy."); return; }
+  const chain = resolveChain(policy, api);
+  if (!chain.length) { emitErr(502, "reins_no_providers", `No usable ${api} providers configured in your routing policy.`); return; }
 
   let bodyBuf;
-  try { bodyBuf = await readBody(req); } catch { errJson(res, 413, "request_too_large", `Request body exceeds ${MAX_BODY} bytes.`); return; }
+  try { bodyBuf = await readBody(req); } catch { emitErr(413, "request_too_large", `Request body exceeds ${MAX_BODY} bytes.`); return; }
   const clientHeaders = { "anthropic-version": req.headers["anthropic-version"], "anthropic-beta": req.headers["anthropic-beta"] };
+  const outBody = api === "openai" ? forceOpenAiStreamUsage(bodyBuf) : bodyBuf; // force usage in OpenAI streams
+  const defaultOrigin = api === "openai" ? "https://api.openai.com" : "https://api.anthropic.com";
 
   let last = "";
   for (let i = 0; i < chain.length; i++) {
     const provider = chain[i];
-    const origin = safeBaseUrl(String(provider.baseUrl || "https://api.anthropic.com"));
+    const origin = safeBaseUrl(String(provider.baseUrl || defaultOrigin));
     if (!origin) { last = `${provider.name}→unsafe baseUrl (need https, non-private host)`; continue; }
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), CONNECT_TIMEOUT_MS); // first-byte timeout; cleared once headers arrive
     let up;
-    try { up = await providerRequest(provider, origin, bodyBuf, clientHeaders, ctrl.signal); clearTimeout(t); }
+    try { up = await providerRequest(provider, origin, outBody, clientHeaders, ctrl.signal, api); clearTimeout(t); }
     catch (e) { clearTimeout(t); last = `${provider.name}→${e?.message || e}`; continue; }
     if (isRetryable(up.status) && i < chain.length - 1) { last = `${provider.name}→HTTP ${up.status}`; continue; } // failover before streaming starts
     const ct = up.headers.get("content-type") || "application/json";
@@ -163,7 +204,7 @@ const server = createServer(async (req, res) => {
     const meter = (usage) => { if (up.status < 400) reportUsage(token, provider, usage, Date.now() - started); }; // 2xx only
     if (ct.includes("text/event-stream") && up.body) {
       // Stream through untouched; observe chunks in parallel to extract usage (no buffering).
-      const scanner = makeSseScanner();
+      const scanner = api === "openai" ? makeOpenAiSseScanner() : makeSseScanner();
       const s = Readable.fromWeb(up.body);
       s.on("data", (c) => { try { scanner.push(c.toString("utf8")); } catch { /* ignore scan errors */ } });
       s.on("error", () => { try { res.end(); } catch { /* already closed */ } });
@@ -173,11 +214,11 @@ const server = createServer(async (req, res) => {
       // Non-streaming JSON (small): read once, forward, then meter from the parsed body.
       const text = up.body ? await up.text() : "";
       res.end(text);
-      meter(parseJsonUsage(text));
+      meter(api === "openai" ? parseOpenAiUsage(text) : parseJsonUsage(text));
     }
     return;
   }
-  errJson(res, 502, "reins_all_providers_failed", `All providers failed (last: ${last}).`);
+  emitErr(502, "reins_all_providers_failed", `All providers failed (last: ${last}).`);
 });
 
 server.requestTimeout = 0; // model streams run long; per-attempt first-byte timeout guards connects
@@ -188,4 +229,4 @@ server.headersTimeout = 76_000;
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
 
-export { safeBaseUrl, resolveChain, isRetryable }; // exported for unit tests
+export { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage }; // exported for unit tests

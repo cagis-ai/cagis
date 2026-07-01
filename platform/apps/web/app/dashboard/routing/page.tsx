@@ -11,12 +11,13 @@ type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
 type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider> };
 const EMPTY: Policy = { enabled: false, primary: "", fallback: [], providers: {} };
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
-const MCP = API.replace(/\/api\/?$/, "/llm");
+const LLM = API.replace(/\/api\/?$/, "/llm"); // Reins LLM gateway base (sibling of the API path)
+const defaultBase = (type: string) => (type === "openai" ? "https://api.openai.com" : "https://api.anthropic.com");
 
 export default function RoutingPage() {
   const [p, setP] = useState<Policy>(EMPTY);
   const [keys, setKeys] = useState<Record<string, string>>({}); // new/changed provider keys (blank = keep existing)
-  const [np, setNp] = useState({ name: "", baseUrl: "https://api.anthropic.com", key: "" });
+  const [np, setNp] = useState({ name: "", type: "anthropic", baseUrl: "https://api.anthropic.com", key: "" });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -39,9 +40,9 @@ export default function RoutingPage() {
   function addProvider() {
     const name = np.name.trim().replace(/\s+/g, "_");
     if (!name || p.providers[name]) return;
-    setP({ ...p, providers: { ...p.providers, [name]: { type: "anthropic", baseUrl: np.baseUrl.trim() } }, primary: p.primary || name });
+    setP({ ...p, providers: { ...p.providers, [name]: { type: np.type, baseUrl: np.baseUrl.trim() } }, primary: p.primary || name });
     if (np.key.trim()) setKeys({ ...keys, [name]: np.key.trim() });
-    setNp({ name: "", baseUrl: "https://api.anthropic.com", key: "" });
+    setNp({ name: "", type: "anthropic", baseUrl: "https://api.anthropic.com", key: "" });
   }
   function removeProvider(n: string) {
     const providers = { ...p.providers }; delete providers[n];
@@ -73,13 +74,13 @@ export default function RoutingPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Providers</CardTitle>
-              <CardDescription>Anthropic-compatible endpoints (base URL + key). Keys are stored AES-encrypted; leave a key blank to keep the saved one. <span className="text-muted-foreground">Bedrock/Vertex adapters are coming (phase 2).</span></CardDescription>
+              <CardDescription>Anthropic- or OpenAI-compatible endpoints (pick the type + base URL + key). Keys are stored AES-encrypted; leave a key blank to keep the saved one. <span className="text-muted-foreground">Bedrock/Vertex signing is coming (P2b).</span></CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {names.length === 0 && <div className="text-sm text-muted-foreground">No providers yet — add your primary below.</div>}
               {names.map((n) => (
                 <div key={n} className="flex flex-wrap items-center gap-2 border-b pb-3 last:border-0">
-                  <span className="font-mono text-sm w-32 shrink-0">{n}{p.primary === n && <Badge variant="primary" className="ml-1">primary</Badge>}</span>
+                  <span className="font-mono text-sm w-40 shrink-0">{n} <Badge variant="muted">{p.providers[n].type || "anthropic"}</Badge>{p.primary === n && <Badge variant="primary" className="ml-1">primary</Badge>}</span>
                   <Input className="h-9 flex-1 min-w-[200px] font-mono text-xs" value={p.providers[n].baseUrl || ""} placeholder="https://api.anthropic.com" onChange={(e) => setP({ ...p, providers: { ...p.providers, [n]: { ...p.providers[n], baseUrl: e.target.value } } })} />
                   <Input className="h-9 w-48 font-mono text-xs" type="password" value={keys[n] ?? ""} placeholder={p.providers[n].hasKey ? "•••• set — blank keeps it" : "provider API key"} onChange={(e) => setKeys({ ...keys, [n]: e.target.value })} />
                   <Button size="sm" variant="ghost" disabled={saving} onClick={() => removeProvider(n)} aria-label={`Remove ${n}`}><X className="h-4 w-4" /></Button>
@@ -87,6 +88,10 @@ export default function RoutingPage() {
               ))}
               <form onSubmit={(e) => { e.preventDefault(); addProvider(); }} className="flex flex-wrap items-center gap-2 pt-1">
                 <Input className="h-9 w-32" value={np.name} placeholder="name" onChange={(e) => setNp({ ...np, name: e.target.value })} />
+                <select className="h-9 rounded-md border bg-background px-2 text-xs" value={np.type} onChange={(e) => { const type = e.target.value; setNp({ ...np, type, baseUrl: defaultBase(type) }); }}>
+                  <option value="anthropic">anthropic</option>
+                  <option value="openai">openai</option>
+                </select>
                 <Input className="h-9 flex-1 min-w-[200px] font-mono text-xs" value={np.baseUrl} placeholder="base URL" onChange={(e) => setNp({ ...np, baseUrl: e.target.value })} />
                 <Input className="h-9 w-48 font-mono text-xs" type="password" value={np.key} placeholder="API key" onChange={(e) => setNp({ ...np, key: e.target.value })} />
                 <Button type="submit" size="sm" variant="outline"><Plus className="h-4 w-4" /> Add</Button>
@@ -131,10 +136,12 @@ export default function RoutingPage() {
 
           <Card>
             <CardHeader><CardTitle className="text-base">Connect a coding tool</CardTitle></CardHeader>
-            <CardContent className="text-sm space-y-1">
-              <p>Set in Claude Code / Cursor (per developer):</p>
-              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`ANTHROPIC_BASE_URL=${MCP}\nANTHROPIC_API_KEY=<your Reins agent token>`}</pre>
-              <p className="text-muted-foreground text-xs">The gateway routes as you (per-org policy + fallback) and tags responses with <code>X-Reins-Provider</code>. It's a dependency — turning routing off here makes it return 503 so clients revert to the provider directly.</p>
+            <CardContent className="text-sm space-y-2">
+              <p>Claude Code / Cursor (<b>Anthropic</b> API):</p>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`ANTHROPIC_BASE_URL=${LLM}\nANTHROPIC_API_KEY=<your Reins agent token>`}</pre>
+              <p>Codex / OpenAI-SDK tools (<b>OpenAI</b> API):</p>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`OPENAI_BASE_URL=${LLM}/v1\nOPENAI_API_KEY=<your Reins agent token>`}</pre>
+              <p className="text-muted-foreground text-xs">The gateway routes as you (per-org policy + fallback), meters token usage + cost to the <b>Usage</b> dashboard, and tags responses with <code>X-Reins-Provider</code>. It's a dependency — turning routing off here makes it return 503 so clients revert to the provider directly.</p>
             </CardContent>
           </Card>
         </>
