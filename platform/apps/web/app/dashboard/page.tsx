@@ -67,27 +67,6 @@ export default function MyAgentPage() {
 aireins install        # ← one command: stages CLI, writes approval hooks (CLI + desktop), sets URL + token
 # restart Claude Code`;
 
-  const downloadCmd = `mkdir -p ~/.aiactions && \\
-curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-approval-hook-v2.mjs`;
-
-  const settingsJson = `{
-  "disableAllHooks": false,
-  "env": {
-    "AIREINS_POLICY_URL": "${API}/v1/policy/evaluate",
-    "AIREINS_APPROVALS_URL": "${API}/v1/approvals",
-    "AIREINS_TOKEN": "${token || "<generate a token above>"}",
-    "AIREINS_FAIL_MODE": "deny"
-  },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*",
-        "hooks": [{ "type": "command", "command": "node ~/.aiactions/claude-approval-hook-v2.mjs" }]
-      }
-    ]
-  }
-}`;
-
   const MCP_URL = API.replace(/\/api\/?$/, "/mcp"); // Reins MCP gateway = sibling of the API path
 
   if (!me) return <div className="text-muted-foreground">Loading…</div>;
@@ -220,16 +199,11 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Connect your laptop</CardTitle>
-          <CardDescription>Recommended: the one-command plugin — installs the approval gate + the ask-a-question tool, with no file editing.</CardDescription>
+          <CardDescription>One command finishes setup — installs the approval gate + the ask-a-question tool, no file editing. ~2 minutes.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
-          <div className="rounded-md border bg-secondary/50 px-3 py-2.5 text-xs space-y-1.5">
-            <p className="font-semibold text-foreground">Before you start</p>
-            <ul className="list-disc pl-4 text-muted-foreground space-y-1 marker:text-foreground">
-              <li>Install <b className="text-foreground">Claude Code</b> (the CLI or the desktop app) and sign in — that&apos;s the tool Reins governs.</li>
-              <li><b className="text-foreground">Generate your agent token</b> in the card above (you&apos;ll paste it in step 3).</li>
-              <li>Takes ~2 minutes. macOS shows approvals as a desktop dialog; the Slack / phone escalation works on any OS.</li>
-            </ul>
+          <div className="rounded-md border bg-secondary/50 px-3 py-2.5 text-xs">
+            <span className="font-semibold text-foreground">Before you start:</span> <span className="text-muted-foreground">install <b className="text-foreground">Claude Code</b> (CLI or desktop) and sign in, and <b className="text-foreground">generate your agent token</b> in the card above — you’ll paste it in step 3.</span>
           </div>
           {!token && !me.hasToken && (
             <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during setup (step 3).</div>
@@ -244,7 +218,7 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
             <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1.5 marker:text-foreground">
               <li><b className="text-foreground">Lines 1–2</b> run inside <b className="text-foreground">Claude Code</b> — paste one at a time (wait for the first to finish before the second).</li>
               <li><b className="text-foreground">Line 3</b> (<code>aireins install</code>) runs in your <b className="text-foreground">terminal</b> — this is the one command that finishes setup: it stages the CLI, <b className="text-foreground">writes the approval hooks into <code>~/.claude/settings.json</code></b> (so governance works in both the CLI <i>and</i> the desktop app), registers the <code>ask_human</code> MCP, then prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) + <b className="text-foreground">agent token</b> and verifies it.</li>
-              <li>Then <b className="text-foreground">restart Claude Code</b> and set your notification channel (above). Risky actions pop a desktop dialog and escalate through your org's channels; your agent can also ask you questions via <code>ask_human</code>.</li>
+              <li>Then <b className="text-foreground">restart Claude Code</b>. Risky actions pop a desktop dialog; <span className="text-muted-foreground">if your org routes approvals to a channel, set it above.</span> Your agent can also ask you questions via <code>ask_human</code>.</li>
             </ul>
             <p className="text-muted-foreground text-xs">If <code>aireins: command not found</code>, reopen Claude Code once — installing the plugin puts <code>aireins</code> on your PATH at session start — then run line 3. Line 3 also <b className="text-foreground">disables the plugin's own hooks</b> so <code>settings.json</code> is the single source (no double prompts). Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
           </div>
@@ -258,28 +232,6 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
             <p className="font-semibold">Keep it updated</p>
             <p className="text-muted-foreground text-xs">When your admin ships a Reins update, re-run inside Claude Code: <code>/plugin marketplace update</code> → <code>/plugin update aireins</code>, then <code>aireins install</code> again in your terminal, and restart Claude Code. Your token and channel settings are kept.</p>
           </div>
-
-          <details className="text-xs border-t pt-3">
-            <summary className="cursor-pointer text-primary font-medium">Prefer manual setup (no plugin)?</summary>
-            <div className="space-y-4 mt-3">
-              <div className="space-y-2">
-                <p className="font-semibold">A — Download the agent file</p>
-                <p className="text-muted-foreground">Open <b>Terminal</b> (⌘-Space → “Terminal”), paste and press Enter:</p>
-                <div className="relative">
-                  <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 leading-relaxed">{downloadCmd}</pre>
-                  <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(downloadCmd)}><Copy className="h-4 w-4" /></Button>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <p className="font-semibold">B — Merge into <code>~/.claude/settings.json</code></p>
-                <div className="relative">
-                  <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 leading-relaxed">{settingsJson}</pre>
-                  <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(settingsJson)}><Copy className="h-4 w-4" /></Button>
-                </div>
-              </div>
-              <p className="text-muted-foreground">Then set your notification channel above and restart Claude Code.</p>
-            </div>
-          </details>
         </CardContent>
       </Card>
 
