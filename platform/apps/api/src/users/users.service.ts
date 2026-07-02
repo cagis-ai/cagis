@@ -3,6 +3,12 @@ import { InjectModel } from "@nestjs/sequelize";
 import { User, Org } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId, encryptSecret, decryptSecret } from "../common/crypto";
 
+// Coerce to a positive finite number or null (used for optional USD budget limits).
+function numOrNull(v: any): number | null {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 // Capability toggles (org + per-user). Absent/true = enabled; only an explicit `false` disables.
 export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory", "forensics", "hosted_visibility"];
 export function effectiveCaps(stored: any): Record<string, boolean> {
@@ -132,6 +138,29 @@ export class UsersService {
     };
     await this.orgs.update({ routingPolicy: next }, { where: { id: orgId } });
     return this.getRoutingPolicy(orgId);
+  }
+
+  // LLM spend budgets (per-org + per-user monthly USD caps). Enforced by the gateway off usage_events.
+  async getBudgetPolicy(orgId: string) {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.budgetPolicy as any) || {};
+    return {
+      enabled: !!p.enabled,
+      monthlyUsdLimit: numOrNull(p.monthlyUsdLimit),
+      perUserMonthlyUsdLimit: numOrNull(p.perUserMonthlyUsdLimit),
+      onExceed: p.onExceed === "warn" ? "warn" : "block",
+    };
+  }
+
+  async setBudgetPolicy(orgId: string, body: any) {
+    const next = {
+      enabled: !!body?.enabled,
+      monthlyUsdLimit: numOrNull(body?.monthlyUsdLimit),
+      perUserMonthlyUsdLimit: numOrNull(body?.perUserMonthlyUsdLimit),
+      onExceed: body?.onExceed === "warn" ? "warn" : "block",
+    };
+    await this.orgs.update({ budgetPolicy: next }, { where: { id: orgId } });
+    return this.getBudgetPolicy(orgId);
   }
 
   // Gateway-facing: decrypt provider keys so the LLM gateway can call upstream. Agent-token only.

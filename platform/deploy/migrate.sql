@@ -99,6 +99,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS api_token_enc text;
 -- providers{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted at rest.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS routing_policy jsonb;
 
+-- LLM spend budgets (enforced by the gateway off usage_events). { enabled, monthlyUsdLimit,
+-- perUserMonthlyUsdLimit, onExceed:"block"|"warn" }. Calendar-month window.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS budget_policy jsonb;
+
 -- Org-level capability toggles (effective = org AND user; absent = enabled).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 

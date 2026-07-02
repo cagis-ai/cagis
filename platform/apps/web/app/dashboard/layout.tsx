@@ -4,7 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
 const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] };
@@ -21,6 +21,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark },
     { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck },
     { href: "/dashboard/routing", label: "LLM routing", icon: Route },
+    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet },
     DLP_ITEM,
     { href: "/dashboard/team", label: "Team", icon: Users },
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
@@ -39,6 +40,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark },
     { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck },
     { href: "/dashboard/routing", label: "LLM routing", icon: Route },
+    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet },
     DLP_ITEM,
   ],
 };
@@ -72,7 +74,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   // Enterprise-only dashboards (their data comes from Enterprise-plan APIs). Hidden on Team.
-  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance", "/dashboard/routing"]);
+  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance", "/dashboard/routing", "/dashboard/budgets"]);
   const nav = (NAV[me.role] || NAV.member).filter((item) => me.plan === "enterprise" || !ENTERPRISE_HREFS.has(item.href));
   const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : "Member";
 

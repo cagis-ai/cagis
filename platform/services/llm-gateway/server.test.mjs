@@ -1,7 +1,7 @@
 // LLM gateway unit tests — runs on `node --test` (no DB, no tsc; pure security-critical logic).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage } from "./server.mjs";
+import { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage, budgetError } from "./server.mjs";
 
 test("safeBaseUrl allows https public hosts (origin only)", () => {
   assert.equal(safeBaseUrl("https://api.anthropic.com"), "https://api.anthropic.com");
@@ -55,6 +55,16 @@ test("resolveChain is format-aware: anthropic vs openai providers filtered per d
   assert.deepEqual(resolveChain(policy, "anthropic").map((p) => p.name), ["cl", "aws"]);
   // /v1/chat/completions → only the openai provider
   assert.deepEqual(resolveChain(policy, "openai").map((p) => p.name), ["oai"]);
+});
+
+test("budgetError blocks only when the verdict is hard-blocked (warn/over/none pass)", () => {
+  assert.equal(budgetError({}), null); // no budget verdict
+  assert.equal(budgetError({ budget: { enabled: true, over: false, blocked: false } }), null);
+  assert.equal(budgetError({ budget: { enabled: true, over: true, blocked: false } }), null); // warn mode → proceed
+  const e = budgetError({ budget: { enabled: true, over: true, blocked: true, reason: "Org monthly LLM budget of $500 reached." } });
+  assert.equal(e.code, 429);
+  assert.equal(e.type, "reins_budget_exceeded");
+  assert.match(e.message, /\$500/);
 });
 
 test("forceOpenAiStreamUsage injects include_usage only for streaming requests", () => {

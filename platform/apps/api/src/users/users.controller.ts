@@ -111,6 +111,23 @@ export class UsersController {
     return { ok: true, ...(await this.users.setRoutingPolicy(orgId, b || {})) };
   }
 
+  // LLM spend budgets (admin). Enforced by the gateway off usage_events.
+  @Get("org/budget")
+  async getBudget(@Req() req: any, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getBudgetPolicy(orgId);
+  }
+
+  @Put("org/budget")
+  async setBudget(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    return { ok: true, ...(await this.users.setBudgetPolicy(orgId, b || {})) };
+  }
+
   @Put("org/capabilities")
   async setOrgCaps(@Req() req: any, @Body() b: any) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();

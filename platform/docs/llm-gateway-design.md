@@ -92,8 +92,13 @@ Roadmap (turning the failover proxy into a full **governed inference layer**):
   `OPENAI_BASE_URL=<gateway>/v1`. Routing dashboard gained a provider-type selector + dual snippet.
 - **P2b — Bedrock/Vertex signing:** replace the 501 stubs with SigV4 / GCP-OAuth (same-model
   resilience on the Anthropic path); implement SigV4 against AWS's published test vectors.
-- **P3 — controls:** per-org/user budgets + quotas + rate-limits (enforced off the P1 usage feed),
-  cost/latency-based routing, model aliases, response/prompt caching, and HA (multi-instance + circuit-breaker).
+- **P3a ✅ — budgets:** per-org + per-user monthly USD limits (block or warn), enforced by the
+  gateway off the P1 usage feed. The verdict rides on the cached `/v1/routing` response (~30s-eventual),
+  so there's no extra per-request round-trip; hard-block → 429 `reins_budget_exceeded`, warn →
+  `X-Reins-Budget: over` header. Admin `GET/PUT /org/budget` + `GET /usage/budget-status` + Budgets
+  dashboard page (spend-vs-limit bar). `budgetVerdict` is pure; gateway `budgetError` unit-tested.
+- **P3b — the rest:** quotas/rate-limits, cost/latency-based routing, model aliases, response/prompt
+  caching, HA (multi-instance + circuit-breaker).
 
 ## Open decisions (lock before building the MVP)
 1. **Providers for v1 fallback:** Anthropic API + **Bedrock Claude** + **Vertex Claude** (same-model

@@ -148,6 +148,14 @@ async function reportUsage(token, provider, usage, latencyMs) {
 
 const RELAY_HEADERS = ["cache-control", "request-id", "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining", "retry-after"];
 const isRetryable = (status) => status >= 500 || status === 429 || status === 408;
+
+// Budget gate: the /v1/routing response carries a budget verdict (computed by the API off usage).
+// Return the client error to send when hard-blocked, else null (allowed — warn mode still proceeds).
+function budgetError(policy) {
+  const b = policy && policy.budget;
+  if (b && b.blocked) return { code: 429, type: "reins_budget_exceeded", message: b.reason || "LLM budget exceeded for your org." };
+  return null;
+}
 const errJson = (res, code, type, message) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type, message } }));
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -175,6 +183,8 @@ const server = createServer(async (req, res) => {
   if (error === "auth") { emitErr(401, "authentication_error", "Reins: token rejected."); return; }
   if (error === "unavailable" || !policy) { emitErr(503, "reins_unavailable", "Reins routing service unavailable — try again."); return; }
   if (!policy.enabled) { emitErr(503, "reins_routing_disabled", "Reins routing is off for your org — point the client at the provider directly."); return; }
+  const be = budgetError(policy);
+  if (be) { emitErr(be.code, be.type, be.message); return; } // hard budget block (warn mode falls through)
 
   const chain = resolveChain(policy, api);
   if (!chain.length) { emitErr(502, "reins_no_providers", `No usable ${api} providers configured in your routing policy.`); return; }
@@ -197,7 +207,7 @@ const server = createServer(async (req, res) => {
     catch (e) { clearTimeout(t); last = `${provider.name}→${e?.message || e}`; continue; }
     if (isRetryable(up.status) && i < chain.length - 1) { last = `${provider.name}→HTTP ${up.status}`; continue; } // failover before streaming starts
     const ct = up.headers.get("content-type") || "application/json";
-    const headers = { "content-type": ct, "x-reins-provider": provider.name };
+    const headers = { "content-type": ct, "x-reins-provider": provider.name, ...(policy.budget && policy.budget.over ? { "x-reins-budget": "over" } : {}) };
     for (const h of RELAY_HEADERS) { const v = up.headers.get(h); if (v) headers[h] = v; }
     res.writeHead(up.status, headers);
     const started = Date.now();
@@ -229,4 +239,4 @@ server.headersTimeout = 76_000;
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
 
-export { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage }; // exported for unit tests
+export { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage, budgetError }; // exported for unit tests

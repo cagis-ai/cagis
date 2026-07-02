@@ -64,6 +64,38 @@ export class UsageService {
     } as any);
   }
 
+  // Spend (USD) this calendar month for the org, and for one user within it. Powers budget checks.
+  async spend(orgId: string, userEmail: string | null): Promise<{ orgUsd: number; userUsd: number; since: Date }> {
+    const now = new Date();
+    const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since } }, attributes: ["userEmail", "costUsd"] });
+    let orgUsd = 0, userUsd = 0;
+    for (const r of rows) {
+      const c = Number(r.costUsd || 0);
+      orgUsd += c;
+      if (userEmail && r.userEmail === userEmail) userUsd += c;
+    }
+    return { orgUsd, userUsd, since };
+  }
+
+  // Pure budget decision. `blocked` only when over AND policy.onExceed !== "warn". Returned to the
+  // gateway (via /v1/routing) so it can refuse a call before proxying, or just flag it (warn mode).
+  budgetVerdict(policy: any, orgUsd: number, userUsd: number) {
+    if (!policy?.enabled) return { enabled: false, blocked: false, over: false };
+    const orgLimit = Number.isFinite(policy.monthlyUsdLimit) ? policy.monthlyUsdLimit : null;
+    const userLimit = Number.isFinite(policy.perUserMonthlyUsdLimit) ? policy.perUserMonthlyUsdLimit : null;
+    const orgOver = orgLimit != null && orgUsd >= orgLimit;
+    const userOver = userLimit != null && userUsd >= userLimit;
+    const over = orgOver || userOver;
+    const hardBlock = policy.onExceed !== "warn";
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    return {
+      enabled: true, over, blocked: over && hardBlock, onExceed: hardBlock ? "block" : "warn",
+      reason: over ? (orgOver ? `Org monthly LLM budget of $${orgLimit} reached (spent ~$${round2(orgUsd)}).` : `Your monthly LLM budget of $${userLimit} reached (spent ~$${round2(userUsd)}).`) : null,
+      orgSpendUsd: round2(orgUsd), orgLimitUsd: orgLimit, userSpendUsd: round2(userUsd), userLimitUsd: userLimit,
+    };
+  }
+
   async summary(orgId: string, days = 30) {
     const since = new Date(Date.now() - days * 86400000);
     const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since } } });

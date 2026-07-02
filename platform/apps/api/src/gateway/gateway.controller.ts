@@ -70,7 +70,12 @@ export class GatewayController {
     const presented = String(req.headers["x-reins-service"] || "");
     const ok = secret.length > 0 && presented.length === secret.length && timingSafeEqual(Buffer.from(presented), Buffer.from(secret));
     if (!ok) throw new ForbiddenException("gateway service secret required");
-    return this.users.getRoutingForGateway(req.agent.orgId);
+    const routing = await this.users.getRoutingForGateway(req.agent.orgId);
+    // Attach the current budget verdict so the gateway can block/flag before proxying. Computed off
+    // usage_events (this-calendar-month); the gateway caches the whole policy ~30s, so it's ~30s stale.
+    const budgetPolicy = await this.users.getBudgetPolicy(req.agent.orgId);
+    const { orgUsd, userUsd } = await this.usage.spend(req.agent.orgId, req.agent.username || null);
+    return { ...routing, budget: this.usage.budgetVerdict(budgetPolicy, orgUsd, userUsd) };
   }
 
   // The LLM gateway reports one usage record per proxied model call → a usage_events row
