@@ -23,11 +23,25 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
       them — they appeared in dev sessions). *(owner: Dinesh)*
 
 ## P1 — Production / ops
-- [x] **Automated regression suite** — `npm run test:units` (30 tests, `node --test`, no DB/build/
-      deps) covers the security-critical logic: gateway SSRF / token-sealing / OAuth-redirect
-      guards, the approval-hook risk classifier + detokenize-only-on-allow invariant, and the
-      metadata-only DLP engine. `deploy-staging.sh` runs it as a **gate** before migrate/restart.
-      *(extend with DB-backed e2e — see P2)*
+- [x] **Automated regression suite** — `npm run test:units` (47 tests, `node --test`) covers the
+      security-critical logic: gateway SSRF / token-sealing / OAuth-redirect guards, LLM pricing +
+      usage-extraction (incl. byte-split SSE) + budget gate, the approval-hook risk classifier +
+      detokenize-only-on-allow + guardrails ask-mode, and the metadata-only DLP engine.
+      `deploy-staging.sh` runs it as a **gate** before migrate/restart.
+- [x] **Real build + DB-backed e2e verified** — `tsc` API build + `next build` (25 routes) both
+      clean; stood up local Postgres and exercised login → audited budget/enforcement-mode change →
+      audit-log read → policy regex rejection (HTTP 400) end-to-end. Toolchain corruption (was disk-full)
+      is resolved via `npm ci`.
+- [x] **Config audit trail** — `audit_logs` table + `AuditService` records every admin mutation
+      (policy / routing / budget / capabilities / plan / permissions / enforcement-mode / token
+      reveal), redacted metadata only. Viewer at `/dashboard/audit-log` (`GET /audit-log`).
+- [x] **Fresh-DB provisioning fixed** — `migrate.sql` now creates the base tables too
+      (orgs/users/policy_rules/channels/approvals), so a clean prod DB can be provisioned from it
+      alone (verified: a from-scratch DB → 18 tables → API boots with `synchronize:false`).
+- [x] **Security hardening pass** — write-time regex validation on policy rules + custom detectors
+      (ReDoS/DoS footgun), custom-detector count cap, Twilio inbound signature now enforced when an
+      auth token is configured, per-user usage/budget attribution fixed to key on **email** (was
+      username), gateway metering failures now logged.
 - [ ] Postgres **backups** (the control plane: policies, audit, tokens).
 - [ ] **Monitoring + alerting** (api / web / gateway health, error rate, approval long-poll failures).
 - [ ] Confirm infra fixes are **permanent**: nginx `proxy_read_timeout ≥600s`, the gateway systemd
@@ -58,9 +72,10 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 - [ ] **Concurrency sanity** for the pilot's user count.
 
 ## Deferred (not blockers)
-managed-settings / MDM fleet-push (pilot uses per-employee `aireins install`) · SSE streaming ·
-HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM gateway · SSO ·
-HA / multi-region.
+managed-settings / MDM fleet-push (pilot uses per-employee `aireins install`) ·
+HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM-gateway P2b
+(Bedrock SigV4 / Vertex OAuth signing) + P3b (quotas, cost/latency routing, model aliases, caching,
+HA) · token-reveal rate-limiting (reveals are now audited) · SSO · HA / multi-region.
 
 ---
 **Minimum to safely flip on for AstroLabs:** all P0 + the employee-onboarding decision + tenant

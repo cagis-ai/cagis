@@ -16,6 +16,7 @@ import {
 } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { UsersService } from "./users.service";
+import { AuditService } from "../audit/audit.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 import { verifyPassword } from "../common/crypto";
 import { linkCode } from "../teams/teams-api";
@@ -23,7 +24,9 @@ import { linkCode } from "../teams/teams-api";
 @Controller()
 @UseGuards(JwtGuard)
 export class UsersController {
-  constructor(private readonly users: UsersService) {}
+  constructor(private readonly users: UsersService, private readonly audit: AuditService) {}
+
+  private actor(req: any) { return { id: req.user?.sub, username: req.user?.username }; }
 
   // ---- Team management (org admins) ----
   @Get("users")
@@ -74,7 +77,9 @@ export class UsersController {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
     const orgId = resolveOrg(req.user, b?.org);
     if (!orgId) throw new BadRequestException("org required");
-    return { ok: true, plan: await this.users.setPlan(orgId, String(b?.plan || "team")) };
+    const plan = await this.users.setPlan(orgId, String(b?.plan || "team"));
+    await this.audit.record(orgId, this.actor(req), "org.plan", null, { plan });
+    return { ok: true, plan };
   }
 
   // Org-managed Claude Code permission rules (auto-allow / deny / ask), synced to employees.
@@ -91,7 +96,9 @@ export class UsersController {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
     const orgId = resolveOrg(req.user, b?.org);
     if (!orgId) throw new BadRequestException("org required");
-    return { ok: true, ...(await this.users.setPermissions(orgId, b || {})) };
+    const res = await this.users.setPermissions(orgId, b || {});
+    await this.audit.record(orgId, this.actor(req), "org.permissions", null, { allow: res?.allow?.length, deny: res?.deny?.length, ask: res?.ask?.length });
+    return { ok: true, ...res };
   }
 
   // LLM gateway routing policy (admin; provider keys masked on read, encrypted on write).
@@ -108,7 +115,10 @@ export class UsersController {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
     const orgId = resolveOrg(req.user, b?.org);
     if (!orgId) throw new BadRequestException("org required");
-    return { ok: true, ...(await this.users.setRoutingPolicy(orgId, b || {})) };
+    const res = await this.users.setRoutingPolicy(orgId, b || {});
+    // Audit metadata only — provider names + which have keys, NEVER the keys themselves.
+    await this.audit.record(orgId, this.actor(req), "org.routing", null, { enabled: res?.enabled, primary: res?.primary, providers: Object.keys(res?.providers || {}) });
+    return { ok: true, ...res };
   }
 
   // LLM spend budgets (admin). Enforced by the gateway off usage_events.
@@ -125,7 +135,9 @@ export class UsersController {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
     const orgId = resolveOrg(req.user, b?.org);
     if (!orgId) throw new BadRequestException("org required");
-    return { ok: true, ...(await this.users.setBudgetPolicy(orgId, b || {})) };
+    const res = await this.users.setBudgetPolicy(orgId, b || {});
+    await this.audit.record(orgId, this.actor(req), "org.budget", null, res);
+    return { ok: true, ...res };
   }
 
   @Put("org/capabilities")
@@ -135,6 +147,7 @@ export class UsersController {
     if (!orgId) throw new BadRequestException("org required");
     if (!b?.capability) throw new BadRequestException("capability required");
     const capabilities = await this.users.setOrgCapability(orgId, String(b.capability), b?.enabled !== false);
+    await this.audit.record(orgId, this.actor(req), "org.capability", String(b.capability), { enabled: b?.enabled !== false });
     return { ok: true, capabilities };
   }
 
@@ -148,6 +161,7 @@ export class UsersController {
     if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
     if (!b?.capability) throw new BadRequestException("capability required");
     const capabilities = await this.users.setCapability(id, String(b.capability), b?.enabled !== false);
+    await this.audit.record(target.orgId, this.actor(req), "user.capability", id, { capability: String(b.capability), enabled: b?.enabled !== false });
     return { ok: true, capabilities };
   }
 
@@ -161,6 +175,7 @@ export class UsersController {
     const newPassword = String(b?.newPassword || "");
     if (newPassword.length < 8) throw new BadRequestException("Password must be at least 8 characters");
     await this.users.setPassword(id, newPassword);
+    await this.audit.record(target.orgId, this.actor(req), "user.password.reset", id);
     return { ok: true };
   }
 
@@ -172,6 +187,7 @@ export class UsersController {
     if (!target || target.role === "super_admin") throw new NotFoundException();
     if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
     await this.users.remove(id);
+    await this.audit.record(target.orgId, this.actor(req), "user.remove", id, { username: target.username });
     return { ok: true };
   }
 
@@ -187,7 +203,7 @@ export class UsersController {
   @Get("me/token")
   async revealMyToken(@Req() req: any) {
     const token = await this.users.revealToken(req.user.sub);
-    this.auditReveal(req.user, req.user.sub, !!token);
+    this.auditReveal(req.user, req.user.orgId, req.user.sub, !!token);
     return { token };
   }
 
@@ -199,13 +215,14 @@ export class UsersController {
     if (!target || target.role === "super_admin") throw new NotFoundException();
     if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
     const token = await this.users.revealToken(id);
-    this.auditReveal(req.user, id, !!token);
+    this.auditReveal(req.user, target.orgId, id, !!token);
     return { token };
   }
 
-  // Who revealed whose agent token, and when — captured in server logs (journald).
-  private auditReveal(actor: any, targetId: string, found: boolean) {
+  // Who revealed whose agent token, and when — server logs (journald) + persisted audit trail.
+  private auditReveal(actor: any, orgId: string, targetId: string, found: boolean) {
     console.warn(`[token-reveal] actor=${actor?.sub} (${actor?.username || "?"}) target=${targetId} found=${found} at=${new Date().toISOString()}`);
+    void this.audit.record(orgId, { id: actor?.sub, username: actor?.username }, "user.token.reveal", targetId, { found });
   }
 
   @Post("me/slack")

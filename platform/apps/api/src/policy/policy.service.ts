@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, PolicyRule } from "../models";
 import { generateId } from "../common/crypto";
@@ -9,6 +9,15 @@ export class PolicyService {
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(PolicyRule) private readonly rules: typeof PolicyRule,
   ) {}
+
+  // Validate a user-supplied regex at WRITE time (not per-request evaluate): reject invalid or
+  // oversized patterns so a bad/catastrophic-backtracking pattern can't be stored and hammered.
+  private assertPattern(p: any, field: string) {
+    if (p == null || p === "" || p === "*") return;
+    const s = String(p);
+    if (s.length > 200) throw new BadRequestException(`${field} too long (max 200 characters)`);
+    try { new RegExp(s); } catch { throw new BadRequestException(`${field} is not a valid regular expression`); }
+  }
 
   async get(orgId: string) {
     const org = await this.orgs.findByPk(orgId);
@@ -42,6 +51,8 @@ export class PolicyService {
   }
 
   async addRule(orgId: string, d: any) {
+    this.assertPattern(d.toolPattern, "toolPattern");
+    this.assertPattern(d.subjectPattern, "subjectPattern");
     const max = (await this.rules.max("position", { where: { orgId } })) as number | null;
     const re = this.cleanRiskEffects(d.riskEffects);
     const r = await this.rules.create({
@@ -61,6 +72,8 @@ export class PolicyService {
   }
 
   async updateRule(orgId: string, id: string, d: any) {
+    if ("toolPattern" in d) this.assertPattern(d.toolPattern, "toolPattern");
+    if ("subjectPattern" in d) this.assertPattern(d.subjectPattern, "subjectPattern");
     const fields: any = {};
     for (const k of ["description", "toolPattern", "subjectPattern", "maxRisk", "effect", "enabled"]) {
       if (k in d) fields[k] = d[k];

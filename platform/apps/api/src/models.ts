@@ -302,4 +302,19 @@ export class UserActivityDay extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay];
+// Admin-action audit trail — config changes (policy, routing, budget, capabilities, plan,
+// permissions, token reveals, DLP policy, enforcement mode). Distinct from the approval history
+// (Approval) and the DLP forensic bodies (AuditBody). `detail` is redacted metadata — never secrets.
+@Table({ tableName: "audit_logs", timestamps: false, underscored: true })
+export class AuditLog extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.UUID) actorId: string;
+  @Column(DataType.TEXT) actorUsername: string;
+  @Column(DataType.TEXT) action: string; // e.g. "policy.default", "org.routing", "org.budget", "user.token.reveal"
+  @Column(DataType.TEXT) resource: string; // optional target (rule id, target user id, provider name…)
+  @Column(DataType.JSONB) detail: any; // redacted change summary — NEVER secret values
+  @Column(DataType.DATE) ts: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog];

@@ -2,6 +2,77 @@
 -- since the API uses synchronize:false and the models expect these columns to exist.
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrate.sql
 
+-- Base tables. Historically created by Sequelize on the first dev DB; defined here (idempotent)
+-- so migrate.sql can provision a FRESH database from scratch — with synchronize:false the app will
+-- NOT create them. orgs' jsonb/policy columns are added by the ALTERs below (kept there so this
+-- block stays the stable core); the others carry their full column set.
+CREATE TABLE IF NOT EXISTS orgs (
+  id             uuid PRIMARY KEY,
+  name           text,
+  slug           text,
+  default_effect text,
+  on_timeout     text,
+  created_at     timestamptz DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS users (
+  id               uuid PRIMARY KEY,
+  username         text,
+  email            text,
+  password_hash    text,
+  role             text,
+  org_id           uuid,
+  slack_user_id    text,
+  telegram_chat_id text,
+  phone            text,
+  teams_ref        jsonb,
+  teams_link_code  text,
+  api_token_hash   text,
+  api_token_enc    text,
+  capabilities     jsonb,
+  created_at       timestamptz DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS policy_rules (
+  id              uuid PRIMARY KEY,
+  org_id          uuid,
+  "position"      integer,
+  description     text,
+  tool_pattern    text,
+  subject_pattern text,
+  max_risk        text,
+  effect          text,
+  risk_effects    jsonb,
+  enabled         boolean,
+  created_at      timestamptz DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS channels (
+  id         uuid PRIMARY KEY,
+  org_id     uuid,
+  type       text,
+  config     jsonb,
+  enabled    boolean,
+  created_at timestamptz DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS approvals (
+  id          text PRIMARY KEY,
+  org_id      uuid,
+  user_id     uuid,
+  source      text,
+  tool_name   text,
+  summary     text,
+  subject     text,
+  risk        text,
+  cwd         text,
+  session_id  text,
+  status      text,
+  decided_by  text,
+  reason      text,
+  created_at  timestamptz,
+  resolved_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS users_org ON users(org_id);
+CREATE INDEX IF NOT EXISTS policy_rules_org ON policy_rules(org_id, "position");
+CREATE INDEX IF NOT EXISTS approvals_org_created ON approvals(org_id, created_at);
+
 -- Policy + escalation ladder (on the org row)
 ALTER TABLE orgs  ADD COLUMN IF NOT EXISTS risk_policy       jsonb;
 ALTER TABLE orgs  ADD COLUMN IF NOT EXISTS escalation_chain  jsonb;
@@ -139,6 +210,20 @@ CREATE TABLE IF NOT EXISTS audit_bodies (
 );
 CREATE INDEX IF NOT EXISTS audit_bodies_org_ts ON audit_bodies(org_id, ts);
 CREATE INDEX IF NOT EXISTS audit_bodies_expires ON audit_bodies(expires_at);
+
+-- Admin-action audit trail: config changes (policy/routing/budget/capabilities/plan/permissions/
+-- token reveals/DLP/enforcement mode). detail = redacted metadata, never secret values.
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id             text PRIMARY KEY,
+  org_id         uuid NOT NULL,
+  actor_id       uuid,
+  actor_username text,
+  action         text NOT NULL,
+  resource       text,
+  detail         jsonb,
+  ts             timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_logs_org_ts ON audit_logs(org_id, ts);
 
 -- Hosted-surface activity (claude.ai/Chat) ingested from a provider's Compliance API (metadata only).
 CREATE TABLE IF NOT EXISTS compliance_events (

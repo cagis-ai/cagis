@@ -143,7 +143,7 @@ async function reportUsage(token, provider, usage, latencyMs) {
       signal: ctrl.signal,
     });
     clearTimeout(t);
-  } catch { /* metering is best-effort; swallow */ }
+  } catch (e) { console.warn(`[reins-llm-gateway] usage metering failed (${provider?.name}/${usage.model}): ${e?.message || e}`); } // best-effort; never blocks the proxied call
 }
 
 const RELAY_HEADERS = ["cache-control", "request-id", "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining", "retry-after"];

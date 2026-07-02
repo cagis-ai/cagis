@@ -16,6 +16,7 @@ import { InventoryModule } from "./inventory/inventory.module";
 import { UsageModule } from "./usage/usage.module";
 import { DlpModule } from "./dlp/dlp.module";
 import { ConnectorsModule } from "./connectors/connectors.module";
+import { AuditModule } from "./audit/audit.module";
 
 @Module({
   imports: [
@@ -23,7 +24,7 @@ import { ConnectorsModule } from "./connectors/connectors.module";
       dialect: "postgres",
       uri: process.env.DATABASE_URL,
       models: ALL_MODELS,
-      synchronize: false, // reuse existing tables — never alter them
+      synchronize: process.env.DB_SYNC === "1", // prod stays false (use migrate.sql); DB_SYNC=1 bootstraps a fresh/local DB
       logging: false,
     }),
     SequelizeModule.forFeature(ALL_MODELS),
@@ -40,6 +41,7 @@ import { ConnectorsModule } from "./connectors/connectors.module";
     UsageModule,
     DlpModule,
     ConnectorsModule,
+    AuditModule,
   ],
   controllers: [HealthController, DownloadController],
 })

@@ -111,9 +111,11 @@ export class DlpService {
     const name = String(d?.name || "").trim();
     const pattern = String(d?.pattern || "");
     if (!name || !pattern) throw new BadRequestException("name and pattern required");
+    if (pattern.length > 200) throw new BadRequestException("pattern too long (max 200 characters)");
     try { new RegExp(pattern, d?.flags || "g"); } catch { throw new BadRequestException("invalid regex pattern"); }
     const org = await this.orgs.findByPk(orgId);
     const list = Array.isArray(org?.customDetectors) ? [...(org!.customDetectors as any[])] : [];
+    if (list.length >= 100) throw new BadRequestException("too many custom detectors (max 100) — every detector runs on each scan");
     let id = slug(name); let n = 1;
     while (list.some((x) => x.id === id) || DETECTORS.some((b) => b.id === id)) id = slug(name) + "_" + ++n;
     list.push({ id, name, category: d?.category === "secret" ? "secret" : "pii", pattern, flags: d?.flags || undefined });

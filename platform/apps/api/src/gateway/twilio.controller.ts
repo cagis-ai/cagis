@@ -27,7 +27,9 @@ export class TwilioController {
     if (!ch || ch.type !== "twilio") return this.xml(res, "<Response></Response>", 403);
     const authToken = ch.config?.auth_token;
     const url = `${this.base()}/v1/twilio/inbound?s=${s}`;
-    if (sig && authToken && !validateSignature(authToken, url, b || {}, sig)) return this.xml(res, "<Response></Response>", 403);
+    // If an Auth Token is configured, a valid signature is REQUIRED (don't skip when the header is
+    // absent) — otherwise an attacker who learns the URL secret could forge inbound approvals.
+    if (authToken && (!sig || !validateSignature(authToken, url, b || {}, sig))) return this.xml(res, "<Response></Response>", 403);
     this.dispatcher.handleTwilioReply(b?.From || "", b?.Body || "");
     this.xml(res, "<Response></Response>");
   }
@@ -52,7 +54,8 @@ export class TwilioController {
     if (!ch || ch.type !== "twilio") return this.xml(res, "<Response><Say>Not authorized.</Say></Response>", 403);
     const authToken = ch.config?.auth_token;
     const url = `${this.base()}/v1/twilio/voice/gather/${id}?s=${s}`;
-    if (sig && authToken && !validateSignature(authToken, url, b || {}, sig)) return this.xml(res, "<Response><Say>Not authorized.</Say></Response>", 403);
+    // Auth Token configured → a valid signature is REQUIRED (see inbound()).
+    if (authToken && (!sig || !validateSignature(authToken, url, b || {}, sig))) return this.xml(res, "<Response><Say>Not authorized.</Say></Response>", 403);
     this.dispatcher.handleVoiceGather(id, b?.Digits || "");
     this.xml(res, `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Recorded. Goodbye.</Say></Response>`);
   }
