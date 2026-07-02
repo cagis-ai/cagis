@@ -23,11 +23,13 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
       them — they appeared in dev sessions). *(owner: Dinesh)*
 
 ## P1 — Production / ops
-- [x] **Automated regression suite** — `npm run test:units` (47 tests, `node --test`) covers the
-      security-critical logic: gateway SSRF / token-sealing / OAuth-redirect guards, LLM pricing +
-      usage-extraction (incl. byte-split SSE) + budget gate, the approval-hook risk classifier +
-      detokenize-only-on-allow + guardrails ask-mode, and the metadata-only DLP engine.
-      `deploy-staging.sh` runs it as a **gate** before migrate/restart.
+- [x] **Automated regression suite** — 59 tests, `node --test`. `npm run test:units` (52, pre-build
+      gate) covers the security-critical logic: gateway SSRF / token-sealing / OAuth-redirect guards,
+      LLM pricing + usage-extraction (incl. byte-split SSE) + budget gate + P3b controls (rate-limit /
+      circuit-breaker / aliases), the approval-hook risk classifier + detokenize-only-on-allow +
+      guardrails ask-mode, and the metadata-only DLP engine. `test:api` (7, post-build) unit-tests the
+      API controllers (auth-scoping, validation, audit recording, token-reveal rate-limit) against
+      dist with mocked services. Both wired into `deploy-staging.sh` (pre- and post-build gates).
 - [x] **Real build + DB-backed e2e verified** — `tsc` API build + `next build` (25 routes) both
       clean; stood up local Postgres and exercised login → audited budget/enforcement-mode change →
       audit-log read → policy regex rejection (HTTP 400) end-to-end. Toolchain corruption (was disk-full)

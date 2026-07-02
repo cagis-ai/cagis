@@ -56,6 +56,7 @@ cd "$PLATFORM"
 # Falls back to `npm install` if the lockfile is out of sync, with a warning to reconcile it.
 npm ci --no-audit --no-fund || { echo "WARN: 'npm ci' failed (lockfile drift?) — falling back to 'npm install'. Reconcile platform/package-lock.json."; npm install --no-audit --no-fund; }
 npm --workspace @aireins/api run build
+npm --workspace @aireins/api run test:api   # controller unit tests (needs dist/; aborts deploy on failure)
 BASE_PATH="$BASE_PATH_VAL" NEXT_PUBLIC_API_URL="$API_BASE" npm --workspace @aireins/web run build
 
 say "Restore service-user ownership ($SERVICE_USER)"
