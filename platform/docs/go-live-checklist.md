@@ -76,7 +76,9 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 managed-settings / MDM fleet-push (pilot uses per-employee `aireins install`) ·
 HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM-gateway P2b
 (Bedrock SigV4 / Vertex OAuth signing) + P3b (quotas, cost/latency routing, model aliases, caching,
-HA) · SSO · HA / multi-region · move rate-limiters/OAuth-state to Redis for multi-replica.
+P3b tail: response caching + cost/latency-optimal routing) · SSO · HA / multi-region · move the
+in-memory rate-limiters + MCP preapprove-cache to Redis for multi-replica (MCP **OAuth codes are
+now in Postgres** — auth survives restart + works across replicas).
 
 ---
 **Minimum to safely flip on for AstroLabs:** all P0 + the employee-onboarding decision + tenant

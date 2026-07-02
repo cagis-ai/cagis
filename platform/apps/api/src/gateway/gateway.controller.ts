@@ -1,6 +1,6 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Req, UseGuards } from "@nestjs/common";
-import { timingSafeEqual } from "node:crypto";
+import { BadRequestException, Body, Controller, Get, Post, Req, UseGuards } from "@nestjs/common";
 import { AgentTokenGuard } from "../common/agent-token.guard";
+import { assertGatewayService } from "../common/gateway-secret";
 import { PolicyService } from "../policy/policy.service";
 import { ApprovalsService } from "../approvals/approvals.service";
 import { QuestionsService } from "../questions/questions.service";
@@ -66,10 +66,7 @@ export class GatewayController {
   // so a bare employee token can never exfiltrate provider keys.
   @Post("routing")
   async routing(@Req() req: any) {
-    const secret = process.env.AIREINS_GATEWAY_SECRET || "";
-    const presented = String(req.headers["x-reins-service"] || "");
-    const ok = secret.length > 0 && presented.length === secret.length && timingSafeEqual(Buffer.from(presented), Buffer.from(secret));
-    if (!ok) throw new ForbiddenException("gateway service secret required");
+    assertGatewayService(req);
     const routing = await this.users.getRoutingForGateway(req.agent.orgId);
     // Attach the current budget verdict so the gateway can block/flag before proxying. Computed off
     // usage_events (this-calendar-month); the gateway caches the whole policy ~30s, so it's ~30s stale.
@@ -84,10 +81,7 @@ export class GatewayController {
   // usage/cost rows (which would later poison per-org budgets).
   @Post("llm/usage")
   async llmUsage(@Req() req: any, @Body() b: any) {
-    const secret = process.env.AIREINS_GATEWAY_SECRET || "";
-    const presented = String(req.headers["x-reins-service"] || "");
-    const ok = secret.length > 0 && presented.length === secret.length && timingSafeEqual(Buffer.from(presented), Buffer.from(secret));
-    if (!ok) throw new ForbiddenException("gateway service secret required");
+    assertGatewayService(req);
     await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.email || req.agent.username || null, b || {});
     return { ok: true };
   }

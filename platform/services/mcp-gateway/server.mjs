@@ -31,16 +31,31 @@ const UPSTREAM_CMD = process.env.AIREINS_UPSTREAM_CMD || ""; // e.g. "npx -y @mo
 const UPSTREAM_ARGS = process.env.AIREINS_UPSTREAM_ARGS || ""; // optional JSON array overriding arg-splitting
 const PUBLIC_URL = String(process.env.AIREINS_GATEWAY_PUBLIC_URL || "https://test-hrms.setupinsaudi.com/aireins/mcp").replace(/\/+$/, ""); // public connector URL (for OAuth metadata)
 const REQUIRE_AUTH = process.env.AIREINS_REQUIRE_AUTH !== "0"; // require OAuth/bearer (default on); "0" = open (testing only)
-const CODES = new Map(); // OAuth authorization codes: code -> { agentToken, challenge, redirectUri, exp }
+const GW_SECRET = process.env.AIREINS_GATEWAY_SECRET || ""; // service secret → API-persisted OAuth codes (survive restart / multi-replica)
 const PROTOCOL_VERSION = "2024-11-05";
 const PREAPPROVED = new Set(); // keys of actions a human approved out-of-band (preapprove mode; in-memory MVP)
-// Bound the in-memory OAuth state so it can't leak memory: sweep expired auth codes + cap the
-// preapprove set. (Single-instance MVP; a shared store is the multi-replica follow-up.)
+// OAuth codes now live in Postgres (via the API — survive restart + multi-replica). PREAPPROVED
+// stays in-memory (a per-call approval cache; losing it just re-prompts) — cap it so it can't leak.
 setInterval(() => {
-  const now = Date.now();
-  for (const [c, rec] of CODES) if (!rec || rec.exp < now) CODES.delete(c);
   if (PREAPPROVED.size > 5000) { let i = 0; for (const k of PREAPPROVED) { if (i++ >= 1000) break; PREAPPROVED.delete(k); } }
 }, 60_000).unref();
+
+// OAuth authorization codes persisted via the API (service-secret auth). storeCode → false on any
+// failure (the /authorize flow then surfaces an error rather than issue an unusable code).
+async function storeCode(code, rec) {
+  try {
+    const r = await fetch(REINS_BASE + "/v1/mcp/oauth/code", { method: "POST", headers: { "content-type": "application/json", "x-reins-service": GW_SECRET }, body: JSON.stringify({ code, agentToken: rec.agentToken, challenge: rec.challenge, redirectUri: rec.redirectUri, ttlSec: 300 }) });
+    return r.ok;
+  } catch { return false; }
+}
+async function consumeCode(code) {
+  try {
+    const r = await fetch(REINS_BASE + "/v1/mcp/oauth/code/consume", { method: "POST", headers: { "content-type": "application/json", "x-reins-service": GW_SECRET }, body: JSON.stringify({ code }) });
+    if (!r.ok) return null;
+    const d = await r.json().catch(() => ({}));
+    return d && d.found ? { agentToken: d.agentToken, challenge: d.challenge || "", redirectUri: d.redirectUri || "" } : null;
+  } catch { return null; }
+}
 
 const DEMO_TOOL = {
   name: "reins_governed_action",
@@ -287,16 +302,16 @@ const server = createServer(async (req, res) => {
       if (!p.redirect_uri || !allowedRedirect(p.redirect_uri)) { json(res, 400, { error: "invalid_request", error_description: "missing or disallowed redirect_uri" }); return; }
       if (!(await validReinsToken(token))) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "That token was rejected — check it in the dashboard and try again.")); return; }
       const code = b64url(randomBytes(24));
-      CODES.set(code, { agentToken: token, challenge: p.code_challenge || "", redirectUri: p.redirect_uri, exp: Date.now() + 300000 });
+      const stored = await storeCode(code, { agentToken: token, challenge: p.code_challenge || "", redirectUri: p.redirect_uri });
+      if (!stored) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "Couldn't start the session (Reins unreachable). Try again in a moment.")); return; }
       const back = new URL(p.redirect_uri); back.searchParams.set("code", code); if (p.state) back.searchParams.set("state", p.state);
       res.writeHead(302, { location: back.toString() }).end(); return;
     }
   }
   if (M === "POST" && path.endsWith("/token")) {
     const f = new URLSearchParams(await readBody(req));
-    const rec = CODES.get(f.get("code") || "");
-    if (!rec || rec.exp < Date.now()) { json(res, 400, { error: "invalid_grant" }); return; }
-    CODES.delete(f.get("code"));
+    const rec = await consumeCode(f.get("code") || ""); // one-time consume (atomic in the API); null if unknown/expired
+    if (!rec) { json(res, 400, { error: "invalid_grant" }); return; }
     if (rec.challenge && b64url(sha256(f.get("code_verifier") || "")) !== rec.challenge) { json(res, 400, { error: "invalid_grant", error_description: "PKCE failed" }); return; }
     json(res, 200, { access_token: seal(rec.agentToken), token_type: "Bearer", scope: "mcp" }); return; // opaque: AES(agent token), not the raw token
   }

@@ -317,4 +317,16 @@ export class AuditLog extends Model {
   @Column(DataType.DATE) ts: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog];
+// MCP gateway OAuth authorization codes (short-lived, one-time). Persisted so the OAuth flow
+// survives a gateway restart and works across replicas. agent_token_enc = AES(agent token).
+@Table({ tableName: "mcp_oauth_codes", timestamps: false, underscored: true })
+export class McpOauthCode extends Model {
+  @PrimaryKey @Column(DataType.TEXT) code: string;
+  @Column(DataType.TEXT) agentTokenEnc: string;
+  @Column(DataType.TEXT) challenge: string;
+  @Column(DataType.TEXT) redirectUri: string;
+  @Column(DataType.DATE) expiresAt: Date;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode];

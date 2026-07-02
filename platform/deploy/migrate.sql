@@ -225,6 +225,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 CREATE INDEX IF NOT EXISTS audit_logs_org_ts ON audit_logs(org_id, ts);
 
+-- MCP gateway OAuth authorization codes (short-lived, one-time). Persisted so the OAuth flow
+-- survives a gateway restart + works multi-replica. agent_token_enc = AES(agent token) at rest.
+CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
+  code            text PRIMARY KEY,
+  agent_token_enc text NOT NULL,
+  challenge       text,
+  redirect_uri    text,
+  expires_at      timestamptz NOT NULL,
+  created_at      timestamptz DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_oauth_codes_expires ON mcp_oauth_codes(expires_at);
+
 -- Hosted-surface activity (claude.ai/Chat) ingested from a provider's Compliance API (metadata only).
 CREATE TABLE IF NOT EXISTS compliance_events (
   id            text PRIMARY KEY,

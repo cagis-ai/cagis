@@ -1,4 +1,8 @@
 import { Module } from "@nestjs/common";
+import { SequelizeModule } from "@nestjs/sequelize";
+import { McpOauthCode } from "../models";
+import { McpOauthService } from "./mcp-oauth.service";
+import { McpOauthController } from "./mcp-oauth.controller";
 import { UsersModule } from "../users/users.module";
 import { UsageModule } from "../usage/usage.module";
 import { PolicyModule } from "../policy/policy.module";
@@ -14,8 +18,8 @@ import { TwilioController } from "./twilio.controller";
 import { TeamsController } from "./teams.controller";
 
 @Module({
-  imports: [UsersModule, UsageModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule, ChannelsModule, DlpModule],
-  providers: [AgentTokenGuard, WebhookThrottleGuard],
-  controllers: [GatewayController, TwilioController, TeamsController],
+  imports: [SequelizeModule.forFeature([McpOauthCode]), UsersModule, UsageModule, PolicyModule, ApprovalsModule, QuestionsModule, SlackModule, ChannelsModule, DlpModule],
+  providers: [AgentTokenGuard, WebhookThrottleGuard, McpOauthService],
+  controllers: [GatewayController, McpOauthController, TwilioController, TeamsController],
 })
 export class GatewayModule {}
