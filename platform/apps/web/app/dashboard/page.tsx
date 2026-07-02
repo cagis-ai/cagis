@@ -251,7 +251,7 @@ curl -fsSL ${API}/download/claude-approval-hook-v2.mjs -o ~/.aiactions/claude-ap
 
           <div className="space-y-2 border-t pt-4">
             <p className="font-semibold">Check it’s working</p>
-            <p className="text-muted-foreground text-xs">In Claude Code, ask it to do something risky — e.g. <code>git push</code> or deleting a file. Reins should pop a <b className="text-foreground">desktop approval dialog</b>; if you don’t answer in time it escalates to your notification channel (set above), where you can approve or deny. Read-only commands run without a prompt.</p>
+            <p className="text-muted-foreground text-xs">In Claude Code, ask it to do something risky — e.g. <code>git push</code> or deleting a file. Reins should pop a <b className="text-foreground">desktop approval dialog</b>; if you don’t answer in time it escalates to your notification channel (set above). Read-only commands run without a prompt. <b className="text-foreground">Guardrails mode:</b> if your org runs it, you’ll instead see <b className="text-foreground">Claude Code’s own permission prompt</b> — no dialog, no channel needed; risky actions are still blocked/allowed per policy.</p>
           </div>
 
           <div className="space-y-2">

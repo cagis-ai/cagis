@@ -39,11 +39,17 @@ Twilio/voice. Each employee also sets their own Slack member ID (step 7 / My Age
   happens when nobody responds — `ask` (defer to the AI tool's native prompt), `deny` (fail-closed),
   or `allow`. Recommend `ask` for usability, `deny` for high-security.
 
-## 6. Escalation ladder  *(Policy → escalation; `PUT /policy/escalation`)*
+- **Enforcement mode** (`PUT /policy/approval-mode`; Policy page): **Approvals ladder** (default —
+  `ask` runs the Reins dialog → channel escalation) or **Guardrails** (`ask` defers to the AI tool's
+  **own** permission prompt — no dialog, no messenger). Deny/allow are enforced identically in both.
+  Pick **Guardrails** for orgs that just want policy guardrails without human-approval routing — it
+  drops the notification-channel setup (§4/§7) and the escalation ladder (§6) for employees.
+
+## 6. Escalation ladder  *(Policy → escalation; `PUT /policy/escalation`)*  *(Approvals mode only)*
 Ordered `[{channel, windowSec}]`, e.g. `[{dialog,60},{slack,480}]`. The **dialog** rung runs locally
 (desktop popup); remote rungs (slack/voice/…) are walked server-side. **Keep dialog + remote total
 ≤ ~590s** (Claude Code's PreToolUse hook ceiling is 600s) or the tail rungs get truncated. Hosted
-surfaces (claude.ai/Cowork) use a short window (~45s) regardless — see step 9.
+surfaces (claude.ai/Cowork) use a short window (~45s) regardless — see step 9. *(Ignored in Guardrails mode.)*
 
 ## 7. Add employees  *(Team)*
 For each person: create the user (username, email, role member/tenant_admin), and have them set their
@@ -87,6 +93,10 @@ aireins install                                 # in a terminal — stages CLI, 
 `aireins install` writes the hooks into `~/.claude/settings.json` (works in the **CLI and the desktop
 Code tab**), registers the `ask_human` MCP, and sets the agent token. Fleet alternative: push via
 **managed-settings** (MDM) so it's non-overridable and no per-laptop command is needed.
+
+**Guardrails-mode orgs (§5):** skip the notification-channel line above — employees don't set a
+channel. An `ask` shows Claude Code's own permission prompt; deny/allow policy still applies. Setup
+is just: add marketplace → install → `aireins install` → restart.
 
 **Employee self-check:** ask Claude Code to do something risky (`git push`, delete a file) → a desktop
 approval dialog should appear and escalate to the chosen channel if unanswered (full e2e in §11).

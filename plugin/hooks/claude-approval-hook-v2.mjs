@@ -40,6 +40,17 @@ const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.en
 const POLICY_FILE = process.env.AIREINS_POLICY_FILE || process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
 const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
 const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
+// Enforcement-mode default used only when the server doesn't specify one (offline / older API).
+// "native" = guardrails: an `ask` decision is deferred to the AI tool's OWN permission prompt
+// (no Reins dialog, no Slack/escalation); deny/allow are still enforced. Default = ladder.
+const ASK_MODE = (process.env.AIREINS_ASK_MODE || process.env.AIACTIONS_ASK_MODE || CFG.askMode || "").toLowerCase();
+
+// Resolve how an `ask` decision is handled: the server's askMode wins; else the local fallback.
+function resolveAskMode(evald, fallback) {
+  const m = evald && evald.askMode;
+  if (m === "native" || m === "ladder") return m;
+  return fallback === "native" ? "native" : "ladder";
+}
 
 function authHeaders() {
   if (!TOKEN) return {};
@@ -262,7 +273,13 @@ async function main() {
   if (effect === "allow") emit("allow", evald.reason || "Auto-approved by policy.");
   if (effect === "deny") emit("deny", evald.reason || "Auto-denied by policy.");
 
-  // 2) ask -> local desktop dialog. Honor the tenant's dialog config from the server
+  // 2) ask. Guardrails ("native") mode: defer to the AI tool's OWN permission prompt — emit `ask`
+  //    and stop (no Reins dialog, no Slack/escalation). Policy deny/allow was already enforced above.
+  if (resolveAskMode(evald, ASK_MODE) === "native") {
+    emit("ask", evald.reason || "Reins policy: your tool will ask you to confirm this action.");
+  }
+
+  // 3) ladder mode: local desktop dialog first. Honor the tenant's dialog config from the server
   //    (enabled + window); fall back to the env settings if absent (older API / offline).
   const dialogOn = evald.dialog ? !!evald.dialog.enabled : LOCAL_PROMPT !== "off";
   const dialogSec = (evald.dialog && evald.dialog.windowSec) || LOCAL_TIMEOUT_SEC;
@@ -272,7 +289,7 @@ async function main() {
     if (local === "deny") emit("deny", "Denied locally (desktop dialog).");
   }
 
-  // 3) escalate to Slack / dashboard and block until a decision (or timeout).
+  // 4) escalate to Slack / dashboard and block until a decision (or timeout).
   await escalate(payload, toolName, summary, subject, risk, startedAt);
 }
 
@@ -281,4 +298,4 @@ async function main() {
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) main();
 
-export { bashRisk, matchesAny, detokenize, scannableText, describe }; // exported for unit tests
+export { bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode }; // exported for unit tests

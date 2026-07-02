@@ -103,6 +103,10 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS routing_policy jsonb;
 -- perUserMonthlyUsdLimit, onExceed:"block"|"warn" }. Calendar-month window.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS budget_policy jsonb;
 
+-- Enforcement mode: "ladder" (default; ask → Reins dialog/escalation) or "guardrails" (ask → the
+-- AI tool's own native prompt; no dialog/channels). Policy deny/allow enforced the same either way.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS approval_mode text;
+
 -- Org-level capability toggles (effective = org AND user; absent = enabled).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 

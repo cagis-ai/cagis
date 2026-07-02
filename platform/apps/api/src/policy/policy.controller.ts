@@ -53,6 +53,14 @@ export class PolicyController {
     return { ok: true, onTimeout };
   }
 
+  // Enforcement mode: "ladder" (ask → Reins dialog/escalation) | "guardrails" (ask → the AI tool's
+  // own native prompt; no dialog/channels). deny/allow policy is enforced the same in both.
+  @Put("approval-mode")
+  async setApprovalMode(@Req() req: any, @Body() b: any) {
+    const mode = b?.approvalMode === "guardrails" ? "guardrails" : "ladder";
+    return { ok: true, ...(await this.policy.setApprovalMode(this.orgId(req, b?.org), mode)) };
+  }
+
   // Ordered escalation ladder for this org: body.chain = [{channel, windowSec}, …].
   @Put("escalation")
   async setEscalation(@Req() req: any, @Body() b: any) {

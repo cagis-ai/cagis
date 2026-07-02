@@ -16,6 +16,7 @@ export class PolicyService {
     return {
       defaultEffect: org?.defaultEffect || "ask",
       onTimeout: org?.onTimeout || "deny",
+      approvalMode: org?.approvalMode === "guardrails" ? "guardrails" : "ladder",
       riskPolicy: (org?.riskPolicy as any) || {},
       escalationChain: (org?.escalationChain as any) || [],
       rules: rules.map((r) => ({
@@ -97,12 +98,19 @@ export class PolicyService {
     const subject = input.subject || "";
     const reqRank = this.riskRank(input.risk);
 
-    // Desktop-dialog tier config for the hook, derived from the escalation chain:
-    // no chain → dialog on (25s, legacy); chain has a "dialog" step → on with its window;
-    // chain without "dialog" → off (escalate straight to the remote channels).
+    // Enforcement mode. "guardrails" answers an `ask` via the AI tool's OWN prompt (no Reins
+    // dialog/channels) — askMode rides in the response so the hook branches, and the dialog is
+    // forced off (that's the native prompt's job). Default "ladder" derives the desktop-dialog tier
+    // from the escalation chain: no chain → dialog on (25s, legacy); a "dialog" step → on with its
+    // window; a chain without "dialog" → off (escalate straight to the remote channels).
+    const guardrails = org?.approvalMode === "guardrails";
+    const askMode = guardrails ? "native" : "ladder";
     const chain = Array.isArray(org?.escalationChain) ? (org!.escalationChain as any[]) : [];
     const dlg = chain.find((s: any) => s?.channel === "dialog");
-    const dialog = chain.length === 0 ? { enabled: true, windowSec: 25 } : dlg ? { enabled: true, windowSec: Number(dlg.windowSec) || 25 } : { enabled: false, windowSec: 0 };
+    const dialog = guardrails
+      ? { enabled: false, windowSec: 0 }
+      : chain.length === 0 ? { enabled: true, windowSec: 25 } : dlg ? { enabled: true, windowSec: Number(dlg.windowSec) || 25 } : { enabled: false, windowSec: 0 };
+    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, dialog, askMode });
 
     for (const r of rules) {
       if (!r.enabled) continue;
@@ -126,19 +134,26 @@ export class PolicyService {
       const re = r.riskEffects as any;
       if (re && typeof re === "object") {
         const eff = re[input.risk || ""];
-        if (["allow", "deny", "ask"].includes(eff)) return { decision: eff, matchedRule: { id: r.id, description: r.description }, dialog };
+        if (["allow", "deny", "ask"].includes(eff)) return mk(eff, { id: r.id, description: r.description });
         continue; // no effect for this risk on this rule → try the next rule
       }
       if (r.maxRisk && reqRank > this.riskRank(r.maxRisk)) continue;
-      return { decision: r.effect, matchedRule: { id: r.id, description: r.description }, dialog };
+      return mk(r.effect, { id: r.id, description: r.description });
     }
     // Risk-based auto-decision — applies when no explicit rule matched.
     const rp = (org?.riskPolicy as any) || {};
     const riskEffect = rp[input.risk || ""];
     if (["allow", "deny", "ask"].includes(riskEffect)) {
-      return { decision: riskEffect, matchedRule: { id: null, description: `${input.risk} risk → ${riskEffect}` }, dialog };
+      return mk(riskEffect, { id: null, description: `${input.risk} risk → ${riskEffect}` });
     }
-    return { decision: org?.defaultEffect || "ask", matchedRule: null, dialog };
+    return mk(org?.defaultEffect || "ask", null);
+  }
+
+  // Enforcement mode: "ladder" (Reins dialog/escalation on ask) | "guardrails" (ask → tool's own prompt).
+  async setApprovalMode(orgId: string, mode: string) {
+    const m = mode === "guardrails" ? "guardrails" : "ladder";
+    await this.orgs.update({ approvalMode: m }, { where: { id: orgId } });
+    return { approvalMode: m };
   }
 
   // Ordered escalation ladder: [{channel, windowSec}]. Validates channels + clamps windows.
