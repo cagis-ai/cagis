@@ -14,11 +14,13 @@ import {
   Req,
   UseGuards,
 } from "@nestjs/common";
+import { HttpException, HttpStatus } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { UsersService } from "./users.service";
 import { AuditService } from "../audit/audit.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 import { verifyPassword } from "../common/crypto";
+import { RateLimiter } from "../common/rate-limit";
 import { linkCode } from "../teams/teams-api";
 
 @Controller()
@@ -27,6 +29,14 @@ export class UsersController {
   constructor(private readonly users: UsersService, private readonly audit: AuditService) {}
 
   private actor(req: any) { return { id: req.user?.sub, username: req.user?.username }; }
+  // Token-reveal throttles (per-instance): cap how fast an admin can pull raw agent tokens, and how
+  // often any one target is revealed — bounds mass exfiltration if an admin session is compromised.
+  private static revealByActor = new RateLimiter(20, 3600_000); // 20 / hour / actor
+  private static revealByTarget = new RateLimiter(5, 3600_000); // 5 / hour / target
+  private throttleReveal(actorId: string, targetId: string) {
+    if (!UsersController.revealByActor.allow(actorId) || !UsersController.revealByTarget.allow(targetId))
+      throw new HttpException("Too many token reveals — slow down and try again later.", HttpStatus.TOO_MANY_REQUESTS);
+  }
 
   // ---- Team management (org admins) ----
   @Get("users")
@@ -202,6 +212,7 @@ export class UsersController {
   // { token: null } when there's no revealable copy (token predates this feature → rotate once).
   @Get("me/token")
   async revealMyToken(@Req() req: any) {
+    this.throttleReveal(req.user.sub, req.user.sub);
     const token = await this.users.revealToken(req.user.sub);
     this.auditReveal(req.user, req.user.orgId, req.user.sub, !!token);
     return { token };
@@ -214,6 +225,7 @@ export class UsersController {
     const target = await this.users.findById(id);
     if (!target || target.role === "super_admin") throw new NotFoundException();
     if (req.user.role !== "super_admin" && target.orgId !== req.user.orgId) throw new ForbiddenException();
+    this.throttleReveal(req.user.sub, id);
     const token = await this.users.revealToken(id);
     this.auditReveal(req.user, target.orgId, id, !!token);
     return { token };

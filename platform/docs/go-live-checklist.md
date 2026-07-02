@@ -41,7 +41,8 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 - [x] **Security hardening pass** — write-time regex validation on policy rules + custom detectors
       (ReDoS/DoS footgun), custom-detector count cap, Twilio inbound signature now enforced when an
       auth token is configured, per-user usage/budget attribution fixed to key on **email** (was
-      username), gateway metering failures now logged.
+      username), gateway metering failures now logged, **token-reveal rate-limiting** (20/hr per
+      admin, 5/hr per target → 429) to bound mass token exfiltration.
 - [ ] Postgres **backups** (the control plane: policies, audit, tokens).
 - [ ] **Monitoring + alerting** (api / web / gateway health, error rate, approval long-poll failures).
 - [ ] Confirm infra fixes are **permanent**: nginx `proxy_read_timeout ≥600s`, the gateway systemd
@@ -75,7 +76,7 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 managed-settings / MDM fleet-push (pilot uses per-employee `aireins install`) ·
 HTTP-upstream + per-user upstream auth · Presidio/forensic content review · LLM-gateway P2b
 (Bedrock SigV4 / Vertex OAuth signing) + P3b (quotas, cost/latency routing, model aliases, caching,
-HA) · token-reveal rate-limiting (reveals are now audited) · SSO · HA / multi-region.
+HA) · SSO · HA / multi-region · move rate-limiters/OAuth-state to Redis for multi-replica.
 
 ---
 **Minimum to safely flip on for AstroLabs:** all P0 + the employee-onboarding decision + tenant
