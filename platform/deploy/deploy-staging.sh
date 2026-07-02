@@ -40,6 +40,7 @@ node --test \
   "$PLATFORM/services/llm-gateway/server.test.mjs" \
   "$PLATFORM/services/llm-gateway/pricing.test.mjs" \
   "$PLATFORM/services/llm-gateway/usage-extract.test.mjs" \
+  "$PLATFORM/services/llm-gateway/controls.test.mjs" \
   "$PLATFORM/services/mcp-gateway/server.test.mjs" \
   "$REPO/plugin/hooks/claude-approval-hook-v2.test.mjs" \
   "$REPO/plugin/hooks/detectors.test.mjs"

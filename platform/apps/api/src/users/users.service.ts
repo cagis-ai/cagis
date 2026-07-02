@@ -8,6 +8,18 @@ function numOrNull(v: any): number | null {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : null;
 }
+function intOrZero(v: any): number { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; }
+// Model-alias map (friendly name → real model id): trimmed string→string, capped at 50 entries.
+function sanitizeAliases(a: any): Record<string, string> {
+  if (!a || typeof a !== "object") return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(a)) {
+    const from = String(k).trim();
+    const to = String((v as any) || "").trim();
+    if (from && to && Object.keys(out).length < 50) out[from] = to;
+  }
+  return out;
+}
 
 // Capability toggles (org + per-user). Absent/true = enabled; only an explicit `false` disables.
 export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory", "forensics", "hosted_visibility"];
@@ -112,7 +124,7 @@ export class UsersService {
     const p = (org?.routingPolicy as any) || {};
     const providers: Record<string, any> = {};
     for (const [n, pr] of Object.entries((p.providers as any) || {})) providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", hasKey: !!(pr as any).keyEnc };
-    return { enabled: !!p.enabled, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers };
+    return { enabled: !!p.enabled, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers, aliases: sanitizeAliases(p.aliases), rateLimitPerMin: intOrZero(p.rateLimitPerMin) };
   }
 
   async setRoutingPolicy(orgId: string, body: any) {
@@ -135,6 +147,8 @@ export class UsersService {
       primary: String(body?.primary || "").trim(),
       fallback: Array.isArray(body?.fallback) ? body.fallback.filter((x: any) => typeof x === "string" && x.trim()).map((x: string) => x.trim()) : [],
       providers,
+      aliases: sanitizeAliases(body?.aliases),
+      rateLimitPerMin: intOrZero(body?.rateLimitPerMin),
     };
     await this.orgs.update({ routingPolicy: next }, { where: { id: orgId } });
     return this.getRoutingPolicy(orgId);
@@ -174,7 +188,7 @@ export class UsersService {
       try { if ((pr as any).keyEnc) key = decryptSecret((pr as any).keyEnc); } catch { /* leave empty */ }
       providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", key };
     }
-    return { enabled: true, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers };
+    return { enabled: true, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers, aliases: sanitizeAliases(p.aliases), rateLimitPerMin: intOrZero(p.rateLimitPerMin) };
   }
 
   // What the agent actually gets: a capability is on only if BOTH org and user allow it.

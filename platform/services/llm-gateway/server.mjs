@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { costFor } from "./pricing.mjs";
 import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner } from "./usage-extract.mjs";
+import { CircuitBreaker, applyAlias, withinRate } from "./controls.mjs";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -27,6 +28,8 @@ const CONNECT_TIMEOUT_MS = Number(process.env.AIREINS_LLM_CONNECT_TIMEOUT_MS || 
 const MAX_BODY = Number(process.env.AIREINS_LLM_MAX_BODY || 10 * 1024 * 1024); // 10 MB request cap
 const POLICY_TTL_MS = 30_000;
 const policyCache = new Map(); // sha256(agentToken) -> { policy, exp }
+// Fast-fail the control-plane fetch when Reins is down (else every request eats the 6s timeout).
+const policyBreaker = new CircuitBreaker(Number(process.env.AIREINS_LLM_CB_THRESHOLD || 4), Number(process.env.AIREINS_LLM_CB_COOLDOWN_MS || 15_000));
 const hashTok = (t) => createHash("sha256").update(String(t)).digest("hex");
 
 function bearer(req) {
@@ -56,18 +59,22 @@ async function getPolicy(token) {
   const key = hashTok(token);
   const c = policyCache.get(key);
   if (c && c.exp > Date.now()) return { policy: c.policy };
+  // Breaker open (control plane presumed down): serve a recently-cached policy if we have one,
+  // else fast-fail instead of making every request wait out the 6s timeout.
+  if (!policyBreaker.allow()) return c ? { policy: c.policy } : { error: "unavailable" };
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 6000);
     const r = await fetch(REINS_BASE + "/v1/routing", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-reins-service": GW_SECRET, "content-type": "application/json" }, body: "{}", signal: ctrl.signal });
     clearTimeout(t);
-    if (r.status === 401 || r.status === 403) return { error: "auth" };
-    if (!r.ok) return { error: "unavailable" };
+    if (r.status === 401 || r.status === 403) { policyBreaker.success(); return { error: "auth" }; } // reachable + definitive
+    if (!r.ok) { policyBreaker.failure(); return c ? { policy: c.policy } : { error: "unavailable" }; }
     const policy = await r.json();
+    policyBreaker.success();
     if (policyCache.size > 1000) policyCache.clear(); // crude bound
     policyCache.set(key, { policy, exp: Date.now() + POLICY_TTL_MS });
     return { policy };
-  } catch { return { error: "unavailable" }; }
+  } catch { policyBreaker.failure(); return c ? { policy: c.policy } : { error: "unavailable" }; }
 }
 
 // A provider serves one API dialect: openai-type for /v1/chat/completions, anthropic/bedrock/vertex
@@ -185,6 +192,8 @@ const server = createServer(async (req, res) => {
   if (!policy.enabled) { emitErr(503, "reins_routing_disabled", "Reins routing is off for your org — point the client at the provider directly."); return; }
   const be = budgetError(policy);
   if (be) { emitErr(be.code, be.type, be.message); return; } // hard budget block (warn mode falls through)
+  // P3b quota: per-org requests/minute (0/absent = unlimited). Keyed by token hash.
+  if (!withinRate(hashTok(token), Number(policy.rateLimitPerMin) || 0)) { emitErr(429, "reins_rate_limited", "Request rate limit exceeded for your org — slow down."); return; }
 
   const chain = resolveChain(policy, api);
   if (!chain.length) { emitErr(502, "reins_no_providers", `No usable ${api} providers configured in your routing policy.`); return; }
@@ -192,7 +201,9 @@ const server = createServer(async (req, res) => {
   let bodyBuf;
   try { bodyBuf = await readBody(req); } catch { emitErr(413, "request_too_large", `Request body exceeds ${MAX_BODY} bytes.`); return; }
   const clientHeaders = { "anthropic-version": req.headers["anthropic-version"], "anthropic-beta": req.headers["anthropic-beta"] };
-  const outBody = api === "openai" ? forceOpenAiStreamUsage(bodyBuf) : bodyBuf; // force usage in OpenAI streams
+  // P3b model alias: rewrite a friendly model name (e.g. reins-fast) per the org's policy.aliases.
+  const aliasBody = applyAlias(bodyBuf, policy.aliases).body;
+  const outBody = api === "openai" ? forceOpenAiStreamUsage(aliasBody) : aliasBody; // + force usage in OpenAI streams
   const defaultOrigin = api === "openai" ? "https://api.openai.com" : "https://api.anthropic.com";
 
   let last = "";

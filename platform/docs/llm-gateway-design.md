@@ -97,8 +97,12 @@ Roadmap (turning the failover proxy into a full **governed inference layer**):
   so there's no extra per-request round-trip; hard-block → 429 `reins_budget_exceeded`, warn →
   `X-Reins-Budget: over` header. Admin `GET/PUT /org/budget` + `GET /usage/budget-status` + Budgets
   dashboard page (spend-vs-limit bar). `budgetVerdict` is pure; gateway `budgetError` unit-tested.
-- **P3b — the rest:** quotas/rate-limits, cost/latency-based routing, model aliases, response/prompt
-  caching, HA (multi-instance + circuit-breaker).
+- **P3b ✅ (core):** per-org **requests/min** rate-limit (`policy.rateLimitPerMin` → 429), **model
+  aliases** (`policy.aliases`: friendly name → real model, rewritten in the request body), and a
+  **circuit-breaker** on the control-plane fetch (fast-fail + serve last-known policy when Reins is
+  down, instead of every request eating the 6s timeout). Pure primitives in `controls.mjs`, unit-tested.
+  **Deferred tail:** response/prompt caching (streaming-correctness risk) and cost/latency-optimal
+  provider selection (needs latency history; the failover chain already covers resilience).
 
 ## Open decisions (lock before building the MVP)
 1. **Providers for v1 fallback:** Anthropic API + **Bedrock Claude** + **Vertex Claude** (same-model
