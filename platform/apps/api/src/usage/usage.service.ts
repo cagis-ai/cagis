@@ -2,8 +2,13 @@ import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { UsageEvent, CcAnalyticsDay } from "../models";
 import { generateId } from "../common/crypto";
-import { costFor } from "./pricing";
 import { Op, fn, col, literal } from "sequelize";
+
+// Cost authority: only gateway-proxied (service-secret) and provider-admin-API rows carry
+// trustworthy cost. Self-reported OTLP (source="otel") is NEVER summed into spend/budget — a
+// client could otherwise forge org spend and trip the org-wide budget block (DoS), and it would
+// double-count calls that also traverse the gateway.
+const AUTHORITATIVE_COST_SOURCES = ["gateway", "admin_api"];
 
 // Usage/cost tracking. Scaffold ingests Claude Code OTLP token metrics; provider admin-API
 // pollers (Anthropic/OpenAI/Cursor/GitHub) for org-wide spend come later.
@@ -15,7 +20,9 @@ export class UsageService {
   ) {}
 
   // Minimal, tolerant OTLP/HTTP metrics parse → UsageEvent rows (claude_code.token.usage).
-  async ingestOtlp(orgId: string, fallbackEmail: string | null, body: any, userId: string | null = null): Promise<number> {
+  // tokenEmail/userId come from the authenticated agent token (one token = one employee), NOT from
+  // the caller-supplied OTLP attributes — so a client can't attribute its usage to a colleague.
+  async ingestOtlp(orgId: string, tokenEmail: string | null, body: any, userId: string | null = null): Promise<number> {
     const now = new Date();
     const rows: any[] = [];
     for (const rm of body?.resourceMetrics || []) {
@@ -36,11 +43,11 @@ export class UsageService {
             rows.push({
               id: generateId(), orgId, ts: now, provider: "claude_code", source: "otel",
               userId: userId || null,
-              userEmail: attrs["user.email"] || attrs["user_email"] || fallbackEmail || null,
+              userEmail: tokenEmail || null, // token-derived, not the forgeable OTLP user.email attr
               model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-              // Price OTLP rows too (they used to be stored at cost 0) so per-user cost is real even
-              // when traffic doesn't traverse the gateway. Family-priced; unknown model → 0.
-              costUsd: costFor(model, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }).costUsd,
+              // NOT cost-authoritative: self-reported telemetry stays at cost 0 so it can't forge
+              // org spend / trip budgets, and can't double-count calls that also hit the gateway.
+              costUsd: 0,
               channel: "cli",
               meta: null,
             });
@@ -89,7 +96,8 @@ export class UsageService {
   async spend(orgId: string, userEmail: string | null): Promise<{ orgUsd: number; userUsd: number; since: Date }> {
     const now = new Date();
     const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since } }, attributes: ["userEmail", "costUsd"] });
+    // Budget-authoritative sources only — never self-reported OTLP (forgeable → DoS / double-count).
+    const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since }, source: { [Op.in]: AUTHORITATIVE_COST_SOURCES } }, attributes: ["userEmail", "costUsd"] });
     let orgUsd = 0, userUsd = 0;
     for (const r of rows) {
       const c = Number(r.costUsd || 0);

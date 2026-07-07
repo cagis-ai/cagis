@@ -37,8 +37,21 @@ export function UsageDashboard({
   const maxSpend = leaderboard.length ? Math.max(...leaderboard.map((l) => l.costUsd)) : 0;
 
   const limit = budget?.orgLimitUsd ?? null;
-  const spend = summary.costUsd;
-  const burnPct = limit ? (spend / limit) * 100 : undefined;
+  const windowSpend = summary.costUsd;            // spend over the selected 7/30/90d window (tile value)
+  const monthSpend = budget?.orgSpendUsd ?? null; // calendar month-to-date — the correct budget-burn numerator
+  const over = budget?.over === true;             // authoritative over-budget flag from the API
+  const burnPct = limit != null && monthSpend != null ? (monthSpend / limit) * 100 : undefined;
+
+  // Zero-fill the daily series across the window so missing days render as gaps, not collapsed adjacent bars.
+  const byDayCost = new Map(timeseries.map((t) => [new Date(t.day).toISOString().slice(0, 10), t.costUsd]));
+  const trendData = timeseries.length
+    ? Array.from({ length: days }, (_, i) => {
+        const d = new Date();
+        d.setUTCDate(d.getUTCDate() - (days - 1 - i));
+        const key = d.toISOString().slice(0, 10);
+        return { label: dayLabel(key), value: byDayCost.get(key) || 0 };
+      })
+    : [];
 
   return (
     <div className="space-y-6">
@@ -60,11 +73,11 @@ export function UsageDashboard({
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <StatTile label="Est. spend" icon={DollarSign} value={loading ? "…" : usd(spend)}
+        <StatTile label="Est. spend" icon={DollarSign} value={loading ? "…" : usd(windowSpend)}
           track={burnPct}
-          tone={burnPct !== undefined && burnPct >= 100 ? "warn" : "default"}
-          sub={limit != null ? `${Math.round(burnPct || 0)}% of ${usd(limit)} budget` : "no budget set"} />
-        <StatTile label="Active developers" icon={Users} value={loading ? "…" : fmt(leaderboard.length)} sub="with recorded usage" />
+          tone={over ? "warn" : "default"}
+          sub={limit != null ? `${Math.round(burnPct || 0)}% of ${usd(limit)} budget · month-to-date` : "no budget set"} />
+        <StatTile label="Active developers" icon={Users} value={loading ? "…" : fmt(leaderboard.filter((l) => l.userEmail).length)} sub="with recorded usage" />
         <StatTile label="Input tokens" icon={ArrowDownToLine} value={loading ? "…" : fmt(summary.inputTokens)} />
         <StatTile label="Output tokens" icon={ArrowUpFromLine} value={loading ? "…" : fmt(summary.outputTokens)} />
       </div>
@@ -72,7 +85,7 @@ export function UsageDashboard({
       <Card>
         <CardContent className="py-5">
           <div className="mb-4 text-sm font-semibold">Daily spend <span className="font-normal text-muted-foreground">· last {days} days</span></div>
-          <TrendChart data={timeseries.map((t) => ({ label: dayLabel(t.day), value: t.costUsd }))} format={usd} />
+          <TrendChart data={trendData} format={usd} />
         </CardContent>
       </Card>
 

@@ -65,10 +65,13 @@ export function createSpool(send) {
       while (pending.length) {
         const item = pending[0];
         try { await send(item.record); pending.shift(); }
-        catch {
+        catch (err) {
+          // Terminal (definitive 4xx): drop and keep draining — a single poison record must not
+          // head-of-line-block the shared queue for every other org.
+          if (err && err.terminal) { pending.shift(); console.warn(`[reins-llm-gateway] dropping usage record — terminal ${err.message} (dedupe=${item.record?.body?.dedupe_key || "?"})`); continue; }
           item.tries++;
           if (item.tries >= MAX_TRIES) { pending.shift(); console.warn(`[reins-llm-gateway] dropping usage record after ${item.tries} attempts (dedupe=${item.record?.body?.dedupe_key || "?"})`); continue; }
-          break;
+          break; // transient — back off, retry the whole queue next tick
         }
       }
       if (PERSIST_EACH) persist();
@@ -87,7 +90,10 @@ export function createSpool(send) {
     // Try to deliver now; on failure, queue durably and let the drainer retry. Never throws.
     async report(record) {
       try { await send(record); }
-      catch { enqueue(record); }
+      catch (err) {
+        if (err && err.terminal) { console.warn(`[reins-llm-gateway] usage record rejected (terminal ${err.message}) — dropped`); return; }
+        enqueue(record);
+      }
     },
     drain, persist,
     _pending: () => pending, // test/introspection hook

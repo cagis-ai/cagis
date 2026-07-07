@@ -141,7 +141,10 @@ async function sendUsage({ token, body }) {
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    // Mark definitive 4xx (bad request / revoked-or-rotated token / forbidden) as terminal so the
+    // spool drops the record instead of retrying it forever and head-of-line-blocking the queue.
+    // 429 and 5xx are transient (retry with backoff).
+    if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.terminal = r.status >= 400 && r.status < 500 && r.status !== 429; throw e; }
   } finally { clearTimeout(t); }
 }
 const usageSpool = createSpool(sendUsage);

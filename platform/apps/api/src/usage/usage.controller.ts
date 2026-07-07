@@ -14,7 +14,7 @@ export class UsageController {
   @UseGuards(AgentTokenGuard)
   async metrics(@Req() req: any, @Body() b: any) {
     try {
-      await this.usage.ingestOtlp(req.agent.orgId, null, b || {}, req.agent.id || null);
+      await this.usage.ingestOtlp(req.agent.orgId, req.agent.email || req.agent.username || null, b || {}, req.agent.id || null);
     } catch {
       /* telemetry must never break the upstream client */
     }
