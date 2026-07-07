@@ -134,7 +134,8 @@ export class UsageEvent extends Model {
   @Column(DataType.INTEGER) cacheWriteTokens: number;
   @Column(DataType.DECIMAL(12, 6)) costUsd: number;
   @Column(DataType.TEXT) channel: string;
-  @Column(DataType.JSONB) meta: any;
+  @Column(DataType.TEXT) dedupeKey: string; // gateway idempotency key — dedupes spooled re-sends (partial unique index on org_id,dedupe_key)
+  @Column(DataType.JSONB) meta: any; // { providerName, latencyMs, costMatched, outcome: ok|partial|error, status, attempts, error }
 }
 
 @Table({ tableName: "seats", timestamps: false, underscored: true })

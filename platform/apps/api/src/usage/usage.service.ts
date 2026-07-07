@@ -51,17 +51,29 @@ export class UsageService {
   async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any): Promise<void> {
     const int = (v: any) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; };
     const money = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Number(n.toFixed(6)) : 0; };
-    await this.events.create({
-      id: generateId(), orgId, ts: new Date(),
-      provider: String(rec?.providerType || "anthropic").slice(0, 40),
-      source: "gateway",
-      userEmail: userEmail || null,
-      model: rec?.model ? String(rec.model).slice(0, 200) : null,
-      inputTokens: int(rec?.input_tokens), outputTokens: int(rec?.output_tokens),
-      cacheReadTokens: int(rec?.cache_read_tokens), cacheWriteTokens: int(rec?.cache_write_tokens),
-      costUsd: money(rec?.cost_usd), channel: String(rec?.channel || "cli").slice(0, 20),
-      meta: { providerName: rec?.provider || null, latencyMs: int(rec?.latency_ms), costMatched: rec?.cost_matched !== false },
-    } as any);
+    const dedupeKey = rec?.dedupe_key ? String(rec.dedupe_key).slice(0, 200) : null;
+    try {
+      await this.events.create({
+        id: generateId(), orgId, ts: new Date(), dedupeKey,
+        provider: String(rec?.providerType || "anthropic").slice(0, 40),
+        source: "gateway",
+        userEmail: userEmail || null,
+        model: rec?.model ? String(rec.model).slice(0, 200) : null,
+        inputTokens: int(rec?.input_tokens), outputTokens: int(rec?.output_tokens),
+        cacheReadTokens: int(rec?.cache_read_tokens), cacheWriteTokens: int(rec?.cache_write_tokens),
+        costUsd: money(rec?.cost_usd), channel: String(rec?.channel || "cli").slice(0, 20),
+        meta: {
+          providerName: rec?.provider || null, latencyMs: int(rec?.latency_ms), costMatched: rec?.cost_matched !== false,
+          outcome: String(rec?.outcome || "ok").slice(0, 20), status: int(rec?.status), attempts: int(rec?.attempts) || 1,
+          error: rec?.error ? String(rec.error).slice(0, 300) : null,
+        },
+      } as any);
+    } catch (e: any) {
+      // Idempotent: the gateway spool may re-send a record after a transient failure. The partial
+      // unique index on (org_id, dedupe_key) rejects the duplicate — swallow it so retries are safe.
+      if (dedupeKey && (e?.name === "SequelizeUniqueConstraintError" || e?.original?.code === "23505" || /unique/i.test(String(e?.message)))) return;
+      throw e;
+    }
   }
 
   // Spend (USD) this calendar month for the org, and for one user within it. Powers budget checks.

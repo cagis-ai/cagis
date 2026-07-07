@@ -125,6 +125,10 @@ CREATE TABLE IF NOT EXISTS usage_events (
   channel text, meta jsonb
 );
 CREATE INDEX IF NOT EXISTS usage_events_org_ts ON usage_events(org_id, ts);
+-- Gateway idempotency: dedupe spooled re-sends of the same proxied call. Partial (only gateway rows
+-- set dedupe_key; OTLP/admin rows stay NULL and are unconstrained).
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS dedupe_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS usage_events_org_dedupe ON usage_events(org_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS seats (
   id text PRIMARY KEY, org_id uuid NOT NULL,
