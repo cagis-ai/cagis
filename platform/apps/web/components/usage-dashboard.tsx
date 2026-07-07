@@ -13,11 +13,12 @@ export type UsageData = {
   leaderboard: { userEmail: string | null; costUsd: number; events: number; inputTokens: number; outputTokens: number }[];
   budget: { enabled?: boolean; over?: boolean; orgSpendUsd?: number; orgLimitUsd?: number | null } | null;
   seats: { assigned: number; active: number; idle: number; utilizationPct: number; activeDays: number; idleDevelopers: string[] } | null;
+  value: { hasData: boolean; acceptanceRate: number | null; costPerPr: number | null; costPerCommit: number | null; tokensPerSession: number | null; commits: number; pullRequests: number; developers: number } | null;
 };
 
 export const EMPTY_USAGE: UsageData = {
   summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byModel: {} },
-  timeseries: [], leaderboard: [], budget: null, seats: null,
+  timeseries: [], leaderboard: [], budget: null, seats: null, value: null,
 };
 
 const RANGES = [7, 30, 90];
@@ -30,7 +31,7 @@ export function UsageDashboard({
 }: {
   data: UsageData; days: number; onDays: (d: number) => void; onRefresh: () => void; loading: boolean; err?: string;
 }) {
-  const { summary, timeseries, leaderboard, budget, seats } = data;
+  const { summary, timeseries, leaderboard, budget, seats, value } = data;
   const models = Object.entries(summary.byModel || {}).sort((a, b) => b[1] - a[1]);
   const maxTok = models.length ? Math.max(...models.map((m) => m[1])) : 0;
   const maxSpend = leaderboard.length ? Math.max(...leaderboard.map((l) => l.costUsd)) : 0;
@@ -74,6 +75,21 @@ export function UsageDashboard({
           <TrendChart data={timeseries.map((t) => ({ label: dayLabel(t.day), value: t.costUsd }))} format={usd} />
         </CardContent>
       </Card>
+
+      {value && value.hasData && (
+        <Card>
+          <CardContent className="py-5">
+            <div className="mb-4 text-sm font-semibold">Value indicators <span className="font-normal text-muted-foreground">· directional, from Claude Code analytics</span></div>
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              <div><div className="text-2xl font-bold tabular-nums">{value.acceptanceRate != null ? `${value.acceptanceRate}%` : "—"}</div><div className="text-xs text-muted-foreground">Suggestion acceptance</div></div>
+              <div><div className="text-2xl font-bold tabular-nums">{value.costPerPr != null ? usd(value.costPerPr) : "—"}</div><div className="text-xs text-muted-foreground">Cost / merged PR</div></div>
+              <div><div className="text-2xl font-bold tabular-nums">{value.costPerCommit != null ? usd(value.costPerCommit) : "—"}</div><div className="text-xs text-muted-foreground">Cost / commit</div></div>
+              <div><div className="text-2xl font-bold tabular-nums">{value.tokensPerSession != null ? fmt(value.tokensPerSession) : "—"}</div><div className="text-xs text-muted-foreground">Tokens / session</div></div>
+            </div>
+            <p className="mt-4 text-xs text-muted-foreground">Directional signals, not a performance score — {fmt(value.pullRequests)} PRs / {fmt(value.commits)} commits from {fmt(value.developers)} developers this period. Gaming any single ratio is easy; read them together.</p>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>

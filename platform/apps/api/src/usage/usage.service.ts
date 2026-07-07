@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { UsageEvent } from "../models";
+import { UsageEvent, CcAnalyticsDay } from "../models";
 import { generateId } from "../common/crypto";
 import { costFor } from "./pricing";
 import { Op, fn, col, literal } from "sequelize";
@@ -9,7 +9,10 @@ import { Op, fn, col, literal } from "sequelize";
 // pollers (Anthropic/OpenAI/Cursor/GitHub) for org-wide spend come later.
 @Injectable()
 export class UsageService {
-  constructor(@InjectModel(UsageEvent) private readonly events: typeof UsageEvent) {}
+  constructor(
+    @InjectModel(UsageEvent) private readonly events: typeof UsageEvent,
+    @InjectModel(CcAnalyticsDay) private readonly ccDays: typeof CcAnalyticsDay,
+  ) {}
 
   // Minimal, tolerant OTLP/HTTP metrics parse → UsageEvent rows (claude_code.token.usage).
   async ingestOtlp(orgId: string, fallbackEmail: string | null, body: any, userId: string | null = null): Promise<number> {
@@ -138,6 +141,40 @@ export class UsageService {
       day: r.day, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0,
       costUsd: Number(Number(r.costUsd || 0).toFixed(6)), events: Number(r.events) || 0,
     }));
+  }
+
+  // Leading value/ROI indicators (org-level, directional — NOT a performance score). Self-consistent
+  // from Claude Code analytics (cost + productivity from the same rows): acceptance rate, cost per
+  // merged PR / commit, tokens per session. Empty when no cc analytics (Team plan / visibility off).
+  async valueIndicators(orgId: string, days = 30) {
+    const since = new Date(Date.now() - days * 86400000);
+    const agg: any = await this.ccDays.findOne({
+      where: { orgId, date: { [Op.gte]: since } },
+      attributes: [
+        [fn("COALESCE", fn("SUM", col("commits")), 0), "commits"],
+        [fn("COALESCE", fn("SUM", col("pull_requests")), 0), "pullRequests"],
+        [fn("COALESCE", fn("SUM", col("tool_accepted")), 0), "accepted"],
+        [fn("COALESCE", fn("SUM", col("tool_rejected")), 0), "rejected"],
+        [fn("COALESCE", fn("SUM", col("num_sessions")), 0), "sessions"],
+        [fn("COALESCE", fn("SUM", col("input_tokens")), 0), "inputTokens"],
+        [fn("COALESCE", fn("SUM", col("output_tokens")), 0), "outputTokens"],
+        [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"],
+        [fn("COUNT", fn("DISTINCT", col("actor_email"))), "developers"],
+      ],
+      raw: true,
+    });
+    const num = (v: any) => Number(v) || 0;
+    const commits = num(agg?.commits), prs = num(agg?.pullRequests), acc = num(agg?.accepted), rej = num(agg?.rejected);
+    const sessions = num(agg?.sessions), tokens = num(agg?.inputTokens) + num(agg?.outputTokens), cost = num(agg?.costUsd), devs = num(agg?.developers);
+    const div = (a: number, b: number) => (b > 0 ? Number((a / b).toFixed(2)) : null);
+    return {
+      days, hasData: commits + prs + sessions + cost > 0,
+      developers: devs, commits, pullRequests: prs, sessions, costUsd: Number(cost.toFixed(2)),
+      acceptanceRate: acc + rej > 0 ? Math.round((acc / (acc + rej)) * 100) : null,
+      costPerPr: div(cost, prs), costPerCommit: div(cost, commits),
+      tokensPerSession: sessions > 0 ? Math.round(tokens / sessions) : null,
+      costPerActiveDev: div(cost, devs),
+    };
   }
 
   // Distinct developer emails with any recorded usage in the window (for seat/utilization checks).

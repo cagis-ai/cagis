@@ -51,6 +51,17 @@ export class UsageController {
     return this.usage.leaderboard(orgId, Number(days) || 30, Number(limit) || 100);
   }
 
+  // Leading value/ROI indicators (org admin, scoped): acceptance rate, cost per PR/commit,
+  // tokens per session — directional signals from Claude Code analytics, not a performance score.
+  @Get("usage/value")
+  @UseGuards(JwtGuard)
+  value(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.usage.valueIndicators(orgId, Number(days) || 30);
+  }
+
   // Seat / license utilization (org admin, scoped): provisioned agents vs. those actually active in
   // the window → idle-license count. Derived from the roster + usage activity (no seats poller yet).
   @Get("usage/seats")
