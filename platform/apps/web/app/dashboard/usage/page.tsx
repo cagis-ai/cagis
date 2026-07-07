@@ -17,14 +17,16 @@ export default function UsagePage() {
       apiJson<UsageData["timeseries"]>(`/usage/timeseries?days=${days}`),
       apiJson<UsageData["leaderboard"]>(`/usage/leaderboard?days=${days}`),
       apiJson<UsageData["budget"]>(`/usage/budget-status`),
+      apiJson<UsageData["seats"]>(`/usage/seats?activeDays=${days}`),
     ])
-      .then(([s, t, l, b]) => {
+      .then(([s, t, l, b, se]) => {
         if (s.status === "rejected") setErr(s.reason?.message || "Failed to load usage");
         setData({
           summary: s.status === "fulfilled" && s.value ? { ...EMPTY_USAGE.summary, ...s.value } : EMPTY_USAGE.summary,
           timeseries: t.status === "fulfilled" && Array.isArray(t.value) ? t.value : [],
           leaderboard: l.status === "fulfilled" && Array.isArray(l.value) ? l.value : [],
           budget: b.status === "fulfilled" ? b.value : null,
+          seats: se.status === "fulfilled" ? se.value : null,
         });
       })
       .finally(() => setLoading(false));

@@ -12,11 +12,12 @@ export type UsageData = {
   timeseries: { day: string; costUsd: number; inputTokens: number; outputTokens: number; events: number }[];
   leaderboard: { userEmail: string | null; costUsd: number; events: number; inputTokens: number; outputTokens: number }[];
   budget: { enabled?: boolean; over?: boolean; orgSpendUsd?: number; orgLimitUsd?: number | null } | null;
+  seats: { assigned: number; active: number; idle: number; utilizationPct: number; activeDays: number; idleDevelopers: string[] } | null;
 };
 
 export const EMPTY_USAGE: UsageData = {
   summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byModel: {} },
-  timeseries: [], leaderboard: [], budget: null,
+  timeseries: [], leaderboard: [], budget: null, seats: null,
 };
 
 const RANGES = [7, 30, 90];
@@ -29,7 +30,7 @@ export function UsageDashboard({
 }: {
   data: UsageData; days: number; onDays: (d: number) => void; onRefresh: () => void; loading: boolean; err?: string;
 }) {
-  const { summary, timeseries, leaderboard, budget } = data;
+  const { summary, timeseries, leaderboard, budget, seats } = data;
   const models = Object.entries(summary.byModel || {}).sort((a, b) => b[1] - a[1]);
   const maxTok = models.length ? Math.max(...models.map((m) => m[1])) : 0;
   const maxSpend = leaderboard.length ? Math.max(...leaderboard.map((l) => l.costUsd)) : 0;
@@ -120,6 +121,29 @@ export function UsageDashboard({
           </CardContent>
         </Card>
       </div>
+
+      {seats && seats.assigned > 0 && (
+        <Card>
+          <CardContent className="py-5">
+            <div className="mb-4 text-sm font-semibold">Seat utilization <span className="font-normal text-muted-foreground">· provisioned agents active in last {seats.activeDays}d</span></div>
+            <div className="grid grid-cols-3 gap-4">
+              <div><div className="text-2xl font-bold tabular-nums">{fmt(seats.assigned)}</div><div className="text-xs text-muted-foreground">Provisioned</div></div>
+              <div><div className="text-2xl font-bold tabular-nums text-emerald-600">{fmt(seats.active)}</div><div className="text-xs text-muted-foreground">Active</div></div>
+              <div><div className="text-2xl font-bold tabular-nums text-destructive">{fmt(seats.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
+            </div>
+            <div className="mt-4">
+              <div className="mb-1 text-xs text-muted-foreground">{seats.utilizationPct}% utilization</div>
+              <div className="h-2 rounded-full bg-secondary"><div className="h-2 rounded-full bg-primary" style={{ width: `${seats.utilizationPct}%` }} /></div>
+            </div>
+            {seats.idle > 0 && (
+              <p className="mt-3 text-xs text-muted-foreground">
+                {seats.idle} provisioned agent{seats.idle === 1 ? "" : "s"} with no usage in {seats.activeDays}d — candidates to reclaim.
+                {seats.idleDevelopers.length > 0 && <span className="text-foreground"> {seats.idleDevelopers.slice(0, 8).join(", ")}{seats.idle > 8 ? ` +${seats.idle - 8} more` : ""}.</span>}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <p className="text-xs text-muted-foreground">
         Per-developer figures are for cost attribution and enablement, not performance ranking. Cost is estimated from token

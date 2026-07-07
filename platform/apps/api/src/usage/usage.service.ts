@@ -140,6 +140,16 @@ export class UsageService {
     }));
   }
 
+  // Distinct developer emails with any recorded usage in the window (for seat/utilization checks).
+  async activeEmails(orgId: string, days = 30): Promise<string[]> {
+    const since = new Date(Date.now() - days * 86400000);
+    const rows: any[] = await this.events.findAll({
+      where: { orgId, ts: { [Op.gte]: since }, userEmail: { [Op.ne]: null } },
+      attributes: ["userEmail"], group: ["userEmail"], raw: true,
+    });
+    return rows.map((r) => r.userEmail).filter(Boolean);
+  }
+
   // Per-developer rollup ranked by spend — the "who's heavy / who's light" leaderboard.
   // Team-level default lives in the UI; this is the drill-down data. Grouped by user_email
   // (the key shared with the productivity analytics tables).

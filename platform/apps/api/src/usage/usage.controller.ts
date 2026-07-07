@@ -51,6 +51,27 @@ export class UsageController {
     return this.usage.leaderboard(orgId, Number(days) || 30, Number(limit) || 100);
   }
 
+  // Seat / license utilization (org admin, scoped): provisioned agents vs. those actually active in
+  // the window → idle-license count. Derived from the roster + usage activity (no seats poller yet).
+  @Get("usage/seats")
+  @UseGuards(JwtGuard)
+  async seats(@Req() req: any, @Query("activeDays") activeDays?: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    const days = Math.min(Math.max(Number(activeDays) || 30, 1), 90);
+    const roster = await this.users.listByOrg(orgId);
+    const provisioned = (roster || []).filter((u: any) => u.apiTokenHash && u.email).map((u: any) => String(u.email));
+    const activeSet = new Set(await this.usage.activeEmails(orgId, days));
+    const idleList = provisioned.filter((e) => !activeSet.has(e));
+    const active = provisioned.length - idleList.length;
+    return {
+      assigned: provisioned.length, active, idle: idleList.length,
+      utilizationPct: provisioned.length ? Math.round((active / provisioned.length) * 100) : 0,
+      activeDays: days, idleDevelopers: idleList.slice(0, 20),
+    };
+  }
+
   // Budget config + this-calendar-month org spend vs limit (org admin). Powers the Budgets page.
   @Get("usage/budget-status")
   @UseGuards(JwtGuard)
