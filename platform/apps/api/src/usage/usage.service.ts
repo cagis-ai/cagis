@@ -2,7 +2,8 @@ import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { UsageEvent } from "../models";
 import { generateId } from "../common/crypto";
-import { Op } from "sequelize";
+import { costFor } from "./pricing";
+import { Op, fn, col, literal } from "sequelize";
 
 // Usage/cost tracking. Scaffold ingests Claude Code OTLP token metrics; provider admin-API
 // pollers (Anthropic/OpenAI/Cursor/GitHub) for org-wide spend come later.
@@ -11,7 +12,7 @@ export class UsageService {
   constructor(@InjectModel(UsageEvent) private readonly events: typeof UsageEvent) {}
 
   // Minimal, tolerant OTLP/HTTP metrics parse → UsageEvent rows (claude_code.token.usage).
-  async ingestOtlp(orgId: string, fallbackEmail: string | null, body: any): Promise<number> {
+  async ingestOtlp(orgId: string, fallbackEmail: string | null, body: any, userId: string | null = null): Promise<number> {
     const now = new Date();
     const rows: any[] = [];
     for (const rm of body?.resourceMetrics || []) {
@@ -24,15 +25,19 @@ export class UsageService {
             for (const a of dp?.attributes || []) attrs[a.key] = a.value?.stringValue ?? a.value?.intValue ?? a.value?.doubleValue;
             const val = Number(dp?.asInt ?? dp?.asDouble ?? 0);
             const type = String(attrs.type || "input");
+            const model = attrs.model || null;
+            const inputTokens = type === "input" ? val : 0;
+            const outputTokens = type === "output" ? val : 0;
+            const cacheReadTokens = type === "cacheRead" ? val : 0;
+            const cacheWriteTokens = type === "cacheCreation" ? val : 0;
             rows.push({
               id: generateId(), orgId, ts: now, provider: "claude_code", source: "otel",
+              userId: userId || null,
               userEmail: attrs["user.email"] || attrs["user_email"] || fallbackEmail || null,
-              model: attrs.model || null,
-              inputTokens: type === "input" ? val : 0,
-              outputTokens: type === "output" ? val : 0,
-              cacheReadTokens: type === "cacheRead" ? val : 0,
-              cacheWriteTokens: type === "cacheCreation" ? val : 0,
-              costUsd: 0,
+              model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+              // Price OTLP rows too (they used to be stored at cost 0) so per-user cost is real even
+              // when traffic doesn't traverse the gateway. Family-priced; unknown model → 0.
+              costUsd: costFor(model, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }).costUsd,
               channel: "cli",
               meta: null,
             });
@@ -48,7 +53,7 @@ export class UsageService {
   // One LLM call proxied by the Reins LLM gateway → one usage_events row (source="gateway").
   // Cost is computed gateway-side (pricing table) and passed in; we clamp/validate here. This is
   // the metering feed for the Usage dashboard (and, later, per-org budgets).
-  async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any): Promise<void> {
+  async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any, userId: string | null = null): Promise<void> {
     const int = (v: any) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; };
     const money = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Number(n.toFixed(6)) : 0; };
     const dedupeKey = rec?.dedupe_key ? String(rec.dedupe_key).slice(0, 200) : null;
@@ -57,6 +62,7 @@ export class UsageService {
         id: generateId(), orgId, ts: new Date(), dedupeKey,
         provider: String(rec?.providerType || "anthropic").slice(0, 40),
         source: "gateway",
+        userId: userId || null,
         userEmail: userEmail || null,
         model: rec?.model ? String(rec.model).slice(0, 200) : null,
         inputTokens: int(rec?.input_tokens), outputTokens: int(rec?.output_tokens),
@@ -106,6 +112,57 @@ export class UsageService {
       reason: over ? (orgOver ? `Org monthly LLM budget of $${orgLimit} reached (spent ~$${round2(orgUsd)}).` : `Your monthly LLM budget of $${userLimit} reached (spent ~$${round2(userUsd)}).`) : null,
       orgSpendUsd: round2(orgUsd), orgLimitUsd: orgLimit, userSpendUsd: round2(userUsd), userLimitUsd: userLimit,
     };
+  }
+
+  // Daily spend/token buckets over a window — SQL GROUP BY (not JS reduce), for trend charts.
+  // Optionally scoped to one developer. `costUsd` sums include gateway rows + priced OTLP rows.
+  async timeseries(orgId: string, days = 30, opts: { userEmail?: string | null } = {}) {
+    const since = new Date(Date.now() - days * 86400000);
+    const where: any = { orgId, ts: { [Op.gte]: since } };
+    if (opts.userEmail) where.userEmail = opts.userEmail;
+    const dayBucket = fn("date_trunc", "day", col("ts"));
+    const rows: any[] = await this.events.findAll({
+      where,
+      attributes: [
+        [dayBucket, "day"],
+        [fn("COALESCE", fn("SUM", col("input_tokens")), 0), "inputTokens"],
+        [fn("COALESCE", fn("SUM", col("output_tokens")), 0), "outputTokens"],
+        [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"],
+        [fn("COUNT", literal("*")), "events"],
+      ],
+      group: [dayBucket],
+      order: [[dayBucket, "ASC"]],
+      raw: true,
+    });
+    return rows.map((r) => ({
+      day: r.day, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0,
+      costUsd: Number(Number(r.costUsd || 0).toFixed(6)), events: Number(r.events) || 0,
+    }));
+  }
+
+  // Per-developer rollup ranked by spend — the "who's heavy / who's light" leaderboard.
+  // Team-level default lives in the UI; this is the drill-down data. Grouped by user_email
+  // (the key shared with the productivity analytics tables).
+  async leaderboard(orgId: string, days = 30, limit = 100) {
+    const since = new Date(Date.now() - days * 86400000);
+    const rows: any[] = await this.events.findAll({
+      where: { orgId, ts: { [Op.gte]: since } },
+      attributes: [
+        "userEmail",
+        [fn("COALESCE", fn("SUM", col("input_tokens")), 0), "inputTokens"],
+        [fn("COALESCE", fn("SUM", col("output_tokens")), 0), "outputTokens"],
+        [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"],
+        [fn("COUNT", literal("*")), "events"],
+      ],
+      group: ["userEmail"],
+      order: [[fn("SUM", col("cost_usd")), "DESC"]],
+      limit: Math.min(Math.max(Number(limit) || 100, 1), 500),
+      raw: true,
+    });
+    return rows.map((r) => ({
+      userEmail: r.userEmail || null, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0,
+      costUsd: Number(Number(r.costUsd || 0).toFixed(6)), events: Number(r.events) || 0,
+    }));
   }
 
   async summary(orgId: string, days = 30) {

@@ -41,6 +41,7 @@ export class User extends Model {
   @Column(DataType.TEXT) apiTokenHash: string;
   @Column(DataType.TEXT) apiTokenEnc: string; // AES-256-GCM of the raw agent token, so admins/self can reveal it later (opt-in convenience; weaker than hash-only)
   @Column(DataType.JSONB) capabilities: any; // per-user feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled
+  @Column(DataType.UUID) teamId: string; // team / cost-center for per-team analytics (nullable)
   @Column(DataType.DATE) createdAt: Date;
 }
 
@@ -135,7 +136,18 @@ export class UsageEvent extends Model {
   @Column(DataType.DECIMAL(12, 6)) costUsd: number;
   @Column(DataType.TEXT) channel: string;
   @Column(DataType.TEXT) dedupeKey: string; // gateway idempotency key — dedupes spooled re-sends (partial unique index on org_id,dedupe_key)
+  @Column(DataType.UUID) userId: string; // stable join key to users (user_email kept for analytics-table joins)
+  @Column(DataType.UUID) teamId: string; // denormalized team/cost-center for per-team rollups
   @Column(DataType.JSONB) meta: any; // { providerName, latencyMs, costMatched, outcome: ok|partial|error, status, attempts, error }
+}
+
+@Table({ tableName: "teams", timestamps: false, underscored: true })
+export class Team extends Model {
+  @PrimaryKey @Column(DataType.UUID) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) name: string;
+  @Column(DataType.TEXT) slug: string;
+  @Column(DataType.DATE) createdAt: Date;
 }
 
 @Table({ tableName: "seats", timestamps: false, underscored: true })
@@ -330,4 +342,4 @@ export class McpOauthCode extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode];
+export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode];

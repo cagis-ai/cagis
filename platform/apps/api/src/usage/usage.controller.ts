@@ -14,7 +14,7 @@ export class UsageController {
   @UseGuards(AgentTokenGuard)
   async metrics(@Req() req: any, @Body() b: any) {
     try {
-      await this.usage.ingestOtlp(req.agent.orgId, null, b || {});
+      await this.usage.ingestOtlp(req.agent.orgId, null, b || {}, req.agent.id || null);
     } catch {
       /* telemetry must never break the upstream client */
     }
@@ -29,6 +29,26 @@ export class UsageController {
     const orgId = resolveOrg(req.user, org);
     if (!orgId) throw new BadRequestException("org required");
     return this.usage.summary(orgId, Number(days) || 30);
+  }
+
+  // Daily spend/token trend for charts (org admin, scoped). ?employee= filters to one developer.
+  @Get("usage/timeseries")
+  @UseGuards(JwtGuard)
+  timeseries(@Req() req: any, @Query("days") days?: string, @Query("employee") employee?: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.usage.timeseries(orgId, Number(days) || 30, { userEmail: employee || null });
+  }
+
+  // Per-developer spend leaderboard (org admin, scoped). "Who's heavy / who's light."
+  @Get("usage/leaderboard")
+  @UseGuards(JwtGuard)
+  leaderboard(@Req() req: any, @Query("days") days?: string, @Query("limit") limit?: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.usage.leaderboard(orgId, Number(days) || 30, Number(limit) || 100);
   }
 
   // Budget config + this-calendar-month org spend vs limit (org admin). Powers the Budgets page.
