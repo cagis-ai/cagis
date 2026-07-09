@@ -14,11 +14,18 @@ export type UsageData = {
   budget: { enabled?: boolean; over?: boolean; orgSpendUsd?: number; orgLimitUsd?: number | null } | null;
   seats: { assigned: number; active: number; idle: number; utilizationPct: number; activeDays: number; idleDevelopers: string[] } | null;
   value: { hasData: boolean; acceptanceRate: number | null; costPerPr: number | null; costPerCommit: number | null; tokensPerSession: number | null; commits: number; pullRequests: number; developers: number } | null;
+  roi: {
+    suppressed?: boolean; developers?: number; kMin?: number;
+    beforeAfter?: { adoptionDate: string; windowDays: number; before: RoiRatios; after: RoiRatios } | null;
+    cohort?: { heavy: CohortSide; light: CohortSide } | null;
+  } | null;
 };
+type RoiRatios = { pullRequests: number; commits: number; acceptanceRate: number | null; costPerPr: number | null; costUsd: number; developers: number };
+type CohortSide = { developers: number; prPerDev: number; commitPerDev: number; sessionsPerDev: number };
 
 export const EMPTY_USAGE: UsageData = {
   summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byModel: {} },
-  timeseries: [], leaderboard: [], budget: null, seats: null, value: null,
+  timeseries: [], leaderboard: [], budget: null, seats: null, value: null, roi: null,
 };
 
 const RANGES = [7, 30, 90];
@@ -27,11 +34,12 @@ const usd = (n: number) => `$${(n || 0).toLocaleString(undefined, { minimumFract
 const dayLabel = (s: string) => { const d = new Date(s); return isNaN(+d) ? s : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
 
 export function UsageDashboard({
-  data, days, onDays, onRefresh, loading, err,
+  data, days, onDays, onRefresh, loading, err, adoptionDate, onAdoptionDate,
 }: {
   data: UsageData; days: number; onDays: (d: number) => void; onRefresh: () => void; loading: boolean; err?: string;
+  adoptionDate?: string; onAdoptionDate?: (d: string) => void;
 }) {
-  const { summary, timeseries, leaderboard, budget, seats, value } = data;
+  const { summary, timeseries, leaderboard, budget, seats, value, roi } = data;
   const models = Object.entries(summary.byModel || {}).sort((a, b) => b[1] - a[1]);
   const maxTok = models.length ? Math.max(...models.map((m) => m[1])) : 0;
   const maxSpend = leaderboard.length ? Math.max(...leaderboard.map((l) => l.costUsd)) : 0;
@@ -103,6 +111,75 @@ export function UsageDashboard({
           </CardContent>
         </Card>
       )}
+
+      <Card>
+        <CardContent className="py-5">
+          <div className="mb-1 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm font-semibold">ROI <span className="font-normal text-muted-foreground">· before/after adoption + adopter cohort · directional</span></div>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              Adoption date
+              <input type="date" value={adoptionDate || ""} onChange={(e) => onAdoptionDate?.(e.target.value)}
+                className="rounded-md border bg-background px-2 py-1 text-sm text-foreground" />
+            </label>
+          </div>
+
+          {roi?.suppressed ? (
+            <div className="mt-3 flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> Hidden for privacy — fewer than {roi.kMin ?? 3} developers in scope.</div>
+          ) : !roi || (!roi.beforeAfter && !roi.cohort) ? (
+            <div className="mt-3 flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> {adoptionDate ? "No Claude Code analytics in this period." : "Pick an adoption date to compare before vs. after. The heavy-vs-light cohort appears once there's activity."}</div>
+          ) : (
+            <div className="mt-4 space-y-5">
+              {roi.beforeAfter && (
+                <div>
+                  <div className="mb-2 text-xs font-medium text-muted-foreground">Before vs. after {roi.beforeAfter.adoptionDate} ({roi.beforeAfter.windowDays}d each side)</div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[420px] text-sm">
+                      <thead><tr className="border-b text-xs text-muted-foreground"><th className="py-1.5 text-left font-medium">Metric</th><th className="py-1.5 text-right font-medium">Before</th><th className="py-1.5 text-right font-medium">After</th><th className="py-1.5 text-right font-medium">Change</th></tr></thead>
+                      <tbody>
+                        {([
+                          ["Merged PRs", roi.beforeAfter.before.pullRequests, roi.beforeAfter.after.pullRequests, "count"],
+                          ["Commits", roi.beforeAfter.before.commits, roi.beforeAfter.after.commits, "count"],
+                          ["Acceptance", roi.beforeAfter.before.acceptanceRate, roi.beforeAfter.after.acceptanceRate, "pct"],
+                          ["Cost / PR", roi.beforeAfter.before.costPerPr, roi.beforeAfter.after.costPerPr, "usd"],
+                        ] as [string, number | null, number | null, string][]).map(([label, b, a, kind]) => {
+                          const delta = a != null && b != null && b !== 0 ? Math.round(((a - b) / Math.abs(b)) * 100) : null;
+                          const good = kind === "usd" ? (delta ?? 0) < 0 : (delta ?? 0) > 0; // lower cost = good; more output/acceptance = good
+                          const show = (v: number | null) => v == null ? "—" : kind === "usd" ? usd(v) : kind === "pct" ? `${v}%` : fmt(v);
+                          return (
+                            <tr key={label} className="border-b last:border-0">
+                              <td className="py-1.5">{label}</td>
+                              <td className="py-1.5 text-right tabular-nums text-muted-foreground">{show(b)}</td>
+                              <td className="py-1.5 text-right tabular-nums">{show(a)}</td>
+                              <td className={cn("py-1.5 text-right tabular-nums", delta == null ? "text-muted-foreground" : good ? "text-emerald-600" : "text-destructive")}>{delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta}%`}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+              {roi.cohort && (
+                <div>
+                  <div className="mb-2 text-xs font-medium text-muted-foreground">Heavy vs. light adopters (split at median usage)</div>
+                  <div className="grid grid-cols-2 gap-4">
+                    {([["Heavy", roi.cohort.heavy], ["Light", roi.cohort.light]] as [string, CohortSide][]).map(([label, c]) => (
+                      <div key={label} className="rounded-lg border p-3">
+                        <div className="text-xs font-medium">{label} <span className="text-muted-foreground">· {fmt(c.developers)} devs</span></div>
+                        <div className="mt-2 flex gap-4 text-sm">
+                          <div><div className="font-bold tabular-nums">{c.prPerDev}</div><div className="text-xs text-muted-foreground">PRs/dev</div></div>
+                          <div><div className="font-bold tabular-nums">{c.commitPerDev}</div><div className="text-xs text-muted-foreground">commits/dev</div></div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">All ROI figures are directional (from Claude Code analytics), not a causal proof. Before/after is time-confounded; the cohort compares heavy vs. light adopters, not users vs. non-users.</p>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
