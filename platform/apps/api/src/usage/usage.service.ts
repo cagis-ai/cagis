@@ -302,9 +302,11 @@ export class UsageService {
     };
   }
 
-  async summary(orgId: string, days = 30) {
+  async summary(orgId: string, days = 30, emails: string[] | null = null) {
     const since = new Date(Date.now() - days * 86400000);
-    const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since } } });
+    const where: any = { orgId, ts: { [Op.gte]: since } };
+    if (emails) where.userEmail = { [Op.in]: emails }; // team scope
+    const rows = await this.events.findAll({ where });
     let inTok = 0, outTok = 0, cost = 0;
     const byModel: Record<string, number> = {};
     for (const r of rows) {

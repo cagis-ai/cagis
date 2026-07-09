@@ -40,14 +40,12 @@ export class UsageController {
     return {};
   }
 
-  // Dashboard cost/usage summary (org admin, scoped).
+  // Dashboard cost/usage summary (admin=all or ?team= ; team lead=their team).
   @Get("usage/summary")
   @UseGuards(JwtGuard)
-  summary(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
-    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
-    const orgId = resolveOrg(req.user, org);
-    if (!orgId) throw new BadRequestException("org required");
-    return this.usage.summary(orgId, Number(days) || 30);
+  async summary(@Req() req: any, @Query("days") days?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
+    return this.usage.summary(sc.orgId, Number(days) || 30, sc.emails);
   }
 
   // Daily spend/token trend (admin=all or ?teamId= ; team lead=their team). ?employee= drills to one.

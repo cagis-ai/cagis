@@ -4,16 +4,20 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
 const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] };
 const NAV: Record<string, NavItem[]> = {
-  member: [{ href: "/dashboard", label: "My Agent", icon: User }],
+  member: [
+    { href: "/dashboard", label: "My Agent", icon: User },
+    { href: "/dashboard/my-usage", label: "My usage", icon: LineChart },
+  ],
   tenant_admin: [
     { href: "/dashboard", label: "My Agent", icon: User },
     { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
+    { href: "/dashboard/teams", label: "Teams", icon: Network },
     { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
     { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp },
     { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
@@ -34,6 +38,7 @@ const NAV: Record<string, NavItem[]> = {
     { href: "/dashboard/tenants", label: "Tenants", icon: Building2 },
     { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
+    { href: "/dashboard/teams", label: "Teams", icon: Network },
     { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
     { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp },
     { href: "/dashboard/connectors", label: "Connectors", icon: Cable },

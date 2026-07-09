@@ -2,6 +2,7 @@
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { TrendChart } from "@/components/charts/trend-chart";
@@ -34,10 +35,11 @@ const usd = (n: number) => `$${(n || 0).toLocaleString(undefined, { minimumFract
 const dayLabel = (s: string) => { const d = new Date(s); return isNaN(+d) ? s : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
 
 export function UsageDashboard({
-  data, days, onDays, onRefresh, loading, err, adoptionDate, onAdoptionDate,
+  data, days, onDays, onRefresh, loading, err, adoptionDate, onAdoptionDate, teams, teamId, onTeam,
 }: {
   data: UsageData; days: number; onDays: (d: number) => void; onRefresh: () => void; loading: boolean; err?: string;
   adoptionDate?: string; onAdoptionDate?: (d: string) => void;
+  teams?: { id: string; name: string }[]; teamId?: string; onTeam?: (id: string) => void;
 }) {
   const { summary, timeseries, leaderboard, budget, seats, value, roi } = data;
   const models = Object.entries(summary.byModel || {}).sort((a, b) => b[1] - a[1]);
@@ -69,6 +71,12 @@ export function UsageDashboard({
           <p className="text-muted-foreground">Token spend, trend, and per-developer breakdown across your org's AI agents.</p>
         </div>
         <div className="flex items-center gap-2">
+          {teams && teams.length > 0 && (
+            <Select value={teamId || ""} onChange={(e) => onTeam?.(e.target.value)} className="w-40">
+              <option value="">All teams</option>
+              {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </Select>
+          )}
           <div className="flex w-fit gap-1 rounded-lg border p-1">
             {RANGES.map((r) => (
               <button key={r} onClick={() => onDays(r)} className={cn("rounded-md px-3 py-1 text-sm font-medium transition-colors", days === r ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary")}>{r}d</button>

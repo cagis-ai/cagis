@@ -7,20 +7,26 @@ export default function UsagePage() {
   const [data, setData] = useState<UsageData>(EMPTY_USAGE);
   const [days, setDays] = useState(30);
   const [adoptionDate, setAdoptionDate] = useState("");
+  const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
+  const [teamId, setTeamId] = useState("");
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+
+  // Team list for the drill-down selector (best-effort; absent on Team-plan orgs with no teams).
+  useEffect(() => { apiJson<{ id: string; name: string }[]>("/teams").then((t) => setTeams(t || [])).catch(() => setTeams([])); }, []);
 
   const load = useCallback(() => {
     setLoading(true);
     setErr("");
-    const roiQ = `/usage/roi?days=${Math.max(days, 90)}${adoptionDate ? `&adoptionDate=${adoptionDate}` : ""}`;
+    const team = teamId ? `&team=${teamId}` : "";
+    const roiQ = `/usage/roi?days=${Math.max(days, 90)}${adoptionDate ? `&adoptionDate=${adoptionDate}` : ""}${team}`;
     Promise.allSettled([
-      apiJson<UsageData["summary"]>(`/usage/summary?days=${days}`),
-      apiJson<UsageData["timeseries"]>(`/usage/timeseries?days=${days}`),
-      apiJson<UsageData["leaderboard"]>(`/usage/leaderboard?days=${days}`),
-      apiJson<UsageData["budget"]>(`/usage/budget-status`),
-      apiJson<UsageData["seats"]>(`/usage/seats?activeDays=${days}`),
-      apiJson<UsageData["value"]>(`/usage/value?days=${days}`),
+      apiJson<UsageData["summary"]>(`/usage/summary?days=${days}${team}`),
+      apiJson<UsageData["timeseries"]>(`/usage/timeseries?days=${days}${team}`),
+      apiJson<UsageData["leaderboard"]>(`/usage/leaderboard?days=${days}${team}`),
+      teamId ? Promise.resolve(null) : apiJson<UsageData["budget"]>(`/usage/budget-status`), // budget is org-level
+      apiJson<UsageData["seats"]>(`/usage/seats?activeDays=${days}${team}`),
+      apiJson<UsageData["value"]>(`/usage/value?days=${days}${team}`),
       apiJson<UsageData["roi"]>(roiQ),
     ])
       .then(([s, t, l, b, se, v, r]) => {
@@ -36,9 +42,15 @@ export default function UsagePage() {
         });
       })
       .finally(() => setLoading(false));
-  }, [days, adoptionDate]);
+  }, [days, adoptionDate, teamId]);
 
   useEffect(() => { load(); }, [load]);
 
-  return <UsageDashboard data={data} days={days} onDays={setDays} onRefresh={load} loading={loading} err={err} adoptionDate={adoptionDate} onAdoptionDate={setAdoptionDate} />;
+  return (
+    <UsageDashboard
+      data={data} days={days} onDays={setDays} onRefresh={load} loading={loading} err={err}
+      adoptionDate={adoptionDate} onAdoptionDate={setAdoptionDate}
+      teams={teams} teamId={teamId} onTeam={setTeamId}
+    />
+  );
 }
