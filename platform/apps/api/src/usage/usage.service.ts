@@ -9,6 +9,9 @@ import { Op, fn, col, literal } from "sequelize";
 // client could otherwise forge org spend and trip the org-wide budget block (DoS), and it would
 // double-count calls that also traverse the gateway.
 const AUTHORITATIVE_COST_SOURCES = ["gateway", "admin_api"];
+// k-anonymity floor: ROI / cohort breakdowns are suppressed below this many distinct developers so
+// a tiny team can't be de-anonymized through "aggregates".
+const ROI_KMIN = 3;
 
 // Usage/cost tracking. Scaffold ingests Claude Code OTLP token metrics; provider admin-API
 // pollers (Anthropic/OpenAI/Cursor/GitHub) for org-wide spend come later.
@@ -127,10 +130,11 @@ export class UsageService {
 
   // Daily spend/token buckets over a window — SQL GROUP BY (not JS reduce), for trend charts.
   // Optionally scoped to one developer. `costUsd` sums include gateway rows + priced OTLP rows.
-  async timeseries(orgId: string, days = 30, opts: { userEmail?: string | null } = {}) {
+  async timeseries(orgId: string, days = 30, opts: { userEmail?: string | null; emails?: string[] | null } = {}) {
     const since = new Date(Date.now() - days * 86400000);
     const where: any = { orgId, ts: { [Op.gte]: since } };
     if (opts.userEmail) where.userEmail = opts.userEmail;
+    else if (opts.emails) where.userEmail = { [Op.in]: opts.emails }; // team scope
     const dayBucket = fn("date_trunc", "day", col("ts"));
     const rows: any[] = await this.events.findAll({
       where,
@@ -151,13 +155,13 @@ export class UsageService {
     }));
   }
 
-  // Leading value/ROI indicators (org-level, directional — NOT a performance score). Self-consistent
-  // from Claude Code analytics (cost + productivity from the same rows): acceptance rate, cost per
-  // merged PR / commit, tokens per session. Empty when no cc analytics (Team plan / visibility off).
-  async valueIndicators(orgId: string, days = 30) {
-    const since = new Date(Date.now() - days * 86400000);
-    const agg: any = await this.ccDays.findOne({
-      where: { orgId, date: { [Op.gte]: since } },
+  // Aggregate Claude Code analytics over a window — optionally scoped to a set of developer emails
+  // (team) and to a date range (before/after ROI). One row of SUMs + distinct-dev count.
+  private async ccAgg(orgId: string, since: Date, until: Date | null, emails: string[] | null) {
+    const where: any = { orgId, date: until ? { [Op.gte]: since, [Op.lt]: until } : { [Op.gte]: since } };
+    if (emails) where.actorEmail = { [Op.in]: emails };
+    const a: any = await this.ccDays.findOne({
+      where,
       attributes: [
         [fn("COALESCE", fn("SUM", col("commits")), 0), "commits"],
         [fn("COALESCE", fn("SUM", col("pull_requests")), 0), "pullRequests"],
@@ -171,18 +175,64 @@ export class UsageService {
       ],
       raw: true,
     });
-    const num = (v: any) => Number(v) || 0;
-    const commits = num(agg?.commits), prs = num(agg?.pullRequests), acc = num(agg?.accepted), rej = num(agg?.rejected);
-    const sessions = num(agg?.sessions), tokens = num(agg?.inputTokens) + num(agg?.outputTokens), cost = num(agg?.costUsd), devs = num(agg?.developers);
-    const div = (a: number, b: number) => (b > 0 ? Number((a / b).toFixed(2)) : null);
+    const n = (v: any) => Number(v) || 0;
+    return { commits: n(a?.commits), pullRequests: n(a?.pullRequests), accepted: n(a?.accepted), rejected: n(a?.rejected), sessions: n(a?.sessions), tokens: n(a?.inputTokens) + n(a?.outputTokens), costUsd: n(a?.costUsd), developers: n(a?.developers) };
+  }
+
+  private deriveRatios(agg: any, days: number) {
+    const div = (x: number, y: number) => (y > 0 ? Number((x / y).toFixed(2)) : null);
+    const { commits, pullRequests: prs, accepted, rejected, sessions, tokens, costUsd, developers } = agg;
     return {
-      days, hasData: commits + prs + sessions + cost > 0,
-      developers: devs, commits, pullRequests: prs, sessions, costUsd: Number(cost.toFixed(2)),
-      acceptanceRate: acc + rej > 0 ? Math.round((acc / (acc + rej)) * 100) : null,
-      costPerPr: div(cost, prs), costPerCommit: div(cost, commits),
+      days, hasData: commits + prs + sessions + costUsd > 0,
+      developers, commits, pullRequests: prs, sessions, costUsd: Number(costUsd.toFixed(2)),
+      acceptanceRate: accepted + rejected > 0 ? Math.round((accepted / (accepted + rejected)) * 100) : null,
+      costPerPr: div(costUsd, prs), costPerCommit: div(costUsd, commits),
       tokensPerSession: sessions > 0 ? Math.round(tokens / sessions) : null,
-      costPerActiveDev: div(cost, devs),
+      costPerActiveDev: div(costUsd, developers),
+      prPerDev: div(prs, developers), commitPerDev: div(commits, developers),
     };
+  }
+
+  // Leading value/ROI indicators (org- or team-level, directional — NOT a performance score).
+  async valueIndicators(orgId: string, days = 30, emails: string[] | null = null) {
+    return this.deriveRatios(await this.ccAgg(orgId, new Date(Date.now() - days * 86400000), null, emails), days);
+  }
+
+  // ROI triangulation (all directional): (1) efficiency ratios, (2) before/after an adoption date,
+  // (3) heavy-vs-light adopter cohort. Non-adopters have no cc rows (no VCS integration), so the
+  // cohort compares heavy vs light ADOPTERS, not users vs non-users. Suppressed below ROI_KMIN devs.
+  async roi(orgId: string, days = 90, adoptionTs: number | null, emails: string[] | null = null) {
+    const now = Date.now();
+    const overall = await this.ccAgg(orgId, new Date(now - days * 86400000), null, emails);
+    if (overall.developers > 0 && overall.developers < ROI_KMIN) return { days, suppressed: true, developers: overall.developers, kMin: ROI_KMIN };
+    const ratios = this.deriveRatios(overall, days);
+    let beforeAfter: any = null;
+    if (adoptionTs) {
+      const adopt = new Date(adoptionTs);
+      const before = await this.ccAgg(orgId, new Date(adopt.getTime() - days * 86400000), adopt, emails);
+      const after = await this.ccAgg(orgId, adopt, null, emails);
+      beforeAfter = { adoptionDate: adopt.toISOString().slice(0, 10), windowDays: days, before: this.deriveRatios(before, days), after: this.deriveRatios(after, days) };
+    }
+    // Heavy vs light adopters: split active developers at the median of their session counts.
+    const pdWhere: any = { orgId, date: { [Op.gte]: new Date(now - days * 86400000) }, actorEmail: { [Op.ne]: null } };
+    if (emails) pdWhere.actorEmail = { [Op.in]: emails };
+    const perDev: any[] = await this.ccDays.findAll({
+      where: pdWhere,
+      attributes: ["actorEmail", [fn("COALESCE", fn("SUM", col("num_sessions")), 0), "sessions"], [fn("COALESCE", fn("SUM", col("pull_requests")), 0), "prs"], [fn("COALESCE", fn("SUM", col("commits")), 0), "commits"]],
+      group: ["actorEmail"], raw: true,
+    });
+    let cohort: any = null;
+    if (perDev.length >= ROI_KMIN) {
+      const sorted = perDev.map((d) => ({ sessions: Number(d.sessions) || 0, prs: Number(d.prs) || 0, commits: Number(d.commits) || 0 })).sort((a, b) => b.sessions - a.sessions);
+      const mid = Math.floor(sorted.length / 2) || 1;
+      const heavy = sorted.slice(0, mid), light = sorted.slice(mid);
+      const avg = (arr: any[], k: string) => (arr.length ? Number((arr.reduce((s, x) => s + x[k], 0) / arr.length).toFixed(2)) : 0);
+      cohort = {
+        heavy: { developers: heavy.length, prPerDev: avg(heavy, "prs"), commitPerDev: avg(heavy, "commits"), sessionsPerDev: avg(heavy, "sessions") },
+        light: { developers: light.length, prPerDev: avg(light, "prs"), commitPerDev: avg(light, "commits"), sessionsPerDev: avg(light, "sessions") },
+      };
+    }
+    return { days, suppressed: false, ratios, beforeAfter, cohort };
   }
 
   // Distinct developer emails with any recorded usage in the window (for seat/utilization checks).
@@ -198,10 +248,12 @@ export class UsageService {
   // Per-developer rollup ranked by spend — the "who's heavy / who's light" leaderboard.
   // Team-level default lives in the UI; this is the drill-down data. Grouped by user_email
   // (the key shared with the productivity analytics tables).
-  async leaderboard(orgId: string, days = 30, limit = 100) {
+  async leaderboard(orgId: string, days = 30, limit = 100, emails: string[] | null = null) {
     const since = new Date(Date.now() - days * 86400000);
+    const where: any = { orgId, ts: { [Op.gte]: since } };
+    if (emails) where.userEmail = { [Op.in]: emails }; // team scope
     const rows: any[] = await this.events.findAll({
-      where: { orgId, ts: { [Op.gte]: since } },
+      where,
       attributes: [
         "userEmail",
         [fn("COALESCE", fn("SUM", col("input_tokens")), 0), "inputTokens"],
@@ -218,6 +270,36 @@ export class UsageService {
       userEmail: r.userEmail || null, inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0,
       costUsd: Number(Number(r.costUsd || 0).toFixed(6)), events: Number(r.events) || 0,
     }));
+  }
+
+  // A single developer's OWN usage (self-view — transparency). Matches on the token-derived userId
+  // and/or the user's email so both gateway and OTLP rows are covered.
+  async selfUsage(orgId: string, userId: string | null, email: string | null, days = 30) {
+    const empty = { summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byModel: {} as Record<string, number> }, timeseries: [] as any[] };
+    const idOr: any[] = [];
+    if (userId) idOr.push({ userId });
+    if (email) idOr.push({ userEmail: email });
+    if (!idOr.length) return empty;
+    const since = new Date(Date.now() - days * 86400000);
+    const where: any = { orgId, ts: { [Op.gte]: since }, [Op.or]: idOr };
+    const rows = await this.events.findAll({ where });
+    let inTok = 0, outTok = 0, cost = 0;
+    const byModel: Record<string, number> = {};
+    for (const r of rows) {
+      inTok += r.inputTokens || 0; outTok += r.outputTokens || 0; cost += Number(r.costUsd || 0);
+      const k = r.model || "unknown";
+      byModel[k] = (byModel[k] || 0) + (r.inputTokens || 0) + (r.outputTokens || 0);
+    }
+    const dayBucket = fn("date_trunc", "day", col("ts"));
+    const tsRows: any[] = await this.events.findAll({
+      where,
+      attributes: [[dayBucket, "day"], [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"], [fn("COALESCE", fn("SUM", col("input_tokens")), 0), "inputTokens"], [fn("COALESCE", fn("SUM", col("output_tokens")), 0), "outputTokens"], [fn("COUNT", literal("*")), "events"]],
+      group: [dayBucket], order: [[dayBucket, "ASC"]], raw: true,
+    });
+    return {
+      summary: { events: rows.length, inputTokens: inTok, outputTokens: outTok, costUsd: Number(cost.toFixed(4)), byModel },
+      timeseries: tsRows.map((r) => ({ day: r.day, costUsd: Number(Number(r.costUsd || 0).toFixed(6)), inputTokens: Number(r.inputTokens) || 0, outputTokens: Number(r.outputTokens) || 0, events: Number(r.events) || 0 })),
+    };
   }
 
   async summary(orgId: string, days = 30) {

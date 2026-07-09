@@ -5,9 +5,28 @@ import { UsageService } from "./usage.service";
 import { UsersService } from "../users/users.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 
+const KMIN = 3; // k-anonymity: suppress per-developer rows for a team smaller than this
+
 @Controller()
 export class UsageController {
   constructor(private readonly usage: UsageService, private readonly users: UsersService) {}
+
+  // Analytics access tiers: org admin → all (or ?teamId= drill-down); team lead → their team(s)
+  // only (manager scope); everyone else is rejected here and uses GET /usage/me (self) instead.
+  private async scope(req: any, org?: string, teamId?: string): Promise<{ orgId: string; emails: string[] | null; team: boolean }> {
+    if (isOrgAdmin(req.user)) {
+      const orgId = resolveOrg(req.user, org);
+      if (!orgId) throw new BadRequestException("org required");
+      if (teamId) return { orgId, emails: await this.users.teamMemberEmails(orgId, [teamId]), team: true };
+      return { orgId, emails: null, team: false };
+    }
+    const orgId = req.user.orgId;
+    if (!orgId) throw new ForbiddenException();
+    const led = await this.users.teamsLedBy(orgId, req.user.sub);
+    const scoped = teamId ? led.filter((t) => t === teamId) : led;
+    if (!scoped.length) throw new ForbiddenException(); // not an admin and leads no team → self only
+    return { orgId, emails: await this.users.teamMemberEmails(orgId, scoped), team: true };
+  }
 
   // Claude Code OTLP telemetry (agent token in the OTEL headers → org). Never fails the client.
   @Post("v1/otlp/v1/metrics")
@@ -31,49 +50,63 @@ export class UsageController {
     return this.usage.summary(orgId, Number(days) || 30);
   }
 
-  // Daily spend/token trend for charts (org admin, scoped). ?employee= filters to one developer.
+  // Daily spend/token trend (admin=all or ?teamId= ; team lead=their team). ?employee= drills to one.
   @Get("usage/timeseries")
   @UseGuards(JwtGuard)
-  timeseries(@Req() req: any, @Query("days") days?: string, @Query("employee") employee?: string, @Query("org") org?: string) {
-    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
-    const orgId = resolveOrg(req.user, org);
-    if (!orgId) throw new BadRequestException("org required");
-    return this.usage.timeseries(orgId, Number(days) || 30, { userEmail: employee || null });
+  async timeseries(@Req() req: any, @Query("days") days?: string, @Query("employee") employee?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
+    return this.usage.timeseries(sc.orgId, Number(days) || 30, { userEmail: employee || null, emails: sc.emails });
   }
 
-  // Per-developer spend leaderboard (org admin, scoped). "Who's heavy / who's light."
+  // Per-developer spend leaderboard. Team-scoped views are k-anonymity-suppressed below KMIN devs.
   @Get("usage/leaderboard")
   @UseGuards(JwtGuard)
-  leaderboard(@Req() req: any, @Query("days") days?: string, @Query("limit") limit?: string, @Query("org") org?: string) {
-    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
-    const orgId = resolveOrg(req.user, org);
-    if (!orgId) throw new BadRequestException("org required");
-    return this.usage.leaderboard(orgId, Number(days) || 30, Number(limit) || 100);
+  async leaderboard(@Req() req: any, @Query("days") days?: string, @Query("limit") limit?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
+    const rows = await this.usage.leaderboard(sc.orgId, Number(days) || 30, Number(limit) || 100, sc.emails);
+    if (sc.team && rows.filter((r) => r.userEmail).length < KMIN) return []; // too small — don't unmask individuals
+    return rows;
   }
 
-  // Leading value/ROI indicators (org admin, scoped): acceptance rate, cost per PR/commit,
-  // tokens per session — directional signals from Claude Code analytics, not a performance score.
+  // Leading value indicators (admin all/team, or team lead): acceptance, cost/PR, cost/commit,
+  // tokens/session — directional signals from Claude Code analytics, not a performance score.
   @Get("usage/value")
   @UseGuards(JwtGuard)
-  value(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
-    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
-    const orgId = resolveOrg(req.user, org);
-    if (!orgId) throw new BadRequestException("org required");
-    return this.usage.valueIndicators(orgId, Number(days) || 30);
+  async value(@Req() req: any, @Query("days") days?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
+    return this.usage.valueIndicators(sc.orgId, Number(days) || 30, sc.emails);
   }
 
-  // Seat / license utilization (org admin, scoped): provisioned agents vs. those actually active in
-  // the window → idle-license count. Derived from the roster + usage activity (no seats poller yet).
+  // ROI triangulation (admin all/team, or team lead): ratios + before/after (?adoptionDate=) + cohort.
+  @Get("usage/roi")
+  @UseGuards(JwtGuard)
+  async roi(@Req() req: any, @Query("days") days?: string, @Query("adoptionDate") adoptionDate?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
+    const adoptionTs = adoptionDate && !isNaN(Date.parse(adoptionDate)) ? Date.parse(adoptionDate) : null;
+    return this.usage.roi(sc.orgId, Number(days) || 90, adoptionTs, sc.emails);
+  }
+
+  // A developer's OWN usage — transparency self-view, available to every authenticated user.
+  @Get("usage/me")
+  @UseGuards(JwtGuard)
+  async me(@Req() req: any, @Query("days") days?: string) {
+    const u = await this.users.findById(req.user.sub);
+    return this.usage.selfUsage(req.user.orgId, req.user.sub, u?.email || null, Number(days) || 30);
+  }
+
+  // Seat / license utilization (admin all/team, or team lead): provisioned agents vs. those active
+  // in the window → idle-license count. Derived from the roster + usage activity (no seats poller).
   @Get("usage/seats")
   @UseGuards(JwtGuard)
-  async seats(@Req() req: any, @Query("activeDays") activeDays?: string, @Query("org") org?: string) {
-    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
-    const orgId = resolveOrg(req.user, org);
-    if (!orgId) throw new BadRequestException("org required");
+  async seats(@Req() req: any, @Query("activeDays") activeDays?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
     const days = Math.min(Math.max(Number(activeDays) || 30, 1), 90);
-    const roster = await this.users.listByOrg(orgId);
-    const provisioned = (roster || []).filter((u: any) => u.apiTokenHash && u.email).map((u: any) => String(u.email));
-    const activeSet = new Set(await this.usage.activeEmails(orgId, days));
+    const roster = await this.users.listByOrg(sc.orgId);
+    const teamSet = sc.emails ? new Set(sc.emails) : null; // team scope → only these members
+    const provisioned = (roster || [])
+      .filter((u: any) => u.hasToken && u.email && (!teamSet || teamSet.has(String(u.email))))
+      .map((u: any) => String(u.email));
+    const activeSet = new Set(await this.usage.activeEmails(sc.orgId, days));
     const idleList = provisioned.filter((e) => !activeSet.has(e));
     const active = provisioned.length - idleList.length;
     return {
