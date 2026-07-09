@@ -144,6 +144,8 @@ CREATE TABLE IF NOT EXISTS teams (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS teams_org_slug ON teams(org_id, slug) WHERE slug IS NOT NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS team_id uuid;
+-- P3b/P4: a team may have a lead who gets team-scoped (manager) analytics access.
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS lead_user_id uuid;
 
 CREATE TABLE IF NOT EXISTS seats (
   id text PRIMARY KEY, org_id uuid NOT NULL,

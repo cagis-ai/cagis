@@ -70,6 +70,55 @@ export class UsersController {
     return view;
   }
 
+  // ---- Teams (cost centers) — org-scoped groups for per-team analytics + manager-scoped access ----
+  @Get("teams")
+  async listTeams(@Req() req: any, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.listTeams(orgId);
+  }
+
+  @Post("teams")
+  async createTeam(@Req() req: any, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const t = await this.users.createTeam(orgId, b?.name, b?.leadUserId || null);
+    await this.audit.record(orgId, this.actor(req), "team.create", t.id, { name: t.name });
+    return t;
+  }
+
+  @Patch("teams/:id")
+  async updateTeam(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.updateTeam(orgId, id, { name: b?.name, leadUserId: b?.leadUserId });
+    await this.audit.record(orgId, this.actor(req), "team.update", id, { fields: Object.keys(res).filter((k) => k !== "id") });
+    return res;
+  }
+
+  @Delete("teams/:id")
+  async deleteTeam(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.deleteTeam(orgId, id);
+    await this.audit.record(orgId, this.actor(req), "team.delete", id);
+    return res;
+  }
+
+  @Post("users/:id/team")
+  async assignTeam(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.assignUserTeam(orgId, id, b?.teamId || null);
+    await this.audit.record(orgId, this.actor(req), "user.team", id, { teamId: b?.teamId || null });
+    return res;
+  }
+
   // Org-wide capability toggles. Disabling here turns the capability off for EVERYONE in the org
   // (and the per-user toggle for it is hidden). gate / dlp / audit / ask / inventory.
   @Get("org/capabilities")

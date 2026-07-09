@@ -147,6 +147,7 @@ export class Team extends Model {
   @Column(DataType.UUID) orgId: string;
   @Column(DataType.TEXT) name: string;
   @Column(DataType.TEXT) slug: string;
+  @Column(DataType.UUID) leadUserId: string; // team lead → gets team-scoped (manager) analytics access
   @Column(DataType.DATE) createdAt: Date;
 }
 
