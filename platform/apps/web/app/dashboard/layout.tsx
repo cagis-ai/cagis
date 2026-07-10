@@ -79,8 +79,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return <div className="min-h-screen flex items-center justify-center text-muted-foreground">Loading…</div>;
   }
 
-  // Enterprise-only dashboards (their data comes from Enterprise-plan APIs). Hidden on Team.
-  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance", "/dashboard/routing", "/dashboard/budgets"]);
+  // Enterprise-only dashboards (their data comes from Enterprise-plan Analytics/Compliance APIs).
+  // Hidden on Team. LLM routing is available on ALL tiers (the gateway + /org/routing aren't
+  // plan-gated) — it's the opt-in resilience/metering layer any org can turn on.
+  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance", "/dashboard/budgets"]);
   let nav = (NAV[me.role] || NAV.member).filter((item) => me.plan === "enterprise" || !ENTERPRISE_HREFS.has(item.href));
   // A member who leads a team gets team-scoped analytics (backend scope()) — surface it in nav.
   if (me.role === "member" && me.leadsTeams) nav = [...nav, { href: "/dashboard/usage", label: "Team usage", icon: BarChart3 }];
