@@ -1,7 +1,11 @@
-import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { User, Org } from "../models";
+import { Op } from "sequelize";
+import { User, Org, Team } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId, encryptSecret, decryptSecret } from "../common/crypto";
+
+const slugify = (s: string) => String(s || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "team";
+const isUniqueErr = (e: any) => e?.name === "SequelizeUniqueConstraintError" || e?.original?.code === "23505";
 
 // Coerce to a positive finite number or null (used for optional USD budget limits).
 function numOrNull(v: any): number | null {
@@ -71,7 +75,76 @@ export class UsersService {
   constructor(
     @InjectModel(User) private readonly users: typeof User,
     @InjectModel(Org) private readonly orgs: typeof Org,
+    @InjectModel(Team) private readonly teams: typeof Team,
   ) {}
+
+  // ---- Teams (cost centers) — org-scoped groups used for per-team analytics + manager access ----
+  async listTeams(orgId: string) {
+    const [teams, members] = await Promise.all([
+      this.teams.findAll({ where: { orgId }, order: [["name", "ASC"]] }),
+      this.users.findAll({ where: { orgId, teamId: { [Op.ne]: null } }, attributes: ["id", "email", "username", "teamId"] }),
+    ]);
+    const byTeam = new Map<string, number>();
+    for (const m of members) byTeam.set(String(m.teamId), (byTeam.get(String(m.teamId)) || 0) + 1);
+    const leadIds = teams.map((t) => t.leadUserId).filter(Boolean) as string[];
+    const leads = leadIds.length ? await this.users.findAll({ where: { id: { [Op.in]: leadIds } }, attributes: ["id", "email", "username"] }) : [];
+    const leadById = new Map(leads.map((l) => [String(l.id), l.email || l.username || null]));
+    return teams.map((t) => ({ id: t.id, name: t.name, slug: t.slug, leadUserId: t.leadUserId || null, leadEmail: t.leadUserId ? leadById.get(String(t.leadUserId)) || null : null, memberCount: byTeam.get(String(t.id)) || 0 }));
+  }
+
+  async createTeam(orgId: string, name: string, leadUserId?: string | null) {
+    const nm = String(name || "").trim();
+    if (!nm) throw new BadRequestException("team name required");
+    if (leadUserId) await this.assertUserInOrg(orgId, leadUserId);
+    let t: Team;
+    try { t = await this.teams.create({ id: generateId(), orgId, name: nm.slice(0, 120), slug: slugify(nm), leadUserId: leadUserId || null, createdAt: new Date() } as any); }
+    catch (e) { if (isUniqueErr(e)) throw new ConflictException("A team with a similar name already exists."); throw e; }
+    return { id: t.id, name: t.name, slug: t.slug, leadUserId: t.leadUserId || null, memberCount: 0 };
+  }
+
+  async updateTeam(orgId: string, id: string, data: { name?: string; leadUserId?: string | null }) {
+    const t = await this.teams.findOne({ where: { id, orgId } });
+    if (!t) throw new NotFoundException("team not found");
+    const patch: any = {};
+    if (data.name != null) { patch.name = String(data.name).trim().slice(0, 120); patch.slug = slugify(patch.name); }
+    if (data.leadUserId !== undefined) { if (data.leadUserId) await this.assertUserInOrg(orgId, data.leadUserId); patch.leadUserId = data.leadUserId || null; }
+    try { await this.teams.update(patch, { where: { id, orgId } }); }
+    catch (e) { if (isUniqueErr(e)) throw new ConflictException("A team with a similar name already exists."); throw e; }
+    return { id, ...patch };
+  }
+
+  async deleteTeam(orgId: string, id: string) {
+    const t = await this.teams.findOne({ where: { id, orgId } });
+    if (!t) throw new NotFoundException("team not found");
+    await this.users.update({ teamId: null } as any, { where: { orgId, teamId: id } }); // unassign members
+    await this.teams.destroy({ where: { id, orgId } });
+    return { ok: true };
+  }
+
+  async assignUserTeam(orgId: string, userId: string, teamId: string | null) {
+    await this.assertUserInOrg(orgId, userId);
+    if (teamId) { const t = await this.teams.findOne({ where: { id: teamId, orgId } }); if (!t) throw new NotFoundException("team not found"); }
+    await this.users.update({ teamId: teamId || null } as any, { where: { id: userId, orgId } });
+    return { ok: true };
+  }
+
+  private async assertUserInOrg(orgId: string, userId: string) {
+    const u = await this.users.findOne({ where: { id: userId, orgId } });
+    if (!u) throw new NotFoundException("user not found in org");
+  }
+
+  // Teams this user leads (manager scope). Returns [] for non-leads.
+  async teamsLedBy(orgId: string, userId: string): Promise<string[]> {
+    const rows = await this.teams.findAll({ where: { orgId, leadUserId: userId }, attributes: ["id"] });
+    return rows.map((r) => String(r.id));
+  }
+
+  // Emails of the members of the given teams (for scoping analytics to a manager's team).
+  async teamMemberEmails(orgId: string, teamIds: string[]): Promise<string[]> {
+    if (!teamIds.length) return [];
+    const rows = await this.users.findAll({ where: { orgId, teamId: { [Op.in]: teamIds } }, attributes: ["email"] });
+    return rows.map((r) => r.email).filter(Boolean) as string[];
+  }
 
   // Org-level toggles (apply to everyone in the org).
   async getOrgCapabilities(orgId: string): Promise<Record<string, boolean>> {
@@ -209,6 +282,7 @@ export class UsersService {
       telegramChatId: u.telegramChatId || null,
       phone: u.phone || null,
       hasTeams: !!u.teamsRef,
+      teamId: u.teamId || null,
       hasToken: !!u.apiTokenHash,
       capabilities: effectiveCaps(u.capabilities),
       createdAt: u.createdAt,

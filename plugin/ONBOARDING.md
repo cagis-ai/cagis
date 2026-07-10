@@ -12,40 +12,32 @@ In Claude Code:
 /plugin install aireins@aireins
 ```
 
-On install you should be **prompted for two values**:
+## 2. Finish setup — `aireins install`
 
-| Field | What to enter |
+Run once in your **terminal** — this is the step that actually turns governance on:
+
+```
+aireins install
+```
+
+It:
+- stages the `aireins` CLI on your PATH,
+- **writes Reins' hooks + the `ask_human` tool into `~/.claude/settings.json`** — you never hand-edit that file, the command does it (and backs it up first),
+- **disables the plugin's own hooks** so there's one source, no double-prompts,
+- prompts for your **server URL** + **agent token** and verifies them against the server.
+
+| Value | What to enter |
 |-------|---------------|
-| **Reins agent token** | Reins dashboard → **My Agent → Generate token** (starts `aia_…`) |
-| **Reins server URL** | Pre-filled with your org's URL — confirm it (e.g. `https://…/aireins/api`) |
+| **Reins agent token** | Dashboard → **My Agent → Generate token** (starts `aia_…`) |
+| **Reins server URL** | Your org's URL (e.g. `https://…/aireins/api`) — usually pre-filled |
 
-## 2. If you weren't prompted (or to change it later)
-
-Claude Code only prompts on the interactive `/plugin` flow, and never re-prompts on upgrade. If
-the token/URL aren't set, the plugin tells you (a "Reins — setup needed" notification, and the
-assistant will mention it). Configure it directly:
-
-```
-aireins config      # prompts for URL + token, verifies against the server
-```
-
-> First time only: run `aireins install` once to put the `aireins` command on your PATH.
-
-Non-interactive (scripts/MDM):
-
-```
-aireins config --url https://your-org/aireins/api --token aia_xxx
-```
-
-Or hand-write `~/.aireins/config.json` (chmod 600):
-
-```json
-{ "apiBase": "https://your-org/aireins/api", "token": "aia_xxx" }
-```
+> **Why not just the plugin?** Plugin-provided hooks run in the Claude Code **CLI** but **not** in the **desktop** app — only `~/.claude/settings.json` hooks do. `aireins install` writes them there, so approval + DLP work in **both**. It's idempotent — re-run it after any plugin update.
+>
+> `aireins: command not found`? Reopen Claude Code once (installing the plugin puts `aireins` on your PATH), then run it. To change the token/URL later: `aireins config` (or, for MDM/scripts, `aireins config --url … --token …`, or hand-write `~/.aireins/config.json`, chmod 600).
 
 ## 3. Restart Claude Code
 
-Telemetry/audit env is read at startup, so **quit and reopen Claude Code** once after configuring.
+Hooks + telemetry env are read at startup, so **quit and reopen Claude Code** once after installing.
 
 ## 4. Verify
 
@@ -56,13 +48,39 @@ aireins status
 You should see your server URL, `agent token: set`, and (if your org enabled audit) `telemetry: on`.
 Then a risky action (e.g. `git push`) should route to your approver per your org's policy.
 
+## 5. Optional — meter your usage & cost (only if your org runs the LLM gateway)
+
+The plugin above governs your agent's **actions**. Separately, your org may run the **Reins LLM
+gateway** — a proxy in front of the model provider that meters token usage and spend **per person**
+(and gives you provider failover + budget enforcement). If your admin has enabled it, point Claude
+Code's model API at the gateway:
+
+```
+export ANTHROPIC_BASE_URL="https://your-org/aireins/llm"
+export ANTHROPIC_API_KEY="aia_xxx"     # your Reins agent token — the SAME one from step 1
+```
+
+Then restart Claude Code. Your admin may push these via MDM instead, so you may not need to do
+anything. **Only set these if routing is enabled for your org** — otherwise Claude Code gets a
+`reins_routing_disabled` error. Not using the gateway? Your token counts are still metered via
+telemetry; only per-user **cost** attribution needs the gateway.
+
 ## What Reins does once configured
 
 - **Approval gating** — risky tool calls are allowed / asked / denied per your org policy (Slack/desktop).
 - **PII / DLP** — secrets in tool output are tokenized (`RNS_…`) before the model/server see them; recover locally with `aireins reveal RNS_…`.
 - **Audit** — if your org enables it, prompts/responses are captured (redacted) for review.
+- **Usage & cost** — your token usage (and, via the gateway, your cost) is metered. **You can see your own** at the Reins dashboard → **My usage**.
 
 Everything is gated by your org's capability + plan settings; an admin controls what's on.
+
+## Transparency — what your admins can see
+
+Your organization's admins (and, if you're on a team, your **team lead**) can see your individual
+usage — tokens, estimated cost, and Claude Code activity — for **cost management and enablement,
+not performance ranking**. You can see exactly the same numbers about yourself at **Dashboard →
+My usage**. Team-level and org-level views are the default; individual figures are never presented
+as a productivity score, and teams smaller than 3 people are hidden entirely (k-anonymity).
 
 ## Troubleshooting
 

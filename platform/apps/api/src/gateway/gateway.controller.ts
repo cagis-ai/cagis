@@ -82,7 +82,7 @@ export class GatewayController {
   @Post("llm/usage")
   async llmUsage(@Req() req: any, @Body() b: any) {
     assertGatewayService(req);
-    await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.email || req.agent.username || null, b || {});
+    await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.email || req.agent.username || null, b || {}, req.agent.id || null);
     return { ok: true };
   }
 

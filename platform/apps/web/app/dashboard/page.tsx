@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Key, MessageSquare, Lock, RefreshCw, Send, Phone, Eye } from "lucide-react";
+import { Copy, Key, MessageSquare, Lock, RefreshCw, Send, Phone, Eye, BarChart3 } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 
@@ -68,6 +68,10 @@ aireins install        # ← one command: stages CLI, writes approval hooks (CLI
 # restart Claude Code`;
 
   const MCP_URL = API.replace(/\/api\/?$/, "/mcp"); // Reins MCP gateway = sibling of the API path
+  const GATEWAY_URL = API.replace(/\/api\/?$/, "/llm"); // Reins LLM gateway = sibling of the API path
+  const gatewaySteps = `export ANTHROPIC_BASE_URL="${GATEWAY_URL}"
+export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent token card above
+# restart Claude Code`;
 
   if (!me) return <div className="text-muted-foreground">Loading…</div>;
 
@@ -231,6 +235,23 @@ aireins install        # ← one command: stages CLI, writes approval hooks (CLI
           <div className="space-y-2">
             <p className="font-semibold">Keep it updated</p>
             <p className="text-muted-foreground text-xs">When your admin ships a Reins update, re-run inside Claude Code: <code>/plugin marketplace update</code> → <code>/plugin update aireins</code>, then <code>aireins install</code> again in your terminal, and restart Claude Code. Your token and channel settings are kept.</p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><BarChart3 className="h-4 w-4" /> Meter usage &amp; cost <Badge variant="muted">optional</Badge></CardTitle>
+          <CardDescription>If your org runs the Reins <b>LLM gateway</b>, route Claude Code through it so your token usage and cost are attributed to <b>you</b> (plus provider failover + budgets). Ask your admin whether routing is enabled — otherwise skip this; your actions are still governed by the plugin above.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm">
+          <div className="relative">
+            <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{gatewaySteps}</pre>
+            <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(gatewaySteps)}><Copy className="h-4 w-4" /></Button>
+          </div>
+          <p className="text-muted-foreground text-xs">Use the <b className="text-foreground">same agent token</b> as your hook. Only set these if routing is enabled — otherwise Claude Code returns <code>reins_routing_disabled</code>. Not using the gateway? Your token counts are still metered via telemetry; only per-user <b className="text-foreground">cost</b> attribution needs the gateway. Your admin can also push these via MDM.</p>
+          <div className="rounded-md border bg-secondary/40 px-3 py-2.5 text-xs text-muted-foreground">
+            <b className="text-foreground">Transparency:</b> your individual usage (tokens, cost, Claude Code activity) is visible to your admins and, if you&apos;re on a team, your <b className="text-foreground">team lead</b> — for cost management and enablement, <b className="text-foreground">not performance ranking</b>. See exactly the same numbers about yourself at <a href="/dashboard/my-usage" className="text-primary font-medium">My usage</a>.
           </div>
         </CardContent>
       </Card>

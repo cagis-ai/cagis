@@ -15,11 +15,12 @@
 // MVP: Anthropic-format providers (baseUrl + key); Bedrock/Vertex adapters are phase-2.
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { costFor } from "./pricing.mjs";
 import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner } from "./usage-extract.mjs";
 import { CircuitBreaker, applyAlias, withinRate } from "./controls.mjs";
+import { createSpool } from "./spool.mjs";
 
 const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
 const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
@@ -128,29 +129,41 @@ function forceOpenAiStreamUsage(bodyBuf) {
   return bodyBuf;
 }
 
-// Best-effort usage metering: once a proxied call finishes, compute cost and record a
-// usage_events row (source="gateway") via the API. Fire-and-forget — a failure here never
-// affects the already-sent client response. Auth = the caller's agent token + the shared
-// service secret (same trust as POST /v1/routing).
-async function reportUsage(token, provider, usage, latencyMs) {
-  if (!usage || !usage.model) return; // nothing measurable (e.g. an error response)
-  const { costUsd, matched } = costFor(usage.model, usage);
+// Deliver one usage record to Reins. Throws on failure so the spool retries it. Auth = the
+// caller's agent token + the shared service secret (same trust as POST /v1/routing).
+async function sendUsage({ token, body }) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 5000);
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 5000);
-    await fetch(REINS_BASE + "/v1/llm/usage", {
+    const r = await fetch(REINS_BASE + "/v1/llm/usage", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-reins-service": GW_SECRET },
-      body: JSON.stringify({
-        provider: provider.name, providerType: provider.type || "anthropic", model: usage.model,
-        input_tokens: usage.input_tokens || 0, output_tokens: usage.output_tokens || 0,
-        cache_read_tokens: usage.cache_read_tokens || 0, cache_write_tokens: usage.cache_write_tokens || 0,
-        cost_usd: costUsd, cost_matched: matched, latency_ms: latencyMs, channel: "cli",
-      }),
+      body: JSON.stringify(body),
       signal: ctrl.signal,
     });
-    clearTimeout(t);
-  } catch (e) { console.warn(`[reins-llm-gateway] usage metering failed (${provider?.name}/${usage.model}): ${e?.message || e}`); } // best-effort; never blocks the proxied call
+    // Mark definitive 4xx (bad request / revoked-or-rotated token / forbidden) as terminal so the
+    // spool drops the record instead of retrying it forever and head-of-line-blocking the queue.
+    // 429 and 5xx are transient (retry with backoff).
+    if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.terminal = r.status >= 400 && r.status < 500 && r.status !== 429; throw e; }
+  } finally { clearTimeout(t); }
+}
+const usageSpool = createSpool(sendUsage);
+
+// Meter one proxied CALL exactly once. `outcome` = ok | partial (stream aborted mid-flight) |
+// error (provider failure / all-failed). Price only when the response carried a model+usage; an
+// error/partial row still records the call (tokens 0) so error rate and retry cost are visible.
+// Durable: a failed POST is spooled and retried, deduped server-side by dedupe_key. Never throws.
+function reportCall(token, provider, { usage, latencyMs, outcome, status, attempts, error, dedupeKey }) {
+  const priced = usage && usage.model ? costFor(usage.model, usage) : { costUsd: 0, matched: false };
+  const body = {
+    dedupe_key: dedupeKey,
+    provider: provider?.name || null, providerType: provider?.type || "anthropic", model: usage?.model || null,
+    input_tokens: usage?.input_tokens || 0, output_tokens: usage?.output_tokens || 0,
+    cache_read_tokens: usage?.cache_read_tokens || 0, cache_write_tokens: usage?.cache_write_tokens || 0,
+    cost_usd: priced.costUsd, cost_matched: priced.matched, latency_ms: latencyMs || 0, channel: "cli",
+    outcome: outcome || "ok", status: status || 0, attempts: attempts || 1, error: error ? String(error).slice(0, 300) : null,
+  };
+  usageSpool.report({ token, body }); // fire-and-forget; durably retried on failure
 }
 
 const RELAY_HEADERS = ["cache-control", "request-id", "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining", "retry-after"];
@@ -206,9 +219,11 @@ const server = createServer(async (req, res) => {
   const outBody = api === "openai" ? forceOpenAiStreamUsage(aliasBody) : aliasBody; // + force usage in OpenAI streams
   const defaultOrigin = api === "openai" ? "https://api.openai.com" : "https://api.anthropic.com";
 
-  let last = "";
+  let last = "", attempt = 0;
+  const callId = randomUUID(); // stable idempotency key for this call's usage report(s)
   for (let i = 0; i < chain.length; i++) {
     const provider = chain[i];
+    attempt = i + 1;
     const origin = safeBaseUrl(String(provider.baseUrl || defaultOrigin));
     if (!origin) { last = `${provider.name}→unsafe baseUrl (need https, non-private host)`; continue; }
     const ctrl = new AbortController();
@@ -222,24 +237,41 @@ const server = createServer(async (req, res) => {
     for (const h of RELAY_HEADERS) { const v = up.headers.get(h); if (v) headers[h] = v; }
     res.writeHead(up.status, headers);
     const started = Date.now();
-    const meter = (usage) => { if (up.status < 400) reportUsage(token, provider, usage, Date.now() - started); }; // 2xx only
+    // Prefer the provider's request-id as the idempotency key (stable across gateway restarts);
+    // fall back to our per-call id. Meter exactly once via the `reported` guard.
+    const dedupeKey = up.headers.get("request-id") || up.headers.get("x-request-id") || callId;
+    let reported = false;
+    const report = (usage, outcome) => { if (reported) return; reported = true; reportCall(token, provider, { usage, latencyMs: Date.now() - started, outcome, status: up.status, attempts: attempt, error: outcome === "error" ? `HTTP ${up.status}` : null, dedupeKey }); };
+
+    if (up.status >= 400) {
+      // Terminal provider error returned to the client — record it (reliability signal), no tokens.
+      const text = up.body ? await up.text() : "";
+      res.end(text);
+      report(null, "error");
+      return;
+    }
     if (ct.includes("text/event-stream") && up.body) {
       // Stream through untouched; observe chunks in parallel to extract usage (no buffering).
       const scanner = api === "openai" ? makeOpenAiSseScanner() : makeSseScanner();
       const s = Readable.fromWeb(up.body);
       s.on("data", (c) => { try { scanner.push(c.toString("utf8")); } catch { /* ignore scan errors */ } });
-      s.on("error", () => { try { res.end(); } catch { /* already closed */ } });
-      s.on("end", () => meter(scanner.result()));
+      s.on("end", () => report(scanner.result(), "ok"));
+      // Upstream errored, or the client disconnected mid-stream: the provider still generated (and
+      // billed) whatever streamed so far — record the partial usage rather than dropping it.
+      s.on("error", () => { report(scanner.result(), "partial"); try { res.end(); } catch { /* already closed */ } });
+      res.on("close", () => { if (!reported) report(scanner.result(), "partial"); try { s.destroy(); } catch { /* noop */ } });
       s.pipe(res);
     } else {
       // Non-streaming JSON (small): read once, forward, then meter from the parsed body.
       const text = up.body ? await up.text() : "";
       res.end(text);
-      meter(api === "openai" ? parseOpenAiUsage(text) : parseJsonUsage(text));
+      report(api === "openai" ? parseOpenAiUsage(text) : parseJsonUsage(text), "ok");
     }
     return;
   }
   emitErr(502, "reins_all_providers_failed", `All providers failed (last: ${last}).`);
+  // Every attempt failed — record the call so failover exhaustion shows up in reliability analytics.
+  reportCall(token, null, { outcome: "error", status: 502, attempts: attempt || chain.length, error: last, dedupeKey: callId });
 });
 
 server.requestTimeout = 0; // model streams run long; per-attempt first-byte timeout guards connects
