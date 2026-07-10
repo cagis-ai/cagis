@@ -56,13 +56,39 @@ aireins status
 You should see your server URL, `agent token: set`, and (if your org enabled audit) `telemetry: on`.
 Then a risky action (e.g. `git push`) should route to your approver per your org's policy.
 
+## 5. Optional — meter your usage & cost (only if your org runs the LLM gateway)
+
+The plugin above governs your agent's **actions**. Separately, your org may run the **Reins LLM
+gateway** — a proxy in front of the model provider that meters token usage and spend **per person**
+(and gives you provider failover + budget enforcement). If your admin has enabled it, point Claude
+Code's model API at the gateway:
+
+```
+export ANTHROPIC_BASE_URL="https://your-org/aireins/llm"
+export ANTHROPIC_API_KEY="aia_xxx"     # your Reins agent token — the SAME one from step 1
+```
+
+Then restart Claude Code. Your admin may push these via MDM instead, so you may not need to do
+anything. **Only set these if routing is enabled for your org** — otherwise Claude Code gets a
+`reins_routing_disabled` error. Not using the gateway? Your token counts are still metered via
+telemetry; only per-user **cost** attribution needs the gateway.
+
 ## What Reins does once configured
 
 - **Approval gating** — risky tool calls are allowed / asked / denied per your org policy (Slack/desktop).
 - **PII / DLP** — secrets in tool output are tokenized (`RNS_…`) before the model/server see them; recover locally with `aireins reveal RNS_…`.
 - **Audit** — if your org enables it, prompts/responses are captured (redacted) for review.
+- **Usage & cost** — your token usage (and, via the gateway, your cost) is metered. **You can see your own** at the Reins dashboard → **My usage**.
 
 Everything is gated by your org's capability + plan settings; an admin controls what's on.
+
+## Transparency — what your admins can see
+
+Your organization's admins (and, if you're on a team, your **team lead**) can see your individual
+usage — tokens, estimated cost, and Claude Code activity — for **cost management and enablement,
+not performance ranking**. You can see exactly the same numbers about yourself at **Dashboard →
+My usage**. Team-level and org-level views are the default; individual figures are never presented
+as a productivity score, and teams smaller than 3 people are hidden entirely (k-anonymity).
 
 ## Troubleshooting
 
