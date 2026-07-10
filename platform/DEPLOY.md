@@ -289,6 +289,27 @@ location /aireins/api/ {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
+# /aireins/mcp → MCP gateway (hosted-surface governance). Full annotated block: services/mcp-gateway/README.md
+location /aireins/mcp {
+    proxy_pass http://127.0.0.1:8092/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_read_timeout 600s; proxy_send_timeout 600s; proxy_buffering off;
+}
+# /aireins/llm → LLM gateway (model routing + per-user metering). Full block: services/llm-gateway/README.md
+#   Streaming model proxy → buffering OFF, long timeouts, and client_max_body_size (else big prompts 413).
+location /aireins/llm {
+    proxy_pass http://127.0.0.1:8093/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Api-Key $http_x_api_key;
+    proxy_buffering off; proxy_request_buffering off;
+    client_max_body_size 12m;              # gateway caps at 10 MB (AIREINS_LLM_MAX_BODY)
+    proxy_read_timeout 3600s; proxy_send_timeout 3600s;
+}
 # /aireins/* → Next.js (basePath=/aireins), prefix PRESERVED (incl. /aireins/_next/*)
 location /aireins {
     proxy_pass http://127.0.0.1:8090;      # NO trailing slash → full path passed through
@@ -297,7 +318,9 @@ location /aireins {
 }
 ```
 
-nginx matches the longest prefix, so `/aireins/api/*` always lands on the API block.
+nginx matches the longest prefix, so `/aireins/api/*`, `/aireins/mcp/*`, and `/aireins/llm/*`
+always land on their specific blocks and everything else falls through to the web app. The `/mcp`
+and `/llm` locations are only needed once you install those gateway units (their READMEs cover it).
 
 **5. Agents / plugin** — point `~/.aireins/config.json` `apiBase` at the sub-path:
 `"apiBase": "https://host/aireins/api"` (the hook appends `/v1/...`; nginx strips `/aireins/api`).

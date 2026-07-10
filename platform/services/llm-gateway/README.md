@@ -16,20 +16,35 @@ AIREINS_API_BASE="https://test-hrms.setupinsaudi.com/aireins/api" PORT=8093 \
 node platform/services/llm-gateway/server.mjs
 # health: curl localhost:8093/healthz -> ok
 ```
-Must be reachable over HTTPS for the coding tools. Put it behind nginx at `/aireins/llm`:
+Must be reachable over HTTPS for the coding tools. Add this to the **same server block** that
+proxies `/aireins/api` (nginx longest-prefix match sends `/aireins/llm/*` here, not to the web app):
 ```nginx
 location /aireins/llm {
-    proxy_pass http://127.0.0.1:8093/;
+    proxy_pass http://127.0.0.1:8093/;      # trailing slash → gateway sees /v1/messages, /healthz
     proxy_http_version 1.1;
     proxy_set_header Host $host;
-    proxy_set_header Authorization $http_authorization;
-    proxy_set_header X-Api-Key $http_x_api_key;
-    proxy_read_timeout 600s;     # long model streams
-    proxy_send_timeout 600s;
-    proxy_buffering off;          # stream tokens as they arrive
+    proxy_set_header Connection "";          # HTTP/1.1 keep-alive to the gateway (streaming)
+    proxy_set_header Authorization $http_authorization;   # OpenAI-style bearer token
+    proxy_set_header X-Api-Key $http_x_api_key;           # Anthropic-style x-api-key
+    proxy_buffering off;                     # SSE — push tokens to the client as they arrive
+    proxy_request_buffering off;             # stream large prompts up without buffering to disk
+    proxy_cache off;
+    client_max_body_size 12m;                # REQUIRED — gateway caps bodies at 10 MB
+                                             # (AIREINS_LLM_MAX_BODY); nginx default 1 MB → big prompts 413
+    proxy_read_timeout 3600s;                # long generations / agentic turns run for minutes
+    proxy_send_timeout 3600s;
 }
 ```
-First-time: install `aireins-llm-gateway.service` (see top of the unit file), then `nginx -t && reload`.
+Then `sudo nginx -t && sudo systemctl reload nginx`. Public health path: `https://<host>/aireins/llm/healthz`.
+
+> **Two settings are load-bearing** (the rest is passthrough): **`client_max_body_size`** — without
+> it nginx rejects large prompts/context with 413 before the gateway sees them; and
+> **`proxy_buffering off` + the long timeouts** — without them streaming responses stall (buffered)
+> and long turns are cut at nginx's 60s default.
+
+First-time: install `aireins-llm-gateway.service` (see top of the unit file), add the block above,
+`nginx -t && reload`. After that, `deploy-staging.sh` restarts + health-checks it (local **and**
+through nginx) on every deploy.
 
 ## Connect a coding tool
 Routing is keyed by the **agent token** (so policy is per-org/user) — the gateway swaps in the real

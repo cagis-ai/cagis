@@ -8,8 +8,10 @@
 # if the security-critical unit tests fail.
 # FIRST-TIME server setup (Postgres restore, systemd units, nginx + TLS, the nginx
 # `proxy_read_timeout 600s` long-poll fix, and channel credentials) is in platform/DEPLOY.md.
-# The MCP gateway unit + its nginx `/aireins/mcp` location: platform/services/mcp-gateway/README.md
-# (its restart/health here are soft — skipped until that unit is installed).
+# The gateway units + their nginx locations (`/aireins/mcp`, and `/aireins/llm` — the LLM one needs
+# client_max_body_size + streaming/long timeouts): platform/services/{mcp,llm}-gateway/README.md.
+# (their restart/health here are soft — skipped until each unit is installed; this script also
+# probes the PUBLIC nginx route for each so a missing location block shows up in the summary).
 #
 # Channel delivery + secrets are configured in apps/api/.env and the dashboard — NOT here.
 # Required env in apps/api/.env: DATABASE_URL, SESSION_SECRET (prod fail-fast if weak),
@@ -90,4 +92,16 @@ gw_health() {  # $1=unit $2=port → echoes status
 MCP_STATUS="$(gw_health aireins-mcp-gateway "${GATEWAY_PORT}")"
 LLM_STATUS="$(gw_health aireins-llm-gateway "${LLM_GATEWAY_PORT:-8093}")"
 
-printf '\nDeploy complete.\n  API         : %s/healthz\n  Web         : %s\n  MCP gateway : %s  (%s/mcp)\n  LLM gateway : %s  (%s/llm)\n' "$API_BASE" "${API_BASE%/api}" "$MCP_STATUS" "${API_BASE%/api}" "$LLM_STATUS" "${API_BASE%/api}"
+# Public route THROUGH nginx — surfaces a missing/misconfigured /aireins/{mcp,llm} location so
+# `export ANTHROPIC_BASE_URL=.../aireins/llm` actually resolves. Soft (never fails the deploy).
+pub_health() {  # $1=unit $2=public-healthz-url → status
+  systemctl cat "$1" >/dev/null 2>&1 || { echo "n/a (unit not installed)"; return; }
+  if curl -fsS -o /dev/null "$2" 2>/dev/null; then echo "reachable"; else echo "NOT REACHABLE — add the nginx location + 'nginx -t && systemctl reload nginx' (see the unit's README)"; fi
+}
+MCP_PUB="$(pub_health aireins-mcp-gateway "${API_BASE%/api}/mcp/healthz")"
+LLM_PUB="$(pub_health aireins-llm-gateway "${API_BASE%/api}/llm/healthz")"
+
+printf '\nDeploy complete.\n  API         : %s/healthz\n  Web         : %s\n  MCP gateway : %s   | public %s/mcp : %s\n  LLM gateway : %s   | public %s/llm : %s\n' \
+  "$API_BASE" "${API_BASE%/api}" \
+  "$MCP_STATUS" "${API_BASE%/api}" "$MCP_PUB" \
+  "$LLM_STATUS" "${API_BASE%/api}" "$LLM_PUB"
