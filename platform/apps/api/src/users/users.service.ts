@@ -5,6 +5,7 @@ import { User, Org, Team } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId, encryptSecret, decryptSecret } from "../common/crypto";
 
 const slugify = (s: string) => String(s || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "team";
+const isUniqueErr = (e: any) => e?.name === "SequelizeUniqueConstraintError" || e?.original?.code === "23505";
 
 // Coerce to a positive finite number or null (used for optional USD budget limits).
 function numOrNull(v: any): number | null {
@@ -95,7 +96,9 @@ export class UsersService {
     const nm = String(name || "").trim();
     if (!nm) throw new BadRequestException("team name required");
     if (leadUserId) await this.assertUserInOrg(orgId, leadUserId);
-    const t = await this.teams.create({ id: generateId(), orgId, name: nm.slice(0, 120), slug: slugify(nm), leadUserId: leadUserId || null, createdAt: new Date() } as any);
+    let t: Team;
+    try { t = await this.teams.create({ id: generateId(), orgId, name: nm.slice(0, 120), slug: slugify(nm), leadUserId: leadUserId || null, createdAt: new Date() } as any); }
+    catch (e) { if (isUniqueErr(e)) throw new ConflictException("A team with a similar name already exists."); throw e; }
     return { id: t.id, name: t.name, slug: t.slug, leadUserId: t.leadUserId || null, memberCount: 0 };
   }
 
@@ -105,7 +108,8 @@ export class UsersService {
     const patch: any = {};
     if (data.name != null) { patch.name = String(data.name).trim().slice(0, 120); patch.slug = slugify(patch.name); }
     if (data.leadUserId !== undefined) { if (data.leadUserId) await this.assertUserInOrg(orgId, data.leadUserId); patch.leadUserId = data.leadUserId || null; }
-    await this.teams.update(patch, { where: { id, orgId } });
+    try { await this.teams.update(patch, { where: { id, orgId } }); }
+    catch (e) { if (isUniqueErr(e)) throw new ConflictException("A team with a similar name already exists."); throw e; }
     return { id, ...patch };
   }
 

@@ -133,8 +133,10 @@ export class UsageService {
   async timeseries(orgId: string, days = 30, opts: { userEmail?: string | null; emails?: string[] | null } = {}) {
     const since = new Date(Date.now() - days * 86400000);
     const where: any = { orgId, ts: { [Op.gte]: since } };
-    if (opts.userEmail) where.userEmail = opts.userEmail;
-    else if (opts.emails) where.userEmail = { [Op.in]: opts.emails }; // team scope
+    // Team scope ALWAYS wins: a per-employee drill-down is only honored if that employee is inside
+    // the scoped team (else fall back to the whole team) — a team lead can't read outside their team.
+    if (opts.emails) where.userEmail = opts.userEmail && opts.emails.includes(opts.userEmail) ? opts.userEmail : { [Op.in]: opts.emails };
+    else if (opts.userEmail) where.userEmail = opts.userEmail; // admin (org-wide) drill-down
     const dayBucket = fn("date_trunc", "day", col("ts"));
     const rows: any[] = await this.events.findAll({
       where,
@@ -209,9 +211,15 @@ export class UsageService {
     let beforeAfter: any = null;
     if (adoptionTs) {
       const adopt = new Date(adoptionTs);
-      const before = await this.ccAgg(orgId, new Date(adopt.getTime() - days * 86400000), adopt, emails);
-      const after = await this.ccAgg(orgId, adopt, null, emails);
-      beforeAfter = { adoptionDate: adopt.toISOString().slice(0, 10), windowDays: days, before: this.deriveRatios(before, days), after: this.deriveRatios(after, days) };
+      // Compare EQUAL-length windows so raw PR/commit counts are comparable: the window is the
+      // smaller of `days` and the time actually elapsed since adoption (can't have more "after").
+      const w = Math.min(days * 86400000, now - adopt.getTime());
+      if (w > 0) {
+        const wd = Math.round(w / 86400000);
+        const before = await this.ccAgg(orgId, new Date(adopt.getTime() - w), adopt, emails);
+        const after = await this.ccAgg(orgId, adopt, new Date(adopt.getTime() + w), emails);
+        beforeAfter = { adoptionDate: adopt.toISOString().slice(0, 10), windowDays: wd, before: this.deriveRatios(before, wd), after: this.deriveRatios(after, wd) };
+      }
     }
     // Heavy vs light adopters: split active developers at the median of their session counts.
     const pdWhere: any = { orgId, date: { [Op.gte]: new Date(now - days * 86400000) }, actorEmail: { [Op.ne]: null } };

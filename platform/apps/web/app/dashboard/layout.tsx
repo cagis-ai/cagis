@@ -81,7 +81,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   // Enterprise-only dashboards (their data comes from Enterprise-plan APIs). Hidden on Team.
   const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance", "/dashboard/routing", "/dashboard/budgets"]);
-  const nav = (NAV[me.role] || NAV.member).filter((item) => me.plan === "enterprise" || !ENTERPRISE_HREFS.has(item.href));
+  let nav = (NAV[me.role] || NAV.member).filter((item) => me.plan === "enterprise" || !ENTERPRISE_HREFS.has(item.href));
+  // A member who leads a team gets team-scoped analytics (backend scope()) — surface it in nav.
+  if (me.role === "member" && me.leadsTeams) nav = [...nav, { href: "/dashboard/usage", label: "Team usage", icon: BarChart3 }];
   const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : "Member";
 
   return (

@@ -45,6 +45,9 @@ export function UsageDashboard({
   const models = Object.entries(summary.byModel || {}).sort((a, b) => b[1] - a[1]);
   const maxTok = models.length ? Math.max(...models.map((m) => m[1])) : 0;
   const maxSpend = leaderboard.length ? Math.max(...leaderboard.map((l) => l.costUsd)) : 0;
+  // On a team drill-down, the API returns an empty leaderboard when the team has <3 developers
+  // (k-anonymity) — distinguish that from genuinely-no-usage so we don't say "route through gateway".
+  const devSuppressed = !!teamId && leaderboard.length === 0 && summary.costUsd > 0;
 
   const limit = budget?.orgLimitUsd ?? null;
   const windowSpend = summary.costUsd;            // spend over the selected 7/30/90d window (tile value)
@@ -93,7 +96,7 @@ export function UsageDashboard({
           track={burnPct}
           tone={over ? "warn" : "default"}
           sub={limit != null ? `${Math.round(burnPct || 0)}% of ${usd(limit)} budget · month-to-date` : "no budget set"} />
-        <StatTile label="Active developers" icon={Users} value={loading ? "…" : fmt(leaderboard.filter((l) => l.userEmail).length)} sub="with recorded usage" />
+        <StatTile label="Active developers" icon={Users} value={loading ? "…" : devSuppressed ? "—" : fmt(leaderboard.filter((l) => l.userEmail).length)} sub={devSuppressed ? "hidden — small team" : "with recorded usage"} />
         <StatTile label="Input tokens" icon={ArrowDownToLine} value={loading ? "…" : fmt(summary.inputTokens)} />
         <StatTile label="Output tokens" icon={ArrowUpFromLine} value={loading ? "…" : fmt(summary.outputTokens)} />
       </div>
@@ -214,7 +217,11 @@ export function UsageDashboard({
         <Card>
           <CardContent className="py-5">
             <div className="mb-4 text-sm font-semibold">Spend by developer</div>
-            {leaderboard.length === 0 ? (
+            {devSuppressed ? (
+              <div className="flex items-start gap-3 text-sm text-muted-foreground">
+                <Info className="h-4 w-4 mt-0.5 shrink-0" /> Per-developer breakdown hidden for privacy — this team has fewer than 3 developers.
+              </div>
+            ) : leaderboard.length === 0 ? (
               <div className="flex items-start gap-3 text-sm text-muted-foreground">
                 <Info className="h-4 w-4 mt-0.5 shrink-0" /> No per-developer usage yet. Route agent traffic through the Reins gateway to attribute cost.
               </div>

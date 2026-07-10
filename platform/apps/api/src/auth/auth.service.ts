@@ -2,13 +2,14 @@ import { Injectable } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { InjectModel } from "@nestjs/sequelize";
 import { scryptSync, timingSafeEqual } from "node:crypto";
-import { User, Org } from "../models";
+import { User, Org, Team } from "../models";
 
 @Injectable()
 export class AuthService {
   constructor(
     @InjectModel(User) private readonly users: typeof User,
     @InjectModel(Org) private readonly orgs: typeof Org,
+    @InjectModel(Team) private readonly teams: typeof Team,
     private readonly jwt: JwtService,
   ) {}
 
@@ -41,6 +42,7 @@ export class AuthService {
       plan: org?.plan === "enterprise" ? "enterprise" : "team",
       slackUserId: user.slackUserId ?? null,
       hasToken: !!user.apiTokenHash,
+      leadsTeams: (await this.teams.count({ where: { leadUserId: user.id } })) > 0, // → team-scoped analytics access
     };
   }
 }
