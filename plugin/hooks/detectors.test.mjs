@@ -77,3 +77,53 @@ test("tokenizeSecrets: secrets → tokens (+map), PII left in place", () => {
   assert.ok(text.includes("a@b.com"), "PII untouched");
   assert.ok(!text.includes(AWS));
 });
+
+// --- Regression: the phone detector used to be a bare-digit-run matcher that swallowed SSNs,
+// credit cards, IPs, dates and IDs and mislabelled them all "phone". These lock in the fix. ---
+test("phone does NOT swallow SSN / credit card / IPv4 / dates", () => {
+  assert.equal(find(scanText("SSN 123-45-6789"), "phone"), undefined, "SSN is not a phone");
+  assert.ok(find(scanText("SSN 123-45-6789"), "ssn"), "SSN still detected as ssn");
+
+  assert.equal(find(scanText("card 4111 1111 1111 1111"), "phone"), undefined, "credit card is not a phone");
+  assert.ok(find(scanText("card 4111 1111 1111 1111"), "credit_card"), "spaced card detected");
+  assert.ok(find(scanText("4111-1111-1111-1111"), "credit_card"), "dashed card detected");
+  assert.ok(find(scanText("4111111111111111"), "credit_card"), "contiguous card detected");
+
+  assert.equal(find(scanText("server 203.0.113.42:8091"), "phone"), undefined, "IPv4 is not a phone");
+  assert.equal(find(scanText("http://127.0.0.1:8091/x"), "phone"), undefined, "loopback IP is not a phone");
+  assert.equal(find(scanText("released 2026-07-21"), "phone"), undefined, "a date is not a phone");
+});
+
+test("phone still detects real, formatted numbers", () => {
+  for (const p of ["call 415-555-0132", "(415) 555-0132", "+1 415 555 0132", "+1-415-555-0132", "ring +14155550132", "fax 415.555.0132"]) {
+    assert.ok(find(scanText(p), "phone"), `should detect phone in: ${p}`);
+  }
+});
+
+// --- Regression: API_KEY= assignments and hyphenated provider keys (sk-proj-…, sk-test-…) used to
+// slip through — the api_key regex broke on the internal hyphen and secret_assignment lacked the
+// api_key variable name. A secret must never leave the machine un-tokenized. ---
+test("hyphenated provider keys (sk-proj-/sk-test-) are tokenized", () => {
+  for (const k of ["sk-test-1234567890abcdefghij", "sk-proj-abcdEFGH1234567890ijkl", "sk-1234567890abcdef1234"]) {
+    const { text, hits, map } = processOutput(`key ${k}`);
+    assert.ok(find(hits, "api_key"), `api_key should fire for ${k}`);
+    assert.ok(!text.includes(k), "raw key must be replaced");
+    assert.ok(Object.values(map).includes(k), "key round-trips via vault map");
+  }
+});
+
+test("API_KEY= / apikey: assignments are caught and tokenized (never leak)", () => {
+  // A known key format is consumed by api_key; an arbitrary value by secret_assignment. Either
+  // way the value must be gone from the output.
+  for (const line of ["export API_KEY=sk-test-1234567890abcdefghij", "api_key: sk-test-1234567890abcdefghij", "API_KEY=plainCustomSecret99", "apikey=abcdef1234567890XYZ"]) {
+    const { text, hits } = processOutput(line);
+    const secretHit = hits.find((h) => h.category === "secret" && h.action === "tokenize");
+    assert.ok(secretHit, `a secret should be detected + tokenized in: ${line}`);
+    const value = line.split(/[:=]/).slice(1).join("=").trim();
+    assert.ok(!text.includes(value), `assigned secret value must not remain in output: ${line}`);
+  }
+});
+
+test("hyphenated English is not mis-flagged as an API key", () => {
+  assert.equal(find(scanText("a task-oriented, risk-averse workflow"), "api_key"), undefined);
+});
