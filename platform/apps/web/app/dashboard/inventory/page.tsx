@@ -4,6 +4,7 @@ import { apiJson } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { RefreshCw, HardDrive, Boxes, ShieldAlert } from "lucide-react";
@@ -17,6 +18,7 @@ export default function InventoryPage() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [type, setType] = useState("all");
+  const [owner, setOwner] = useState(""); // "" = all employees; otherwise an ownerEmail
 
   function load() {
     setLoading(true);
@@ -29,13 +31,36 @@ export default function InventoryPage() {
   useEffect(() => { load(); }, []);
 
   const hostById = useMemo(() => Object.fromEntries(devices.map((d) => [d.id, d.hostname])), [devices]);
+  // Distinct asset owners, labelled with the resolved name — populates the filter. Keyed on the
+  // LOWER-CASED email (option value + `owner` state are lowercased): stored emails aren't normalized
+  // to a single case, so the same person can appear with different casing across machines/over time.
+  // Matching the backend's case-insensitive name resolution keeps one person as one dropdown entry.
+  const owners = useMemo(() => {
+    const m = new Map<string, string>(); // lowercased email → display label
+    for (const a of assets) {
+      if (!a.ownerEmail) continue;
+      const key = a.ownerEmail.toLowerCase();
+      if (!m.has(key)) m.set(key, a.ownerName ? `${a.ownerName} (${a.ownerEmail})` : a.ownerEmail);
+    }
+    return [...m.entries()].sort((x, y) => x[1].localeCompare(y[1]));
+  }, [assets]);
+  // Narrow to the selected employee first; the type tabs + table then work off that subset so their
+  // counts stay consistent with the active employee filter. Compare case-insensitively (see above).
+  const byOwner = useMemo(() => (owner ? assets.filter((a) => a.ownerEmail?.toLowerCase() === owner) : assets), [assets, owner]);
+  // If the selected employee disappears after a refresh (e.g. their assets aged out of the fetched
+  // window, or the last one was removed), reset the filter so the dropdown, counts, and table don't
+  // silently desync. Self-terminating: once owner is cleared the guard is false.
+  useEffect(() => {
+    if (owner && !owners.some(([email]) => email === owner)) { setOwner(""); setType("all"); }
+  }, [owners, owner]);
   const types = useMemo(() => {
     const c: Record<string, number> = {};
-    for (const a of assets) c[a.type] = (c[a.type] || 0) + 1;
+    for (const a of byOwner) c[a.type] = (c[a.type] || 0) + 1;
     return c;
-  }, [assets]);
+  }, [byOwner]);
   const attention = assets.filter((a) => a.riskLevel === "medium" || a.riskLevel === "high").length;
-  const shown = type === "all" ? assets : assets.filter((a) => a.type === type);
+  const shown = type === "all" ? byOwner : byOwner.filter((a) => a.type === type);
+  const shownDevices = owner ? devices.filter((d) => d.userEmail?.toLowerCase() === owner) : devices;
 
   const STATS = [
     { label: "Devices", value: devices.length, icon: HardDrive },
@@ -74,19 +99,32 @@ export default function InventoryPage() {
         })}
       </div>
 
-      <div className="flex w-fit flex-wrap gap-1 rounded-lg border p-1">
-        {[["all", "All"], ...Object.keys(types).sort().map((t) => [t, TYPE_LABEL[t] || t])].map(([key, label]) => (
-          <button
-            key={key}
-            onClick={() => setType(key)}
-            className={cn(
-              "rounded-md px-3 py-1 text-sm font-medium transition-colors",
-              type === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
-            )}
-          >
-            {label} <span className="opacity-60">{key === "all" ? assets.length : types[key]}</span>
-          </button>
-        ))}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex w-fit flex-wrap gap-1 rounded-lg border p-1">
+          {[["all", "All"], ...Object.keys(types).sort().map((t) => [t, TYPE_LABEL[t] || t])].map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setType(key)}
+              className={cn(
+                "rounded-md px-3 py-1 text-sm font-medium transition-colors",
+                type === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
+              )}
+            >
+              {label} <span className="opacity-60">{key === "all" ? byOwner.length : types[key] || 0}</span>
+            </button>
+          ))}
+        </div>
+        {owners.length > 0 && (
+          <div className="flex items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
+              <Select value={owner} onChange={(e) => { setOwner(e.target.value); setType("all"); }} className="h-9 w-[220px]">
+                <option value="">All employees</option>
+                {owners.map(([email, label]) => <option key={email} value={email}>{label}</option>)}
+              </Select>
+            </label>
+            {owner && <Button variant="ghost" size="sm" onClick={() => { setOwner(""); setType("all"); }}>Clear</Button>}
+          </div>
+        )}
       </div>
 
       <Card>
@@ -95,12 +133,13 @@ export default function InventoryPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Type</TH><TH>Name</TH><TH>Risk</TH><TH>Source</TH><TH>Device</TH><TH>Last seen</TH></TR></THead>
+              <THead><TR className="border-b"><TH>Type</TH><TH>Name</TH><TH>Owner</TH><TH>Risk</TH><TH>Source</TH><TH>Device</TH><TH>Last seen</TH></TR></THead>
               <TBody>
                 {shown.map((a) => (
                   <TR key={a.id}>
                     <TD><Badge variant="muted">{TYPE_LABEL[a.type] || a.type}</Badge></TD>
                     <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs text-muted-foreground">via {a.meta.plugin}</span>}</TD>
+                    <TD className="max-w-[180px] truncate text-muted-foreground" title={a.ownerEmail || a.ownerName || ""}>{a.ownerName || a.ownerEmail || "—"}</TD>
                     <TD><Badge variant={riskVariant(a.riskLevel)}>{a.riskLevel || "low"}</Badge></TD>
                     <TD className="text-muted-foreground">{a.source || "—"}</TD>
                     <TD className="text-muted-foreground">{hostById[a.deviceId] || "—"}</TD>
@@ -108,8 +147,10 @@ export default function InventoryPage() {
                   </TR>
                 ))}
                 {shown.length === 0 && (
-                  <TR><TD colSpan={6} className="text-center text-muted-foreground py-8">
-                    No assets yet. Install the Reins plugin on a machine — it reports inventory on each session start.
+                  <TR><TD colSpan={7} className="text-center text-muted-foreground py-8">
+                    {assets.length === 0
+                      ? "No assets yet. Install the Reins plugin on a machine — it reports inventory on each session start."
+                      : "No assets match the current filter."}
                   </TD></TR>
                 )}
               </TBody>
@@ -124,14 +165,17 @@ export default function InventoryPage() {
             <Table>
               <THead><TR className="border-b"><TH>Device</TH><TH>OS</TH><TH>User</TH><TH>Last seen</TH></TR></THead>
               <TBody>
-                {devices.map((d) => (
+                {shownDevices.map((d) => (
                   <TR key={d.id}>
                     <TD className="font-medium">{d.hostname}</TD>
                     <TD className="text-muted-foreground">{[d.os, d.osVersion].filter(Boolean).join(" ") || "—"}</TD>
-                    <TD className="text-muted-foreground">{d.userEmail || "—"}</TD>
+                    <TD className="text-muted-foreground" title={d.userEmail || ""}>{d.userName || d.userEmail || "—"}</TD>
                     <TD className="text-muted-foreground whitespace-nowrap">{d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : "—"}</TD>
                   </TR>
                 ))}
+                {shownDevices.length === 0 && (
+                  <TR><TD colSpan={4} className="text-center text-muted-foreground py-8">No devices for this employee.</TD></TR>
+                )}
               </TBody>
             </Table>
           </CardContent>
