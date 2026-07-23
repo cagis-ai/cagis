@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
@@ -41,8 +42,19 @@ export default function AuditPage() {
   const [filter, setFilter] = useState("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [employee, setEmployee] = useState("");
+  const [employees, setEmployees] = useState<any[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<any>(null);
+
+  // The employee filter + column are admin-only. GET /users is admin-scoped (403 for members), so a
+  // successful load doubles as "this viewer is an org admin" and provides the dropdown options.
+  useEffect(() => {
+    apiJson("/users")
+      .then((rows: any[]) => { setEmployees(Array.isArray(rows) ? rows : []); setIsAdmin(true); })
+      .catch(() => setIsAdmin(false));
+  }, []);
 
   function load() {
     setLoading(true);
@@ -50,9 +62,10 @@ export default function AuditPage() {
     const qs = new URLSearchParams({ decided: filter, page: String(page), pageSize: "25" });
     if (from) qs.set("from", new Date(from + "T00:00:00").toISOString());
     if (to) qs.set("to", new Date(to + "T23:59:59.999").toISOString());
+    if (employee) qs.set("employee", employee);
     apiJson(`/approvals?${qs.toString()}`).then(setData).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   }
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, page]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, employee, page]);
 
   async function decide(id: string, decision: string) {
     try { await apiJson(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision }) }); setSelected(null); load(); }
@@ -92,13 +105,23 @@ export default function AuditPage() {
           ))}
         </div>
         <div className="flex items-end gap-2">
+          {isAdmin && (
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
+              <Select value={employee} onChange={(e) => { setEmployee(e.target.value); setPage(1); }} className="h-9 w-[200px]">
+                <option value="">All employees</option>
+                {employees.map((u) => (
+                  <option key={u.id} value={u.id}>{u.username}{u.email ? ` (${u.email})` : ""}</option>
+                ))}
+              </Select>
+            </label>
+          )}
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
             <Input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
           </label>
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
             <Input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
           </label>
-          {(from || to) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setPage(1); }}>Clear</Button>}
+          {(from || to || employee) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setEmployee(""); setPage(1); }}>Clear</Button>}
         </div>
       </div>
 
@@ -109,11 +132,12 @@ export default function AuditPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>When</TH><TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH><TH></TH></TR></THead>
+              <THead><TR className="border-b"><TH>When</TH>{isAdmin && <TH>Employee</TH>}<TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH><TH></TH></TR></THead>
               <TBody>
                 {data.rows.map((r) => (
                   <TR key={r.id} onClick={() => setSelected(r)} className="cursor-pointer hover:bg-secondary/50">
                     <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.createdAt).toLocaleString()}</TD>
+                    {isAdmin && <TD className="max-w-[160px] truncate" title={r.userEmail || r.userName || ""}>{r.userName || r.userEmail || "—"}</TD>}
                     <TD className="font-medium">{r.toolName || "—"}</TD>
                     <TD className="max-w-[200px] truncate text-muted-foreground" title={r.subject || ""}>{r.subject || r.summary || "—"}</TD>
                     <TD>{r.risk ? <Badge variant={r.risk === "high" ? "destructive" : r.risk === "medium" ? "warning" : "muted"}>{r.risk}</Badge> : "—"}</TD>
@@ -130,7 +154,7 @@ export default function AuditPage() {
                     </TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={isAdmin ? 9 : 8} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
               </TBody>
             </Table>
           )}
@@ -156,6 +180,7 @@ export default function AuditPage() {
             <div className="grid grid-cols-2 gap-3">
               <Field label="When" value={new Date(selected.createdAt).toLocaleString()} />
               <Field label="Resolved" value={selected.resolvedAt ? new Date(selected.resolvedAt).toLocaleString() : "—"} />
+              {isAdmin && <Field label="Employee" value={selected.userName || selected.userEmail || "—"} />}
               <Field label="Tool" value={selected.toolName} />
               <Field label="Risk" value={selected.risk ? <Badge variant={selected.risk === "high" ? "destructive" : selected.risk === "medium" ? "warning" : "muted"}>{selected.risk}</Badge> : "—"} />
               <Field label="Decision" value={<Badge variant={statusVariant(selected.status)}>{selected.status}</Badge>} />

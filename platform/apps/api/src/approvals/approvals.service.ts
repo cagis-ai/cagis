@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Approval, Org } from "../models";
+import { Approval, Org, User } from "../models";
 import { randomBytes } from "node:crypto";
 import { Op } from "sequelize";
 
@@ -20,9 +20,10 @@ export class ApprovalsService {
   constructor(
     @InjectModel(Approval) private readonly approvals: typeof Approval,
     @InjectModel(Org) private readonly orgs: typeof Org,
+    @InjectModel(User) private readonly users: typeof User,
   ) {}
 
-  private rowView(a: Approval) {
+  private rowView(a: Approval, ident?: { name: string | null; email: string | null }) {
     return {
       id: a.id,
       source: a.source,
@@ -35,9 +36,35 @@ export class ApprovalsService {
       status: a.status,
       decidedBy: a.decidedBy,
       reason: a.reason,
+      // Who the agent acted as. Resolved from users in one batch query (no N+1); null if the user
+      // was since deleted. Admins see this + can filter by it; members only ever see their own rows.
+      userId: a.userId,
+      userName: ident?.name ?? null,
+      userEmail: ident?.email ?? null,
       createdAt: a.createdAt,
       resolvedAt: a.resolvedAt,
     };
+  }
+
+  // Resolve an employee filter — a user id, or a case-insensitive username/email fragment — to the
+  // set of matching user ids WITHIN the org. Returns [] when nothing matches, so the caller shows
+  // zero rows (never the whole org). Org-scoped so an admin can't probe users in other tenants.
+  private async resolveEmployeeIds(orgId: string, employee: string): Promise<string[]> {
+    const q = String(employee || "").trim().slice(0, 120);
+    if (!q) return [];
+    // Canonical UUID shape only — a loose 36-char [hex-] test would let a malformed value reach the
+    // uuid column and make Postgres raise 22P02 (→ 500) instead of the documented "unmatched → zero
+    // rows". Non-canonical strings fall through to the text-column substring branch below.
+    if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(q)) {
+      const u = await this.users.findOne({ where: { id: q, orgId }, attributes: ["id"] });
+      return u ? [String(u.id)] : [];
+    }
+    const like = `%${q.replace(/[%_\\]/g, (m) => "\\" + m)}%`;
+    const rows = await this.users.findAll({
+      where: { orgId, [Op.or]: [{ username: { [Op.iLike]: like } }, { email: { [Op.iLike]: like } }] },
+      attributes: ["id"],
+    });
+    return rows.map((r) => String(r.id));
   }
 
   async create(data: {
@@ -140,10 +167,16 @@ export class ApprovalsService {
 
   // Paginated, filtered audit list. scope = { orgId } (admins) or { userId } (members).
   // Returns rows + total (for the active filter) + per-category counts (for the tabs).
-  async list(f: { orgId?: string; userId?: string; decided?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
+  async list(f: { orgId?: string; userId?: string; employee?: string; decided?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
     const base: any = {};
     if (f.orgId) base.orgId = f.orgId;
     if (f.userId) base.userId = f.userId;
+    // Admin-only employee filter. Members are already pinned to their own userId upstream (and we
+    // never overwrite it here), so this can only narrow an admin's org-wide view. An id/name that
+    // matches no one yields `IN (NULL)` → zero rows, not the whole org.
+    if (f.employee && f.orgId && !f.userId) {
+      base.userId = { [Op.in]: await this.resolveEmployeeIds(f.orgId, f.employee) };
+    }
     if (f.from || f.to) {
       base.createdAt = {};
       if (f.from) base.createdAt[Op.gte] = new Date(f.from);
@@ -157,9 +190,13 @@ export class ApprovalsService {
       limit: pageSize,
       offset: (page - 1) * pageSize,
     });
+    // Batch-resolve the identities for just this page (one query, no N+1).
+    const ids = [...new Set(rows.map((r) => r.userId).filter(Boolean))];
+    const users = ids.length ? await this.users.findAll({ where: { id: { [Op.in]: ids } }, attributes: ["id", "username", "email"] }) : [];
+    const byId = new Map(users.map((u) => [String(u.id), { name: u.username || null, email: u.email || null }]));
     const all = await this.approvals.count({ where: base });
     const auto = await this.approvals.count({ where: { ...base, decidedBy: "policy" } });
-    return { rows: rows.map((a) => this.rowView(a)), total: count, page, pageSize, counts: { all, auto, escalated: all - auto } };
+    return { rows: rows.map((a) => this.rowView(a, byId.get(String(a.userId)))), total: count, page, pageSize, counts: { all, auto, escalated: all - auto } };
   }
 
   // Log an instant auto-decision (allow/deny by policy) to the audit trail.
