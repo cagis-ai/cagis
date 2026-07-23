@@ -167,7 +167,7 @@ export class ApprovalsService {
 
   // Paginated, filtered audit list. scope = { orgId } (admins) or { userId } (members).
   // Returns rows + total (for the active filter) + per-category counts (for the tabs).
-  async list(f: { orgId?: string; userId?: string; employee?: string; decided?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
+  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; decided?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
     const base: any = {};
     if (f.orgId) base.orgId = f.orgId;
     if (f.userId) base.userId = f.userId;
@@ -176,6 +176,14 @@ export class ApprovalsService {
     // matches no one yields `IN (NULL)` → zero rows, not the whole org.
     if (f.employee && f.orgId && !f.userId) {
       base.userId = { [Op.in]: await this.resolveEmployeeIds(f.orgId, f.employee) };
+    }
+    // Free-text search over the "Action" column (subject/summary), case-insensitive. A top-level
+    // [Op.or] AND-s with the other filters + the counts (which use `base`), so results and tab
+    // counts both honour the search. Wildcards escaped so a literal % / _ isn't a wildcard.
+    const q = String(f.q || "").trim().slice(0, 200);
+    if (q) {
+      const like = `%${q.replace(/[%_\\]/g, (m) => "\\" + m)}%`;
+      base[Op.or] = [{ subject: { [Op.iLike]: like } }, { summary: { [Op.iLike]: like } }];
     }
     if (f.from || f.to) {
       base.createdAt = {};

@@ -45,8 +45,17 @@ export default function AuditPage() {
   const [employee, setEmployee] = useState("");
   const [employees, setEmployees] = useState<any[]>([]);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [qInput, setQInput] = useState(""); // what's typed in the search box
+  const [q, setQ] = useState("");           // debounced value actually sent to the API
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<any>(null);
+
+  // Debounce the Action-text search so we don't fire a request per keystroke. Committing a new
+  // query resets to page 1. Setting state to an unchanged value is a no-op (no extra load).
+  useEffect(() => {
+    const t = setTimeout(() => { setQ(qInput.trim()); setPage(1); }, 350);
+    return () => clearTimeout(t);
+  }, [qInput]);
 
   // The employee filter + column are admin-only. GET /users is admin-scoped (403 for members), so a
   // successful load doubles as "this viewer is an org admin" and provides the dropdown options.
@@ -63,9 +72,10 @@ export default function AuditPage() {
     if (from) qs.set("from", new Date(from + "T00:00:00").toISOString());
     if (to) qs.set("to", new Date(to + "T23:59:59.999").toISOString());
     if (employee) qs.set("employee", employee);
+    if (q) qs.set("q", q);
     apiJson(`/approvals?${qs.toString()}`).then(setData).catch((e) => setErr(e.message)).finally(() => setLoading(false));
   }
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, employee, page]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, employee, q, page]);
 
   async function decide(id: string, decision: string) {
     try { await apiJson(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision }) }); setSelected(null); load(); }
@@ -104,7 +114,10 @@ export default function AuditPage() {
             </button>
           ))}
         </div>
-        <div className="flex items-end gap-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Action
+            <Input type="search" value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="Search action text…" className="h-9 w-[200px]" />
+          </label>
           {isAdmin && (
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
               <Select value={employee} onChange={(e) => { setEmployee(e.target.value); setPage(1); }} className="h-9 w-[200px]">
@@ -121,7 +134,7 @@ export default function AuditPage() {
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
             <Input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
           </label>
-          {(from || to || employee) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setEmployee(""); setPage(1); }}>Clear</Button>}
+          {(from || to || employee || qInput) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setEmployee(""); setQInput(""); setQ(""); setPage(1); }}>Clear</Button>}
         </div>
       </div>
 
