@@ -1,0 +1,17 @@
+{
+  "_comment": "Reins governance for OpenAI Codex CLI. Merge this into ~/.codex/hooks.json (see this dir's README.md). It routes Codex Bash tool calls through the SAME Reins approval hook Claude Code uses — AIREINS_SOURCE=codex tags the audit and switches the hook to deny-only behaviour (Codex honors only a `deny` decision). Replace the path if your CLI was staged elsewhere; `aireins install` stages it at ~/.aireins/cli/.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "AIREINS_SOURCE=codex node \"$HOME/.aireins/cli/claude-approval-hook-v2.mjs\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

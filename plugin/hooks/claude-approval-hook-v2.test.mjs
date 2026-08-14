@@ -3,7 +3,7 @@
 // policy regex matching, and the reversible-tokenization (detokenize) invariant.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bashRisk, matchesAny, detokenize, scannableText, describe as describeTool, resolveAskMode } from "./claude-approval-hook-v2.mjs";
+import { bashRisk, matchesAny, detokenize, scannableText, describe as describeTool, resolveAskMode, adjustForDenyOnly } from "./claude-approval-hook-v2.mjs";
 
 test("bashRisk: destructive / irreversible commands → high", () => {
   for (const cmd of [
@@ -77,4 +77,13 @@ test("resolveAskMode: server value wins; local fallback only when server is sile
   assert.equal(resolveAskMode(null, "native"), "native");
   assert.equal(resolveAskMode({}, ""), "ladder"); // no signal anywhere → ladder (safe default)
   assert.equal(resolveAskMode({ askMode: "bogus" }, ""), "ladder");
+});
+
+test("deny-only harness (Codex): ask fails safe to deny; allow/deny pass through", () => {
+  // Codex honors only "deny" — an ask it would ignore must become a block.
+  assert.equal(adjustForDenyOnly("ask", true), "deny");
+  assert.equal(adjustForDenyOnly("allow", true), "allow");
+  assert.equal(adjustForDenyOnly("deny", true), "deny");
+  // A normal harness (Claude Code) keeps "ask" so its own prompt / the ladder can run.
+  assert.equal(adjustForDenyOnly("ask", false), "ask");
 });

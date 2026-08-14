@@ -31,6 +31,13 @@ const APPROVALS_URL = process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS
 const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || (CFG_BASE && `${CFG_BASE}/v1/policy/evaluate`) || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || CFG.token || "";
 const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
+// Deny-only harness (e.g. Codex): honors ONLY a "deny" decision — it ignores allow/ask/updatedInput
+// and runs the command otherwise. So an unresolved "ask" must fail safe to "deny", we force the
+// escalation ladder (never a passthrough `ask`), and we can't re-inject detokenized input.
+const DENY_ONLY = process.env.AIREINS_DENY_ONLY === "1" || SOURCE === "codex";
+// Human-facing agent name for the approval dialog — the gate's decision point must show the RIGHT
+// requesting agent (the server audit already records `source`).
+const SOURCE_LABEL = SOURCE === "codex" ? "Codex" : SOURCE === "claude-code" ? "Claude Code" : SOURCE;
 const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
 // Self-limit a touch under Claude Code's PreToolUse `timeout` (plugin.json: 600s) so the hook
 // returns its own decision before Claude Code kills it. This is the TOTAL budget (local dialog +
@@ -61,9 +68,16 @@ function authHeaders() {
 // It is attached (updatedInput) ONLY on an "allow" — so the real secret reaches the tool only
 // after the action is approved, never on deny/ask.
 let RESOLVED_INPUT = null;
+// On a deny-only harness an unresolved "ask" can't prompt the user, so it must fail safe to "deny".
+function adjustForDenyOnly(decision, denyOnly) {
+  return denyOnly && decision === "ask" ? "deny" : decision;
+}
 function emit(decision, reason) {
-  const out = { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason };
-  if (decision === "allow" && RESOLVED_INPUT) out.updatedInput = RESOLVED_INPUT;
+  const d = adjustForDenyOnly(decision, DENY_ONLY);
+  if (d !== decision) reason = `${reason} (blocked — this agent cannot prompt for approval)`;
+  const out = { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: reason };
+  // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it).
+  if (!DENY_ONLY && d === "allow" && RESOLVED_INPUT) out.updatedInput = RESOLVED_INPUT;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: out }));
   process.exit(0);
 }
@@ -139,7 +153,7 @@ function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
   return new Promise((resolve) => {
     if (process.platform !== "darwin") return resolve("timeout");
     const body =
-      `Claude Code wants to use: ${toolName}\nRisk: ${risk.toUpperCase()}\n\n${summary}` +
+      `${SOURCE_LABEL} wants to use: ${toolName}\nRisk: ${risk.toUpperCase()}\n\n${summary}` +
       (subject ? `\n\n${String(subject).slice(0, 400)}` : "") +
       `\n\nNo response in ${timeoutSec}s -> sent to Slack.`;
     const script =
@@ -275,7 +289,8 @@ async function main() {
 
   // 2) ask. Guardrails ("native") mode: defer to the AI tool's OWN permission prompt — emit `ask`
   //    and stop (no Reins dialog, no Slack/escalation). Policy deny/allow was already enforced above.
-  if (resolveAskMode(evald, ASK_MODE) === "native") {
+  //    A deny-only harness (Codex) has no native prompt to defer to, so skip it and use the ladder.
+  if (!DENY_ONLY && resolveAskMode(evald, ASK_MODE) === "native") {
     emit("ask", evald.reason || "Reins policy: your tool will ask you to confirm this action.");
   }
 
@@ -298,4 +313,4 @@ async function main() {
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) main();
 
-export { bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode }; // exported for unit tests
+export { bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode, adjustForDenyOnly }; // exported for unit tests
