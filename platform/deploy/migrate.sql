@@ -179,6 +179,7 @@ CREATE INDEX IF NOT EXISTS detections_org_ts ON detections(org_id, ts);
 
 -- Per-detector DLP action overrides (UI-configurable).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_policy jsonb;
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS threat_policy jsonb;
 
 -- Per-user capability toggles (UI-configurable; absent = enabled).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS capabilities jsonb;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { THREATS, scanThreats, worstThreatRisk, topThreat } from "./threats.mjs";
+import { THREATS, scanThreats, worstThreatRisk, topThreat, enforcedThreats } from "./threats.mjs";
 
 const ids = (tool, subj) => scanThreats(tool, subj).map((t) => t.id);
 const hit = (tool, subj, id) => ids(tool, subj).includes(id);
@@ -174,4 +174,16 @@ test("topThreat picks the highest SEVERITY (critical over high)", () => {
   assert.equal(top.severity, "critical");
   assert.equal(top.id, "impact.destructive_recursive_delete");
   assert.equal(topThreat([]), null);
+});
+
+test("enforcedThreats: default enforces all; observe enforces none; minSeverity floors (safe rollout)", () => {
+  const hits = [{ id: "a", severity: "medium" }, { id: "b", severity: "critical" }, { id: "c", severity: "high" }];
+  assert.equal(enforcedThreats(hits).length, 3);                       // default (no policy) → enforce all
+  assert.equal(enforcedThreats(hits, {}).length, 3);
+  assert.equal(enforcedThreats(hits, { mode: "enforce" }).length, 3);
+  assert.deepEqual(enforcedThreats(hits, { mode: "observe" }), []);    // observe → enforce nothing
+  assert.deepEqual(enforcedThreats(hits, { minSeverity: "high" }).map((t) => t.id).sort(), ["b", "c"]); // medium dropped
+  assert.deepEqual(enforcedThreats(hits, { minSeverity: "critical" }).map((t) => t.id), ["b"]);
+  assert.deepEqual(enforcedThreats([], { mode: "observe" }), []);
+  assert.deepEqual(enforcedThreats(undefined), []); // null-safe
 });

@@ -69,3 +69,15 @@ export function topThreat(threats) {
   }
   return best;
 }
+
+// Which matched threats should ENFORCE (raise the decision's risk) vs merely be OBSERVED (detected +
+// audited, but not acted on). policy = { mode?: "enforce"|"observe", minSeverity?: "low|medium|high|
+// critical" }. Default (no policy) enforces everything — non-breaking. `observe` enforces nothing
+// (safe rollout: watch the catalog first, flip to enforce later); minSeverity enforces only threats
+// at or above that severity.
+export function enforcedThreats(threats, policy) {
+  const p = policy || {};
+  if (p.mode === "observe") return [];
+  const floor = SEVERITY_RANK[p.minSeverity] || 0;
+  return (threats || []).filter((t) => (SEVERITY_RANK[t.severity] || 0) >= floor);
+}

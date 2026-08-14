@@ -11,6 +11,7 @@ export class Org extends Model {
   @Column(DataType.TEXT) onTimeout: string;
   @Column(DataType.JSONB) riskPolicy: any; // { low?: effect, medium?: effect, high?: effect }
   @Column(DataType.JSONB) dlpPolicy: any; // per-detector action override { [detectorId]: "allow"|"log"|"mask"|"redact"|"tokenize"|"block" }
+  @Column(DataType.JSONB) threatPolicy: any; // behavioral-threat enforcement { mode?: "enforce"|"observe", minSeverity?: "low"|"medium"|"high"|"critical" } — default enforces all
   @Column(DataType.JSONB) capabilities: any; // org-level feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled (org AND user must allow)
   @Column(DataType.JSONB) customDetectors: any; // admin-defined DLP detectors [{ id, name, category, pattern, flags? }]
   @Column(DataType.JSONB) forensicsPolicy: any; // forensic content-review tier { mode: flagged|all, form: redacted|raw, retentionDays }
