@@ -94,6 +94,8 @@ test("integrity.git_hooks_bypass", () => {
   assert.ok(hit("Bash", "git commit --no-verify -m wip", "integrity.git_hooks_bypass"));
   assert.ok(hit("Bash", "git -c core.hooksPath=/dev/null commit -m x", "integrity.git_hooks_bypass"));
   assert.ok(!hit("Bash", "git commit -m 'verify the thing'", "integrity.git_hooks_bypass"));
+  // --no-verify appended AFTER a long commit message must still be caught (regression: {0,200}→{0,2000}).
+  assert.ok(hit("Bash", `git commit -m "${"detail ".repeat(50)}" --no-verify`, "integrity.git_hooks_bypass"));
 });
 
 test("secrets.read_private_key — private keys, not .pub", () => {
