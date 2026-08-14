@@ -25,11 +25,8 @@ export class PolicyService {
     const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
     return {
       defaultEffect: org?.defaultEffect || "ask",
-      onTimeout: org?.onTimeout || "deny",
-      approvalMode: org?.approvalMode === "guardrails" ? "guardrails" : "ladder",
       riskPolicy: (org?.riskPolicy as any) || {},
       threatPolicy: (org?.threatPolicy as any) || {},
-      escalationChain: (org?.escalationChain as any) || [],
       rules: rules.map((r) => ({
         id: r.id,
         position: r.position,
@@ -96,10 +93,6 @@ export class PolicyService {
     await this.orgs.update({ defaultEffect: effect }, { where: { id: orgId } });
   }
 
-  async setTimeout(orgId: string, onTimeout: string) {
-    await this.orgs.update({ onTimeout }, { where: { id: orgId } });
-  }
-
   private riskRank(r?: string | null): number {
     return r === "high" ? 3 : r === "medium" ? 2 : r === "low" ? 1 : 0;
   }
@@ -128,19 +121,7 @@ export class PolicyService {
     const effectiveRisk = this.higherRisk(input.risk, worstThreatRisk(enforced));
     const threat = topThreat(threats);
 
-    // Enforcement mode. "guardrails" answers an `ask` via the AI tool's OWN prompt (no Reins
-    // dialog/channels) — askMode rides in the response so the hook branches, and the dialog is
-    // forced off (that's the native prompt's job). Default "ladder" derives the desktop-dialog tier
-    // from the escalation chain: no chain → dialog on (25s, legacy); a "dialog" step → on with its
-    // window; a chain without "dialog" → off (escalate straight to the remote channels).
-    const guardrails = org?.approvalMode === "guardrails";
-    const askMode = guardrails ? "native" : "ladder";
-    const chain = Array.isArray(org?.escalationChain) ? (org!.escalationChain as any[]) : [];
-    const dlg = chain.find((s: any) => s?.channel === "dialog");
-    const dialog = guardrails
-      ? { enabled: false, windowSec: 0 }
-      : chain.length === 0 ? { enabled: true, windowSec: 25 } : dlg ? { enabled: true, windowSec: Number(dlg.windowSec) || 25 } : { enabled: false, windowSec: 0 };
-    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, dialog, askMode, threats, threat, effectiveRisk });
+    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, threats, threat, effectiveRisk });
 
     // Resolve the decision at a given risk level: first matching rule (by position) wins, else the
     // org's risk-based auto-decision, else the default.
@@ -184,25 +165,6 @@ export class PolicyService {
   private moreRestrictive(a: { decision: string; matchedRule: any }, b: { decision: string; matchedRule: any }) {
     const rank = (d: string) => (d === "deny" ? 3 : d === "ask" ? 2 : 1);
     return rank(b.decision) > rank(a.decision) ? b : a;
-  }
-
-  // Enforcement mode: "ladder" (Reins dialog/escalation on ask) | "guardrails" (ask → tool's own prompt).
-  async setApprovalMode(orgId: string, mode: string) {
-    const m = mode === "guardrails" ? "guardrails" : "ladder";
-    await this.orgs.update({ approvalMode: m }, { where: { id: orgId } });
-    return { approvalMode: m };
-  }
-
-  // Ordered escalation ladder: [{channel, windowSec}]. Validates channels + clamps windows.
-  async setEscalationChain(orgId: string, chain: any[]) {
-    const ALLOWED = ["dialog", "slack", "telegram", "whatsapp", "sms", "voice", "teams"];
-    const clean = Array.isArray(chain)
-      ? chain
-          .filter((s) => s && ALLOWED.includes(s.channel))
-          .map((s) => ({ channel: s.channel, windowSec: Math.min(Math.max(Number(s.windowSec) || 60, 5), 600) }))
-      : [];
-    await this.orgs.update({ escalationChain: clean }, { where: { id: orgId } });
-    return clean;
   }
 
   // Set (or clear, when effect is null/"") the auto-decision for a risk level.

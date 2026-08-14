@@ -28,7 +28,7 @@ export class OrgsService {
     const o = await this.orgs.findByPk(id);
     if (!o) return null;
     const userCount = await this.users.count({ where: { orgId: id } });
-    return { id: o.id, name: o.name, slug: o.slug, createdAt: o.createdAt, defaultEffect: o.defaultEffect, onTimeout: o.onTimeout, userCount };
+    return { id: o.id, name: o.name, slug: o.slug, createdAt: o.createdAt, defaultEffect: o.defaultEffect, userCount };
   }
 
   async rename(id: string, name: string) {
@@ -52,7 +52,6 @@ export class OrgsService {
       name: name.trim(),
       slug,
       defaultEffect: "ask",
-      onTimeout: "deny",
       createdAt: new Date(),
     } as any);
     await this.users.create({

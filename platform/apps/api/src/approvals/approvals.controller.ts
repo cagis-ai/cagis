@@ -12,7 +12,7 @@ export class ApprovalsController {
   async list(
     @Req() req: any,
     @Query("org") org?: string,
-    @Query("decided") decided?: string,
+    @Query("status") status?: string,
     @Query("from") from?: string,
     @Query("to") to?: string,
     @Query("employee") employee?: string,
@@ -20,8 +20,9 @@ export class ApprovalsController {
     @Query("page") page?: string,
     @Query("pageSize") pageSize?: string,
   ) {
-    const d = ["all", "auto", "escalated"].includes(decided || "") ? decided : "all";
-    const common = { decided: d, from, to, q, page: Number(page) || 1, pageSize: Number(pageSize) || 25 };
+    // Filter by decision outcome (allow / deny / ask); anything else = the whole list.
+    const s = ["allow", "deny", "ask"].includes(status || "") ? status : "all";
+    const common = { status: s, from, to, q, page: Number(page) || 1, pageSize: Number(pageSize) || 25 };
     // Members see only their own history (employee filter is ignored for them — never widens scope);
     // admins see the whole org's audit and may narrow it to one employee.
     if (req.user.role === "member") return this.approvals.list({ userId: req.user.sub, ...common });

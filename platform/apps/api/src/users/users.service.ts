@@ -278,10 +278,6 @@ export class UsersService {
       username: u.username,
       email: u.email || null,
       role: u.role,
-      slackUserId: u.slackUserId || null,
-      telegramChatId: u.telegramChatId || null,
-      phone: u.phone || null,
-      hasTeams: !!u.teamsRef,
       teamId: u.teamId || null,
       hasToken: !!u.apiTokenHash,
       capabilities: effectiveCaps(u.capabilities),
@@ -361,18 +357,6 @@ export class UsersService {
     const u = await this.users.findByPk(id);
     if (!u?.apiTokenEnc) return null;
     try { return decryptSecret(u.apiTokenEnc); } catch { return null; }
-  }
-
-  async setSlack(id: string, slackUserId: string | null) {
-    await this.users.update({ slackUserId }, { where: { id } });
-  }
-
-  async setTelegram(id: string, telegramChatId: string | null) {
-    await this.users.update({ telegramChatId }, { where: { id } });
-  }
-
-  async setPhone(id: string, phone: string | null) {
-    await this.users.update({ phone }, { where: { id } });
   }
 
   async setPassword(id: string, newPassword: string) {

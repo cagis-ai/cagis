@@ -8,7 +8,6 @@ export class Org extends Model {
   @Column(DataType.TEXT) name: string;
   @Column(DataType.TEXT) slug: string;
   @Column(DataType.TEXT) defaultEffect: string;
-  @Column(DataType.TEXT) onTimeout: string;
   @Column(DataType.JSONB) riskPolicy: any; // { low?: effect, medium?: effect, high?: effect }
   @Column(DataType.JSONB) dlpPolicy: any; // per-detector action override { [detectorId]: "allow"|"log"|"mask"|"redact"|"tokenize"|"block" }
   @Column(DataType.JSONB) threatPolicy: any; // behavioral-threat enforcement { mode?: "enforce"|"observe", minSeverity?: "low"|"medium"|"high"|"critical" } — default enforces all
@@ -19,10 +18,6 @@ export class Org extends Model {
   @Column(DataType.JSONB) permissionPolicy: any; // Claude Code permission rules synced to employees: { allow|deny|ask: string[] }
   @Column(DataType.JSONB) routingPolicy: any; // LLM gateway model routing: { enabled, primary, fallback:string[], providers:{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted
   @Column(DataType.JSONB) budgetPolicy: any; // LLM spend budgets: { enabled, monthlyUsdLimit, perUserMonthlyUsdLimit, onExceed:"block"|"warn" } — enforced by the gateway off usage_events
-  @Column(DataType.TEXT) approvalMode: string; // "ladder" (default; ask → Reins dialog/escalation) | "guardrails" (ask → the AI tool's own prompt; no dialog/channels)
-  // Ordered fallback ladder for escalations, e.g. [{channel:"telegram",windowSec:60},{channel:"voice",windowSec:60}].
-  // null/empty → deliver to all enabled channels at once with the org timeout (legacy behavior).
-  @Column(DataType.JSONB) escalationChain: any;
   @Column(DataType.DATE) createdAt: Date;
 }
 
@@ -34,11 +29,6 @@ export class User extends Model {
   @Column(DataType.TEXT) passwordHash: string;
   @Column(DataType.TEXT) role: string;
   @Column(DataType.UUID) orgId: string;
-  @Column(DataType.TEXT) slackUserId: string;
-  @Column(DataType.TEXT) telegramChatId: string;
-  @Column(DataType.TEXT) phone: string;
-  @Column(DataType.JSONB) teamsRef: any; // Bot Framework conversation reference {serviceUrl, conversationId}
-  @Column(DataType.TEXT) teamsLinkCode: string;
   @Column(DataType.TEXT) apiTokenHash: string;
   @Column(DataType.TEXT) apiTokenEnc: string; // AES-256-GCM of the raw agent token, so admins/self can reveal it later (opt-in convenience; weaker than hash-only)
   @Column(DataType.JSONB) capabilities: any; // per-user feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled

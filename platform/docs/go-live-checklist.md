@@ -41,23 +41,22 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
       (orgs/users/policy_rules/channels/approvals), so a clean prod DB can be provisioned from it
       alone (verified: a from-scratch DB → 18 tables → API boots with `synchronize:false`).
 - [x] **Security hardening pass** — write-time regex validation on policy rules + custom detectors
-      (ReDoS/DoS footgun), custom-detector count cap, Twilio inbound signature now enforced when an
-      auth token is configured, per-user usage/budget attribution fixed to key on **email** (was
-      username), gateway metering failures now logged, **token-reveal rate-limiting** (20/hr per
-      admin, 5/hr per target → 429) to bound mass token exfiltration.
+      (ReDoS/DoS footgun), custom-detector count cap, per-user usage/budget attribution fixed to key
+      on **email** (was username), gateway metering failures now logged, **token-reveal rate-limiting**
+      (20/hr per admin, 5/hr per target → 429) to bound mass token exfiltration.
 - [ ] Postgres **backups** (the control plane: policies, audit, tokens).
-- [ ] **Monitoring + alerting** (api / web / gateway health, error rate, approval long-poll failures).
-- [ ] Confirm infra fixes are **permanent**: nginx `proxy_read_timeout ≥600s`, the gateway systemd
-      unit + `/aireins/mcp` nginx location, API `requestTimeout=0` — all survive restart/redeploy.
+- [ ] **Monitoring + alerting** (api / web / gateway health, error rate).
+- [ ] Confirm infra fixes are **permanent**: the gateway systemd unit + `/aireins/mcp` nginx
+      location, API socket tuning (`requestTimeout=0`, keep-alive) — all survive restart/redeploy.
 - [ ] **Tenant isolation review** — every query org-scoped (critical before tenant #2).
 - [ ] A real **prod environment** (or formally treat staging as prod with the above).
 
 ## P1 — Customer enablement
 - [x] **Tenant setup runbook** — `docs/tenant-setup-runbook.md` (org + tenant_admin, plan tier,
-      capabilities, policy, escalation ladder, channels, employees, connectors, hosted-surface scope,
-      rollout, end-to-end verify). *(execute it per real customer)*
-- [x] **One-command employee onboarding** — `aireins install` now stages the CLI, writes the hooks +
-      `ask_human` MCP into `~/.claude/settings.json` (works in CLI + desktop), disables the plugin's
+      capabilities, policy, employees, connectors, hosted-surface scope, rollout, end-to-end verify).
+      *(execute it per real customer)*
+- [x] **One-command employee onboarding** — `aireins install` now stages the CLI, writes the
+      governance hooks into `~/.claude/settings.json` (works in CLI + desktop), disables the plugin's
       own hooks (single source), and sets URL+token. plugin.json is now self-loading (no `userConfig`
       gate) so the bootstrap SessionStart can stage `aireins` onto PATH. Flow: `/plugin marketplace
       add` → `/plugin install` → `aireins install` → restart. *(employees update by re-running
@@ -70,8 +69,8 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 ## P2 — Verify before go-live
 - [ ] **DB-backed end-to-end on staging** — approval flow, DLP, analytics ingestion, token reveal
       (local DB was down during dev).
-- [ ] **Desktop full gated action** — confirm the dialog renders + ladder holds on a real high-risk
-      command (hook firing is proven; the `ask`-path dialog/long-block is not yet).
+- [ ] **Full gated action end-to-end** — confirm a real high-risk command is blocked/allowed per
+      policy on a live endpoint (hook firing is proven; a DB-backed decision path is not yet).
 - [ ] **Concurrency sanity** for the pilot's user count.
 
 ## Deferred (not blockers)

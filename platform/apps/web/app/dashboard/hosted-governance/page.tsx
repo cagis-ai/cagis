@@ -45,7 +45,7 @@ export default function HostedGovernancePage() {
         </Card>
         <Card>
           <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center gap-2 text-muted-foreground"><Lock className="h-4 w-4" /> Preventive (MCP gateway)</CardTitle></CardHeader>
-          <CardContent><div className="text-2xl font-bold">MCP-routed</div><div className="text-xs text-muted-foreground">tool calls gated + approved via Slack</div></CardContent>
+          <CardContent><div className="text-2xl font-bold">MCP-routed</div><div className="text-xs text-muted-foreground">tool calls gated by org policy</div></CardContent>
         </Card>
       </div>
 
@@ -56,7 +56,7 @@ export default function HostedGovernancePage() {
           <CardDescription>These surfaces have no client hook — so the Claude Code real-time approval dialog isn&apos;t available. Coverage:</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <div className="flex items-start gap-2"><Badge variant="success">Preventive</Badge><span><b>Tools routed through the Reins MCP gateway</b> — each call runs org policy and can require Slack approval before it proceeds.</span></div>
+          <div className="flex items-start gap-2"><Badge variant="success">Preventive</Badge><span><b>Tools routed through the Reins MCP gateway</b> — each call runs org policy before it proceeds.</span></div>
           <div className="flex items-start gap-2"><Badge variant="primary">Detective</Badge><span><b>All activity</b> (prompts, conversations, cost, adoption) — ingested via the Compliance + Analytics APIs, DLP-scanned, audited, and alerted on.</span></div>
           <div className="flex items-start gap-2"><Badge variant="destructive">Not gateable</Badge><span><b>Built-in tools</b> (web search, code execution, file handling, artifacts) — controlled by Anthropic; observable only, not approvable.</span></div>
         </CardContent>
@@ -66,10 +66,10 @@ export default function HostedGovernancePage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Reins MCP gateway <Badge variant="muted">connector</Badge></CardTitle>
-          <CardDescription>Add as a custom connector in claude.ai/Cowork (Org settings → Connectors → Add custom connector). Tools that flow through it are gated + approved through your existing Slack ladder.</CardDescription>
+          <CardDescription>Add as a custom connector in claude.ai/Cowork (Org settings → Connectors → Add custom connector). Tools that flow through it are gated by your org policy.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <p className="flex items-start gap-2"><AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600" /> Hosted tool calls time out (~60s claude.ai, ~4min Cowork), so approvals use a <b>short window</b> or a <b>pre-approve &amp; retry</b> pattern — not the full 480s ladder.</p>
+          <p className="flex items-start gap-2"><AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600" /> Hosted tool calls time out (~60s claude.ai, ~4min Cowork), so the gateway returns its policy decision within that window.</p>
           <p className="text-muted-foreground">Each user connects with their Reins agent token, so policy + approval are per-user. Setup: <code>platform/services/mcp-gateway</code>.</p>
         </CardContent>
       </Card>

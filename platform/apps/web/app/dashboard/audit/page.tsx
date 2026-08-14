@@ -24,16 +24,13 @@ const Block = ({ label, value, mono }: { label: string; value: any; mono?: boole
   </div>
 );
 
-// Who/what made the decision.
+// Who/what made the decision. Every decision is now policy-decided.
 function decidedBadge(r: any) {
-  if (r.status === "pending") return <Badge variant="warning">awaiting</Badge>;
-  if (r.decidedBy === "policy") return <Badge variant="primary">auto</Badge>;
-  if (r.decidedBy === "timeout") return <Badge variant="muted">timeout</Badge>;
-  return <Badge variant="success">{r.decidedBy || "human"}</Badge>;
+  return <Badge variant="primary">{r.decidedBy || "policy"}</Badge>;
 }
 
-type Data = { rows: any[]; total: number; page: number; pageSize: number; counts: { all: number; auto: number; escalated: number } };
-const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, counts: { all: 0, auto: 0, escalated: 0 } };
+type Data = { rows: any[]; total: number; page: number; pageSize: number; counts: { all: number; allow: number; deny: number; ask: number } };
+const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, counts: { all: 0, allow: 0, deny: 0, ask: 0 } };
 
 export default function AuditPage() {
   const [data, setData] = useState<Data>(EMPTY);
@@ -68,7 +65,7 @@ export default function AuditPage() {
   function load() {
     setLoading(true);
     setErr("");
-    const qs = new URLSearchParams({ decided: filter, page: String(page), pageSize: "25" });
+    const qs = new URLSearchParams({ status: filter, page: String(page), pageSize: "25" });
     if (from) qs.set("from", new Date(from + "T00:00:00").toISOString());
     if (to) qs.set("to", new Date(to + "T23:59:59.999").toISOString());
     if (employee) qs.set("employee", employee);
@@ -77,15 +74,11 @@ export default function AuditPage() {
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, from, to, employee, q, page]);
 
-  async function decide(id: string, decision: string) {
-    try { await apiJson(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify({ decision }) }); setSelected(null); load(); }
-    catch (e: any) { alert(e.message); }
-  }
-
   const FILTERS = [
     { key: "all", label: "All", n: data.counts.all },
-    { key: "escalated", label: "Escalated / human", n: data.counts.escalated },
-    { key: "auto", label: "Auto-decided", n: data.counts.auto },
+    { key: "allow", label: "Allowed", n: data.counts.allow },
+    { key: "deny", label: "Denied", n: data.counts.deny },
+    { key: "ask", label: "Ask", n: data.counts.ask },
   ];
   const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize));
 
@@ -94,7 +87,7 @@ export default function AuditPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Audit</h1>
-          <p className="text-muted-foreground">Every decision — auto (by policy), human, or timeout.</p>
+          <p className="text-muted-foreground">Every policy decision — allow, deny, or ask — and who the agent acted as.</p>
         </div>
         <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
       </div>
@@ -145,7 +138,7 @@ export default function AuditPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>When</TH>{isAdmin && <TH>Employee</TH>}<TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH><TH></TH></TR></THead>
+              <THead><TR className="border-b"><TH>When</TH>{isAdmin && <TH>Employee</TH>}<TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH></TR></THead>
               <TBody>
                 {data.rows.map((r) => (
                   <TR key={r.id} onClick={() => setSelected(r)} className="cursor-pointer hover:bg-secondary/50">
@@ -157,17 +150,9 @@ export default function AuditPage() {
                     <TD><Badge variant={statusVariant(r.status)}>{r.status}</Badge></TD>
                     <TD>{decidedBadge(r)}</TD>
                     <TD className="max-w-[170px] truncate text-xs text-muted-foreground" title={r.reason || ""}>{r.reason || "—"}</TD>
-                    <TD className="text-right">
-                      {r.status === "pending" && (
-                        <span className="flex gap-1 justify-end" onClick={(e) => e.stopPropagation()}>
-                          <Button size="sm" onClick={() => decide(r.id, "allow")}>Allow</Button>
-                          <Button size="sm" variant="destructive" onClick={() => decide(r.id, "deny")}>Deny</Button>
-                        </span>
-                      )}
-                    </TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={isAdmin ? 9 : 8} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={isAdmin ? 8 : 7} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
               </TBody>
             </Table>
           )}
@@ -205,12 +190,6 @@ export default function AuditPage() {
             {selected.summary && selected.subject && <Block label="Summary" value={selected.summary} />}
             <Block label="Reason" value={selected.reason} />
             {selected.cwd && <Block label="Working directory" value={selected.cwd} mono />}
-            {selected.status === "pending" && (
-              <div className="flex justify-end gap-2 pt-1">
-                <Button onClick={() => decide(selected.id, "allow")}>Allow</Button>
-                <Button variant="destructive" onClick={() => decide(selected.id, "deny")}>Deny</Button>
-              </div>
-            )}
           </div>
         )}
       </Dialog>

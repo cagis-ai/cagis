@@ -4,7 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, Plug, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart } from "lucide-react";
 
 type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
 const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] };
@@ -29,7 +29,6 @@ const NAV: Record<string, NavItem[]> = {
     DLP_ITEM,
     { href: "/dashboard/team", label: "Team", icon: Users },
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
-    { href: "/dashboard/integrations", label: "Integrations", icon: Plug },
     { href: "/dashboard/audit", label: "Audit", icon: ClipboardList },
     { href: "/dashboard/audit-log", label: "Config audit", icon: History },
   ],

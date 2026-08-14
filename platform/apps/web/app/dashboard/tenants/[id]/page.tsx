@@ -11,14 +11,13 @@ import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, Plus, Trash2, Slack } from "lucide-react";
+import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 
 export default function TenantDetailPage() {
   const { id } = useParams() as { id: string };
   const router = useRouter();
   const [org, setOrg] = useState<any>(null);
   const [members, setMembers] = useState<any[]>([]);
-  const [channels, setChannels] = useState<any[]>([]);
   const [err, setErr] = useState("");
   const [name, setName] = useState("");
   const [savingName, setSavingName] = useState(false);
@@ -29,7 +28,6 @@ export default function TenantDetailPage() {
   function load() {
     apiJson(`/orgs/${id}`).then((o) => { setOrg(o); setName(o.name); }).catch((e) => setErr(e.message));
     apiJson(`/users?org=${id}`).then(setMembers).catch(() => {});
-    apiJson(`/channels?org=${id}`).then(setChannels).catch(() => {});
   }
   useEffect(() => { if (id) load(); }, [id]);
 
@@ -38,7 +36,6 @@ export default function TenantDetailPage() {
   async function changeRole(u: any, role: string) { try { await apiJson(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ role }) }); load(); } catch (e: any) { alert(e.message); } }
   async function removeMember(u: any) { if (!confirm(`Remove ${u.username}?`)) return; try { await apiJson(`/users/${u.id}`, { method: "DELETE" }); load(); } catch (e: any) { alert(e.message); } }
 
-  const slack = channels.find((c) => c.type === "slack");
   const back = (
     <button onClick={() => router.push("/dashboard/tenants")} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
       <ArrowLeft className="h-4 w-4" /> All tenants
@@ -73,29 +70,19 @@ export default function TenantDetailPage() {
         </div>
         <CardContent className="p-0 pb-2">
           <Table>
-            <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Slack</TH><TH>Token</TH><TH></TH></TR></THead>
+            <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Token</TH><TH></TH></TR></THead>
             <TBody>
               {members.map((u) => (
                 <TR key={u.id}>
                   <TD className="font-medium">{u.username}</TD>
                   <TD><Select value={u.role} onChange={(e) => changeRole(u, e.target.value)} className="h-8 w-32"><option value="member">member</option><option value="tenant_admin">admin</option></Select></TD>
-                  <TD>{u.slackUserId ? <Badge variant="success">linked</Badge> : <Badge variant="muted">—</Badge>}</TD>
                   <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
                   <TD className="text-right"><Button variant="ghost" size="sm" onClick={() => removeMember(u)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button></TD>
                 </TR>
               ))}
-              {members.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No members yet.</TD></TR>}
+              {members.length === 0 && <TR><TD colSpan={4} className="text-center text-muted-foreground py-8">No members yet.</TD></TR>}
             </TBody>
           </Table>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader><CardTitle className="text-base flex items-center gap-2"><Slack className="h-4 w-4" /> Slack</CardTitle></CardHeader>
-        <CardContent className="text-sm">
-          {slack ? (
-            <span className="flex items-center gap-3 flex-wrap">Status <Badge variant={slack.enabled ? "success" : "muted"}>{slack.enabled ? "enabled" : "disabled"}</Badge> · Bot {slack.hasBotToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>} · App {slack.hasAppToken ? <Badge variant="success">set</Badge> : <Badge variant="muted">missing</Badge>}</span>
-          ) : <span className="text-muted-foreground">No Slack channel configured for this org.</span>}
         </CardContent>
       </Card>
 
