@@ -5,13 +5,13 @@
 //   aireins otel on [--collector]      enable raw-body telemetry  (off to disable)
 //   aireins sync                       re-run the SessionStart sync (inventory / policy / caps)
 //   aireins status                     server, plugin version, telemetry, vault, capabilities
-//   aireins install                    put an `aireins` command on your PATH
+//   aireins install                    full setup: stage CLI + write hooks/MCP into settings.json + config
 //   aireins help
 //
 // Subcommands delegate to the sibling scripts; `status`/`install` are handled here.
 
 import { spawn, execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,12 +91,45 @@ async function install(args = []) {
   }
   if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
 
+  // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
+  try { writeSettingsHooks(); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
+
   // Configure now (token + URL) unless it's already set, opted out, or non-interactive.
   const cfg = loadJson(join(AIREINS, "config.json"), {});
   if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'aireins config' to change it.`); return; }
   if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'aireins config' to set your server URL + agent token."); return; }
   console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
   await configCmd([]); // prompts, writes ~/.aireins/config.json, verifies, then exits
+}
+
+// Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
+// self-loading scripts (~/.aireins/cli/*, which read ~/.aireins/config.json). This is what makes
+// governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
+// desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
+// (no double-prompts). Backs up settings.json first. Idempotent — safe to re-run after an update.
+function writeSettingsHooks() {
+  const cli = join(AIREINS, "cli");
+  const sp = join(HOME, ".claude", "settings.json");
+  const s = loadJson(sp, {});
+  try { if (existsSync(sp)) copyFileSync(sp, sp + ".pre-aireins.bak"); } catch { /* best-effort */ }
+  const cmd = (f) => `node ${JSON.stringify(join(cli, f))}`;
+  s.hooks = {
+    UserPromptSubmit: [{ hooks: [{ type: "command", command: cmd("aireins-prompt-hook.mjs"), timeout: 15 }] }],
+    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: cmd("claude-approval-hook-v2.mjs"), timeout: 600 }] }],
+    PostToolUse: [{ matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: cmd("aireins-output-hook.mjs"), timeout: 30 }] }],
+    Notification: [{ hooks: [{ type: "command", command: cmd("claude-notify-hook.mjs"), timeout: 15 }] }],
+    SessionStart: [{ hooks: [{ type: "command", command: cmd("aireins-inventory.mjs"), timeout: 15 }] }],
+    SessionEnd: [{ hooks: [{ type: "command", command: cmd("aireins-session-end.mjs"), timeout: 10 }] }],
+  };
+  s.mcpServers = { ...(s.mcpServers || {}), aireins: { command: "node", args: [join(cli, "aireins-ask-mcp.mjs")] } };
+  s.enabledPlugins = { ...(s.enabledPlugins || {}), "aireins@aireins": false };
+  if (typeof s.disableAllHooks === "undefined") s.disableAllHooks = false;
+  mkdirSync(dirname(sp), { recursive: true });
+  writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+  try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
+  console.log("\nWrote hooks + MCP into ~/.claude/settings.json (backup: settings.json.pre-aireins.bak)");
+  console.log("  → approval gate, DLP, inventory/sync, ask_human MCP — all via ~/.aireins/cli (self-loading)");
+  console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
 }
 
 // Interactive (or flag-driven) setup: write ~/.aireins/config.json with the server URL + agent
@@ -138,7 +171,7 @@ function help() {
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
-  console.log("  aireins install                put 'aireins' on your PATH, then set up URL + token (--no-config to skip)");
+  console.log("  aireins install                full setup: stage CLI on PATH + write hooks/MCP to settings.json + set URL/token (--no-config to skip)");
   console.log("  aireins help");
 }
 

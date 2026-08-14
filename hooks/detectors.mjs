@@ -5,20 +5,28 @@ import { createHash } from "node:crypto";
 
 export const DETECTORS = [
   { id: "email", category: "pii", rx: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g },
-  { id: "phone", category: "pii", rx: /(?<!\d)\+?\d[\d\s().-]{7,}\d(?!\d)/g },
-  { id: "credit_card", category: "pii", rx: /\b(?:\d[ -]*?){13,19}\b/g },
+  // credit_card & ssn run BEFORE phone (order matters — detectors replace sequentially). The phone
+  // matcher must not swallow card/SSN/IP shapes; keeping the specific ones first also lets them
+  // consume their own matches first when PII is tokenized.
+  { id: "credit_card", category: "pii", rx: /\b\d(?:[ -]?\d){12,18}\b/g },
   { id: "ssn", category: "pii", rx: /\b\d{3}-\d{2}-\d{4}\b/g },
+  // Phone: require a formatted 3-3-4 grouping (optional country code) OR an E.164 +number — NOT a
+  // bare digit run. This stops it mislabelling SSNs, credit cards, IPs, dates, and IDs as "phone".
+  { id: "phone", category: "pii", rx: /(?<!\d)(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)|(?<!\d)\+\d{7,15}(?!\d)/g },
   { id: "aws_key", category: "secret", rx: /\bAKIA[0-9A-Z]{16}\b/g },
   { id: "private_key", category: "secret", rx: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----)?/g },
   { id: "jwt", category: "secret", rx: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
-  { id: "api_key", category: "secret", rx: /\b(?:sk|pk|rk|api|key|token|secret)[-_][A-Za-z0-9]{16,}\b/gi },
+  // Provider keys allow internal hyphens (sk-proj-…, sk-ant-…, sk-test-…) so the whole key is
+  // captured; generic keyword keys stay strict-alnum so hyphenated English ("token-based-…") isn't
+  // flagged as a secret.
+  { id: "api_key", category: "secret", rx: /\b(?:sk|pk|rk)-[A-Za-z0-9-]{16,}\b|\b(?:api|key|token|secret)[-_][A-Za-z0-9]{16,}\b/gi },
   { id: "slack_token", category: "secret", rx: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
   { id: "github_token", category: "secret", rx: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
   { id: "google_api_key", category: "secret", rx: /\bAIza[0-9A-Za-z_-]{35}/g },
   // Assignment-style secrets (DB_PASSWORD=…, aws_secret_access_key: …). Lookbehind so only the
   // VALUE is matched/tokenized, not the variable name. No leading \b — the keyword is often
   // preceded by an underscore (DB_PASSWORD). Min 6 chars to skip "secret: true" noise.
-  { id: "secret_assignment", category: "secret", rx: /(?<=(?:secret_access_key|password|passwd|pwd|client_secret|api_secret|secret|access_token|auth_token|private_token)["']?\s*[:=]\s*["']?)[^\s"']{6,}/gi },
+  { id: "secret_assignment", category: "secret", rx: /(?<=(?:secret_access_key|password|passwd|pwd|client_secret|api_secret|api[_-]?key|apikey|secret|access_token|auth_token|private_token)["']?\s*[:=]\s*["']?)[^\s"']{6,}/gi },
 ];
 
 // Admin-defined custom detectors, loaded from the cache by each hook before scanning.
