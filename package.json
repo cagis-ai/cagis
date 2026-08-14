@@ -8,14 +8,9 @@
     "node": ">=22.6.0"
   },
   "scripts": {
-    "start": "node --env-file=.env src/index.ts",
-    "dev": "node --watch --env-file=.env src/index.ts",
-    "health": "curl -s http://127.0.0.1:8787/healthz",
-    "migrate": "node --env-file=.env src/db/migrate.ts",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "build:plugin": "cp hooks/claude-approval-hook.mjs hooks/claude-notify-hook.mjs hooks/policy.json plugin/hooks/",
-    "test": "node scripts/smoke-engine.mjs",
+    "test": "npm run test:units",
     "test:units": "node --test platform/services/llm-gateway/server.test.mjs platform/services/llm-gateway/pricing.test.mjs platform/services/llm-gateway/usage-extract.test.mjs platform/services/llm-gateway/controls.test.mjs platform/services/mcp-gateway/server.test.mjs plugin/hooks/claude-approval-hook-v2.test.mjs plugin/hooks/detectors.test.mjs"
   },
   "dependencies": {
