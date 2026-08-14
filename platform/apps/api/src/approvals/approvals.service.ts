@@ -1,25 +1,16 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Approval, Org, User } from "../models";
+import { Approval, User } from "../models";
 import { randomBytes } from "node:crypto";
 import { Op } from "sequelize";
 
-// Holds the bridge between a hook's long-poll (`/v1/approvals`) and whoever resolves
-// it — a dashboard click, a Slack button, or a timeout. The resolver map is in-process,
-// which is correct while the API is a single process (revisit for horizontal scale).
+// Audit-only store for governance decisions. `logAuto` records each policy verdict and
+// `list` powers the dashboard Audit page. (Remote resolution / escalation was removed
+// when the channel + question infra was cut.)
 @Injectable()
 export class ApprovalsService {
-  private readonly pending = new Map<string, (decision: string) => void>();
-  private settleHook?: (id: string, decision: string, decidedBy: string) => void;
-
-  // The Slack dispatcher registers here so every resolution updates its message.
-  setSettleHook(fn: (id: string, decision: string, decidedBy: string) => void) {
-    this.settleHook = fn;
-  }
-
   constructor(
     @InjectModel(Approval) private readonly approvals: typeof Approval,
-    @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(User) private readonly users: typeof User,
   ) {}
 
@@ -65,97 +56,6 @@ export class ApprovalsService {
       attributes: ["id"],
     });
     return rows.map((r) => String(r.id));
-  }
-
-  async create(data: {
-    orgId: string;
-    userId: string;
-    source?: string;
-    toolName?: string;
-    summary?: string;
-    subject?: string;
-    risk?: string;
-    cwd?: string;
-    sessionId?: string;
-  }) {
-    const id = "ap_" + randomBytes(12).toString("hex");
-    await this.approvals.create({
-      id,
-      orgId: data.orgId,
-      userId: data.userId,
-      source: data.source || "claude-code",
-      toolName: data.toolName || null,
-      summary: data.summary || null,
-      subject: data.subject || null,
-      risk: data.risk || null,
-      cwd: data.cwd || null,
-      sessionId: data.sessionId || null,
-      status: "pending",
-      createdAt: new Date(),
-    } as any);
-    return id;
-  }
-
-  // Resolves when someone decides, or null when the timeout elapses.
-  awaitDecision(id: string, timeoutMs: number): Promise<string | null> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        resolve(null);
-      }, timeoutMs);
-      this.pending.set(id, (decision) => {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        resolve(decision);
-      });
-    });
-  }
-
-  async resolve(id: string, decision: string, decidedBy: string, reason?: string) {
-    const ap = await this.approvals.findByPk(id);
-    if (!ap) return false;
-    if (ap.status === "pending") {
-      await this.approvals.update(
-        { status: decision, decidedBy, reason: reason || null, resolvedAt: new Date() },
-        { where: { id } },
-      );
-    }
-    const fn = this.pending.get(id);
-    if (fn) fn(decision);
-    if (this.settleHook) {
-      try {
-        this.settleHook(id, decision, decidedBy);
-      } catch {
-        /* settle is best-effort */
-      }
-    }
-    return true;
-  }
-
-  async getOrgTimeout(orgId: string): Promise<string> {
-    const org = await this.orgs.findByPk(orgId);
-    return org?.onTimeout || "deny";
-  }
-
-  // The raw stored ladder INCLUDING the "dialog" rung (unlike getEscalationChain, which strips
-  // it because the hook handles dialog locally). Used by the diagnostic GET /v1/escalation.
-  async getFullChain(orgId: string): Promise<{ channel: string; windowSec: number }[]> {
-    const org = await this.orgs.findByPk(orgId);
-    const chain = org?.escalationChain;
-    if (!Array.isArray(chain)) return [];
-    return chain
-      .filter((s: any) => s && typeof s.channel === "string")
-      .map((s: any) => ({ channel: s.channel, windowSec: Number(s.windowSec) || 60 }));
-  }
-
-  // Ordered escalation ladder [{channel, windowSec}], or [] for legacy broadcast-to-all.
-  async getEscalationChain(orgId: string): Promise<{ channel: string; windowSec: number }[]> {
-    const org = await this.orgs.findByPk(orgId);
-    const chain = org?.escalationChain;
-    if (!Array.isArray(chain)) return [];
-    return chain
-      .filter((s: any) => s && typeof s.channel === "string" && s.channel !== "dialog")
-      .map((s: any) => ({ channel: s.channel, windowSec: Number(s.windowSec) || 60 }));
   }
 
   // decided: "escalated" (default — hide auto-decided), "auto" (policy only), "all".

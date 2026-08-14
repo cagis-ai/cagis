@@ -1,10 +1,8 @@
-import { BadRequestException, Body, Controller, Get, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Post, Req, UseGuards } from "@nestjs/common";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { assertGatewayService } from "../common/gateway-secret";
 import { PolicyService } from "../policy/policy.service";
 import { ApprovalsService } from "../approvals/approvals.service";
-import { QuestionsService } from "../questions/questions.service";
-import { DispatcherService } from "../slack/dispatcher.service";
 import { DlpService } from "../dlp/dlp.service";
 import { UsersService } from "../users/users.service";
 import { UsageService } from "../usage/usage.service";
@@ -37,28 +35,10 @@ export class GatewayController {
   constructor(
     private readonly policy: PolicyService,
     private readonly approvals: ApprovalsService,
-    private readonly questions: QuestionsService,
-    private readonly dispatcher: DispatcherService,
     private readonly dlp: DlpService,
     private readonly users: UsersService,
     private readonly usage: UsageService,
   ) {}
-
-  // Read-only diagnostic: the org's escalation ladder + on-timeout policy, with a flag for
-  // whether the configured windows overflow the hook's blocking budget (hook self-limits at
-  // ~590s, under Claude Code's 600s PreToolUse ceiling). Lets the hook/CLI surface a "your
-  // last rung will be truncated" warning without needing dashboard-admin access.
-  @Get("escalation")
-  async escalation(@Req() req: any) {
-    const orgId = req.agent.orgId;
-    const chain = await this.approvals.getFullChain(orgId);
-    const onTimeout = await this.approvals.getOrgTimeout(orgId);
-    const dialogSec = Number(chain.find((s) => s.channel === "dialog")?.windowSec || 0);
-    const remoteSec = chain.filter((s) => s.channel !== "dialog").reduce((n, s) => n + (Number(s.windowSec) || 0), 0);
-    const totalSec = dialogSec + remoteSec;
-    const hookBudgetSec = 590; // HOOK_TIMEOUT_MS / 1000; Claude Code's PreToolUse ceiling is 600s
-    return { chain, onTimeout, dialogSec, remoteSec, totalSec, hookBudgetSec, truncated: totalSec > hookBudgetSec };
-  }
 
   // The LLM gateway fetches the org's routing policy here (provider keys DECRYPTED). Because that
   // exposes secrets, the per-employee agent token alone is NOT enough — the caller must also present
@@ -84,24 +64,6 @@ export class GatewayController {
     assertGatewayService(req);
     await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.email || req.agent.username || null, b || {}, req.agent.id || null);
     return { ok: true };
-  }
-
-  // Agent asks the human a free-form question (delivered to Slack) and blocks for the
-  // typed answer. Different from /approvals (allow/deny) — this returns text.
-  @Post("ask")
-  async ask(@Req() req: any, @Body() b: any) {
-    if (!req.agent.capabilities?.ask) return { answer: null, error: "ask is disabled for this user" };
-    const question = String(b?.question || "").trim();
-    if (!question) throw new BadRequestException("question required");
-    const timeoutMs = Math.min(Math.max(Number(b?.timeoutMs) || 120000, 1000), 600000);
-    const id = this.questions.create();
-    const delivered = await this.dispatcher.askQuestion(id, req.agent.orgId, req.agent.id, question, b?.context);
-    if (!delivered) {
-      return { answer: null, error: "Could not deliver the question (Slack not connected, delivery disabled, or no Slack member ID set on My Agent)." };
-    }
-    const answer = await this.questions.awaitAnswer(id, timeoutMs);
-    if (answer === null) return { answer: null, timedOut: true };
-    return { answer };
   }
 
   // Tier 1: instant policy decision (allow/deny/ask) — the hook calls this first.
@@ -163,61 +125,20 @@ export class GatewayController {
       if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged").catch(() => {});
     }
 
-    // Log instant auto-decisions to the audit (fire-and-forget — no added latency).
-    if (decision === "allow" || decision === "deny") {
-      this.approvals
-        .logAuto({
-          orgId: req.agent.orgId,
-          userId: req.agent.id,
-          toolName: b?.toolName,
-          subject: b?.subject || b?.summary,
-          risk: b?.risk,
-          decision,
-          reason,
-        })
-        .catch(() => {});
-    }
+    // Log every policy decision (allow/deny/ask) to the audit trail — governance requires
+    // auditing explicit-approval too. Fire-and-forget, so no added latency.
+    this.approvals
+      .logAuto({
+        orgId: req.agent.orgId,
+        userId: req.agent.id,
+        toolName: b?.toolName,
+        subject: b?.subject || b?.summary,
+        risk: b?.risk,
+        decision,
+        reason,
+      })
+      .catch(() => {});
     return { ...result, decision, reason, dlp: rawHits.length ? { hits: rawHits } : undefined };
-  }
-
-  // Tier 3: escalate. Create the approval, then walk the org's escalation ladder
-  // (or broadcast to all channels if no ladder is set), falling back to on-timeout.
-  @Post("approvals")
-  async approval(@Req() req: any, @Body() b: any) {
-    const timeoutMs = Math.min(Math.max(Number(b?.timeoutMs) || 120000, 1000), 600000);
-    const orgId = req.agent.orgId;
-    const userId = req.agent.id;
-    const info = { toolName: b?.toolName, subject: b?.subject, summary: b?.summary, risk: b?.risk, cwd: b?.cwd };
-    const id = await this.approvals.create({ orgId, userId, source: b?.source || "claude-code", ...info, sessionId: b?.sessionId });
-
-    const chain = await this.approvals.getEscalationChain(orgId);
-    let decided: string | null;
-    if (!chain.length) {
-      // Legacy: broadcast to every enabled channel at once, one timeout window.
-      await this.dispatcher.present(id, orgId, userId, info);
-      decided = await this.approvals.awaitDecision(id, timeoutMs);
-    } else {
-      // Ordered ladder: deliver step 1 now, schedule each later step at its predecessor's
-      // window, and wait once for the total (capped at the hook's timeout). Cancel pending
-      // deliveries the moment a decision arrives from any channel.
-      let total = chain.reduce((s, st) => s + st.windowSec, 0) * 1000;
-      total = Math.min(total, timeoutMs);
-      const timers: any[] = [];
-      this.dispatcher.presentVia(chain[0].channel, id, orgId, userId, info).catch(() => {});
-      let at = 0;
-      for (let i = 1; i < chain.length; i++) {
-        at += chain[i - 1].windowSec * 1000;
-        const ch = chain[i].channel;
-        timers.push(setTimeout(() => this.dispatcher.presentVia(ch, id, orgId, userId, info).catch(() => {}), at));
-      }
-      decided = await this.approvals.awaitDecision(id, total);
-      timers.forEach(clearTimeout);
-    }
-    if (decided) return { decision: decided, approvalId: id };
-
-    const onTimeout = await this.approvals.getOrgTimeout(orgId);
-    await this.approvals.resolve(id, onTimeout, "timeout");
-    return { decision: onTimeout, approvalId: id, timedOut: true };
   }
 
   // DLP detection ingest for the prompt (UserPromptSubmit) and output (PostToolUse) hooks.
@@ -270,12 +191,5 @@ export class GatewayController {
       }
     } catch { /* never fail the exporter */ }
     return {}; // OTLP/HTTP success
-  }
-
-  // Notification-only (idle / non-blocking waits).
-  @Post("notify")
-  async notify(@Req() req: any, @Body() b: any) {
-    await this.dispatcher.notify(req.agent.orgId, req.agent.id, b?.text || b?.message || "Your AI agent is waiting for input.");
-    return { ok: true };
   }
 }

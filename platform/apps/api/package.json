@@ -14,8 +14,6 @@
     "@nestjs/jwt": "^10.2.0",
     "@nestjs/platform-express": "^10.4.4",
     "@nestjs/sequelize": "^10.0.1",
-    "@slack/bolt": "^4.7.3",
-    "@slack/web-api": "^7.17.0",
     "pg": "^8.13.0",
     "pg-hstore": "^2.3.4",
     "reflect-metadata": "^0.2.2",

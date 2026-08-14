@@ -21,7 +21,6 @@ import { AuditService } from "../audit/audit.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 import { verifyPassword } from "../common/crypto";
 import { RateLimiter } from "../common/rate-limit";
-import { linkCode } from "../teams/teams-api";
 
 @Controller()
 @UseGuards(JwtGuard)
@@ -302,14 +301,6 @@ export class UsersController {
   async phone(@Req() req: any, @Body() b: any) {
     await this.users.setPhone(req.user.sub, (b?.phone || "").trim() || null);
     return { ok: true };
-  }
-
-  // Generate a one-time code the user sends to the Teams bot to link their conversation.
-  @Post("me/teams/code")
-  async teamsCode(@Req() req: any) {
-    const code = linkCode();
-    await this.users.setTeamsLinkCode(req.user.sub, code);
-    return { code };
   }
 
   @Post("me/password")
