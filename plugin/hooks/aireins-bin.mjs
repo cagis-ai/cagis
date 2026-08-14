@@ -4,8 +4,7 @@
 // the Node prerequisite on the endpoint (Claude Code / Codex invoke the hooks as `<binary> hook …`
 // instead of `node …`). Dispatch:
 //
-//   aireins hook <approval|prompt|output|notify|inventory|session-end>   run that hook (stdin→stdout)
-//   aireins mcp                                                          run the ask_human MCP server
+//   aireins hook <approval|prompt|output|inventory|session-end>          run that hook (stdin→stdout)
 //   aireins <config|status|agents|install|scan|reveal|otel|sync|help>    the CLI (aireins.mjs)
 //
 // Under plain Node the individual scripts still run directly (each keeps its own guarded `main`);
@@ -14,14 +13,12 @@ import { pathToFileURL } from "node:url";
 import { main as approval } from "./claude-approval-hook-v2.mjs";
 import { main as prompt } from "./aireins-prompt-hook.mjs";
 import { main as output } from "./aireins-output-hook.mjs";
-import { main as notify } from "./claude-notify-hook.mjs";
 import { main as inventory } from "./aireins-inventory.mjs";
 import { main as sessionEnd } from "./aireins-session-end.mjs";
-import { main as mcp } from "./aireins-ask-mcp.mjs";
 import { runCli } from "./aireins.mjs";
 
 // hook name → entrypoint. Names match buildHooksConfig() in aireins.mjs and the wired commands.
-export const HOOKS = { approval, prompt, output, notify, inventory, "session-end": sessionEnd };
+export const HOOKS = { approval, prompt, output, inventory, "session-end": sessionEnd };
 
 export function dispatch(argv) {
   const [cmd, ...rest] = argv;
@@ -30,7 +27,6 @@ export function dispatch(argv) {
     if (!h) { process.stderr.write(`aireins: unknown hook '${rest[0] ?? ""}'\n  known: ${Object.keys(HOOKS).join(", ")}\n`); process.exit(2); }
     return h(); // each hook owns its own stdin/stdout/exit (inventory has no exit — natural drain)
   }
-  if (cmd === "mcp") return mcp();
   return runCli(argv);
 }
 

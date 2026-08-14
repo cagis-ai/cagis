@@ -1,17 +1,17 @@
 {
   "name": "aireins",
-  "version": "1.21.0",
-  "description": "Approve your AI agent's risky actions remotely (desktop dialog → Slack) and let the agent ask you questions — governed by your org's Reins policy.",
+  "version": "1.22.0",
+  "description": "Govern your AI coding agent — approval policy (auto-approve / explicit approval), PII/secret DLP, and usage/cost — under your org's Reins policy.",
   "author": {
     "name": "Dinesh Kandakatla"
   },
   "homepage": "https://github.com/dinesh2648/AIReins",
   "keywords": [
-    "approval",
-    "human-in-the-loop",
-    "slack",
     "governance",
-    "security"
+    "security",
+    "dlp",
+    "approval",
+    "finops"
   ],
   "hooks": {
     "UserPromptSubmit": [
@@ -32,7 +32,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
-            "timeout": 600
+            "timeout": 30
           }
         ]
       }
@@ -45,17 +45,6 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-output-hook.mjs\"",
             "timeout": 30
-          }
-        ]
-      }
-    ],
-    "Notification": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-notify-hook.mjs\"",
-            "timeout": 15
           }
         ]
       }
@@ -82,13 +71,5 @@
         ]
       }
     ]
-  },
-  "mcpServers": {
-    "aireins": {
-      "command": "node",
-      "args": [
-        "${CLAUDE_PLUGIN_ROOT}/hooks/aireins-ask-mcp.mjs"
-      ]
-    }
   }
 }

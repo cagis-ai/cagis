@@ -3,7 +3,7 @@
 // policy regex matching, and the reversible-tokenization (detokenize) invariant.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bashRisk, matchesAny, detokenize, scannableText, describe as describeTool, resolveAskMode, adjustForDenyOnly } from "./claude-approval-hook-v2.mjs";
+import { bashRisk, matchesAny, detokenize, scannableText, describe as describeTool, adjustForDenyOnly } from "./claude-approval-hook-v2.mjs";
 
 test("bashRisk: destructive / irreversible commands → high", () => {
   for (const cmd of [
@@ -66,17 +66,6 @@ test("detokenize: no tokens present → unchanged, used=false (so nothing is att
   const { resolved, used } = detokenize(input, { RNS_ABC: "secret" });
   assert.equal(used, false);
   assert.equal(resolved, input); // same object, untouched
-});
-
-test("resolveAskMode: server value wins; local fallback only when server is silent", () => {
-  // server-specified mode always wins over the local fallback
-  assert.equal(resolveAskMode({ askMode: "native" }, "ladder"), "native");
-  assert.equal(resolveAskMode({ askMode: "ladder" }, "native"), "ladder");
-  // server silent (offline / older API) → fall back to the local default
-  assert.equal(resolveAskMode({}, "native"), "native");
-  assert.equal(resolveAskMode(null, "native"), "native");
-  assert.equal(resolveAskMode({}, ""), "ladder"); // no signal anywhere → ladder (safe default)
-  assert.equal(resolveAskMode({ askMode: "bogus" }, ""), "ladder");
 });
 
 test("deny-only harness (Codex): ask fails safe to deny; allow/deny pass through", () => {

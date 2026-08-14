@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { processOutput, setCustomDetectors } from "./detectors.mjs";
 import { mergeVault, readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
+import { log } from "./log.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -71,6 +72,7 @@ async function main() {
   for (const [action, hs] of Object.entries(groups)) await report(`output:${toolName}`, hs, action);
 
   const summary = hits.map((h) => `${h.detector}→${h.action}`).join(", ");
+  log("info", "dlp.output", { tool: toolName, actions: hits.map((h) => `${h.detector}:${h.action}`), block }); // metadata only
   if (block) {
     const blocked = hits.filter((h) => h.action === "block").map((h) => h.detector).join(", ");
     process.stdout.write(JSON.stringify({

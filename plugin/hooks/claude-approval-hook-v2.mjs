@@ -1,21 +1,24 @@
 #!/usr/bin/env node
-// Claude Code PreToolUse hook  ->  Reins PLATFORM API (NestJS, /v1/*)  ->  local dialog  ->  Slack.
+// Claude Code PreToolUse hook  ->  Reins PLATFORM API (NestJS, /v1/policy/evaluate)  ->  decision.
 //
-//   1. Ask the platform policy: allow / deny / ask  (POST /v1/policy/evaluate).
-//      (Offline fallback: local policy.json next to this file.)
-//   2. If "ask": macOS Approve/Deny dialog (~25s) — answer here, never touch Slack.
-//   3. If the dialog times out (you're away): escalate (POST /v1/approvals) -> Slack / dashboard -> phone.
+// Scope: Security / Governance / Cost. The gate asks the org policy for a decision and enforces it:
+//   • allow  — auto-approved (safe by policy); the tool runs.
+//   • deny   — auto-denied (blocked by policy).
+//   • ask    — EXPLICIT USER APPROVAL required; we defer to Claude Code's own permission prompt
+//              (the platform-native consent mechanism — no custom dialog, no Slack/remote ladder).
+// Every decision is audited: recorded server-side by /v1/policy/evaluate (with source/session/cwd)
+// and logged locally (metadata only). Offline, a local policy.json gives the same allow/deny/ask.
 //
-// Auth = per-employee AGENT TOKEN (Bearer). Configure via ~/.claude/settings.json env.
-// Zero dependencies (Node built-ins only). v2 = new platform contract (camelCase, `decision`).
+// Auth = per-employee AGENT TOKEN (Bearer), from env or ~/.aireins/config.json.
+// Zero dependencies (Node built-ins only). Fast by design: one policy call (6s cap), then emit.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { execFile } from "node:child_process";
 import { scanText, setCustomDetectors } from "./detectors.mjs";
 import { readVault, readCustomDetectors } from "./vault.mjs";
+import { log } from "./log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE !== "0"; // default on; "0" disables detokenization
@@ -27,47 +30,33 @@ function loadCfg() {
 const CFG = loadCfg();
 const CFG_BASE = String(CFG.apiBase || "").replace(/\/+$/, "");
 
-const APPROVALS_URL = process.env.AIREINS_APPROVALS_URL || process.env.AIACTIONS_APPROVALS_URL || (CFG_BASE && `${CFG_BASE}/v1/approvals`) || "http://127.0.0.1:8091/v1/approvals";
-const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || (CFG_BASE && `${CFG_BASE}/v1/policy/evaluate`) || APPROVALS_URL.replace(/\/v1\/approvals\/?$/, "/v1/policy/evaluate");
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || CFG.token || "";
+const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || (CFG_BASE && `${CFG_BASE}/v1/policy/evaluate`) || "http://127.0.0.1:8091/v1/policy/evaluate";
+const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
 const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
 // Deny-only harness (e.g. Codex): honors ONLY a "deny" decision — it ignores allow/ask/updatedInput
-// and runs the command otherwise. So an unresolved "ask" must fail safe to "deny", we force the
-// escalation ladder (never a passthrough `ask`), and we can't re-inject detokenized input.
+// and runs the command otherwise. So an unresolved "ask" must fail safe to "deny", and we can't
+// re-inject detokenized input.
 const DENY_ONLY = process.env.AIREINS_DENY_ONLY === "1" || SOURCE === "codex";
-// Human-facing agent name for the approval dialog — the gate's decision point must show the RIGHT
-// requesting agent (the server audit already records `source`).
-const SOURCE_LABEL = SOURCE === "codex" ? "Codex" : SOURCE === "claude-code" ? "Claude Code" : SOURCE;
+// Fail mode when the policy can't be resolved at all (server unreachable AND no local policy match
+// is inconclusive). Default "deny" = fail closed for governance. Set to "ask" or "allow" to soften.
 const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
-// Self-limit a touch under Claude Code's PreToolUse `timeout` (plugin.json: 600s) so the hook
-// returns its own decision before Claude Code kills it. This is the TOTAL budget (local dialog +
-// remote escalation ladder); the server caps the ladder's total wait at what we pass here. At
-// 590s it accommodates e.g. a 60s dialog + a 480s Slack rung (= 540s) with headroom.
-const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 590_000);
 const POLICY_FILE = process.env.AIREINS_POLICY_FILE || process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
-const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
-const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
-// Enforcement-mode default used only when the server doesn't specify one (offline / older API).
-// "native" = guardrails: an `ask` decision is deferred to the AI tool's OWN permission prompt
-// (no Reins dialog, no Slack/escalation); deny/allow are still enforced. Default = ladder.
-const ASK_MODE = (process.env.AIREINS_ASK_MODE || process.env.AIACTIONS_ASK_MODE || CFG.askMode || "").toLowerCase();
-
-// Resolve how an `ask` decision is handled: the server's askMode wins; else the local fallback.
-function resolveAskMode(evald, fallback) {
-  const m = evald && evald.askMode;
-  if (m === "native" || m === "ladder") return m;
-  return fallback === "native" ? "native" : "ladder";
-}
+// Policy-call budget. Native-only (no dialog/ladder) so this is short — well under the hook timeout.
+const EVAL_TIMEOUT_MS = Number(process.env.AIREINS_EVAL_TIMEOUT_MS || 6000);
 
 function authHeaders() {
   if (!TOKEN) return {};
   return { authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN };
 }
 
-// When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input.
-// It is attached (updatedInput) ONLY on an "allow" — so the real secret reaches the tool only
-// after the action is approved, never on deny/ask.
+// When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input,
+// attached (updatedInput) ONLY on "allow". Native-only approval has no re-inject callback for
+// `ask`, so a token-bearing action that needs EXPLICIT approval runs with the token (fails safe —
+// no secret leak — but the tool sees `RNS_…`, not the value). Auto-allowed actions resolve normally.
 let RESOLVED_INPUT = null;
+// Context for the audit log, set in main() before any decision.
+let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false };
+
 // On a deny-only harness an unresolved "ask" can't prompt the user, so it must fail safe to "deny".
 function adjustForDenyOnly(decision, denyOnly) {
   return denyOnly && decision === "ask" ? "deny" : decision;
@@ -75,9 +64,14 @@ function adjustForDenyOnly(decision, denyOnly) {
 function emit(decision, reason) {
   const d = adjustForDenyOnly(decision, DENY_ONLY);
   if (d !== decision) reason = `${reason} (blocked — this agent cannot prompt for approval)`;
+  // Audit EVERY decision locally (metadata only — never the subject/secret). The server records the
+  // authoritative audit at /v1/policy/evaluate; this is the on-box trail for debugging/forensics.
+  log(d === "deny" ? "warn" : "info", "gate.decision", { tool: CTX.tool, risk: CTX.risk, decision: d, source: SOURCE, dlp: CTX.dlp, offline: CTX.offline, reason });
   const out = { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: reason };
-  // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it).
+  // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it),
+  // and native-only `ask` has no put-back path — surface that in the log rather than silently.
   if (!DENY_ONLY && d === "allow" && RESOLVED_INPUT) out.updatedInput = RESOLVED_INPUT;
+  else if (RESOLVED_INPUT && d !== "allow") log("info", "gate.detokenize_skipped", { tool: CTX.tool, decision: d });
   process.stdout.write(JSON.stringify({ hookSpecificOutput: out }));
   process.exit(0);
 }
@@ -147,53 +141,28 @@ function detokenize(toolInput, vault) {
   if (!used) return { resolved: toolInput, used: false };
   try { return { resolved: JSON.parse(js), used: true }; } catch { return { resolved: toolInput, used: false }; }
 }
-function osStr(s) { return '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
 
-function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
-  return new Promise((resolve) => {
-    if (process.platform !== "darwin") return resolve("timeout");
-    const body =
-      `${SOURCE_LABEL} wants to use: ${toolName}\nRisk: ${risk.toUpperCase()}\n\n${summary}` +
-      (subject ? `\n\n${String(subject).slice(0, 400)}` : "") +
-      `\n\nNo response in ${timeoutSec}s -> sent to Slack.`;
-    const script =
-      `display dialog ${osStr(body)} with title "Reins - approve?" ` +
-      `buttons {"Deny", "Approve"} default button "Approve" cancel button "Deny" ` +
-      `with icon note giving up after ${timeoutSec}`;
-    execFile("osascript", ["-e", script], { timeout: (timeoutSec + 5) * 1000 }, (err, stdout) => {
-      if (err) {
-        if (err.code === 1 && /User canceled|-128/.test(String(err.stderr || err))) return resolve("deny");
-        return resolve("timeout");
-      }
-      const out = String(stdout);
-      if (/gave up:true/.test(out)) return resolve("timeout");
-      if (/button returned:Approve/.test(out)) return resolve("allow");
-      if (/button returned:Deny/.test(out)) return resolve("deny");
-      resolve("timeout");
-    });
-  });
-}
-
-// Platform policy. Returns 'allow'|'deny'|'ask', or null if unreachable. `dlp` is the
-// metadata-only DLP findings ([{detector,category,count}]) — the server records them and
-// may upgrade the decision (e.g. secret detected → ask).
-async function serverEvaluate(toolName, subject, risk, dlp) {
+// Platform policy. Returns 'allow'|'deny'|'ask', or null if unreachable. `dlp` is the metadata-only
+// DLP findings ([{detector,category,count}]) — the server records them (audit) and may upgrade the
+// decision (e.g. secret detected → ask). source/sessionId/cwd give the audit attribution.
+async function serverEvaluate(payload, toolName, subject, risk, dlp) {
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 6000);
+    const t = setTimeout(() => ctrl.abort(), EVAL_TIMEOUT_MS);
     const res = await fetch(EVALUATE_URL, {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined }),
+      body: JSON.stringify({ source: SOURCE, sessionId: payload.session_id, cwd: payload.cwd, toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined }),
       signal: ctrl.signal,
     });
     clearTimeout(t);
-    if (!res.ok) return { decision: null, dialog: null, reason: null };
+    if (!res.ok) { log("warn", "gate.evaluate_http", { status: res.status }); return { decision: null, reason: null }; }
     const data = await res.json();
     const decision = ["allow", "deny", "ask"].includes(data.decision) ? data.decision : null;
-    return { decision, dialog: data.dialog || null, reason: data.reason || null };
-  } catch {
-    return { decision: null, dialog: null, reason: null };
+    return { decision, reason: data.reason || null };
+  } catch (e) {
+    log("warn", "gate.evaluate_unreachable", { error: String(e?.message || e) });
+    return { decision: null, reason: null };
   }
 }
 
@@ -205,115 +174,78 @@ function localEvaluate(toolName, subject) {
   return "ask";
 }
 
-function failOpen(why) {
+function failClosed(why) {
   const reason = `Reins: ${why}. Falling back to '${FAIL_MODE}'.`;
-  if (FAIL_MODE === "allow") emit("allow", reason);
-  if (FAIL_MODE === "deny") emit("deny", reason);
-  emit("ask", reason);
-}
-
-async function escalate(payload, toolName, summary, subject, risk, startedAt) {
-  const remainingMs = Math.max(15_000, HOOK_TIMEOUT_MS - (Date.now() - startedAt));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), remainingMs);
-  try {
-    const res = await fetch(APPROVALS_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({
-        source: SOURCE,
-        sessionId: payload.session_id,
-        cwd: payload.cwd,
-        toolName,
-        summary,
-        subject,
-        risk,
-        timeoutMs: remainingMs - 5_000,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) failOpen(`platform returned HTTP ${res.status}`);
-    const data = await res.json();
-    emit(
-      data.decision === "allow" ? "allow" : data.decision === "ask" ? "ask" : "deny",
-      data.reason || (data.timedOut ? "Timed out — resolved by on-timeout policy." : "Decided via remote approval."),
-    );
-  } catch (e) {
-    clearTimeout(timer);
-    failOpen(`platform unreachable (${e?.message || e})`);
-  }
+  emit(["allow", "deny", "ask"].includes(FAIL_MODE) ? FAIL_MODE : "deny", reason);
 }
 
 async function main() {
-  const startedAt = Date.now();
+ try {
   const raw = await readStdin();
   let payload = {};
-  try { payload = JSON.parse(raw || "{}"); } catch { emit("ask", "AiActions hook could not parse the tool request; falling back to normal prompt."); }
+  try { payload = JSON.parse(raw || "{}"); } catch { emit("ask", "Reins could not parse the tool request; asking for confirmation."); }
 
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
-  // Subject/summary/risk are derived from the TOKENIZED input — so the real secret is never
-  // shown in the desktop dialog or sent to the server, even when we re-inject it for execution.
-  let { summary, subject, risk } = describe(toolName, toolInput);
+  // Subject/risk are derived from the TOKENIZED input — a tokenized secret stays a token to the
+  // server, and DLP sends only match metadata (detector/count). (A raw secret typed inline still
+  // rides in `subject` to your OWN policy server — never to the model, never to logs.)
+  let { subject, risk } = describe(toolName, toolInput);
+  CTX = { tool: toolName, risk, dlp: 0, offline: false };
 
-  // Tokenize mode: resolve any RNS_ tokens against the session vault. We scan the RESOLVED
-  // input for DLP (so a real secret heading to an exfil sink is still detected and escalated)
-  // and only attach the detokenized input on an eventual "allow".
+  // Tokenize mode: resolve any RNS_ tokens against the session vault, scan the RESOLVED input for
+  // DLP (so a real secret heading to an exfil sink is still detected), attach detokenized input only
+  // on an eventual "allow".
   let scanInput = toolInput;
   if (TOKENIZE) {
     const vault = readVault(payload.session_id);
-    if (Object.keys(vault).length) {
+    if (vault && Object.keys(vault).length) {
       const { resolved, used } = detokenize(toolInput, vault);
       if (used) { RESOLVED_INPUT = resolved; scanInput = resolved; }
     }
   }
 
-  // Action-level DLP: scan the tool input LOCALLY for PII/secrets (built-in + org custom). Only
-  // the match metadata (detector + count, never the value) is sent on. A secret in the action
-  // annotates the human-facing prompt and lets the server upgrade an auto-allow to "ask".
+  // Action-level DLP: scan the tool input LOCALLY for PII/secrets (built-in + org custom). Only match
+  // metadata (detector + count, never the value) is sent on / logged.
   setCustomDetectors(readCustomDetectors());
   const dlpHits = scanText(scannableText(toolName, scanInput));
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
-  if (dlpHits.length) summary = `${summary}  [DLP: ${dlpHits.map((h) => `${h.detector}×${h.count}`).join(", ")}]`;
+  CTX.dlp = dlpHits.length;
 
-  // 1) Platform policy (server), with offline fallback to local policy.json.
-  const evald = await serverEvaluate(toolName, subject, risk, dlpHits);
+  // Policy: server first (authoritative + audited), offline fallback to local policy.json.
+  const evald = await serverEvaluate(payload, toolName, subject, risk, dlpHits);
   let effect = evald.decision;
   if (effect === null) {
+    CTX.offline = true;
     effect = localEvaluate(toolName, subject);
     if (effect === "allow" && dlpSecrets.length) effect = "ask"; // offline: don't auto-allow a secret leak
   }
+
   if (effect === "allow") emit("allow", evald.reason || "Auto-approved by policy.");
   if (effect === "deny") emit("deny", evald.reason || "Auto-denied by policy.");
-
-  // 2) ask. Guardrails ("native") mode: defer to the AI tool's OWN permission prompt — emit `ask`
-  //    and stop (no Reins dialog, no Slack/escalation). Policy deny/allow was already enforced above.
-  //    A deny-only harness (Codex) has no native prompt to defer to, so skip it and use the ladder.
-  if (!DENY_ONLY && resolveAskMode(evald, ASK_MODE) === "native") {
-    emit("ask", evald.reason || "Reins policy: your tool will ask you to confirm this action.");
-  }
-
-  // 3) ladder mode: local desktop dialog first. Honor the tenant's dialog config from the server
-  //    (enabled + window); fall back to the env settings if absent (older API / offline).
-  const dialogOn = evald.dialog ? !!evald.dialog.enabled : LOCAL_PROMPT !== "off";
-  const dialogSec = (evald.dialog && evald.dialog.windowSec) || LOCAL_TIMEOUT_SEC;
-  if (dialogOn) {
-    const local = await askLocalDialog(toolName, summary, subject, risk, dialogSec);
-    if (local === "allow") emit("allow", "Approved locally (desktop dialog).");
-    if (local === "deny") emit("deny", "Denied locally (desktop dialog).");
-  }
-
-  // 4) escalate to Slack / dashboard and block until a decision (or timeout).
-  await escalate(payload, toolName, summary, subject, risk, startedAt);
+  // ask = explicit user approval required → defer to Claude Code's native permission prompt.
+  // (On a deny-only harness, adjustForDenyOnly turns this into a block inside emit().)
+  emit("ask", evald.reason || "Reins: explicit approval required — confirm in Claude Code.");
+ } catch (e) {
+  // Any unexpected error must fail SAFE (emit a decision), never crash — Claude Code treats a
+  // crashed/non-emitting PreToolUse hook as allow.
+  failClosed(`hook error (${e?.message || e})`);
+ }
 }
 
-// Only run as a hook when executed directly (`node claude-approval-hook-v2.mjs`); importing for
-// unit tests must not consume stdin or contact the server.
+// Runs when executed directly (`node …`) or dispatched by the binary; importing for unit tests must
+// not consume stdin or contact the server (main() is not called on import). main() self-guards, so
+// both entry paths fail safe rather than crashing the gate.
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) main();
+// Belt-and-suspenders: main() self-guards, but if even failClosed's stdout.write throws (broken
+// pipe), this top-level catch still emits a deny and exits 0 — the gate never returns without a
+// decision (a crashed/silent PreToolUse hook is treated as ALLOW by Claude Code).
+if (isMain) main().catch(() => {
+  try { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Reins: gate crashed — failing closed." } })); } catch { /* stdout gone */ }
+  process.exit(0);
+});
 
 // `main` is exported so the multi-call binary (aireins-bin.mjs → `aireins hook approval`) can run
 // this gate without a `node` subprocess; the isMain guard keeps direct `node …` and unit-test
 // imports side-effect-free. The rest are exported for unit tests.
-export { main, bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode, adjustForDenyOnly };
+export { main, bashRisk, matchesAny, detokenize, scannableText, describe, adjustForDenyOnly };

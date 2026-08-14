@@ -31,10 +31,8 @@ what Bun's `--compile` embeds) and routes:
 | `aireins hook approval`   | `claude-approval-hook-v2.mjs` `main()` (PreToolUse gate) |
 | `aireins hook prompt`     | `aireins-prompt-hook.mjs` (UserPromptSubmit DLP) |
 | `aireins hook output`     | `aireins-output-hook.mjs` (PostToolUse DLP) |
-| `aireins hook notify`     | `claude-notify-hook.mjs` |
 | `aireins hook inventory`  | `aireins-inventory.mjs` (SessionStart) |
 | `aireins hook session-end`| `aireins-session-end.mjs` |
-| `aireins mcp`             | `aireins-ask-mcp.mjs` (long-running stdio MCP server) |
 | `aireins config/status/agents/scan/reveal/install/…` | today's CLI |
 
 `writeSettingsHooks()` and `wireCodex()` then emit `"<binary> hook approval"` (etc.) instead of
@@ -48,10 +46,9 @@ Each entrypoint is now *importable without side effects* (guarded `main()` + `ex
 
 - `claude-approval-hook-v2.mjs` — ✅ exports `main` (already had the `isMain` guard).
 - `aireins-prompt-hook.mjs`, `aireins-output-hook.mjs` — ✅ guarded `main().catch(...)`, export.
-- `claude-notify-hook.mjs`, `aireins-session-end.mjs` — ✅ top-level flow moved into a guarded `main()`.
+- `aireins-session-end.mjs` — ✅ top-level flow moved into a guarded `main()`.
 - `aireins-inventory.mjs` — ✅ the ~250-line SessionStart flow wrapped in `main()` (helpers stay at
   module scope); behavior identical for direct `node …`.
-- `aireins-ask-mcp.mjs` — ✅ `readline` wiring moved into a guarded `main()` (`aireins mcp`).
 
 Still a known limitation (documented, not blocking hooks): `aireins.mjs`'s `run(script, …)` verbs
 (`scan`/`reveal`/`otel`/`sync`) still `spawn node <sibling>`, so those *manual CLI* verbs need Node

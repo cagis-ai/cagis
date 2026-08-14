@@ -27,22 +27,21 @@ function runScript(file, argv, stdin, extraEnv = {}) {
 
 // ---- buildHooksConfig (pure) ----------------------------------------------
 
-test("buildHooksConfig node mode → `node <path>` commands + node MCP", () => {
+test("buildHooksConfig node mode → `node <path>` commands, no MCP, no Notification", () => {
   const { hooks, mcpServers } = buildHooksConfig({ cliDir: "/c" });
   assert.equal(hooks.PreToolUse[0].hooks[0].command, 'node "/c/claude-approval-hook-v2.mjs"');
   assert.equal(hooks.SessionStart[0].hooks[0].command, 'node "/c/aireins-inventory.mjs"');
-  assert.equal(mcpServers.aireins.command, "node");
-  assert.deepEqual(mcpServers.aireins.args, ["/c/aireins-ask-mcp.mjs"]);
+  assert.equal(mcpServers, undefined, "ask_human MCP removed");
+  assert.equal(hooks.Notification, undefined, "Slack notify hook removed");
 });
 
-test("buildHooksConfig binary mode → `<binary> hook <name>` (no node)", () => {
+test("buildHooksConfig binary mode → `<binary> hook <name>` (no node), no MCP", () => {
   const { hooks, mcpServers } = buildHooksConfig({ cliDir: "/c", binaryPath: "/b/aireins" });
   assert.equal(hooks.PreToolUse[0].hooks[0].command, '"/b/aireins" hook approval');
   assert.equal(hooks.PostToolUse[0].hooks[0].command, '"/b/aireins" hook output');
   assert.equal(hooks.SessionEnd[0].hooks[0].command, '"/b/aireins" hook session-end');
   for (const ev of Object.values(hooks)) assert.doesNotMatch(ev[0].hooks[0].command, /\bnode\b/);
-  assert.equal(mcpServers.aireins.command, "/b/aireins");
-  assert.deepEqual(mcpServers.aireins.args, ["mcp"]);
+  assert.equal(mcpServers, undefined);
 });
 
 // ---- dispatch routing -----------------------------------------------------

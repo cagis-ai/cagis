@@ -55,7 +55,7 @@ test("hooks: adds a Reins PreToolUse entry", () => {
   assert.equal(pre.length, 1);
   assert.equal(pre[0].matcher, "^Bash$");
   assert.equal(pre[0].hooks[0].command, CMD);
-  assert.equal(pre[0].hooks[0].timeout, 600);
+  assert.equal(pre[0].hooks[0].timeout, 30);
 });
 
 test("hooks: preserves the user's own non-Reins PreToolUse entries", () => {
