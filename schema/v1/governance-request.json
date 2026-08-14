@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reins.dev/schema/v1/governance-request.json",
+  "title": "Reins Governance Request (v1)",
+  "description": "The agent-agnostic request an endpoint adapter sends to govern ONE tool call. Any AI coding agent (Claude Code, Codex, OpenCode, …) is governed by mapping its native pre-tool event to this shape and POSTing it to /v1/policy/evaluate (for the decision) and, on an `ask`, /v1/approvals (for human escalation). Only metadata leaves the endpoint — a raw secret value is never sent (secrets are tokenized first).",
+  "type": "object",
+  "required": ["source", "toolName"],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0", "description": "Wire-format version. Bump on a breaking change; a new major gets its own /schema/vN/ directory." },
+    "source": { "type": "string", "minLength": 1, "description": "The requesting agent/harness identity — recorded on every audit row so a CISO can attribute activity per agent.", "examples": ["claude-code", "codex", "opencode"] },
+    "toolName": { "type": "string", "minLength": 1, "description": "Canonical tool name.", "examples": ["Bash", "Write", "Edit", "MultiEdit", "WebFetch", "Task", "mcp__server__tool"] },
+    "subject": { "type": "string", "description": "The primary action content — the shell command, target file path, or URL. Secrets are tokenized (RNS_…) before this is populated, so a raw secret is never transmitted." },
+    "summary": { "type": "string", "description": "Short human-readable description of the action, shown in the approval prompt." },
+    "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "Adapter-computed risk hint. The server may RAISE it (behavioral threat catalog) but never lowers it." },
+    "dlp": { "type": "array", "description": "Metadata-only DLP findings from the endpoint's local scan of the tool input.", "items": { "$ref": "dlp-finding.json" } },
+    "cwd": { "type": "string", "description": "Working directory of the agent session." },
+    "sessionId": { "type": "string", "description": "Agent session id, for correlating the audit trail." },
+    "toolUseId": { "type": "string", "description": "Optional per-call correlation id (e.g. Codex tool_use_id)." },
+    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Escalation budget for /v1/approvals — how long the adapter will block for a human decision." }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reins.dev/schema/v1/dlp-finding.json",
+  "title": "DLP Finding (metadata-only, v1)",
+  "description": "One PII/secret detector hit. ONLY the detector id + occurrence count leave the endpoint — the matched value never does. This is the privacy contract that lets org-wide DLP visibility coexist with keeping secrets on the machine.",
+  "type": "object",
+  "required": ["detector", "count"],
+  "additionalProperties": false,
+  "properties": {
+    "detector": { "type": "string", "description": "Detector id.", "examples": ["email", "phone", "ssn", "credit_card", "aws_key", "private_key", "jwt", "api_key", "slack_token", "github_token", "google_api_key", "secret_assignment"] },
+    "category": { "type": "string", "enum": ["pii", "secret"] },
+    "count": { "type": "integer", "minimum": 1, "description": "Number of matches (never the matched text)." }
+  }
+}
