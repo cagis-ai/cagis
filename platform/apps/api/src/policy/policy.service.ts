@@ -123,7 +123,6 @@ export class PolicyService {
     const threats = scanThreats(tool, subject);
     const effectiveRisk = this.higherRisk(input.risk, worstThreatRisk(threats));
     const threat = topThreat(threats);
-    const reqRank = this.riskRank(effectiveRisk);
 
     // Enforcement mode. "guardrails" answers an `ask` via the AI tool's OWN prompt (no Reins
     // dialog/channels) — askMode rides in the response so the hook branches, and the dialog is
@@ -139,41 +138,48 @@ export class PolicyService {
       : chain.length === 0 ? { enabled: true, windowSec: 25 } : dlg ? { enabled: true, windowSec: Number(dlg.windowSec) || 25 } : { enabled: false, windowSec: 0 };
     const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, dialog, askMode, threats, threat, effectiveRisk });
 
-    for (const r of rules) {
-      if (!r.enabled) continue;
-      if (r.toolPattern && r.toolPattern !== "*") {
-        try {
-          if (!new RegExp(r.toolPattern).test(tool)) continue;
-        } catch {
-          continue; // skip malformed patterns rather than crash the gate
+    // Resolve the decision at a given risk level: first matching rule (by position) wins, else the
+    // org's risk-based auto-decision, else the default.
+    const decideAt = (riskLevel?: string): { decision: string; matchedRule: any } => {
+      const rank = this.riskRank(riskLevel);
+      for (const r of rules) {
+        if (!r.enabled) continue;
+        if (r.toolPattern && r.toolPattern !== "*") {
+          try { if (!new RegExp(r.toolPattern).test(tool)) continue; } catch { continue; }
         }
-      }
-      if (r.subjectPattern) {
-        try {
-          if (!new RegExp(r.subjectPattern).test(subject)) continue;
-        } catch {
-          continue;
+        if (r.subjectPattern) {
+          try { if (!new RegExp(r.subjectPattern).test(subject)) continue; } catch { continue; }
         }
+        // Per-risk effect (riskEffects) decides by risk; else legacy maxRisk + single effect.
+        const re = r.riskEffects as any;
+        if (re && typeof re === "object") {
+          const eff = re[riskLevel || ""];
+          if (["allow", "deny", "ask"].includes(eff)) return { decision: eff, matchedRule: { id: r.id, description: r.description } };
+          continue; // no effect for this risk on this rule → next rule
+        }
+        if (r.maxRisk && rank > this.riskRank(r.maxRisk)) continue;
+        return { decision: r.effect, matchedRule: { id: r.id, description: r.description } };
       }
-      // Patterns matched. Per-risk effect (if set on this rule) decides by the request's risk
-      // level; a risk left unset falls through to the next rule. Legacy rules (no riskEffects)
-      // use maxRisk + the single effect.
-      const re = r.riskEffects as any;
-      if (re && typeof re === "object") {
-        const eff = re[effectiveRisk || ""];
-        if (["allow", "deny", "ask"].includes(eff)) return mk(eff, { id: r.id, description: r.description });
-        continue; // no effect for this risk on this rule → try the next rule
+      const rp = (org?.riskPolicy as any) || {};
+      const riskEffect = rp[riskLevel || ""];
+      if (["allow", "deny", "ask"].includes(riskEffect)) {
+        return { decision: riskEffect, matchedRule: { id: null, description: `${riskLevel} risk → ${riskEffect}` } };
       }
-      if (r.maxRisk && reqRank > this.riskRank(r.maxRisk)) continue;
-      return mk(r.effect, { id: r.id, description: r.description });
-    }
-    // Risk-based auto-decision — applies when no explicit rule matched.
-    const rp = (org?.riskPolicy as any) || {};
-    const riskEffect = rp[effectiveRisk || ""];
-    if (["allow", "deny", "ask"].includes(riskEffect)) {
-      return mk(riskEffect, { id: null, description: `${effectiveRisk} risk → ${riskEffect}` });
-    }
-    return mk(org?.defaultEffect || "ask", null);
+      return { decision: org?.defaultEffect || "ask", matchedRule: null };
+    };
+
+    // A matched threat may only TIGHTEN the outcome, never loosen it: decide at the request's own
+    // risk (the tenant's configured baseline) AND at the threat-elevated risk, and keep the more
+    // restrictive — so an elevated risk can never skip a scoped deny rule.
+    const base = decideAt(input.risk);
+    const chosen = threats.length ? this.moreRestrictive(base, decideAt(effectiveRisk)) : base;
+    return mk(chosen.decision, chosen.matchedRule);
+  }
+
+  // deny > ask > allow — returns whichever decision is more restrictive.
+  private moreRestrictive(a: { decision: string; matchedRule: any }, b: { decision: string; matchedRule: any }) {
+    const rank = (d: string) => (d === "deny" ? 3 : d === "ask" ? 2 : 1);
+    return rank(b.decision) > rank(a.decision) ? b : a;
   }
 
   // Enforcement mode: "ladder" (Reins dialog/escalation on ask) | "guardrails" (ask → tool's own prompt).
