@@ -12,7 +12,7 @@
 
 import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
-import { homedir, hostname, platform, release } from "node:os";
+import { homedir, hostname, platform, release, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
@@ -94,6 +94,16 @@ async function install(args = []) {
     // Self-contained binary. Make sure it's at a STABLE path before wiring (the installer may have
     // exec'd us from a temp dir); wiring a temp path would fail the gate open after tmp cleanup.
     wiredBin = stabilizeBinary();
+    if (!wiredBin) {
+      console.error(
+        "reins: could not place the 'aireins' binary on a permanent PATH location " +
+        "(/usr/local/bin and ~/.local/bin are not writable) and it's running from a temp dir.\n" +
+        "  Governance was NOT wired (wiring a temp path would silently stop gating after a reboot).\n" +
+        "  Fix: move the binary somewhere permanent and re-run, e.g.\n" +
+        "    sudo install -m 0755 <this-binary> /usr/local/bin/aireins && aireins install …",
+      );
+      process.exit(1);
+    }
     console.log(`Reins binary: ${wiredBin} (zero-dependency; no Node needed)`);
   } else {
     mkdirSync(cli, { recursive: true });
@@ -242,7 +252,13 @@ function stabilizeBinary() {
       return dest;
     } catch { /* try next dir */ }
   }
-  console.log(`⚠ Couldn't copy the binary to a PATH dir — wiring ${SELF_EXE}. Move it somewhere permanent or governance breaks after a reboot.`);
+  // Couldn't copy anywhere. If we're running from the installer's TEMP dir, wiring that path would
+  // silently fail the gate open after tmp cleanup — refuse (return null → caller aborts). If we're
+  // at some other non-temp location (e.g. Homebrew, an explicit REINS_BIN), that path is stable
+  // enough to wire, with a note.
+  const fromTemp = SELF_EXE.startsWith(tmpdir()) || SELF_EXE.includes("reins-install.") || /^\/(tmp|var\/folders)\//.test(SELF_EXE);
+  if (fromTemp) return null;
+  console.error(`Note: leaving the binary at ${SELF_EXE} (couldn't write /usr/local/bin or ~/.local/bin). Ensure this path is permanent.`);
   return SELF_EXE;
 }
 
