@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scanTranscript, aggregate, findTranscripts } from "./aireins-scan.mjs";
+import { createHash } from "node:crypto";
+import { scanTranscript, aggregate, findTranscripts, buildCaseBundle } from "./aireins-scan.mjs";
 
 const L = (o) => JSON.stringify(o);
 const lines = [
@@ -58,6 +59,26 @@ test("a lone `null` / primitive JSONL line is tolerated, not dropped (evasion re
   const r = scanTranscript(evil); // must NOT throw
   assert.equal(r.toolCalls, 1);
   assert.ok(r.threats.map((t) => t.id).includes("exec.reverse_shell"), "a reverse shell after a null line must still be found");
+});
+
+test("buildCaseBundle: tamper-evident manifest + source provenance + metadata-only", () => {
+  const scanned = [{ project: "-Users-x-proj", file: "/x/sess/main.jsonl", sha256: "deadbeef", result: scanTranscript(lines.join("\n")) }];
+  const b = buildCaseBundle(scanned, { generatedAt: "2026-08-14T12:00:00Z", host: "laptop" });
+  assert.equal(b.findings.kind, "reins.case-bundle.findings");
+  assert.equal(b.manifest.kind, "reins.case-bundle.manifest");
+  assert.equal(b.findings.totals.toolCalls, 3);
+  assert.equal(b.findings.totals.bySeverity.critical, 1); // the reverse shell
+  assert.ok(b.findings.projects[0].threats.some((t) => t.id === "exec.reverse_shell"));
+  // provenance: each source is referenced by path + SHA-256 (never its contents)
+  assert.deepEqual(b.findings.sources[0], { project: "-Users-x-proj", file: "/x/sess/main.jsonl", sha256: "deadbeef", toolCalls: 3, threats: 1, dlp: 1 });
+  // tamper-evident: the manifest's recorded hash equals the actual findings.json bytes
+  const recorded = b.manifest.files.find((f) => f.name === "findings.json").sha256;
+  assert.equal(recorded, createHash("sha256").update(b.findingsJson).digest("hex"));
+  assert.equal(b.manifest.files[0].bytes, Buffer.byteLength(b.findingsJson));
+  // metadata-only: no raw command / PII value anywhere in the bundle
+  const blob = b.findingsJson + b.manifestJson;
+  assert.ok(!blob.includes("alice@example.com"), "PII value leaked into bundle");
+  assert.ok(!blob.includes("/dev/tcp"), "command value leaked into bundle");
 });
 
 test("findTranscripts recurses into nested subagent/workflow dirs (coverage regression)", () => {
