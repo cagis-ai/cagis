@@ -10,7 +10,7 @@
 // Zero dependencies (Node built-ins only). v2 = new platform contract (camelCase, `decision`).
 
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
@@ -32,10 +32,25 @@ const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POL
 const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || process.env.AIREINS_BROKER_TOKEN || process.env.AIACTIONS_BROKER_TOKEN || CFG.token || "";
 const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
 const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
-const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 285_000);
+// Self-limit a touch under Claude Code's PreToolUse `timeout` (plugin.json: 600s) so the hook
+// returns its own decision before Claude Code kills it. This is the TOTAL budget (local dialog +
+// remote escalation ladder); the server caps the ladder's total wait at what we pass here. At
+// 590s it accommodates e.g. a 60s dialog + a 480s Slack rung (= 540s) with headroom.
+const HOOK_TIMEOUT_MS = Number(process.env.AIREINS_HOOK_TIMEOUT_MS || process.env.AIACTIONS_HOOK_TIMEOUT_MS || 590_000);
 const POLICY_FILE = process.env.AIREINS_POLICY_FILE || process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
 const LOCAL_TIMEOUT_SEC = Number(process.env.AIREINS_LOCAL_TIMEOUT_SEC || process.env.AIACTIONS_LOCAL_TIMEOUT_SEC || 25);
 const LOCAL_PROMPT = (process.env.AIREINS_LOCAL_PROMPT || process.env.AIACTIONS_LOCAL_PROMPT || "dialog").toLowerCase();
+// Enforcement-mode default used only when the server doesn't specify one (offline / older API).
+// "native" = guardrails: an `ask` decision is deferred to the AI tool's OWN permission prompt
+// (no Reins dialog, no Slack/escalation); deny/allow are still enforced. Default = ladder.
+const ASK_MODE = (process.env.AIREINS_ASK_MODE || process.env.AIACTIONS_ASK_MODE || CFG.askMode || "").toLowerCase();
+
+// Resolve how an `ask` decision is handled: the server's askMode wins; else the local fallback.
+function resolveAskMode(evald, fallback) {
+  const m = evald && evald.askMode;
+  if (m === "native" || m === "ladder") return m;
+  return fallback === "native" ? "native" : "ladder";
+}
 
 function authHeaders() {
   if (!TOKEN) return {};
@@ -258,7 +273,13 @@ async function main() {
   if (effect === "allow") emit("allow", evald.reason || "Auto-approved by policy.");
   if (effect === "deny") emit("deny", evald.reason || "Auto-denied by policy.");
 
-  // 2) ask -> local desktop dialog. Honor the tenant's dialog config from the server
+  // 2) ask. Guardrails ("native") mode: defer to the AI tool's OWN permission prompt — emit `ask`
+  //    and stop (no Reins dialog, no Slack/escalation). Policy deny/allow was already enforced above.
+  if (resolveAskMode(evald, ASK_MODE) === "native") {
+    emit("ask", evald.reason || "Reins policy: your tool will ask you to confirm this action.");
+  }
+
+  // 3) ladder mode: local desktop dialog first. Honor the tenant's dialog config from the server
   //    (enabled + window); fall back to the env settings if absent (older API / offline).
   const dialogOn = evald.dialog ? !!evald.dialog.enabled : LOCAL_PROMPT !== "off";
   const dialogSec = (evald.dialog && evald.dialog.windowSec) || LOCAL_TIMEOUT_SEC;
@@ -268,8 +289,13 @@ async function main() {
     if (local === "deny") emit("deny", "Denied locally (desktop dialog).");
   }
 
-  // 3) escalate to Slack / dashboard and block until a decision (or timeout).
+  // 4) escalate to Slack / dashboard and block until a decision (or timeout).
   await escalate(payload, toolName, summary, subject, risk, startedAt);
 }
 
-main();
+// Only run as a hook when executed directly (`node claude-approval-hook-v2.mjs`); importing for
+// unit tests must not consume stdin or contact the server.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main();
+
+export { bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode }; // exported for unit tests
