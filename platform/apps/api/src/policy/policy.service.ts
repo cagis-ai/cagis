@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, PolicyRule } from "../models";
 import { generateId } from "../common/crypto";
-import { scanThreats, worstThreatRisk, topThreat } from "../dlp/threats";
+import { scanThreats, worstThreatRisk, topThreat, enforcedThreats } from "../dlp/threats";
 
 @Injectable()
 export class PolicyService {
@@ -28,6 +28,7 @@ export class PolicyService {
       onTimeout: org?.onTimeout || "deny",
       approvalMode: org?.approvalMode === "guardrails" ? "guardrails" : "ladder",
       riskPolicy: (org?.riskPolicy as any) || {},
+      threatPolicy: (org?.threatPolicy as any) || {},
       escalationChain: (org?.escalationChain as any) || [],
       rules: rules.map((r) => ({
         id: r.id,
@@ -121,7 +122,10 @@ export class PolicyService {
     // existing risk→effect policy even when no rule names it. Matched threats ride in the result so
     // the gateway can name them in the audit reason.
     const threats = scanThreats(tool, subject);
-    const effectiveRisk = this.higherRisk(input.risk, worstThreatRisk(threats));
+    // Observe vs enforce: only ENFORCED threats raise the effective risk; observed-only threats are
+    // still surfaced + audited but don't change the decision (per-tenant safe rollout).
+    const enforced = enforcedThreats(threats, (org?.threatPolicy as any) || undefined);
+    const effectiveRisk = this.higherRisk(input.risk, worstThreatRisk(enforced));
     const threat = topThreat(threats);
 
     // Enforcement mode. "guardrails" answers an `ask` via the AI tool's OWN prompt (no Reins
@@ -208,5 +212,16 @@ export class PolicyService {
     if (effect) rp[risk] = effect;
     else delete rp[risk];
     await this.orgs.update({ riskPolicy: rp }, { where: { id: orgId } });
+  }
+
+  // Behavioral-threat enforcement. { mode?: "enforce"|"observe", minSeverity?: "low|medium|high|
+  // critical" }. Empty/default enforces all; "observe" detects + audits but never raises the
+  // decision (safe rollout); minSeverity enforces only threats at/above that severity.
+  async setThreatPolicy(orgId: string, policy: any) {
+    const p: any = {};
+    if (policy?.mode === "observe" || policy?.mode === "enforce") p.mode = policy.mode;
+    if (["low", "medium", "high", "critical"].includes(policy?.minSeverity)) p.minSeverity = policy.minSeverity;
+    await this.orgs.update({ threatPolicy: p }, { where: { id: orgId } });
+    return p;
   }
 }

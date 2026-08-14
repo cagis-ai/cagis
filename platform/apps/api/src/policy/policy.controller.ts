@@ -96,4 +96,14 @@ export class PolicyController {
     await this.audit.record(orgId, this.actor(req), "policy.risk", risk, { effect: effect || "default" });
     return { ok: true, risk, effect: effect || "default" };
   }
+
+  // Behavioral-threat enforcement: { mode?: "enforce"|"observe", minSeverity?: "low|medium|high|
+  // critical" }. "observe" detects + audits threats but never raises the decision (safe rollout).
+  @Put("threat-mode")
+  async setThreatMode(@Req() req: any, @Body() b: any) {
+    const orgId = this.orgId(req, b?.org);
+    const policy = await this.policy.setThreatPolicy(orgId, b);
+    await this.audit.record(orgId, this.actor(req), "policy.threat-mode", policy.mode || "enforce", policy);
+    return { ok: true, threatPolicy: policy };
+  }
 }
