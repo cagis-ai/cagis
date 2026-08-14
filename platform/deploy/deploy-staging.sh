@@ -46,7 +46,8 @@ node --test \
   "$PLATFORM/services/llm-gateway/controls.test.mjs" \
   "$PLATFORM/services/mcp-gateway/server.test.mjs" \
   "$REPO/plugin/hooks/claude-approval-hook-v2.test.mjs" \
-  "$REPO/plugin/hooks/detectors.test.mjs"
+  "$REPO/plugin/hooks/detectors.test.mjs" \
+  "$REPO/plugin/hooks/threats.test.mjs"
 
 say "DB migrations (idempotent)"
 DBURL="$(grep -E '^DATABASE_URL=' "$PLATFORM/apps/api/.env" | head -1 | cut -d= -f2- | tr -d '"')"

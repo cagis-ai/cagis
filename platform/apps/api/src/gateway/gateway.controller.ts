@@ -138,6 +138,10 @@ export class GatewayController {
     });
     let decision = result.decision;
     let reason = result.matchedRule?.description || `default ${decision}`;
+    // Name a matched behavioral threat in the audit reason. It already raised the effective risk in
+    // policy.evaluate (which drove `decision`); this records WHY.
+    const threat = (result as any).threat;
+    if (threat) reason = `Threat ${threat.id} (${threat.severity})` + (result.matchedRule?.description ? ` — ${result.matchedRule.description}` : "");
 
     const rawHits = Array.isArray(b?.dlp) ? b.dlp.filter((h: any) => h && h.detector) : [];
     if (rawHits.length) {

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, PolicyRule } from "../models";
 import { generateId } from "../common/crypto";
+import { scanThreats, worstThreatRisk, topThreat } from "../dlp/threats";
 
 @Injectable()
 export class PolicyService {
@@ -102,6 +103,12 @@ export class PolicyService {
     return r === "high" ? 3 : r === "medium" ? 2 : r === "low" ? 1 : 0;
   }
 
+  // The higher of two risk levels — lets a matched threat raise (never lower) the request's risk.
+  private higherRisk(a?: string | null, b?: string | null): string | null {
+    const rank = Math.max(this.riskRank(a), this.riskRank(b));
+    return rank === 3 ? "high" : rank === 2 ? "medium" : rank === 1 ? "low" : null;
+  }
+
   // First enabled rule (by position) that matches wins; otherwise the org default.
   // A rule's maxRisk means "applies only when the request's risk is at or below it".
   async evaluate(orgId: string, input: { toolName?: string; subject?: string; risk?: string }) {
@@ -109,7 +116,14 @@ export class PolicyService {
     const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
     const tool = input.toolName || "";
     const subject = input.subject || "";
-    const reqRank = this.riskRank(input.risk);
+    // Behavioral threat catalog. A matched threat RAISES the effective risk (never lowers it), so a
+    // dangerous action (reverse shell, rm -rf /, cloud-metadata SSRF, …) is handled by the tenant's
+    // existing risk→effect policy even when no rule names it. Matched threats ride in the result so
+    // the gateway can name them in the audit reason.
+    const threats = scanThreats(tool, subject);
+    const effectiveRisk = this.higherRisk(input.risk, worstThreatRisk(threats));
+    const threat = topThreat(threats);
+    const reqRank = this.riskRank(effectiveRisk);
 
     // Enforcement mode. "guardrails" answers an `ask` via the AI tool's OWN prompt (no Reins
     // dialog/channels) — askMode rides in the response so the hook branches, and the dialog is
@@ -123,7 +137,7 @@ export class PolicyService {
     const dialog = guardrails
       ? { enabled: false, windowSec: 0 }
       : chain.length === 0 ? { enabled: true, windowSec: 25 } : dlg ? { enabled: true, windowSec: Number(dlg.windowSec) || 25 } : { enabled: false, windowSec: 0 };
-    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, dialog, askMode });
+    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, dialog, askMode, threats, threat, effectiveRisk });
 
     for (const r of rules) {
       if (!r.enabled) continue;
@@ -146,7 +160,7 @@ export class PolicyService {
       // use maxRisk + the single effect.
       const re = r.riskEffects as any;
       if (re && typeof re === "object") {
-        const eff = re[input.risk || ""];
+        const eff = re[effectiveRisk || ""];
         if (["allow", "deny", "ask"].includes(eff)) return mk(eff, { id: r.id, description: r.description });
         continue; // no effect for this risk on this rule → try the next rule
       }
@@ -155,9 +169,9 @@ export class PolicyService {
     }
     // Risk-based auto-decision — applies when no explicit rule matched.
     const rp = (org?.riskPolicy as any) || {};
-    const riskEffect = rp[input.risk || ""];
+    const riskEffect = rp[effectiveRisk || ""];
     if (["allow", "deny", "ask"].includes(riskEffect)) {
-      return mk(riskEffect, { id: null, description: `${input.risk} risk → ${riskEffect}` });
+      return mk(riskEffect, { id: null, description: `${effectiveRisk} risk → ${riskEffect}` });
     }
     return mk(org?.defaultEffect || "ask", null);
   }
