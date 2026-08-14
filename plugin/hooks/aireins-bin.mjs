@@ -34,5 +34,9 @@ export function dispatch(argv) {
   return runCli(argv);
 }
 
-const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+// In a Bun `--compile` standalone binary, import.meta.url is a virtual `$bunfs/…` path that never
+// equals process.argv[1] (the real executable), so the argv comparison alone would be false and the
+// binary would be a silent no-op — the gate would emit no decision and fail OPEN. import.meta.main
+// (Bun/Deno; undefined on Node) is the reliable entry check; fall back to the argv comparison on Node.
+const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
 if (isMain) dispatch(process.argv.slice(2));

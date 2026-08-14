@@ -89,10 +89,12 @@ async function install(args = []) {
   const wantCodex = args.includes("--codex");
 
   const cli = join(AIREINS, "cli");
+  let wiredBin = null; // stable binary path to wire (binary mode only); null → node-mode wiring
   if (RUNNING_AS_BINARY) {
-    // Self-contained binary — already on PATH (install.sh placed it). Nothing to stage; hooks are
-    // wired to `<binary> hook <name>`, so the endpoint needs no Node at all.
-    console.log(`Using the zero-dependency Reins binary: ${SELF_EXE}`);
+    // Self-contained binary. Make sure it's at a STABLE path before wiring (the installer may have
+    // exec'd us from a temp dir); wiring a temp path would fail the gate open after tmp cleanup.
+    wiredBin = stabilizeBinary();
+    console.log(`Reins binary: ${wiredBin} (zero-dependency; no Node needed)`);
   } else {
     mkdirSync(cli, { recursive: true });
     for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
@@ -117,12 +119,12 @@ async function install(args = []) {
   }
 
   // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
-  try { writeSettingsHooks(); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
+  try { writeSettingsHooks(wiredBin); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
 
   // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/{config.toml,hooks.json}.
   if (wantCodex) {
     try {
-      const r = wireCodex({ home: HOME, cliDir: cli, binaryPath: RUNNING_AS_BINARY ? SELF_EXE : null });
+      const r = wireCodex({ home: HOME, cliDir: cli, binaryPath: wiredBin });
       console.log("\nWired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
       console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
       console.log(`  → ${r.hooksPath}  (Bash → Reins adapter, source=codex)`);
@@ -204,12 +206,12 @@ export function buildHooksConfig({ cliDir, binaryPath = null }) {
 // governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
 // desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
 // (no double-prompts). Backs up settings.json ONCE. Idempotent — safe to re-run after an update.
-function writeSettingsHooks() {
+function writeSettingsHooks(binaryPath = null) {
   const cli = join(AIREINS, "cli");
   const sp = join(HOME, ".claude", "settings.json");
   const s = loadJson(sp, {});
   try { if (existsSync(sp) && !existsSync(sp + ".pre-aireins.bak")) copyFileSync(sp, sp + ".pre-aireins.bak"); } catch { /* best-effort */ }
-  const { hooks, mcpServers } = buildHooksConfig({ cliDir: cli, binaryPath: RUNNING_AS_BINARY ? SELF_EXE : null });
+  const { hooks, mcpServers } = buildHooksConfig({ cliDir: cli, binaryPath });
   s.hooks = hooks;
   s.mcpServers = { ...(s.mcpServers || {}), ...mcpServers };
   s.enabledPlugins = { ...(s.enabledPlugins || {}), "aireins@aireins": false };
@@ -218,8 +220,30 @@ function writeSettingsHooks() {
   writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
   try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
   console.log("\nWrote hooks + MCP into ~/.claude/settings.json (backup: settings.json.pre-aireins.bak)");
-  console.log("  → approval gate, DLP, inventory/sync, ask_human MCP" + (RUNNING_AS_BINARY ? " — via the Reins binary (no Node needed)" : " — via ~/.aireins/cli (self-loading)"));
+  console.log("  → approval gate, DLP, inventory/sync, ask_human MCP" + (binaryPath ? " — via the Reins binary (no Node needed)" : " — via ~/.aireins/cli (self-loading)"));
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
+}
+
+// Ensure the running binary is at a STABLE PATH location (not the installer's temp dir) before we
+// wire `<binary> hook …` into settings.json — otherwise tmp cleanup/reboot removes it and the gate
+// silently fails open. Returns the stable path (SELF_EXE if already stable, or if no dir is writable
+// — with a loud warning). Binary-mode only.
+function stabilizeBinary() {
+  const dests = ["/usr/local/bin", join(HOME, ".local", "bin")];
+  if (dests.some((d) => SELF_EXE === join(d, "aireins"))) return SELF_EXE; // already on PATH
+  for (const d of dests) {
+    try {
+      mkdirSync(d, { recursive: true });
+      const dest = join(d, "aireins");
+      copyFileSync(SELF_EXE, dest);
+      chmodSync(dest, 0o755);
+      console.log(`Installed 'aireins' → ${dest}`);
+      if (d.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
+      return dest;
+    } catch { /* try next dir */ }
+  }
+  console.log(`⚠ Couldn't copy the binary to a PATH dir — wiring ${SELF_EXE}. Move it somewhere permanent or governance breaks after a reboot.`);
+  return SELF_EXE;
 }
 
 // Interactive (or flag-driven) setup: write ~/.aireins/config.json with the server URL + agent

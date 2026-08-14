@@ -171,6 +171,12 @@ test("config #3: codex_hooks under a NON-features table does not count as enable
   assert.equal(codexHooksEnabledInToml("codex_hooks = true\n"), false); // root, no table
 });
 
+test("config: [[features]] array-of-tables is REFUSED (would corrupt TOML), not silently appended", () => {
+  assert.throws(() => codexConfigWithHooks("[[features]]\ncodex_hooks = true\n"), /\[\[features\]\]/);
+  // and the detector agrees it is NOT enabled (array-table ≠ the [features] table Codex reads)
+  assert.equal(codexHooksEnabledInToml("[[features]]\ncodex_hooks = true\n"), false);
+});
+
 // ---- binary-mode command + invalid-JSON safety (findings #1-binary, #5) ---
 
 test("codexHookCommand: binary form routes to `<binary> hook approval` (no node)", () => {

@@ -53,6 +53,12 @@ export function codexHooksEnabledInToml(tomlText) {
 export function codexConfigWithHooks(tomlText) {
   const src = String(tomlText == null ? "" : tomlText);
   const withNl = (s) => (s === "" || s.endsWith("\n") ? s : s + "\n");
+  // `[[features]]` (array-of-tables) conflicts with the `[features]` table Codex expects. Appending
+  // `[features]` here would produce invalid TOML that Codex can't parse (yet we'd report "governed").
+  // Refuse and let the caller surface it, rather than silently corrupt the file.
+  if (/^\s*\[\[\s*features\s*\]\]\s*(#.*)?$/m.test(src)) {
+    throw new Error("config.toml declares [[features]] (array of tables); Reins needs a [features] table. Fix it, then re-run.");
+  }
   const lines = src.split("\n");
   let table = "";
   let featuresHeaderIdx = -1;
@@ -103,13 +109,12 @@ export function wireCodex({ home = homedir(), cliDir = join(homedir(), ".aireins
   // we're actually changing it.
   const backupOnce = (p) => { if (existsSync(p) && !existsSync(p + ".pre-aireins.bak")) copyFileSync(p, p + ".pre-aireins.bak"); };
 
-  // config.toml — enable the hooks feature.
+  // Compute + VALIDATE both files before writing EITHER, so a failure (bad TOML or invalid
+  // hooks.json) leaves the machine untouched rather than half-wired.
   const beforeCfg = existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : "";
-  const afterCfg = codexConfigWithHooks(beforeCfg);
-  const changedConfig = afterCfg !== beforeCfg;
-  if (changedConfig) { backupOnce(cfgPath); writeFileSync(cfgPath, afterCfg); }
+  const afterCfg = codexConfigWithHooks(beforeCfg); // may throw on [[features]]
 
-  // hooks.json — route Codex Bash calls to the Reins adapter. Never silently discard a user's file:
+  // hooks.json — never silently discard a user's file:
   // strip a leading BOM (common, harmless) but THROW on genuinely invalid JSON so we don't wipe it.
   let existing = {};
   if (existsSync(hooksPath)) {
@@ -120,6 +125,10 @@ export function wireCodex({ home = homedir(), cliDir = join(homedir(), ".aireins
     }
   }
   const mergedText = JSON.stringify(mergeCodexHooks(existing, command), null, 2) + "\n";
+
+  // Both valid — now write (each only if it actually changed).
+  const changedConfig = afterCfg !== beforeCfg;
+  if (changedConfig) { backupOnce(cfgPath); writeFileSync(cfgPath, afterCfg); }
   const changedHooks = !existsSync(hooksPath) || readFileSync(hooksPath, "utf8") !== mergedText;
   if (changedHooks) { backupOnce(hooksPath); writeFileSync(hooksPath, mergedText); }
 
