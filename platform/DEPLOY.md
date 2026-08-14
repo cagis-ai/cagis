@@ -91,8 +91,10 @@ API_PORT=8091
 # Generate fresh: openssl rand -hex 32
 # (changing this just forces everyone to log in again — passwords/tokens still work)
 SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
-# Absolute path to the repo's hooks/ dir (served at /download for laptop setup)
-HOOKS_DIR=/srv/AIReins/hooks
+# Optional: dir the /download endpoint serves bootstrap hooks from. Defaults to the repo's
+# plugin/hooks/ when unset — leave it out unless overriding. (If you previously set
+# HOOKS_DIR=/srv/AIReins/hooks, remove it: that dir no longer exists.)
+# HOOKS_DIR=/srv/AIReins/plugin/hooks
 # Live Slack button delivery — enable on EXACTLY ONE instance (see the Slack note below)
 ENABLE_SLACK_DELIVERY=1
 ```

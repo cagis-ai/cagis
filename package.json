@@ -10,9 +10,8 @@
   "scripts": {
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "sync:hooks": "node scripts/sync-hooks.mjs",
     "test": "npm run test:units",
-    "test:units": "node --test scripts/hooks-parity.test.mjs platform/services/llm-gateway/server.test.mjs platform/services/llm-gateway/pricing.test.mjs platform/services/llm-gateway/usage-extract.test.mjs platform/services/llm-gateway/controls.test.mjs platform/services/mcp-gateway/server.test.mjs plugin/hooks/claude-approval-hook-v2.test.mjs plugin/hooks/detectors.test.mjs"
+    "test:units": "node --test scripts/detectors-parity.test.mjs platform/services/llm-gateway/server.test.mjs platform/services/llm-gateway/pricing.test.mjs platform/services/llm-gateway/usage-extract.test.mjs platform/services/llm-gateway/controls.test.mjs platform/services/mcp-gateway/server.test.mjs plugin/hooks/claude-approval-hook-v2.test.mjs plugin/hooks/detectors.test.mjs"
   },
   "dependencies": {
     "@slack/bolt": "^4.2.0",

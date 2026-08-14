@@ -8,7 +8,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node /Users/kandakatladinesh/Documents/Personal/AiActions/hooks/claude-approval-hook.mjs",
+            "command": "node /Users/kandakatladinesh/Documents/Personal/AiActions/plugin/hooks/claude-approval-hook-v2.mjs",
             "timeout": 300
           }
         ]
