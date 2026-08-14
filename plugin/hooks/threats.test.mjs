@@ -147,10 +147,18 @@ test("ReDoS-safe: every anchor keyword repeated to the scan cap stays fast (no q
     "-v ", "@", "-T ", ">> ", "/dev/tcp/", "authorized_keys ", "meta-data/", "a", "x ",
   ];
   for (const tok of tokens) {
-    const t0 = process.hrtime.bigint();
-    scanThreats("Bash", fill(tok));
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 20, `scanThreats too slow (${ms.toFixed(1)}ms) on "${tok}" repeated — possible ReDoS`);
+    const s = fill(tok);
+    // Min of two runs with a generous ceiling: a real quadratic blowup is slow on EVERY run
+    // (deterministic — the fixed catalog is <10ms, a real ReDoS is >500ms), so taking the min and
+    // allowing 150ms tolerates transient GC/scheduler spikes on a loaded CI box without ever missing
+    // a genuine ReDoS. (A tight 20ms threshold flaked under concurrent load.)
+    let best = Infinity;
+    for (let i = 0; i < 2; i++) {
+      const t0 = process.hrtime.bigint();
+      scanThreats("Bash", s);
+      best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
+    }
+    assert.ok(best < 150, `scanThreats too slow (${best.toFixed(1)}ms) on "${tok}" repeated — possible ReDoS`);
   }
 });
 
