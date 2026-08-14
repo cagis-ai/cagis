@@ -24,6 +24,9 @@ export function scanTranscript(text) {
     if (!line.trim()) continue;
     let o;
     try { o = JSON.parse(line); } catch { continue; }
+    // `null`, numbers, strings, arrays all parse cleanly but aren't event objects — guard the
+    // property accesses so one such line can't throw and drop the WHOLE transcript from the scan.
+    if (!o || typeof o !== "object" || Array.isArray(o)) continue;
     if (o.sessionId) out.sessions.add(o.sessionId);
     if (o.cwd && !out.cwd) out.cwd = o.cwd;
     const content = o.message && o.message.content;
@@ -69,17 +72,23 @@ export function aggregate(results) {
 }
 
 // --- CLI ---
-function findTranscripts(root) {
+// Recurse the whole project tree. Claude Code stores subagent/sidechain transcripts NESTED under
+// <project>/<sessionId>/subagents/** (and .../workflows/wf_*/) — a flat listing would miss them and
+// silently omit exactly the autonomous subagent activity a forensic scan most needs to surface.
+export function findTranscripts(root) {
   const out = [];
+  const walk = (dir, project) => {
+    let entries = [];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) walk(full, project);
+      else if (e.name.endsWith(".jsonl")) out.push({ project, file: full });
+    }
+  };
   let projects = [];
   try { projects = readdirSync(root, { withFileTypes: true }); } catch { return out; }
-  for (const d of projects) {
-    if (!d.isDirectory()) continue;
-    const dir = join(root, d.name);
-    let files = [];
-    try { files = readdirSync(dir); } catch { continue; }
-    for (const f of files) if (f.endsWith(".jsonl")) out.push({ project: d.name, file: join(dir, f) });
-  }
+  for (const d of projects) if (d.isDirectory()) walk(join(root, d.name), d.name);
   return out;
 }
 
@@ -89,9 +98,10 @@ function main() {
   const transcripts = findTranscripts(root);
   const perProject = new Map();
   const allResults = [];
+  let skipped = 0;
   for (const { project, file } of transcripts) {
     let res;
-    try { res = scanTranscript(readFileSync(file, "utf8")); } catch { continue; }
+    try { res = scanTranscript(readFileSync(file, "utf8")); } catch { skipped++; continue; }
     allResults.push(res);
     const g = perProject.get(project) || [];
     g.push(res); perProject.set(project, g);
@@ -111,6 +121,7 @@ function main() {
   console.log(`\nTotals: ${total.toolCalls} tool call(s) scanned — ` +
     `${t.critical + t.high + t.medium + t.low} threat hit(s) (${t.critical} critical, ${t.high} high, ${t.medium} medium), ` +
     `${total.dlp.reduce((n, [, e]) => n + e.count, 0)} DLP hit(s).`);
+  if (skipped) console.log(`⚠ ${skipped} transcript(s) could not be read and were NOT scanned (report is incomplete).`);
   console.log("Read-only: nothing was executed; only your local machine saw the command contents.");
 }
 
