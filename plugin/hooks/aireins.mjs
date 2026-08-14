@@ -169,6 +169,7 @@ function help() {
   console.log("  aireins config                 set your server URL + agent token (interactive; also --url/--token)");
   console.log("  aireins reveal RNS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
   console.log("  aireins scan                   read-only forensic scan of past agent transcripts (threats + DLP)");
+  console.log("  aireins agents                 list AI agents on this machine + whether Reins governs each");
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
@@ -180,6 +181,7 @@ switch (cmd) {
   case "config": configCmd(rest); break;
   case "reveal": run("aireins-reveal.mjs", rest); break;
   case "scan": run("aireins-scan.mjs", rest); break;
+  case "agents": run("aireins-agents.mjs", rest); break;
   case "otel": run("aireins-otel-setup.mjs", rest); break;
   case "sync": run("aireins-inventory.mjs", rest); break;
   case "status": status(); break;
