@@ -35,6 +35,9 @@ const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "cl
 // and runs the command otherwise. So an unresolved "ask" must fail safe to "deny", we force the
 // escalation ladder (never a passthrough `ask`), and we can't re-inject detokenized input.
 const DENY_ONLY = process.env.AIREINS_DENY_ONLY === "1" || SOURCE === "codex";
+// Human-facing agent name for the approval dialog — the gate's decision point must show the RIGHT
+// requesting agent (the server audit already records `source`).
+const SOURCE_LABEL = SOURCE === "codex" ? "Codex" : SOURCE === "claude-code" ? "Claude Code" : SOURCE;
 const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
 // Self-limit a touch under Claude Code's PreToolUse `timeout` (plugin.json: 600s) so the hook
 // returns its own decision before Claude Code kills it. This is the TOTAL budget (local dialog +
@@ -150,7 +153,7 @@ function askLocalDialog(toolName, summary, subject, risk, timeoutSec) {
   return new Promise((resolve) => {
     if (process.platform !== "darwin") return resolve("timeout");
     const body =
-      `Claude Code wants to use: ${toolName}\nRisk: ${risk.toUpperCase()}\n\n${summary}` +
+      `${SOURCE_LABEL} wants to use: ${toolName}\nRisk: ${risk.toUpperCase()}\n\n${summary}` +
       (subject ? `\n\n${String(subject).slice(0, 400)}` : "") +
       `\n\nNo response in ${timeoutSec}s -> sent to Slack.`;
     const script =
