@@ -61,16 +61,6 @@ export class PolicyRule extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-@Table({ tableName: "channels", timestamps: false, underscored: true })
-export class Channel extends Model {
-  @PrimaryKey @Column(DataType.UUID) id: string;
-  @Column(DataType.UUID) orgId: string;
-  @Column(DataType.TEXT) type: string;
-  @Column(DataType.JSONB) config: any;
-  @Column(DataType.BOOLEAN) enabled: boolean;
-  @Column(DataType.DATE) createdAt: Date;
-}
-
 @Table({ tableName: "approvals", timestamps: false, underscored: true })
 export class Approval extends Model {
   @PrimaryKey @Column(DataType.TEXT) id: string;
@@ -344,4 +334,4 @@ export class McpOauthCode extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Channel, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode];
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode];

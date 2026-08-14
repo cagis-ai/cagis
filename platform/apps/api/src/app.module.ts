@@ -7,10 +7,7 @@ import { AuthModule } from "./auth/auth.module";
 import { OrgsModule } from "./orgs/orgs.module";
 import { UsersModule } from "./users/users.module";
 import { PolicyModule } from "./policy/policy.module";
-import { ChannelsModule } from "./channels/channels.module";
 import { ApprovalsModule } from "./approvals/approvals.module";
-import { SlackModule } from "./slack/slack.module";
-import { OnboardingModule } from "./onboarding/onboarding.module";
 import { GatewayModule } from "./gateway/gateway.module";
 import { InventoryModule } from "./inventory/inventory.module";
 import { UsageModule } from "./usage/usage.module";
@@ -32,10 +29,7 @@ import { AuditModule } from "./audit/audit.module";
     OrgsModule,
     UsersModule,
     PolicyModule,
-    ChannelsModule,
     ApprovalsModule,
-    SlackModule,
-    OnboardingModule,
     GatewayModule,
     InventoryModule,
     UsageModule,

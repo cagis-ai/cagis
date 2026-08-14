@@ -375,18 +375,6 @@ export class UsersService {
     await this.users.update({ phone }, { where: { id } });
   }
 
-  async setTeamsLinkCode(id: string, code: string | null) {
-    await this.users.update({ teamsLinkCode: code }, { where: { id } });
-  }
-
-  async setTeamsRef(id: string, ref: any) {
-    await this.users.update({ teamsRef: ref, teamsLinkCode: null }, { where: { id } });
-  }
-
-  findByTeamsLinkCode(code: string) {
-    return this.users.findOne({ where: { teamsLinkCode: code } });
-  }
-
   async setPassword(id: string, newPassword: string) {
     await this.users.update({ passwordHash: hashPassword(newPassword) }, { where: { id } });
   }
