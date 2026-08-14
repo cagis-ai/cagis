@@ -33,7 +33,7 @@ your typed answer back — same desk-then-Slack path.
 | **`plugin/`** | **Claude Code plugin** — one-command install of the approval hook + `ask_human` MCP + notifications. Prompts for your token (keychain); no `settings.json` editing. |
 | **`hooks/`** | Standalone scripts (zero-dep): `claude-approval-hook-v2.mjs`, `aireins-ask-mcp.mjs`, `claude-notify-hook.mjs`. |
 | **`platform/deploy`**, **`platform/CUTOVER.md`** | launchd agents + the cutover runbook. |
-| `src/`, `PHASE0.md` | The retired **v1 lean prototype** (raw Node/HTTP broker) — kept for reference; the product is `platform/`. |
+| `PHASE0.md` | Notes on the retired **v1 lean prototype** (raw Node/HTTP broker), since removed; the product is `platform/`. |
 
 ## Onboarding (the easy path — for non-technical users)
 
