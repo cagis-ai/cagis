@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reins.dev/schema/v1/governance-decision.json",
+  "title": "Reins Governance Decision (v1)",
+  "description": "The server's response to a governance request (POST /v1/policy/evaluate). The adapter enforces `decision`; on `ask` it runs the escalation per `askMode`/`dialog`.",
+  "type": "object",
+  "required": ["decision"],
+  "additionalProperties": true,
+  "properties": {
+    "decision": { "type": "string", "enum": ["allow", "deny", "ask"], "description": "allow → runs; deny → blocked (reason fed to the agent); ask → human approval required." },
+    "reason": { "type": "string", "description": "Human-readable rationale — names the matched policy rule or behavioral threat." },
+    "effectiveRisk": { "type": ["string", "null"], "enum": ["low", "medium", "high", null], "description": "Risk after the behavioral threat catalog may have raised it." },
+    "askMode": { "type": "string", "enum": ["ladder", "native"], "description": "How an `ask` is handled: `ladder` = Reins dialog + escalation channels; `native` = defer to the agent's own permission prompt (deny-only harnesses fail this safe to deny)." },
+    "dialog": {
+      "type": "object",
+      "description": "Local desktop-dialog config for an `ask` in ladder mode.",
+      "properties": { "enabled": { "type": "boolean" }, "windowSec": { "type": "integer", "minimum": 0 } }
+    },
+    "threats": { "type": "array", "description": "All behavioral threats matched on this action.", "items": { "$ref": "threat-hit.json" } },
+    "threat": { "description": "The highest-severity matched threat, or null.", "oneOf": [ { "$ref": "threat-hit.json" }, { "type": "null" } ] }
+  }
+}
