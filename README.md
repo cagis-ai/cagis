@@ -32,7 +32,7 @@ your typed answer back — same desk-then-Slack path.
 | **`platform/apps/web`** | Next.js + Tailwind/shadcn dashboard (`:8090`) — login, My Agent (token + setup), Team, Policy, Integrations, Audit, Tenants (multi-tenant). |
 | **`plugin/`** | **Claude Code plugin** — one-command install of the approval hook + `ask_human` MCP + notifications. Prompts for your token (keychain); no `settings.json` editing. `plugin/hooks/` is the single source for the zero-dep hook scripts (also served by the API `/download` endpoint for legacy setup). |
 | **`platform/deploy`**, **`platform/CUTOVER.md`** | launchd agents + the cutover runbook. |
-| `src/`, `PHASE0.md` | The retired **v1 lean prototype** (raw Node/HTTP broker) — kept for reference; the product is `platform/`. |
+| `PHASE0.md` | Notes on the retired **v1 lean prototype** (raw Node/HTTP broker), since removed; the product is `platform/`. |
 
 ## Onboarding (the easy path — for non-technical users)
 

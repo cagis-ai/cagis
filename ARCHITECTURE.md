@@ -1,105 +1,121 @@
 # Architecture
 
-## Goal
+## What Reins is
 
-Let a human approve an AI agent's tool actions remotely (from a phone), starting with
-**Claude Code → Slack**, designed to generalize across **agents** (Cursor, Codex,
-headless SDK) and **messaging systems** (Slack, MS Teams, Telegram).
+Reins is an org-level **control plane for AI coding agents** — it gives a CISO/admin
+visibility into, and control over, what agents (Claude Code first) do on employee
+endpoints: human **approval-gating** of risky tool calls, PII/secret **detection with
+tokenization**, an **audit** trail, org-wide **policy** pushed to every endpoint, and an
+**inventory** of the AI assets running across the fleet. AstroLabs is the first pilot tenant.
 
-## Components
+Two pillars:
+
+1. **Security / governance** (primary) — approval gating, DLP, audit, inventory, policy
+   enforcement, and hosted-surface (claude.ai / Cowork) governance.
+2. **FinOps / productivity** (secondary) — token/cost metering, budgets, provider routing,
+   and adoption / ROI analytics.
+
+## The moving parts
 
 ```
-┌────────────────┐  PreToolUse hook (stdin JSON, blocks on stdout)
-│  Claude Code    │──────────────────────────────────────────────┐
-└────────────────┘                                                │
-                                                                  ▼
-                                                   ┌──────────────────────────┐
-   other agents (Cursor / Codex / SDK) ───POST───▶ │  Approval Broker          │
-                                                   │  ── server.ts (HTTP)       │
-                                                   │  ── engine.ts (pending map)│
-                                                   │  ── channels/ (adapters)   │
-                                                   └─────────────┬──────────────┘
-                                                                 │ Socket Mode (outbound WS)
-                                                                 ▼
-                                                      ┌────────────────────┐
-                                                      │  Slack  ──push──▶ 📱 │
-                                                      └────────────────────┘
+ Employee endpoint                          Control plane (per-tenant, org-scoped)
+┌───────────────────────────┐              ┌────────────────────────────────────────┐
+│ Claude Code + Reins plugin │              │ NestJS API  (platform/apps/api, :8091) │
+│ (plugin/hooks/, zero-dep)  │   HTTPS      │  • policy engine (rule→risk→default)    │
+│  • PreToolUse    → gate    │ ──/v1/*────▶ │  • approvals (audit trail + resolve)    │
+│  • UserPromptSubmit → DLP  │ agent token  │  • DLP policy + forensic tier           │
+│  • PostToolUse → DLP/token │              │  • inventory (devices + AI assets)      │
+│  • SessionStart → inventory│              │  • usage / metering + connectors        │
+│     + policy / caps sync   │              │  • escalation dispatcher (the ladder)   │
+│  • ask_human (MCP)         │              └──────┬──────────────────┬──────────────┘
+└───────────────────────────┘                     │                  │
+                                            Next.js dashboard   Slack / Telegram /
+                                            (apps/web, :8090)   SMS / voice / Teams → 📱
 ```
 
-- **Source adapter** (what's asking): a thin client that POSTs an approval request.
-  `hooks/claude-approval-hook.mjs` is the reference. It blocks the agent until a
-  decision returns.
-- **Broker** (`src/`): the stable core.
-  - `server.ts` — localhost HTTP API (`POST /v1/approvals`, `GET /healthz`).
-  - `engine.ts` — keeps a map of pending requests, fans each out to all channels,
-    resolves on the first human decision or on timeout.
-  - `channels/` — `ChannelAdapter` implementations. Slack today.
-- **Channel adapter** (where it's delivered): `present()` shows the request,
-  `settle()` updates the UI when resolved. Buttons call back into `engine.resolve()`.
+Optional per-tenant data-plane services:
 
-## Why these choices
+- **LLM gateway** (`platform/services/llm-gateway`) — a resilience + cost-metering proxy in
+  front of the model API (provider routing/failover, budgets, authoritative usage records).
+- **MCP gateway** (`platform/services/mcp-gateway`) — a remote MCP connector that governs
+  **hosted surfaces** (claude.ai / Cowork) which have no local hook, gating their tool calls
+  through the same policy + Slack approval path.
 
-| Decision | Rationale |
-|---------|-----------|
-| Claude Code **PreToolUse hook** | The supported pre-execution interception point in interactive mode. Returns `allow`/`deny`/`ask`; `allow` skips the terminal prompt entirely. Runs before permission rules. |
-| **Slack Socket Mode** | Outbound WebSocket → no public endpoint, no ngrok, works behind NAT. Interactivity (buttons) arrives on the same socket. |
-| **Local broker process** | Decouples the (fast, synchronous, per-tool) hook from the (stateful, long-lived) Slack connection. One Slack connection serves many agent sessions. |
-| **Adapter interfaces** | Channels and sources are the two axes that will grow; everything else stays put. |
-| Fail-safe defaults | Timeout → deny. Broker down → `ask` (normal local prompt), so the system degrades to today's behavior instead of blocking or over-permitting. |
+## The approval flow (the core loop)
 
-## Request/response contract (`POST /v1/approvals`)
+1. The agent is about to run a tool (Bash / Write / Edit / WebFetch / Task / MCP…). Claude Code
+   fires the **PreToolUse** hook (`plugin/hooks/claude-approval-hook-v2.mjs`), which blocks the
+   action and POSTs to `/v1/policy/evaluate` with the employee's agent token.
+2. The **policy engine** decides, first match wins: **rule** (tool/subject regex + max-risk) →
+   **risk-based auto-decision** (low / medium / high) → **default effect**. Result is
+   `allow` / `deny` / `ask`.
+3. `allow` / `deny` return immediately (and are logged). `ask` enters the **escalation ladder**:
+   a local desktop dialog first, then remote rungs (Slack → Telegram → SMS / voice → Teams),
+   each with its own window, until a human decides or the ladder times out. On timeout the
+   tenant's **on-timeout** setting decides (default **deny** — fail-safe).
+4. The decision returns to the hook, which allows or blocks the tool call. Every decision —
+   auto, human, or timeout — is persisted as an **audit** record.
 
-Request (from a source):
-```jsonc
-{
-  "source": "claude-code",
-  "session_id": "…", "cwd": "/path",
-  "tool_name": "Bash",
-  "summary": "Run a shell command",
-  "subject": "touch /tmp/x",          // rendered as a code block in Slack
-  "details": { "command": "touch /tmp/x" },
-  "risk": "low|medium|high",
-  "timeout_ms": 280000
-}
-```
-Response (after the human/timeout decides — the connection is held open until then):
-```json
-{ "id": "ab12cd34", "decision": "allow", "reason": "...", "decided_by": "slack:dinesh", "decided_at": "..." }
-```
+Approval mode is per-tenant: the **ladder** (Reins dialog + remote escalation), or
+**guardrails** (an `ask` defers to the agent's own native permission prompt; `deny`/`allow`
+are still enforced).
 
-## Claude Code hook contract (confirmed)
+## DLP: detect + tokenize, metadata-only
 
-- Stdin: `{ session_id, cwd, tool_name, tool_input, hook_event_name, permission_mode }`.
-- Stdout (exit 0):
-  ```json
-  { "hookSpecificOutput": { "hookEventName": "PreToolUse",
-    "permissionDecision": "allow|deny|ask", "permissionDecisionReason": "…" } }
-  ```
-- `allow` → runs without the terminal prompt. `deny` → blocked, reason fed to the model.
-  `ask` → falls through to the normal flow (local prompt / allowlist).
-- Hooks run on **every** matched tool call, *before* permission rules — so the
-  `matcher` in `settings.json` is the gate for what reaches Slack.
+Detectors live in `plugin/hooks/detectors.mjs` on the endpoint and are mirrored by
+`platform/apps/api/src/dlp/detectors.ts` on the server — the two are kept identical by
+`scripts/detectors-parity.test.mjs`. They match PII (email / phone / SSN / credit-card) and
+secrets (keys / tokens / assignment-style values), plus admin-defined custom detectors.
 
-## Roadmap / extension points
+- **UserPromptSubmit** scans the prompt (secret → block; PII → log).
+- **PostToolUse** scans tool output and applies the per-detector action
+  (`allow | log | mask | redact | tokenize | block`). Secrets are swapped for a stable,
+  reversible token (`RNS_<sha256[:10]>`); the real value is stashed in a local session **vault**
+  (`~/.aireins/vault/`, mode 0600) and re-injected only when a subsequent action is **approved**.
+  The vault is wiped at SessionEnd.
+- The server only ever receives **metadata** (`{detector, count}`) — matched values never leave
+  the machine. An optional **forensic tier** retains redacted + encrypted bodies for review when
+  the tenant enables it.
 
-### More messaging systems
-Implement `ChannelAdapter` and register in `registry.ts`:
-- **Telegram** — Bot API; `present()` = `sendMessage` with an inline keyboard;
-  receive taps via `getUpdates` long-poll or webhook → `engine.resolve()`.
-- **MS Teams** — Bot Framework / Adaptive Cards with `Action.Submit`; needs an
-  endpoint (Azure Bot Service) or use incoming webhooks + a polling fallback.
-The engine already broadcasts to all channels and accepts the first responder, so
-multi-channel ("ping me on Slack *and* Telegram") works without engine changes.
+## Org-wide policy enforcement
 
-### More agents
-- **Headless / SDK agents**: use the Agent SDK `canUseTool` callback (or
-  `--permission-prompt-tool` in print mode) instead of a hook — the callback body
-  just POSTs to the same broker and returns `{behavior: "allow"|"deny"}`.
-- **Cursor / Codex / generic CLIs**: wrap or hook their pre-exec step; reuse the same
-  broker request shape. Set `source` so the Slack card shows which tool is asking.
+Policy is defined per-tenant (rules, risk policy, default / timeout, approval mode, escalation
+chain, DLP actions, capabilities) and **pushed to every endpoint**. On **SessionStart** the hook
+pulls the tenant's DLP policy, capabilities, and Claude Code permission rules: the permission
+rules are merged into each machine's `~/.claude/settings.json` (so governance works in both the
+CLI and the desktop app), and the rest are cached for the hooks to read. MDM
+(`platform/deploy/managed-settings.template.json`) can enforce the managed settings so the
+governance can't simply be switched off. Endpoints keep an offline fallback
+(`plugin/hooks/policy.json`).
 
-### Nice-to-haves
-- "Approve + remember" button → write an allow rule to `policy.json`.
-- Per-source / per-risk routing (e.g. high-risk also needs a second approver).
-- Audit log of every decision (who/when/what) to a file or DB.
-- Replace in-memory pending map with Redis to survive broker restarts.
+## Inventory
+
+The SessionStart hook also reports the machine and the AI assets on it (agents, skills, hooks,
+MCP servers, plugins) to `/v1/inventory` → `Device` / `Asset` rows, risk-scored and surfaced in
+the dashboard — the CISO's fleet-wide view of what AI is running where.
+
+## Data + auth
+
+- **Postgres** via Sequelize; the API runs `synchronize:false` (schema comes from the
+  migrations / DB dump, never auto-created).
+- Two auth surfaces: a **dashboard JWT** (the admin / user web UI) and a per-employee
+  **agent token** (the `/v1/*` hook gateway). All data is **org-scoped**; RBAC distinguishes
+  super-admin / tenant-admin / member.
+
+## Delivery channels
+
+A Slack **Socket Mode** dispatcher (outbound WebSocket — no public URL required) presents
+approval requests and settles them on the button press. Telegram, Twilio SMS / voice, and Teams
+are additional rungs on the escalation ladder. `ask_human`
+(`plugin/hooks/aireins-ask-mcp.mjs`, an MCP tool) uses the same desk-then-remote path for
+free-form questions the agent wants a human to answer.
+
+## Extending
+
+- **New agent harness** (Codex / Cursor / OpenCode / headless SDK): anything that can run a
+  pre-execution hook or an MCP callback can POST to `/v1/policy/evaluate` + `/v1/approvals` with
+  an agent token and reuse the whole pipeline.
+- **New channel**: add a delivery path alongside the Slack dispatcher; the escalation ladder
+  already fans out and accepts the first responder.
+
+Built by **Dinesh Kandakatla**.
