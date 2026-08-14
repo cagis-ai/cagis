@@ -133,19 +133,22 @@ test("benign everyday commands raise NO threat", () => {
 
 // --- Regression tests for the PR #11 adversarial-review findings ---
 
-test("ReDoS-safe: adversarial inputs complete fast (bounded quantifiers + 4KB scan cap)", () => {
-  const inputs = [
-    "mkfifo " + "|".repeat(100000),          // was O(n^2) in exec.reverse_shell
-    "base64 " + "-d ".repeat(100000),        // was O(n^2) in exec.encoded_payload_shell
-    "curl " + "x".repeat(100000) + " |",
-    "rm " + "-".repeat(100000) + " /",
-    "a".repeat(200000), "|".repeat(200000),
+test("ReDoS-safe: every anchor keyword repeated to the scan cap stays fast (no quadratic backtracking)", () => {
+  // Repeat each keyword an attacker could pack into a command past the internal scan cap. This
+  // exercises the two-adjacent-bounded-runs class (e.g. `tee `×N) that a hand-picked input set
+  // misses — the exact residual ReDoS the review found in persistence.ssh_authorized_keys.
+  const fill = (tok) => tok.repeat(Math.ceil(8192 / tok.length)).slice(0, 8192);
+  const tokens = [
+    "tee ", "cp ", "mv ", "install ", "mkfifo ", "mkfifo |", "curl ", "curl x|", "wget ",
+    "base64 ", "base64 -d ", "-d ", "--decode ", "docker ", "docker -v ", "rm ", "rm -rf ",
+    "dd ", "git ", "cat ", "systemctl ", "crontab ", "nc ", "nc -e ", "openssl ", "|", "||",
+    "-v ", "@", "-T ", ">> ", "/dev/tcp/", "authorized_keys ", "meta-data/", "a", "x ",
   ];
-  for (const s of inputs) {
+  for (const tok of tokens) {
     const t0 = process.hrtime.bigint();
-    scanThreats("Bash", s);
+    scanThreats("Bash", fill(tok));
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 25, `scanThreats too slow (${ms.toFixed(1)}ms) on adversarial input len ${s.length}`);
+    assert.ok(ms < 20, `scanThreats too slow (${ms.toFixed(1)}ms) on "${tok}" repeated — possible ReDoS`);
   }
 });
 
