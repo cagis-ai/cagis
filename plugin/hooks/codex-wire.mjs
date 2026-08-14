@@ -90,7 +90,7 @@ export function mergeCodexHooks(hooksObj, command) {
   const hooks = o.hooks && typeof o.hooks === "object" && !Array.isArray(o.hooks) ? { ...o.hooks } : {};
   const pre = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
   const kept = pre.filter((e) => !REINS_MARK.test(JSON.stringify(e ?? "")));
-  const reinsEntry = { matcher: "^Bash$", hooks: [{ type: "command", command, timeout: 600 }] };
+  const reinsEntry = { matcher: "^Bash$", hooks: [{ type: "command", command, timeout: 30 }] };
   hooks.PreToolUse = [...kept, reinsEntry];
   o.hooks = hooks;
   return o;

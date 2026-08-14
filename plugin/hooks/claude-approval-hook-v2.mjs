@@ -49,9 +49,10 @@ function authHeaders() {
   return { authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN };
 }
 
-// When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input.
-// It is attached (updatedInput) ONLY on an "allow" — so the real secret reaches the tool only
-// after the action is approved, never on deny/ask.
+// When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input,
+// attached (updatedInput) ONLY on "allow". Native-only approval has no re-inject callback for
+// `ask`, so a token-bearing action that needs EXPLICIT approval runs with the token (fails safe —
+// no secret leak — but the tool sees `RNS_…`, not the value). Auto-allowed actions resolve normally.
 let RESOLVED_INPUT = null;
 // Context for the audit log, set in main() before any decision.
 let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false };
@@ -67,8 +68,10 @@ function emit(decision, reason) {
   // authoritative audit at /v1/policy/evaluate; this is the on-box trail for debugging/forensics.
   log(d === "deny" ? "warn" : "info", "gate.decision", { tool: CTX.tool, risk: CTX.risk, decision: d, source: SOURCE, dlp: CTX.dlp, offline: CTX.offline, reason });
   const out = { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: reason };
-  // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it).
+  // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it),
+  // and native-only `ask` has no put-back path — surface that in the log rather than silently.
   if (!DENY_ONLY && d === "allow" && RESOLVED_INPUT) out.updatedInput = RESOLVED_INPUT;
+  else if (RESOLVED_INPUT && d !== "allow") log("info", "gate.detokenize_skipped", { tool: CTX.tool, decision: d });
   process.stdout.write(JSON.stringify({ hookSpecificOutput: out }));
   process.exit(0);
 }
@@ -184,8 +187,9 @@ async function main() {
 
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
-  // Subject/summary/risk are derived from the TOKENIZED input — so a real secret is never sent to
-  // the server, even when we re-inject it for execution.
+  // Subject/risk are derived from the TOKENIZED input — a tokenized secret stays a token to the
+  // server, and DLP sends only match metadata (detector/count). (A raw secret typed inline still
+  // rides in `subject` to your OWN policy server — never to the model, never to logs.)
   let { subject, risk } = describe(toolName, toolInput);
   CTX = { tool: toolName, risk, dlp: 0, offline: false };
 
@@ -233,7 +237,13 @@ async function main() {
 // not consume stdin or contact the server (main() is not called on import). main() self-guards, so
 // both entry paths fail safe rather than crashing the gate.
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) main();
+// Belt-and-suspenders: main() self-guards, but if even failClosed's stdout.write throws (broken
+// pipe), this top-level catch still emits a deny and exits 0 — the gate never returns without a
+// decision (a crashed/silent PreToolUse hook is treated as ALLOW by Claude Code).
+if (isMain) main().catch(() => {
+  try { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Reins: gate crashed — failing closed." } })); } catch { /* stdout gone */ }
+  process.exit(0);
+});
 
 // `main` is exported so the multi-call binary (aireins-bin.mjs → `aireins hook approval`) can run
 // this gate without a `node` subprocess; the isMain guard keeps direct `node …` and unit-test
