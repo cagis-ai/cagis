@@ -1,8 +1,8 @@
 {
-  "name": "aiactions-approval-broker",
+  "name": "aireins",
   "version": "0.1.0",
   "private": true,
-  "description": "Remote approval broker: route AI tool permission prompts (Claude Code, etc.) to Slack/Teams/Telegram and approve from your phone.",
+  "description": "Reins — org-level control plane for AI coding agents (monorepo root). Platform apps live in platform/; the Claude Code plugin in plugin/.",
   "type": "module",
   "engines": {
     "node": ">=22.6.0"
@@ -13,8 +13,5 @@
     "test": "npm run test:units",
     "test:units": "node --test scripts/detectors-parity.test.mjs platform/services/llm-gateway/server.test.mjs platform/services/llm-gateway/pricing.test.mjs platform/services/llm-gateway/usage-extract.test.mjs platform/services/llm-gateway/controls.test.mjs platform/services/mcp-gateway/server.test.mjs plugin/hooks/claude-approval-hook-v2.test.mjs plugin/hooks/detectors.test.mjs"
   },
-  "dependencies": {
-    "@slack/bolt": "^4.2.0",
-    "pg": "^8.21.0"
-  }
+  "dependencies": {}
 }
