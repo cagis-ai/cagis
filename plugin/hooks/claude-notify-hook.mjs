@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
 function loadCfg() {
@@ -26,19 +27,26 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-try {
-  const payload = JSON.parse((await readStdin()) || "{}");
-  const message = payload.message || "Claude is waiting for your input.";
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  await fetch(NOTIFY_URL, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(TOKEN ? { "x-broker-token": TOKEN } : {}) },
-    body: JSON.stringify({ message, session_id: payload.session_id, cwd: payload.cwd }),
-    signal: controller.signal,
-  }).catch(() => {});
-  clearTimeout(timer);
-} catch {
-  // never block Claude on a notification
+async function main() {
+  try {
+    const payload = JSON.parse((await readStdin()) || "{}");
+    const message = payload.message || "Claude is waiting for your input.";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    await fetch(NOTIFY_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(TOKEN ? { "x-broker-token": TOKEN } : {}) },
+      body: JSON.stringify({ message, session_id: payload.session_id, cwd: payload.cwd }),
+      signal: controller.signal,
+    }).catch(() => {});
+    clearTimeout(timer);
+  } catch {
+    // never block Claude on a notification
+  }
+  process.exit(0);
 }
-process.exit(0);
+
+// Guarded so the multi-call binary can run this as `aireins hook notify`; direct `node …` unchanged.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main().catch(() => process.exit(0));
+export { main };

@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync } from "node:fs";
 import { homedir, hostname, platform, release } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
 
@@ -156,99 +156,14 @@ function stageCli() {
 const seen = new Map();
 const add = (type, name, meta) => { if (type && name && !seen.has(type + " " + name)) seen.set(type + " " + name, { type, name, ...(meta ? { meta } : {}) }); };
 
-// --- user-level assets (~/.claude, ~/.claude.json) ---
-safe(() => { for (const e of listDir(join(HOME, ".claude", "skills"))) if (e.isDirectory()) add("skill", e.name); });
-safe(() => { for (const e of listDir(join(HOME, ".claude", "agents"))) if (e.isFile() && e.name.endsWith(".md")) add("agent", e.name.replace(/\.md$/, "")); });
-safe(() => { const s = readJson(join(HOME, ".claude", "settings.json")); for (const ev of Object.keys(s?.hooks || {})) add("hook", ev); });
-safe(() => {
-  const s = readJson(join(HOME, ".claude.json"));
-  const m = s?.mcpServers || {};
-  for (const name of Object.keys(m)) add("mcp_server", name, m[name]?.url ? { url: m[name].url } : undefined);
-});
-
-// --- installed plugins + their bundled skills/agents/MCP/hooks ---
-safe(() => {
-  const ip = readJson(join(HOME, ".claude", "plugins", "installed_plugins.json"));
-  for (const [key, installs] of Object.entries(ip?.plugins || {})) {
-    const inst = Array.isArray(installs) ? installs[0] : installs;
-    add("plugin", key, { version: inst?.version, sha: inst?.gitCommitSha, scope: inst?.scope });
-    const root = inst?.installPath;
-    if (!root) continue;
-    const pluginName = key.split("@")[0];
-    safe(() => { for (const e of listDir(join(root, "skills"))) if (e.isDirectory()) add("skill", e.name, { plugin: pluginName }); });
-    safe(() => { for (const e of listDir(join(root, "agents"))) if (e.isFile() && e.name.endsWith(".md")) add("agent", e.name.replace(/\.md$/, ""), { plugin: pluginName }); });
-    safe(() => {
-      const man = readJson(join(root, ".claude-plugin", "plugin.json"));
-      for (const name of Object.keys(man?.mcpServers || {})) add("mcp_server", name, { plugin: pluginName });
-      for (const ev of Object.keys(man?.hooks || {})) add("hook", ev, { plugin: pluginName });
-    });
-  }
-});
-
-// --- AI desktop apps (macOS) ---
-safe(() => {
-  if (platform() !== "darwin") return;
-  const known = /^(Claude|ChatGPT|Cursor|Windsurf|Ollama|Perplexity|Copilot)\b/i;
-  for (const e of listDir("/Applications")) if (e.name.endsWith(".app") && known.test(e.name)) add("ai_app", e.name.replace(/\.app$/, ""));
-});
-
-const payload = { device: { hostname: hostname(), os: platform(), osVersion: release() }, assets: [...seen.values()] };
-
-// Fire-and-forget. No process.exit — the event loop drains when the fetches settle (≤8s).
+// Fire-and-forget POST. Module scope (used by main). No process.exit — the event loop drains
+// when the fetches settle (≤8s).
 function post(url) {
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), 8000);
   return fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, signal: c.signal })
     .then((r) => (r.ok ? r.json().catch(() => null) : null))
     .finally(() => clearTimeout(t));
-}
-
-safe(stageCli); // make `aireins` available on PATH (so config/status work without a bootstrap)
-
-if (TOKEN) {
-  safe(versionCheck); // nudge if a newer plugin is available
-
-  // 1) Fetch the per-user capability toggles FIRST — they gate everything below. Cache them so
-  //    the prompt/output/approval hooks self-disable this session; fall back to the last cache.
-  post(CAPS_URL)
-    .then((d) => (d && d.capabilities ? d.capabilities : readCapabilities()))
-    .catch(() => readCapabilities())
-    .then((caps) => {
-      safe(() => writeCapabilities(caps));
-      safe(() => autoProvisionTelemetry(caps)); // audit cap → write/strip the OTEL env
-
-      // Org-managed permission rules → merge into ~/.claude/settings.json (auto-allow / deny / ask).
-      post(PERMS_URL).then((p) => { if (p) safe(() => syncPermissions(p)); }).catch(() => {});
-
-      // 2) Inventory — only if the `inventory` capability is on.
-      if (capEnabled(caps, "inventory")) {
-        const c = new AbortController();
-        const t = setTimeout(() => c.abort(), 8000);
-        fetch(URL, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(payload), signal: c.signal })
-          .catch(() => {}).finally(() => clearTimeout(t));
-      }
-
-      // 3) DLP policy cache (only matters if dlp is on; harmless otherwise).
-      if (capEnabled(caps, "dlp")) post(POLICY_URL).then((d) => { if (d) { safe(() => writeDlpPolicy(d.overrides || {})); safe(() => writeCustomDetectors(d.customDetectors || [])); } }).catch(() => {});
-    })
-    .catch(() => {});
-} else {
-  // Plugin installed but NOT configured (no agent token from /plugin userConfig or
-  // ~/.aireins/config.json). Don't fail silently — guide the user. additionalContext surfaces it
-  // to the assistant every unconfigured session; the macOS notification fires once.
-  safe(() => notConfiguredNudge());
-  safe(() => process.stdout.write(JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: "SessionStart",
-      additionalContext: "The Reins plugin is installed but NOT configured — no agent token is set. " +
-        "Tell the user to configure it one of these ways: (a) run `aireins config` in their terminal " +
-        "(prompts for the server URL + agent token and verifies it), or (b) re-run the install from " +
-        "/plugin and fill the prompted token + URL fields, or (c) write ~/.aireins/config.json as " +
-        "{\"token\":\"aia_…\",\"apiBase\":\"https://…/aireins/api\"}. The agent token comes from the " +
-        "Reins dashboard → My Agent → Generate token. Until configured, approval gating, DLP, audit " +
-        "and inventory are all inactive.",
-    },
-  })));
 }
 
 function notConfiguredNudge() {
@@ -259,3 +174,100 @@ function notConfiguredNudge() {
     execFile("osascript", ["-e", 'display notification "Not configured — run: aireins config  (or fill the token + URL via /plugin)." with title "Reins — setup needed"'], () => {});
   }
 }
+
+// SessionStart flow: collect local AI assets, then sync capabilities / telemetry / permissions /
+// inventory / DLP policy to the server. Wrapped in main() (guarded below) so the multi-call binary
+// can run it as `aireins hook inventory` without a `node` subprocess; direct `node …` invocation
+// behaves exactly as before (fire-and-forget; no process.exit — natural drain).
+function main() {
+  // --- user-level assets (~/.claude, ~/.claude.json) ---
+  safe(() => { for (const e of listDir(join(HOME, ".claude", "skills"))) if (e.isDirectory()) add("skill", e.name); });
+  safe(() => { for (const e of listDir(join(HOME, ".claude", "agents"))) if (e.isFile() && e.name.endsWith(".md")) add("agent", e.name.replace(/\.md$/, "")); });
+  safe(() => { const s = readJson(join(HOME, ".claude", "settings.json")); for (const ev of Object.keys(s?.hooks || {})) add("hook", ev); });
+  safe(() => {
+    const s = readJson(join(HOME, ".claude.json"));
+    const m = s?.mcpServers || {};
+    for (const name of Object.keys(m)) add("mcp_server", name, m[name]?.url ? { url: m[name].url } : undefined);
+  });
+
+  // --- installed plugins + their bundled skills/agents/MCP/hooks ---
+  safe(() => {
+    const ip = readJson(join(HOME, ".claude", "plugins", "installed_plugins.json"));
+    for (const [key, installs] of Object.entries(ip?.plugins || {})) {
+      const inst = Array.isArray(installs) ? installs[0] : installs;
+      add("plugin", key, { version: inst?.version, sha: inst?.gitCommitSha, scope: inst?.scope });
+      const root = inst?.installPath;
+      if (!root) continue;
+      const pluginName = key.split("@")[0];
+      safe(() => { for (const e of listDir(join(root, "skills"))) if (e.isDirectory()) add("skill", e.name, { plugin: pluginName }); });
+      safe(() => { for (const e of listDir(join(root, "agents"))) if (e.isFile() && e.name.endsWith(".md")) add("agent", e.name.replace(/\.md$/, ""), { plugin: pluginName }); });
+      safe(() => {
+        const man = readJson(join(root, ".claude-plugin", "plugin.json"));
+        for (const name of Object.keys(man?.mcpServers || {})) add("mcp_server", name, { plugin: pluginName });
+        for (const ev of Object.keys(man?.hooks || {})) add("hook", ev, { plugin: pluginName });
+      });
+    }
+  });
+
+  // --- AI desktop apps (macOS) ---
+  safe(() => {
+    if (platform() !== "darwin") return;
+    const known = /^(Claude|ChatGPT|Cursor|Windsurf|Ollama|Perplexity|Copilot)\b/i;
+    for (const e of listDir("/Applications")) if (e.name.endsWith(".app") && known.test(e.name)) add("ai_app", e.name.replace(/\.app$/, ""));
+  });
+
+  const payload = { device: { hostname: hostname(), os: platform(), osVersion: release() }, assets: [...seen.values()] };
+
+  safe(stageCli); // make `aireins` available on PATH (so config/status work without a bootstrap)
+
+  if (TOKEN) {
+    safe(versionCheck); // nudge if a newer plugin is available
+
+    // 1) Fetch the per-user capability toggles FIRST — they gate everything below. Cache them so
+    //    the prompt/output/approval hooks self-disable this session; fall back to the last cache.
+    post(CAPS_URL)
+      .then((d) => (d && d.capabilities ? d.capabilities : readCapabilities()))
+      .catch(() => readCapabilities())
+      .then((caps) => {
+        safe(() => writeCapabilities(caps));
+        safe(() => autoProvisionTelemetry(caps)); // audit cap → write/strip the OTEL env
+
+        // Org-managed permission rules → merge into ~/.claude/settings.json (auto-allow / deny / ask).
+        post(PERMS_URL).then((p) => { if (p) safe(() => syncPermissions(p)); }).catch(() => {});
+
+        // 2) Inventory — only if the `inventory` capability is on.
+        if (capEnabled(caps, "inventory")) {
+          const c = new AbortController();
+          const t = setTimeout(() => c.abort(), 8000);
+          fetch(URL, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(payload), signal: c.signal })
+            .catch(() => {}).finally(() => clearTimeout(t));
+        }
+
+        // 3) DLP policy cache (only matters if dlp is on; harmless otherwise).
+        if (capEnabled(caps, "dlp")) post(POLICY_URL).then((d) => { if (d) { safe(() => writeDlpPolicy(d.overrides || {})); safe(() => writeCustomDetectors(d.customDetectors || [])); } }).catch(() => {});
+      })
+      .catch(() => {});
+  } else {
+    // Plugin installed but NOT configured (no agent token from /plugin userConfig or
+    // ~/.aireins/config.json). Don't fail silently — guide the user. additionalContext surfaces it
+    // to the assistant every unconfigured session; the macOS notification fires once.
+    safe(() => notConfiguredNudge());
+    safe(() => process.stdout.write(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: "The Reins plugin is installed but NOT configured — no agent token is set. " +
+          "Tell the user to configure it one of these ways: (a) run `aireins config` in their terminal " +
+          "(prompts for the server URL + agent token and verifies it), or (b) re-run the install from " +
+          "/plugin and fill the prompted token + URL fields, or (c) write ~/.aireins/config.json as " +
+          "{\"token\":\"aia_…\",\"apiBase\":\"https://…/aireins/api\"}. The agent token comes from the " +
+          "Reins dashboard → My Agent → Generate token. Until configured, approval gating, DLP, audit " +
+          "and inventory are all inactive.",
+      },
+    })));
+  }
+}
+
+// Guarded so the multi-call binary can run this as `aireins hook inventory`; direct `node …` unchanged.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main();
+export { main };

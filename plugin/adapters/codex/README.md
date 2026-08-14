@@ -23,23 +23,32 @@ secrets that were tokenized in output stay tokenized for Codex tool input.
 
 ## Setup
 
-Prereqs: Codex CLI **v0.117.0+** (PreToolUse hooks), and Reins already configured on this machine
-(`aireins install` → `~/.aireins/config.json` with your token + server URL, and the hook staged at
-`~/.aireins/cli/`).
+Prereq: Codex CLI **v0.117.0+** (PreToolUse hooks).
 
-1. **Enable Codex hooks** — add to `~/.codex/config.toml`:
-   ```toml
-   [features]
-   codex_hooks = true
-   ```
-2. **Register the hook** — merge [`hooks.json`](hooks.json) into `~/.codex/hooks.json` (create it if
-   absent; if you already have Codex hooks, add this `PreToolUse` entry to the existing array).
-   Confirm the `command` path matches where `aireins install` staged the CLI.
-3. **Restart Codex.** Bash commands now pause for policy — a reverse shell / `rm -rf /` /
-   secret-read is denied or escalated to your approvers, exactly as in Claude Code.
+**One command (recommended)** — wires Codex *and* Claude Code (CLI + desktop) in one pass:
+
+```bash
+curl -fsSL https://get.reins.sh | sh -s -- --token aia_xxxxxxxx     # --codex is on by default
+```
+
+Or, if Reins is already installed, add Codex to the existing setup:
+
+```bash
+aireins install --codex
+```
+
+Either writes both files for you (backing up any existing ones): sets `codex_hooks = true` in
+`~/.codex/config.toml` and adds the Reins `PreToolUse` entry to `~/.codex/hooks.json`, pointing at
+the staged hook (`~/.aireins/cli/claude-approval-hook-v2.mjs`) with `AIREINS_SOURCE=codex`. Then
+**restart Codex.**
+
+**Manual** (if you'd rather not run the installer): enable `[features] codex_hooks = true` in
+`~/.codex/config.toml`, then merge [`hooks.json`](hooks.json) into `~/.codex/hooks.json` (create it
+if absent; if you already have Codex hooks, append this `PreToolUse` entry to the existing array).
 
 Verify: run a benign `ls` (allowed), then a gated command like `curl … | sh` (denied/escalated,
-and visible in the dashboard **Audit** with source `codex`).
+and visible in the dashboard **Audit** with source `codex`). `aireins agents` should now show
+`codex … governed`.
 
 ## Normalized request
 
@@ -51,7 +60,5 @@ a block decision.
 
 ## Not yet
 
-- **Auto-wiring** — `aireins install` doesn't yet write the Codex config for you; this is manual for
-  now. (A future `aireins install --codex` can generate both files.)
 - **Non-Bash Codex tools** — Codex fires hooks for shell only, so `apply_patch`/MCP tool calls
   aren't gated on Codex today.

@@ -6,6 +6,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { codexHooksEnabledInToml } from "./codex-wire.mjs";
 
 const loadJson = (p, dflt) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return dflt; } };
 const readText = (p) => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
@@ -45,7 +46,7 @@ function detect() {
     claudePluginEnabled: pluginPresent && (claudeSettings.enabledPlugins || {})["aireins@aireins"] !== false,
     codexInstalled: existsSync(join(home, ".codex")),
     codexHooks: loadJson(join(home, ".codex", "hooks.json"), {}),
-    codexHooksEnabled: /codex_hooks\s*=\s*true/.test(readText(join(home, ".codex", "config.toml"))),
+    codexHooksEnabled: codexHooksEnabledInToml(readText(join(home, ".codex", "config.toml"))), // table-aware (matches wireCodex)
   };
 }
 

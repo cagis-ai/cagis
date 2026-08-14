@@ -12,18 +12,29 @@
 
 import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname, platform, release, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
+import { wireCodex } from "./codex-wire.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
 const HOME = homedir();
 const AIREINS = join(HOME, ".aireins");
-const [cmd, ...rest] = process.argv.slice(2);
+
+// When compiled with Bun --compile, the whole endpoint runs from ONE self-contained binary (no
+// Node on the box). In that build the `Bun` global exists and process.execPath is the binary — so
+// hooks are wired as `<binary> hook <name>` instead of `node <path>`. Under plain Node both are
+// false/unchanged, so every existing install behaves exactly as before.
+const RUNNING_AS_BINARY = typeof globalThis.Bun !== "undefined";
+const SELF_EXE = process.execPath;
 
 const loadJson = (p, dflt) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return dflt; } };
+const green = (s) => (process.stdout.isTTY ? `\x1b[32m${s}\x1b[0m` : s);
+// Read `--flag value` from an argv array; ignore a missing value or one that is actually the next
+// flag (so `--token` with no value can't silently swallow `--url` as its value).
+const flagVal = (args, name) => { const i = args.indexOf(name); const v = args[i + 1]; return i >= 0 && v !== undefined && !String(v).startsWith("--") ? v : undefined; };
 
 // Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through.
 function run(script, args) {
@@ -66,40 +77,111 @@ function status() {
 }
 
 // Stage the whole bundle in a stable location and drop an `aireins` shim on PATH, so the
-// command survives plugin-cache version bumps (re-run after an update to refresh). Then, unless
-// already configured, offer to set the URL + token right away (one command instead of two).
+// command survives plugin-cache version bumps (re-run after an update to refresh). Then wire the
+// requested surfaces (Claude CLI + desktop always; Codex with --codex) and, unless already
+// configured or opted out, set the URL + token — inline via --token/--url (for the one-command
+// install.sh and MDM) or interactively. One command instead of the old plugin + config dance.
 async function install(args = []) {
+  // Token via env (REINS_INSTALL_TOKEN) is preferred over --token so install.sh doesn't expose the
+  // secret in this process's argv (visible to other local users via `ps`); --token still works.
+  const tokenArg = flagVal(args, "--token") ?? (process.env.REINS_INSTALL_TOKEN || undefined);
+  const urlArg = flagVal(args, "--url");
+  const wantCodex = args.includes("--codex");
+
   const cli = join(AIREINS, "cli");
-  mkdirSync(cli, { recursive: true });
-  for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
-  try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
-  const target = join(cli, "aireins.mjs");
-  const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
-  let shimmed = false;
-  for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
-    try {
-      mkdirSync(dir, { recursive: true });
-      const sp = join(dir, "aireins");
-      writeFileSync(sp, shim);
-      chmodSync(sp, 0o755);
-      console.log(`Installed: 'aireins' → ${sp}`);
-      console.log(`CLI staged in ${cli}`);
-      if (dir.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
-      shimmed = true;
-      break;
-    } catch { /* try next dir */ }
+  let wiredBin = null; // stable binary path to wire (binary mode only); null → node-mode wiring
+  if (RUNNING_AS_BINARY) {
+    // Self-contained binary. Make sure it's at a STABLE path before wiring (the installer may have
+    // exec'd us from a temp dir); wiring a temp path would fail the gate open after tmp cleanup.
+    wiredBin = stabilizeBinary();
+    if (!wiredBin) {
+      console.error(
+        "reins: could not place the 'aireins' binary on a permanent PATH location " +
+        "(/usr/local/bin and ~/.local/bin are not writable) and it's running from a temp dir.\n" +
+        "  Governance was NOT wired (wiring a temp path would silently stop gating after a reboot).\n" +
+        "  Fix: move the binary somewhere permanent and re-run, e.g.\n" +
+        "    sudo install -m 0755 <this-binary> /usr/local/bin/aireins && aireins install …",
+      );
+      process.exit(1);
+    }
+    console.log(`Reins binary: ${wiredBin} (zero-dependency; no Node needed)`);
+  } else {
+    mkdirSync(cli, { recursive: true });
+    for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
+    try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
+    const target = join(cli, "aireins.mjs");
+    const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
+    let shimmed = false;
+    for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
+      try {
+        mkdirSync(dir, { recursive: true });
+        const sp = join(dir, "aireins");
+        writeFileSync(sp, shim);
+        chmodSync(sp, 0o755);
+        console.log(`Installed: 'aireins' → ${sp}`);
+        console.log(`CLI staged in ${cli}`);
+        if (dir.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
+        shimmed = true;
+        break;
+      } catch { /* try next dir */ }
+    }
+    if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
   }
-  if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
 
   // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
-  try { writeSettingsHooks(); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
+  try { writeSettingsHooks(wiredBin); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
 
-  // Configure now (token + URL) unless it's already set, opted out, or non-interactive.
+  // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/{config.toml,hooks.json}.
+  if (wantCodex) {
+    try {
+      const r = wireCodex({ home: HOME, cliDir: cli, binaryPath: wiredBin });
+      console.log("\nWired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
+      console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
+      console.log(`  → ${r.hooksPath}  (Bash → Reins adapter, source=codex)`);
+    } catch (e) { console.log(`\n⚠ Could not wire Codex: ${e?.message || e}`); }
+  }
+
   const cfg = loadJson(join(AIREINS, "config.json"), {});
+  // Inline token (from install.sh / MDM) → configure non-interactively and verify, even if a
+  // previous token existed (supports re-push). configCmd verifies + registers + exits.
+  if (tokenArg !== undefined) {
+    const cargs = ["--token", tokenArg];
+    if (urlArg !== undefined) cargs.unshift("--url", urlArg);
+    await configCmd(cargs);
+    return;
+  }
+  // URL only (e.g. MDM sets the org server; the user adds their token later).
+  if (urlArg !== undefined) {
+    const p = join(AIREINS, "config.json");
+    const c = loadJson(p, {});
+    mkdirSync(AIREINS, { recursive: true });
+    writeFileSync(p, JSON.stringify({ ...c, apiBase: String(urlArg).replace(/\/+$/, "") }, null, 2), { mode: 0o600 });
+    try { chmodSync(p, 0o600); } catch { /* best-effort */ }
+    console.log(`\nServer URL saved (${urlArg}). Add your token: 'aireins config --token aia_…'.`);
+    return;
+  }
+  // No inline creds: keep an existing token, else prompt (or defer when non-interactive).
   if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'aireins config' to change it.`); return; }
   if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'aireins config' to set your server URL + agent token."); return; }
   console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
   await configCmd([]); // prompts, writes ~/.aireins/config.json, verifies, then exits
+}
+
+// Best-effort: register this endpoint with the server right after config verifies, so it shows up
+// in the console immediately (the SessionStart inventory hook enriches it on the next agent start).
+// Metadata only — hostname/OS, no assets — and never fatal.
+async function registerEndpoint(url, token) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    await fetch(`${url}/v1/inventory`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ device: { hostname: hostname(), os: platform(), osVersion: release() }, assets: [] }),
+      signal: ctrl.signal,
+    }).catch(() => {});
+    clearTimeout(t);
+  } catch { /* best-effort */ }
 }
 
 // Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
@@ -107,29 +189,77 @@ async function install(args = []) {
 // governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
 // desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
 // (no double-prompts). Backs up settings.json first. Idempotent — safe to re-run after an update.
-function writeSettingsHooks() {
+// Pure + testable: the `hooks` + `mcpServers` blocks to write into settings.json. When installed
+// from the zero-dep binary, every entrypoint runs as `<binary> hook <name>` / `<binary> mcp` (no
+// `node` on the endpoint); otherwise `node <staged path>`. Kept in sync with aireins-bin.mjs's
+// dispatch table and the Claude Code hook event names.
+export function buildHooksConfig({ cliDir, binaryPath = null }) {
+  const nodeCmd = (f) => `node ${JSON.stringify(join(cliDir, f))}`;
+  const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
+  const c = binaryPath
+    ? { prompt: binCmd("prompt"), approval: binCmd("approval"), output: binCmd("output"), notify: binCmd("notify"), inventory: binCmd("inventory"), sessionEnd: binCmd("session-end") }
+    : { prompt: nodeCmd("aireins-prompt-hook.mjs"), approval: nodeCmd("claude-approval-hook-v2.mjs"), output: nodeCmd("aireins-output-hook.mjs"), notify: nodeCmd("claude-notify-hook.mjs"), inventory: nodeCmd("aireins-inventory.mjs"), sessionEnd: nodeCmd("aireins-session-end.mjs") };
+  const hooks = {
+    UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
+    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 600 }] }],
+    PostToolUse: [{ matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: c.output, timeout: 30 }] }],
+    Notification: [{ hooks: [{ type: "command", command: c.notify, timeout: 15 }] }],
+    SessionStart: [{ hooks: [{ type: "command", command: c.inventory, timeout: 15 }] }],
+    SessionEnd: [{ hooks: [{ type: "command", command: c.sessionEnd, timeout: 10 }] }],
+  };
+  const mcpServers = { aireins: binaryPath ? { command: binaryPath, args: ["mcp"] } : { command: "node", args: [join(cliDir, "aireins-ask-mcp.mjs")] } };
+  return { hooks, mcpServers };
+}
+
+// Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
+// self-loading scripts (~/.aireins/cli/*, which read ~/.aireins/config.json). This is what makes
+// governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
+// desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
+// (no double-prompts). Backs up settings.json ONCE. Idempotent — safe to re-run after an update.
+function writeSettingsHooks(binaryPath = null) {
   const cli = join(AIREINS, "cli");
   const sp = join(HOME, ".claude", "settings.json");
   const s = loadJson(sp, {});
-  try { if (existsSync(sp)) copyFileSync(sp, sp + ".pre-aireins.bak"); } catch { /* best-effort */ }
-  const cmd = (f) => `node ${JSON.stringify(join(cli, f))}`;
-  s.hooks = {
-    UserPromptSubmit: [{ hooks: [{ type: "command", command: cmd("aireins-prompt-hook.mjs"), timeout: 15 }] }],
-    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: cmd("claude-approval-hook-v2.mjs"), timeout: 600 }] }],
-    PostToolUse: [{ matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: cmd("aireins-output-hook.mjs"), timeout: 30 }] }],
-    Notification: [{ hooks: [{ type: "command", command: cmd("claude-notify-hook.mjs"), timeout: 15 }] }],
-    SessionStart: [{ hooks: [{ type: "command", command: cmd("aireins-inventory.mjs"), timeout: 15 }] }],
-    SessionEnd: [{ hooks: [{ type: "command", command: cmd("aireins-session-end.mjs"), timeout: 10 }] }],
-  };
-  s.mcpServers = { ...(s.mcpServers || {}), aireins: { command: "node", args: [join(cli, "aireins-ask-mcp.mjs")] } };
+  try { if (existsSync(sp) && !existsSync(sp + ".pre-aireins.bak")) copyFileSync(sp, sp + ".pre-aireins.bak"); } catch { /* best-effort */ }
+  const { hooks, mcpServers } = buildHooksConfig({ cliDir: cli, binaryPath });
+  s.hooks = hooks;
+  s.mcpServers = { ...(s.mcpServers || {}), ...mcpServers };
   s.enabledPlugins = { ...(s.enabledPlugins || {}), "aireins@aireins": false };
   if (typeof s.disableAllHooks === "undefined") s.disableAllHooks = false;
   mkdirSync(dirname(sp), { recursive: true });
   writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
   try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
   console.log("\nWrote hooks + MCP into ~/.claude/settings.json (backup: settings.json.pre-aireins.bak)");
-  console.log("  → approval gate, DLP, inventory/sync, ask_human MCP — all via ~/.aireins/cli (self-loading)");
+  console.log("  → approval gate, DLP, inventory/sync, ask_human MCP" + (binaryPath ? " — via the Reins binary (no Node needed)" : " — via ~/.aireins/cli (self-loading)"));
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
+}
+
+// Ensure the running binary is at a STABLE PATH location (not the installer's temp dir) before we
+// wire `<binary> hook …` into settings.json — otherwise tmp cleanup/reboot removes it and the gate
+// silently fails open. Returns the stable path (SELF_EXE if already stable, or if no dir is writable
+// — with a loud warning). Binary-mode only.
+function stabilizeBinary() {
+  const dests = ["/usr/local/bin", join(HOME, ".local", "bin")];
+  if (dests.some((d) => SELF_EXE === join(d, "aireins"))) return SELF_EXE; // already on PATH
+  for (const d of dests) {
+    try {
+      mkdirSync(d, { recursive: true });
+      const dest = join(d, "aireins");
+      copyFileSync(SELF_EXE, dest);
+      chmodSync(dest, 0o755);
+      console.log(`Installed 'aireins' → ${dest}`);
+      if (d.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
+      return dest;
+    } catch { /* try next dir */ }
+  }
+  // Couldn't copy anywhere. If we're running from the installer's TEMP dir, wiring that path would
+  // silently fail the gate open after tmp cleanup — refuse (return null → caller aborts). If we're
+  // at some other non-temp location (e.g. Homebrew, an explicit REINS_BIN), that path is stable
+  // enough to wire, with a note.
+  const fromTemp = SELF_EXE.startsWith(tmpdir()) || SELF_EXE.includes("reins-install.") || /^\/(tmp|var\/folders)\//.test(SELF_EXE);
+  if (fromTemp) return null;
+  console.error(`Note: leaving the binary at ${SELF_EXE} (couldn't write /usr/local/bin or ~/.local/bin). Ensure this path is permanent.`);
+  return SELF_EXE;
 }
 
 // Interactive (or flag-driven) setup: write ~/.aireins/config.json with the server URL + agent
@@ -138,29 +268,46 @@ function writeSettingsHooks() {
 async function configCmd(args) {
   const cfgPath = join(AIREINS, "config.json");
   const cfg = loadJson(cfgPath, {});
-  const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
-  let url = flag("--url");
-  let token = flag("--token");
+  let url = flagVal(args, "--url");
+  let token = flagVal(args, "--token");
   const defaultUrl = cfg.apiBase || "https://test-hrms.setupinsaudi.com/aireins/api";
+  // Only prompt when attached to a terminal. Under `curl … | sh` / MDM (non-TTY), NEVER block on a
+  // prompt: fall back to the default/existing URL, and require the token to be supplied inline.
+  let interactive = false;
   if (url === undefined || token === undefined) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    if (url === undefined) url = (await rl.question(`Reins server URL [${defaultUrl}]: `)).trim() || defaultUrl;
-    if (token === undefined) token = (await rl.question("Reins agent token (Dashboard → My Agent → Generate token): ")).trim();
-    rl.close();
+    if (process.stdin.isTTY) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      if (url === undefined) url = (await rl.question(`Reins server URL [${defaultUrl}]: `)).trim() || defaultUrl;
+      if (token === undefined) token = (await rl.question("Reins agent token (Dashboard → My Agent → Generate token): ")).trim();
+      rl.close();
+      interactive = true;
+    } else {
+      if (url === undefined) url = defaultUrl;
+      if (token === undefined) { console.error("No token provided (non-interactive). Pass --token (or set ~/.aireins/config.json)."); process.exit(1); }
+    }
   }
   url = String(url || defaultUrl).replace(/\/+$/, "");
   if (!token) { console.error("No token provided — config unchanged."); process.exit(1); }
   mkdirSync(AIREINS, { recursive: true });
-  writeFileSync(cfgPath, JSON.stringify({ ...cfg, apiBase: url, token }, null, 2));
+  writeFileSync(cfgPath, JSON.stringify({ ...cfg, apiBase: url, token }, null, 2), { mode: 0o600 }); // create private (no 0644 window)
   try { chmodSync(cfgPath, 0o600); } catch { /* best-effort */ }
   console.log(`\nSaved ${cfgPath} (chmod 600)`);
   console.log(`  server : ${url}`);
   console.log(`  token  : set (${token.slice(0, 8)}…)`);
+  let verified = false;
   try {
     const r = await fetch(`${url}/v1/capabilities`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" });
+    verified = r.ok;
     console.log(r.ok ? "  ✓ verified against the server." : `  ⚠ server returned HTTP ${r.status} — double-check the token/URL.`);
   } catch (e) { console.log(`  ⚠ couldn't reach the server: ${String(e?.message || e)}`); }
+  if (verified) {
+    await registerEndpoint(url, token); // show up in the console right away (best-effort)
+    console.log("\n" + green("✓ Reins is governing this machine.") + " Approval gating + DLP are active for your agents.");
+  }
   console.log("\nRestart Claude Code so the hooks pick this up.");
+  // Non-interactive (MDM/install.sh): a failed verify is a real failure — exit non-zero so the
+  // caller knows the endpoint is NOT governed. Interactive users get 0 (they can re-run).
+  if (!verified && !interactive) process.exit(1);
   process.exit(0);
 }
 
@@ -173,18 +320,28 @@ function help() {
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
-  console.log("  aireins install                full setup: stage CLI on PATH + write hooks/MCP to settings.json + set URL/token (--no-config to skip)");
+  console.log("  aireins install [--codex] [--token T] [--url U]");
+  console.log("                                 full setup: stage CLI on PATH + hooks/MCP to settings.json (+ Codex with --codex),");
+  console.log("                                 then verify + register. --token/--url configure non-interactively (MDM); --no-config to skip");
   console.log("  aireins help");
 }
 
-switch (cmd) {
-  case "config": configCmd(rest); break;
-  case "reveal": run("aireins-reveal.mjs", rest); break;
-  case "scan": run("aireins-scan.mjs", rest); break;
-  case "agents": run("aireins-agents.mjs", rest); break;
-  case "otel": run("aireins-otel-setup.mjs", rest); break;
-  case "sync": run("aireins-inventory.mjs", rest); break;
-  case "status": status(); break;
-  case "install": install(rest); break;
-  default: help();
+// Exported so the multi-call binary (aireins-bin.mjs) can dispatch CLI verbs without re-running this
+// module's top level. Guarded below so `node aireins.mjs …` and test imports don't collide.
+export function runCli(argv = process.argv.slice(2)) {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "config": return configCmd(rest);
+    case "reveal": return run("aireins-reveal.mjs", rest);
+    case "scan": return run("aireins-scan.mjs", rest);
+    case "agents": return run("aireins-agents.mjs", rest);
+    case "otel": return run("aireins-otel-setup.mjs", rest);
+    case "sync": return run("aireins-inventory.mjs", rest);
+    case "status": return status();
+    case "install": return install(rest);
+    default: return help();
+  }
 }
+
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) runCli();

@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { processPrompt, setCustomDetectors } from "./detectors.mjs";
 import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
 
@@ -63,4 +64,8 @@ async function main() {
   process.exit(0);
 }
 
-main().catch(() => process.exit(0));
+// Guarded so the multi-call binary can import + run this as `aireins hook prompt` without a
+// `node` subprocess, while direct `node …` invocation behaves exactly as before.
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main().catch(() => process.exit(0));
+export { main };
