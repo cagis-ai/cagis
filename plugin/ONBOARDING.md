@@ -1,7 +1,20 @@
 # Reins — employee onboarding
 
-Reins governs your AI coding agent (Claude Code): human approval for risky actions, PII/secret
-DLP, and audit. It runs as a Claude Code plugin. Setup is ~2 minutes.
+Reins governs your AI coding agent (Claude Code, and OpenAI Codex): human approval for risky
+actions, PII/secret DLP, and audit.
+
+## Fastest path — one command
+
+Paste the line your admin gave you (it includes your token). It puts `aireins` on your machine,
+wires Claude Code (terminal **and** desktop) plus Codex, verifies your token, and registers this
+laptop — nothing to hand-edit:
+
+```bash
+curl -fsSL https://get.reins.sh | sh -s -- --token aia_xxxxxxxx
+```
+
+Add `--no-codex` if you don't use Codex. Then **restart Claude Code**. That's it — skip to step 4 to
+verify. The manual, step-by-step path below is for anyone who'd rather install the plugin by hand.
 
 ## 1. Install the plugin
 

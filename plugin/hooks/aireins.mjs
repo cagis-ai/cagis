@@ -12,10 +12,11 @@
 
 import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname, platform, release } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
+import { wireCodex } from "./codex-wire.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -24,6 +25,7 @@ const AIREINS = join(HOME, ".aireins");
 const [cmd, ...rest] = process.argv.slice(2);
 
 const loadJson = (p, dflt) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return dflt; } };
+const green = (s) => (process.stdout.isTTY ? `\x1b[32m${s}\x1b[0m` : s);
 
 // Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through.
 function run(script, args) {
@@ -66,9 +68,16 @@ function status() {
 }
 
 // Stage the whole bundle in a stable location and drop an `aireins` shim on PATH, so the
-// command survives plugin-cache version bumps (re-run after an update to refresh). Then, unless
-// already configured, offer to set the URL + token right away (one command instead of two).
+// command survives plugin-cache version bumps (re-run after an update to refresh). Then wire the
+// requested surfaces (Claude CLI + desktop always; Codex with --codex) and, unless already
+// configured or opted out, set the URL + token — inline via --token/--url (for the one-command
+// install.sh and MDM) or interactively. One command instead of the old plugin + config dance.
 async function install(args = []) {
+  const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+  const tokenArg = flag("--token");
+  const urlArg = flag("--url");
+  const wantCodex = args.includes("--codex");
+
   const cli = join(AIREINS, "cli");
   mkdirSync(cli, { recursive: true });
   for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
@@ -94,12 +103,57 @@ async function install(args = []) {
   // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
   try { writeSettingsHooks(); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
 
-  // Configure now (token + URL) unless it's already set, opted out, or non-interactive.
+  // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/{config.toml,hooks.json}.
+  if (wantCodex) {
+    try {
+      const r = wireCodex({ home: HOME, cliDir: cli });
+      console.log("\nWired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
+      console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
+      console.log(`  → ${r.hooksPath}  (Bash → Reins adapter, source=codex)`);
+    } catch (e) { console.log(`\n⚠ Could not wire Codex: ${e?.message || e}`); }
+  }
+
   const cfg = loadJson(join(AIREINS, "config.json"), {});
+  // Inline token (from install.sh / MDM) → configure non-interactively and verify, even if a
+  // previous token existed (supports re-push). configCmd verifies + registers + exits.
+  if (tokenArg !== undefined) {
+    const cargs = ["--token", tokenArg];
+    if (urlArg !== undefined) cargs.unshift("--url", urlArg);
+    await configCmd(cargs);
+    return;
+  }
+  // URL only (e.g. MDM sets the org server; the user adds their token later).
+  if (urlArg !== undefined) {
+    const p = join(AIREINS, "config.json");
+    const c = loadJson(p, {});
+    mkdirSync(AIREINS, { recursive: true });
+    writeFileSync(p, JSON.stringify({ ...c, apiBase: String(urlArg).replace(/\/+$/, "") }, null, 2));
+    try { chmodSync(p, 0o600); } catch { /* best-effort */ }
+    console.log(`\nServer URL saved (${urlArg}). Add your token: 'aireins config --token aia_…'.`);
+    return;
+  }
+  // No inline creds: keep an existing token, else prompt (or defer when non-interactive).
   if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'aireins config' to change it.`); return; }
   if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'aireins config' to set your server URL + agent token."); return; }
   console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
   await configCmd([]); // prompts, writes ~/.aireins/config.json, verifies, then exits
+}
+
+// Best-effort: register this endpoint with the server right after config verifies, so it shows up
+// in the console immediately (the SessionStart inventory hook enriches it on the next agent start).
+// Metadata only — hostname/OS, no assets — and never fatal.
+async function registerEndpoint(url, token) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    await fetch(`${url}/v1/inventory`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ device: { hostname: hostname(), os: platform(), osVersion: release() }, assets: [] }),
+      signal: ctrl.signal,
+    }).catch(() => {});
+    clearTimeout(t);
+  } catch { /* best-effort */ }
 }
 
 // Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
@@ -156,10 +210,16 @@ async function configCmd(args) {
   console.log(`\nSaved ${cfgPath} (chmod 600)`);
   console.log(`  server : ${url}`);
   console.log(`  token  : set (${token.slice(0, 8)}…)`);
+  let verified = false;
   try {
     const r = await fetch(`${url}/v1/capabilities`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" });
+    verified = r.ok;
     console.log(r.ok ? "  ✓ verified against the server." : `  ⚠ server returned HTTP ${r.status} — double-check the token/URL.`);
   } catch (e) { console.log(`  ⚠ couldn't reach the server: ${String(e?.message || e)}`); }
+  if (verified) {
+    await registerEndpoint(url, token); // show up in the console right away (best-effort)
+    console.log("\n" + green("✓ Reins is governing this machine.") + " Approval gating + DLP are active for your agents.");
+  }
   console.log("\nRestart Claude Code so the hooks pick this up.");
   process.exit(0);
 }
@@ -173,7 +233,9 @@ function help() {
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
-  console.log("  aireins install                full setup: stage CLI on PATH + write hooks/MCP to settings.json + set URL/token (--no-config to skip)");
+  console.log("  aireins install [--codex] [--token T] [--url U]");
+  console.log("                                 full setup: stage CLI on PATH + hooks/MCP to settings.json (+ Codex with --codex),");
+  console.log("                                 then verify + register. --token/--url configure non-interactively (MDM); --no-config to skip");
   console.log("  aireins help");
 }
 

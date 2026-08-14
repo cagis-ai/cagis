@@ -1,8 +1,18 @@
 # Reins plugin for Claude Code
 
-One-command onboarding — **no editing `settings.json`, no copying files, no `claude mcp add`.**
-Installing the plugin wires up everything and prompts you for your token + server URL (the
-token is stored in your OS keychain). This is the path for non-technical teammates.
+**One command — for a non-technical teammate on a fresh machine:**
+
+```bash
+curl -fsSL https://get.reins.sh | sh -s -- --token aia_xxxxxxxx
+```
+
+That runs [`install.sh`](install.sh): stages the `aireins` CLI, wires Claude Code (terminal +
+desktop) and — unless `--no-codex` — OpenAI Codex, sets + verifies your token, and registers the
+endpoint. Prefers a zero-dependency binary (see [BINARY.md](BINARY.md)); falls back to Node, which
+Claude Code already ships. Admins/MDM: pass `--token`/`--url` for a fully non-interactive install.
+
+The rest of this doc covers the **Claude Code plugin** path (`/plugin install`) — an alternative
+that wires the same governance and stores the token in your OS keychain.
 
 ## What it installs
 - **Approval gate** (PreToolUse hook) — routes consent for `Bash`/`Write`/`Edit`/`Task`/`WebFetch`/`mcp__*`
