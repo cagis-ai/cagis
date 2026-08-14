@@ -168,7 +168,7 @@ function help() {
   console.log("Reins CLI\n");
   console.log("  aireins config                 set your server URL + agent token (interactive; also --url/--token)");
   console.log("  aireins reveal RNS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
-  console.log("  aireins scan                   read-only forensic scan of past agent transcripts (threats + DLP)");
+  console.log("  aireins scan [--case DIR]      read-only forensic scan of past agent transcripts (threats + DLP; --case writes a tamper-evident bundle)");
   console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
