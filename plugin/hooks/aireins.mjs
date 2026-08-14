@@ -189,26 +189,25 @@ async function registerEndpoint(url, token) {
 // governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
 // desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
 // (no double-prompts). Backs up settings.json first. Idempotent — safe to re-run after an update.
-// Pure + testable: the `hooks` + `mcpServers` blocks to write into settings.json. When installed
-// from the zero-dep binary, every entrypoint runs as `<binary> hook <name>` / `<binary> mcp` (no
-// `node` on the endpoint); otherwise `node <staged path>`. Kept in sync with aireins-bin.mjs's
-// dispatch table and the Claude Code hook event names.
+// Pure + testable: the `hooks` block to write into settings.json. When installed from the zero-dep
+// binary, every entrypoint runs as `<binary> hook <name>` (no `node` on the endpoint); otherwise
+// `node <staged path>`. Kept in sync with aireins-bin.mjs's dispatch table + Claude Code's hook
+// event names. Native-only approval: the PreToolUse gate returns allow/deny/ask fast, so a short
+// timeout is enough (no dialog/ladder to wait on).
 export function buildHooksConfig({ cliDir, binaryPath = null }) {
   const nodeCmd = (f) => `node ${JSON.stringify(join(cliDir, f))}`;
   const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
   const c = binaryPath
-    ? { prompt: binCmd("prompt"), approval: binCmd("approval"), output: binCmd("output"), notify: binCmd("notify"), inventory: binCmd("inventory"), sessionEnd: binCmd("session-end") }
-    : { prompt: nodeCmd("aireins-prompt-hook.mjs"), approval: nodeCmd("claude-approval-hook-v2.mjs"), output: nodeCmd("aireins-output-hook.mjs"), notify: nodeCmd("claude-notify-hook.mjs"), inventory: nodeCmd("aireins-inventory.mjs"), sessionEnd: nodeCmd("aireins-session-end.mjs") };
+    ? { prompt: binCmd("prompt"), approval: binCmd("approval"), output: binCmd("output"), inventory: binCmd("inventory"), sessionEnd: binCmd("session-end") }
+    : { prompt: nodeCmd("aireins-prompt-hook.mjs"), approval: nodeCmd("claude-approval-hook-v2.mjs"), output: nodeCmd("aireins-output-hook.mjs"), inventory: nodeCmd("aireins-inventory.mjs"), sessionEnd: nodeCmd("aireins-session-end.mjs") };
   const hooks = {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
-    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 600 }] }],
+    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 30 }] }],
     PostToolUse: [{ matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: c.output, timeout: 30 }] }],
-    Notification: [{ hooks: [{ type: "command", command: c.notify, timeout: 15 }] }],
     SessionStart: [{ hooks: [{ type: "command", command: c.inventory, timeout: 15 }] }],
     SessionEnd: [{ hooks: [{ type: "command", command: c.sessionEnd, timeout: 10 }] }],
   };
-  const mcpServers = { aireins: binaryPath ? { command: binaryPath, args: ["mcp"] } : { command: "node", args: [join(cliDir, "aireins-ask-mcp.mjs")] } };
-  return { hooks, mcpServers };
+  return { hooks };
 }
 
 // Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
@@ -221,16 +220,17 @@ function writeSettingsHooks(binaryPath = null) {
   const sp = join(HOME, ".claude", "settings.json");
   const s = loadJson(sp, {});
   try { if (existsSync(sp) && !existsSync(sp + ".pre-aireins.bak")) copyFileSync(sp, sp + ".pre-aireins.bak"); } catch { /* best-effort */ }
-  const { hooks, mcpServers } = buildHooksConfig({ cliDir: cli, binaryPath });
+  const { hooks } = buildHooksConfig({ cliDir: cli, binaryPath });
   s.hooks = hooks;
-  s.mcpServers = { ...(s.mcpServers || {}), ...mcpServers };
+  // Drop any MCP server we wired in a prior version (ask_human was removed).
+  if (s.mcpServers && s.mcpServers.aireins) { delete s.mcpServers.aireins; if (!Object.keys(s.mcpServers).length) delete s.mcpServers; }
   s.enabledPlugins = { ...(s.enabledPlugins || {}), "aireins@aireins": false };
   if (typeof s.disableAllHooks === "undefined") s.disableAllHooks = false;
   mkdirSync(dirname(sp), { recursive: true });
   writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
   try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
-  console.log("\nWrote hooks + MCP into ~/.claude/settings.json (backup: settings.json.pre-aireins.bak)");
-  console.log("  → approval gate, DLP, inventory/sync, ask_human MCP" + (binaryPath ? " — via the Reins binary (no Node needed)" : " — via ~/.aireins/cli (self-loading)"));
+  console.log("\nWrote hooks into ~/.claude/settings.json (backup: settings.json.pre-aireins.bak)");
+  console.log("  → approval gate, DLP, inventory/sync" + (binaryPath ? " — via the Reins binary (no Node needed)" : " — via ~/.aireins/cli (self-loading)"));
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
 }
 

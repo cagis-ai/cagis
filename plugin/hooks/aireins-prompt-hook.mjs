@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { processPrompt, setCustomDetectors } from "./detectors.mjs";
 import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
+import { log } from "./log.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -55,10 +56,11 @@ async function main() {
   for (const [action, hs] of Object.entries(groups)) await report(hs, action);
 
   if (block) {
-    const blocked = hits.filter((h) => h.action === "blocked").map((h) => h.detector).join(", ");
+    const blocked = hits.filter((h) => h.action === "blocked").map((h) => h.detector);
+    log("warn", "dlp.prompt_blocked", { detectors: blocked }); // metadata only, never the value
     process.stdout.write(JSON.stringify({
       decision: "block",
-      reason: `Reins DLP blocked this prompt — it contains ${blocked}. Remove it and resend; rotate the credential if it was a secret.`,
+      reason: `Reins DLP blocked this prompt — it contains ${blocked.join(", ")}. Remove it and resend; rotate the credential if it was a secret.`,
     }));
   }
   process.exit(0);

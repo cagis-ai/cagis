@@ -35,7 +35,7 @@ aireins install
 
 It:
 - stages the `aireins` CLI on your PATH,
-- **writes Reins' hooks + the `ask_human` tool into `~/.claude/settings.json`** — you never hand-edit that file, the command does it (and backs it up first),
+- **writes Reins' hooks into `~/.claude/settings.json`** — you never hand-edit that file, the command does it (and backs it up first),
 - **disables the plugin's own hooks** so there's one source, no double-prompts,
 - prompts for your **server URL** + **agent token** and verifies them against the server.
 
@@ -80,7 +80,7 @@ telemetry; only per-user **cost** attribution needs the gateway.
 
 ## What Reins does once configured
 
-- **Approval gating** — risky tool calls are allowed / asked / denied per your org policy (Slack/desktop).
+- **Approval gating** — risky tool calls are auto-approved / auto-denied / sent for explicit approval (Claude Code's own prompt) per your org policy. Every decision is audited.
 - **PII / DLP** — secrets in tool output are tokenized (`RNS_…`) before the model/server see them; recover locally with `aireins reveal RNS_…`.
 - **Audit** — if your org enables it, prompts/responses are captured (redacted) for review.
 - **Usage & cost** — your token usage (and, via the gateway, your cost) is metered. **You can see your own** at the Reins dashboard → **My usage**.
