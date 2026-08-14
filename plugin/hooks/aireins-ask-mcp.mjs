@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
 function loadCfg() {
@@ -103,43 +104,51 @@ async function askHuman(question, context) {
   return escalateToSlack(question, context);
 }
 
-const rl = createInterface({ input: process.stdin });
-rl.on("line", async (line) => {
-  line = line.trim();
-  if (!line) return;
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    return;
-  }
-  const { id, method, params } = msg;
-
-  if (method === "initialize") {
-    send({
-      jsonrpc: "2.0",
-      id,
-      result: {
-        protocolVersion: params?.protocolVersion || "2024-11-05",
-        capabilities: { tools: {} },
-        serverInfo: { name: "aireins", version: "1.0.0" },
-      },
-    });
-  } else if (method === "tools/list") {
-    send({ jsonrpc: "2.0", id, result: { tools: [TOOL] } });
-  } else if (method === "tools/call") {
-    if (params?.name !== "ask_human") {
-      send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${params?.name}` } });
+// Long-running stdio JSON-RPC loop. Wrapped in main() (guarded below) so the multi-call binary can
+// run it as `aireins mcp` without a `node` subprocess; direct `node …` invocation is unchanged.
+function main() {
+  const rl = createInterface({ input: process.stdin });
+  rl.on("line", async (line) => {
+    line = line.trim();
+    if (!line) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
       return;
     }
-    const args = params?.arguments || {};
-    const text = await askHuman(String(args.question || "").trim(), args.context);
-    send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
-  } else if (method === "ping") {
-    send({ jsonrpc: "2.0", id, result: {} });
-  } else if (method && method.startsWith("notifications/")) {
-    // notifications carry no id and need no response
-  } else if (id !== undefined && id !== null) {
-    send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
-  }
-});
+    const { id, method, params } = msg;
+
+    if (method === "initialize") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: params?.protocolVersion || "2024-11-05",
+          capabilities: { tools: {} },
+          serverInfo: { name: "aireins", version: "1.0.0" },
+        },
+      });
+    } else if (method === "tools/list") {
+      send({ jsonrpc: "2.0", id, result: { tools: [TOOL] } });
+    } else if (method === "tools/call") {
+      if (params?.name !== "ask_human") {
+        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${params?.name}` } });
+        return;
+      }
+      const args = params?.arguments || {};
+      const text = await askHuman(String(args.question || "").trim(), args.context);
+      send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
+    } else if (method === "ping") {
+      send({ jsonrpc: "2.0", id, result: {} });
+    } else if (method && method.startsWith("notifications/")) {
+      // notifications carry no id and need no response
+    } else if (id !== undefined && id !== null) {
+      send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+    }
+  });
+}
+
+const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main();
+export { main };

@@ -313,4 +313,7 @@ async function main() {
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) main();
 
-export { bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode, adjustForDenyOnly }; // exported for unit tests
+// `main` is exported so the multi-call binary (aireins-bin.mjs → `aireins hook approval`) can run
+// this gate without a `node` subprocess; the isMain guard keeps direct `node …` and unit-test
+// imports side-effect-free. The rest are exported for unit tests.
+export { main, bashRisk, matchesAny, detokenize, scannableText, describe, resolveAskMode, adjustForDenyOnly };

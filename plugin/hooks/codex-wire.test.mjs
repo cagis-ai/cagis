@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codexConfigWithHooks, mergeCodexHooks, codexHookCommand, wireCodex } from "./codex-wire.mjs";
+import { codexConfigWithHooks, codexHooksEnabledInToml, mergeCodexHooks, codexHookCommand, wireCodex } from "./codex-wire.mjs";
 import { discoverAgents } from "./aireins-agents.mjs";
 
 // ---- codexConfigWithHooks -------------------------------------------------
@@ -123,8 +123,71 @@ test("wireCodex is idempotent — re-wiring produces identical files and no dupl
     assert.equal(readFileSync(r2.hooksPath, "utf8"), hooks1, "hooks.json stable on re-wire");
     const reins = JSON.parse(hooks1).hooks.PreToolUse.filter((e) => JSON.stringify(e).includes("AIREINS_SOURCE=codex"));
     assert.equal(reins.length, 1, "no duplicate Reins entry after re-wiring");
-    // a backup exists because the second run saw an existing hooks.json
-    assert.ok(existsSync(r2.hooksPath + ".pre-aireins.bak"), "existing hooks.json was backed up");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("wireCodex backs up a PRE-EXISTING file once and never clobbers the pristine original", () => {
+  const home = mkdtempSync(join(tmpdir(), "reins-codex-"));
+  try {
+    const dir = join(home, ".codex");
+    mkdirSync(dir, { recursive: true });
+    const original = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "node /my/own.mjs" }] }] } }, null, 2);
+    writeFileSync(join(dir, "hooks.json"), original);
+    const cliDir = join(home, ".aireins", "cli");
+    const r1 = wireCodex({ home, cliDir });
+    assert.ok(existsSync(r1.hooksPath + ".pre-aireins.bak"), "existing file backed up");
+    assert.equal(readFileSync(r1.hooksPath + ".pre-aireins.bak", "utf8"), original, "backup == the user's original");
+    // Re-wire (idempotent) — the pristine backup must NOT be overwritten with the Reins-modified file.
+    wireCodex({ home, cliDir });
+    assert.equal(readFileSync(r1.hooksPath + ".pre-aireins.bak", "utf8"), original, "backup still == pristine original after re-run");
+    // user hook preserved alongside the Reins one
+    const cmds = JSON.parse(readFileSync(r1.hooksPath, "utf8")).hooks.PreToolUse.flatMap((e) => e.hooks.map((h) => h.command));
+    assert.ok(cmds.includes("node /my/own.mjs"), "user hook preserved");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---- table-aware TOML (findings #2, #3) -----------------------------------
+
+test("config #2: [features] header with a trailing comment → key inserted, NOT a duplicate table", () => {
+  const out = codexConfigWithHooks("[features] # my features\nmodel = 1\n");
+  assert.equal(out.match(/^\s*\[features\]/gm).length, 1, "exactly one [features] table");
+  assert.ok(codexHooksEnabledInToml(out), "feature enabled under [features]");
+});
+
+test("config #3: a stray codex_hooks OUTSIDE [features] is left alone; the real key is set in [features]", () => {
+  const out = codexConfigWithHooks("codex_hooks = false\n[features]\nmodel = 1\n");
+  assert.ok(codexHooksEnabledInToml(out), "codex_hooks=true present UNDER [features]");
+  // the root-level stray line is untouched (still false), proving we didn't flip the wrong key
+  assert.match(out, /^codex_hooks = false$/m);
+});
+
+test("config #3: codex_hooks under a NON-features table does not count as enabled", () => {
+  assert.equal(codexHooksEnabledInToml("[other]\ncodex_hooks = true\n"), false);
+  assert.equal(codexHooksEnabledInToml("[features]\ncodex_hooks = true\n"), true);
+  assert.equal(codexHooksEnabledInToml("codex_hooks = true\n"), false); // root, no table
+});
+
+// ---- binary-mode command + invalid-JSON safety (findings #1-binary, #5) ---
+
+test("codexHookCommand: binary form routes to `<binary> hook approval` (no node)", () => {
+  const c = codexHookCommand("/x/cli", "/usr/local/bin/aireins");
+  assert.match(c, /^AIREINS_SOURCE=codex "\/usr\/local\/bin\/aireins" hook approval$/);
+  assert.doesNotMatch(c, /\bnode\b/);
+});
+
+test("wireCodex throws (does NOT wipe) on an existing but invalid hooks.json", () => {
+  const home = mkdtempSync(join(tmpdir(), "reins-codex-"));
+  try {
+    const dir = join(home, ".codex");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "hooks.json"), "{ this is not json,,, ");
+    assert.throws(() => wireCodex({ home, cliDir: join(home, ".aireins", "cli") }), /not valid JSON/);
+    // the user's file is left exactly as it was
+    assert.equal(readFileSync(join(dir, "hooks.json"), "utf8"), "{ this is not json,,, ");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

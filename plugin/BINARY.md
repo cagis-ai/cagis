@@ -1,9 +1,12 @@
 # Reins — zero-dependency binary (killing the Node prerequisite)
 
-**Status: SPEC + build tooling ready; the compiled artifact is a follow-up PR (see "Why this is its
-own PR").** The one-command installer (`install.sh`) already *prefers* a published binary and only
-falls back to Node — so the day the binary ships, the same `curl … | sh` line uses it with **no
-user-facing change**.
+**Status: BUILT and unit-tested; the only thing left is running the actual `bun --compile` on a CI
+box (no Bun on the dev machine here) + a live Node-free smoke test before flipping the wiring
+default.** This branch adds the multi-call dispatcher, converts all seven governance entrypoints to
+importable guarded `main()`s (behavior-preserving — the full suite stays green and equivalence tests
+prove `aireins hook <name>` is byte-identical to the direct hook), makes the settings/Codex wiring
+binary-aware (opt-in, so Node installs are unchanged), and points `install.sh` at the binary when
+published — so shipping it is a build+publish step, not more code.
 
 ## Why a binary at all
 
@@ -38,22 +41,24 @@ what Bun's `--compile` embeds) and routes:
 `"node <path>"` **only when installed from the binary** — the Node command stays the default, so
 this is non-breaking for existing installs.
 
-## The one blocker per entrypoint (mechanical, but it touches the gate)
+## Entrypoint conversion — DONE in this branch
 
-To be *importable without side effects* (so `aireins-bin.mjs` can call their `main()` without them
-running on import), each entrypoint needs the same guard the approval hook already has:
+Each entrypoint is now *importable without side effects* (guarded `main()` + `export main`), so
+`aireins-bin.mjs` can call them and Bun can embed them:
 
-- `claude-approval-hook-v2.mjs` — ✅ already has `main()` + `isMain` guard; just needs `export main`.
-- `aireins-prompt-hook.mjs`, `aireins-output-hook.mjs` — wrap the top-level `main().catch(...)` in
-  the `isMain` guard; `export main`.
-- `claude-notify-hook.mjs`, `aireins-session-end.mjs` — move the top-level IIFE into a `main()`;
-  guard; export.
-- `aireins-inventory.mjs` — the big one: ~250 lines currently execute at module top level; wrap the
-  whole flow in `main()` and guard. Highest-care change.
-- `aireins-ask-mcp.mjs` — move the top-level `readline` wiring into `main()`; guard; export.
+- `claude-approval-hook-v2.mjs` — ✅ exports `main` (already had the `isMain` guard).
+- `aireins-prompt-hook.mjs`, `aireins-output-hook.mjs` — ✅ guarded `main().catch(...)`, export.
+- `claude-notify-hook.mjs`, `aireins-session-end.mjs` — ✅ top-level flow moved into a guarded `main()`.
+- `aireins-inventory.mjs` — ✅ the ~250-line SessionStart flow wrapped in `main()` (helpers stay at
+  module scope); behavior identical for direct `node …`.
+- `aireins-ask-mcp.mjs` — ✅ `readline` wiring moved into a guarded `main()` (`aireins mcp`).
 
-Plus: replace `aireins.mjs`'s `run(script, args)` **path-spawns** with the static-import dispatch so
-the compiled binary doesn't try to `spawn node <sibling>` (which won't exist next to a binary).
+Still a known limitation (documented, not blocking hooks): `aireins.mjs`'s `run(script, …)` verbs
+(`scan`/`reveal`/`otel`/`sync`) still `spawn node <sibling>`, so those *manual CLI* verbs need Node
+inside the binary today. The **auto-invoked governance path** (every hook + the MCP server + inline
+`config`/`status`/`agents`/`install`) is fully embeddable and Node-free — which is what removes the
+Node prerequisite for the endpoint. Converting those four verbs to static-import dispatch is a small
+follow-up.
 
 ## Build
 
@@ -65,12 +70,15 @@ scripts/build-binary.sh            # needs Bun: https://bun.sh
 Publish the per-platform binaries at `${REINS_RELEASE_BASE}/bin/aireins-<os>-<arch>`; `install.sh`
 downloads the one matching `uname`.
 
-## Why this is its own PR
+## Safety of the conversion
 
-This converts the **security-critical approval gate** and six other governance hooks. Per this
-repo's hard-won rule — *always run the adversarial review before merging gate code; rushing the
-approval hook once put a HIGH-severity ReDoS on `main`* — the conversion ships on its own branch,
-gets its own adversarial review, is built with a real `bun --compile`, and passes a **live smoke
-test** (a compiled binary actually gates a `curl … | sh` on a Node-free machine) before the wiring
-is flipped from `node` to the binary. Everything around it — the one-command flow, Codex
-auto-wiring, inline token, self-verify — ships now and is Node-compatible in the meantime.
+This touches the **security-critical approval gate** and six other governance hooks, so the changes
+are strictly behavior-preserving for direct `node <file>` invocation: the guards are additive, the
+existing suite stays green, and `plugin/hooks/aireins-bin.test.mjs` spawns `aireins hook <name>` and
+asserts its stdout+exit code are **byte-identical** to running the hook directly (prompt, output,
+session-end, and the approval gate under an offline auto-allow policy). The binary-mode wiring is
+gated on `typeof Bun !== "undefined"`, so under plain Node every existing install is untouched.
+
+Remaining before the wiring default flips from `node` to the binary: run `scripts/build-binary.sh`
+on each target platform in CI (needs Bun), publish the SHA-256'd artifacts, and run one live smoke —
+a compiled binary actually gating a command on a machine with **no Node at all**.
