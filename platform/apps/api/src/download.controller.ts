@@ -1,19 +1,38 @@
 import { Controller, Get, NotFoundException, Param, Res } from "@nestjs/common";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
-// Public download of the hook scripts (no secrets in them — the agent token lives in
-// the user's settings.json). Lets My Agent's "Step 1" curl fetch the hook.
+// Public download of the bootstrap hook scripts (no secrets in them — the agent token lives in the
+// user's settings.json). Lets the legacy "curl the hook" setup fetch a hook. The scripts are the
+// canonical plugin copies in plugin/hooks/ — root hooks/ was removed to end detector drift (see
+// scripts/detectors-parity.test.mjs).
 @Controller("download")
 export class DownloadController {
   @Get(":file")
   serve(@Param("file") file: string, @Res() res: any) {
-    const allowed = ["claude-approval-hook-v2.mjs", "claude-approval-hook.mjs", "claude-notify-hook.mjs", "aireins-ask-mcp.mjs"];
+    // v2 approval hook only — the v1 claude-approval-hook.mjs is retired (superseded by v2; no
+    // current flow uses it and it isn't in the canonical plugin/hooks/ source).
+    const allowed = ["claude-approval-hook-v2.mjs", "claude-notify-hook.mjs", "aireins-ask-mcp.mjs"];
     if (!allowed.includes(file)) throw new NotFoundException();
-    const dir = process.env.HOOKS_DIR || join(__dirname, "..", "..", "..", "..", "hooks");
-    const path = join(dir, file);
+    const path = join(hooksDir(), file);
     if (!existsSync(path)) throw new NotFoundException();
     res.setHeader("content-type", "text/javascript; charset=utf-8");
     res.send(readFileSync(path, "utf8"));
   }
+}
+
+// Directory the hook scripts are served from. An explicit HOOKS_DIR still wins, but ONLY if it
+// exists — so a value left over from the old root-hooks/ layout (e.g. /srv/AIReins/hooks, now
+// deleted) can't 404 the endpoint; we fall back to the repo's plugin/hooks/. Walking up from
+// __dirname finds plugin/hooks/ regardless of src-vs-dist build depth.
+function hooksDir(): string {
+  const env = process.env.HOOKS_DIR;
+  if (env && existsSync(env)) return env;
+  let d = __dirname;
+  for (let i = 0; i < 8; i++) {
+    const candidate = join(d, "plugin", "hooks");
+    if (existsSync(candidate)) return candidate;
+    d = dirname(d);
+  }
+  return join(__dirname, "..", "..", "..", "..", "plugin", "hooks");
 }

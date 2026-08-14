@@ -30,8 +30,7 @@ your typed answer back — same desk-then-Slack path.
 |---|---|
 | **`platform/apps/api`** | NestJS API (`:8091`) — auth (JWT), orgs/users, **policy engine** (rules + risk-based auto-decisions + on-timeout), channels, approvals, the `/v1/*` hook gateway, the Slack delivery engine, `ask_human`, and Slack onboarding. Sequelize → Postgres. |
 | **`platform/apps/web`** | Next.js + Tailwind/shadcn dashboard (`:8090`) — login, My Agent (token + setup), Team, Policy, Integrations, Audit, Tenants (multi-tenant). |
-| **`plugin/`** | **Claude Code plugin** — one-command install of the approval hook + `ask_human` MCP + notifications. Prompts for your token (keychain); no `settings.json` editing. |
-| **`hooks/`** | Standalone scripts (zero-dep): `claude-approval-hook-v2.mjs`, `aireins-ask-mcp.mjs`, `claude-notify-hook.mjs`. |
+| **`plugin/`** | **Claude Code plugin** — one-command install of the approval hook + `ask_human` MCP + notifications. Prompts for your token (keychain); no `settings.json` editing. `plugin/hooks/` is the single source for the zero-dep hook scripts (also served by the API `/download` endpoint for legacy setup). |
 | **`platform/deploy`**, **`platform/CUTOVER.md`** | launchd agents + the cutover runbook. |
 | `src/`, `PHASE0.md` | The retired **v1 lean prototype** (raw Node/HTTP broker) — kept for reference; the product is `platform/`. |
 
@@ -59,7 +58,7 @@ docker compose up -d            # or your own Postgres on :55432
 
 # 2. API
 cd platform
-cp apps/api/.env.example apps/api/.env   # fill DATABASE_URL, SESSION_SECRET, HOOKS_DIR
+cp apps/api/.env.example apps/api/.env   # fill DATABASE_URL, SESSION_SECRET
 npm install
 npm --workspace @aireins/api run build && npm --workspace @aireins/api run start   # :8091
 
