@@ -12,7 +12,10 @@ export class DownloadController {
   serve(@Param("file") file: string, @Res() res: any) {
     // v2 approval hook only — the v1 claude-approval-hook.mjs is retired (superseded by v2; no
     // current flow uses it and it isn't in the canonical plugin/hooks/ source).
-    const allowed = ["claude-approval-hook-v2.mjs", "claude-notify-hook.mjs", "aireins-ask-mcp.mjs"];
+    // Only the single multi-call entrypoint is downloadable; it is invoked as `aireins-bin.mjs hook
+    // <name>`. The individual hook modules no longer self-execute, so serving them raw would hand out
+    // an inert (fail-open) gate. (claude-notify-hook / aireins-ask-mcp were removed in the refocus.)
+    const allowed = ["aireins-bin.mjs"];
     if (!allowed.includes(file)) throw new NotFoundException();
     const path = join(hooksDir(), file);
     if (!existsSync(path)) throw new NotFoundException();

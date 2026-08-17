@@ -39,7 +39,7 @@ aireins install --codex
 
 Either writes both files for you (backing up any existing ones): sets `codex_hooks = true` in
 `~/.codex/config.toml` and adds the Reins `PreToolUse` entry to `~/.codex/hooks.json`, pointing at
-the staged hook (`~/.aireins/cli/claude-approval-hook-v2.mjs`) with `AIREINS_SOURCE=codex`. Then
+the staged entrypoint (`~/.aireins/cli/aireins-bin.mjs hook approval`) with `AIREINS_SOURCE=codex`. Then
 **restart Codex.**
 
 **Manual** (if you'd rather not run the installer): enable `[features] codex_hooks = true` in

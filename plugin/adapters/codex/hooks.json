@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "AIREINS_SOURCE=codex node \"$HOME/.aireins/cli/claude-approval-hook-v2.mjs\"",
+            "command": "AIREINS_SOURCE=codex node \"$HOME/.aireins/cli/aireins-bin.mjs\" hook approval",
             "timeout": 600
           }
         ]

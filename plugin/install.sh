@@ -71,7 +71,7 @@ while [ $# -gt 0 ]; do
 done
 
 BIN=""       # set to a self-contained binary path, OR
-NODE=""      # node + ENTRY (aireins.mjs) when running from source/bundle
+NODE=""      # node + ENTRY (aireins-bin.mjs) when running from source/bundle
 ENTRY=""
 RUN_DESC=""
 
@@ -130,7 +130,7 @@ resolve_runtime() {
   fi
   # 2) Local checkout (pilot) — run the CLI from the repo with Node.
   if [ -n "${REINS_SRC:-}" ]; then
-    ENTRY="$REINS_SRC/plugin/hooks/aireins.mjs"
+    ENTRY="$REINS_SRC/plugin/hooks/aireins-bin.mjs"
     [ -f "$ENTRY" ] || die "REINS_SRC set but $ENTRY not found — point REINS_SRC at an AIReins checkout."
     need_node; RUN_DESC="node $ENTRY"; return 0
   fi
@@ -146,8 +146,8 @@ resolve_runtime() {
   _pkgurl="$RELEASE_BASE/aireins-cli.tar.gz"
   if fetch "$_pkgurl" "$_tmp/cli.tar.gz" 2>/dev/null && verify_sha256 "$_tmp/cli.tar.gz" "$_pkgurl"; then
     ( cd "$_tmp" && tar -xzf cli.tar.gz )
-    ENTRY="$(find "$_tmp" -name aireins.mjs 2>/dev/null | head -n1)"
-    [ -n "$ENTRY" ] || die "CLI bundle downloaded but aireins.mjs was not found inside it."
+    ENTRY="$(find "$_tmp" -name aireins-bin.mjs 2>/dev/null | head -n1)"
+    [ -n "$ENTRY" ] || die "CLI bundle downloaded but aireins-bin.mjs was not found inside it."
     need_node; RUN_DESC="node $ENTRY"; return 0
   fi
   die "No verified Reins release for $_plat at $RELEASE_BASE. Install from a checkout instead:
@@ -158,7 +158,7 @@ or point at a bundled binary/runtime with REINS_BIN=/path/to/aireins (or REINS_N
 # Print the plan WITHOUT resolving/downloading anything (findings #11).
 dry_plan() {
   if [ -n "${REINS_BIN:-}" ]; then _desc="binary $REINS_BIN"
-  elif [ -n "${REINS_SRC:-}" ]; then _desc="node $REINS_SRC/plugin/hooks/aireins.mjs"
+  elif [ -n "${REINS_SRC:-}" ]; then _desc="node $REINS_SRC/plugin/hooks/aireins-bin.mjs"
   else _desc="download from $RELEASE_BASE (binary aireins-$(os_arch), else Node bundle; SHA-256 verified)"
   fi
   say "reins-install plan (dry run — nothing downloaded, nothing changed)"
