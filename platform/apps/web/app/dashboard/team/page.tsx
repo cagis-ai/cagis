@@ -9,7 +9,7 @@ import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Slack, Key, Pencil } from "lucide-react";
+import { Plus, Trash2, Key, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Per-user capability toggles (default on). Disabling makes the agent work as normal for that area.
@@ -43,11 +43,6 @@ export default function TeamPage() {
   const [editEmail, setEditEmail] = useState("");
   const [editSaving, setEditSaving] = useState(false);
   const [editErr, setEditErr] = useState("");
-  const [slackOpen, setSlackOpen] = useState(false);
-  const [slackUsers, setSlackUsers] = useState<any[]>([]);
-  const [slackLoading, setSlackLoading] = useState(false);
-  const [picks, setPicks] = useState<Record<string, boolean>>({});
-  const [importResult, setImportResult] = useState<any[] | null>(null);
   const [pwUser, setPwUser] = useState<any | null>(null);
   const [pwValue, setPwValue] = useState("");
   const [pwSaving, setPwSaving] = useState(false);
@@ -106,28 +101,15 @@ export default function TeamPage() {
     try { await apiJson(`/users/${pwUser.id}/password`, { method: "POST", body: JSON.stringify({ newPassword: pwValue }) }); setPwDone(true); }
     catch (e: any) { setPwErr(e.message); } finally { setPwSaving(false); }
   }
-  async function openSlack() {
-    setSlackOpen(true); setImportResult(null); setPicks({}); setSlackLoading(true);
-    try { setSlackUsers(await apiJson("/onboarding/slack/users")); }
-    catch (e: any) { setErr(e.message); setSlackOpen(false); } finally { setSlackLoading(false); }
-  }
-  async function runImport() {
-    const chosen = slackUsers.filter((u) => picks[u.id]).map((u) => ({ slackUserId: u.id, username: u.name }));
-    if (!chosen.length) return;
-    setSaving(true);
-    try { setImportResult(await apiJson("/onboarding/slack/create", { method: "POST", body: JSON.stringify({ picks: chosen }) })); load(); }
-    catch (e: any) { alert(e.message); } finally { setSaving(false); }
-  }
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Team</h1>
-          <p className="text-muted-foreground">Manage employees and onboard them from Slack.</p>
+          <p className="text-muted-foreground">Manage employees.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={openSlack}><Slack className="h-4 w-4" /> Import from Slack</Button>
           <Button onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add employee</Button>
         </div>
       </div>
@@ -179,7 +161,7 @@ export default function TeamPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Slack</TH><TH>Token</TH><TH></TH></TR></THead>
+              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Token</TH><TH></TH></TR></THead>
               <TBody>
                 {users.map((u) => (
                   <TR key={u.id}>
@@ -210,7 +192,6 @@ export default function TeamPage() {
                         })}
                       </span>
                     </TD>
-                    <TD>{u.slackUserId ? <Badge variant="success">linked</Badge> : <Badge variant="muted">—</Badge>}</TD>
                     <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
                     <TD className="text-right">
                       <span className="flex gap-1 justify-end">
@@ -221,7 +202,7 @@ export default function TeamPage() {
                     </TD>
                   </TR>
                 ))}
-                {users.length === 0 && <TR><TD colSpan={6} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
+                {users.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
               </TBody>
             </Table>
           )}
@@ -270,41 +251,6 @@ export default function TeamPage() {
             </div>
             <div className="flex justify-end gap-2 pt-2"><Button type="button" variant="ghost" onClick={() => setPwUser(null)}>Cancel</Button><Button type="submit" disabled={pwSaving || pwValue.length < 8}>{pwSaving ? "Saving…" : "Set password"}</Button></div>
           </form>
-        )}
-      </Dialog>
-
-      <Dialog open={slackOpen} onClose={() => setSlackOpen(false)} title="Import from Slack" description="Each selected person gets an account and a DM with their temp password." className="max-w-xl">
-        {importResult ? (
-          <div className="space-y-2">
-            <p className="text-sm text-muted-foreground">Created {importResult.length} account(s):</p>
-            <div className="max-h-72 overflow-y-auto rounded-md border divide-y">
-              {importResult.map((r, i) => (
-                <div key={i} className="flex items-center justify-between px-3 py-2 text-sm">
-                  <span className="font-medium">{r.username}</span>
-                  {r.error ? <Badge variant="destructive">{r.error}</Badge> : (
-                    <span className="flex items-center gap-2"><span className="font-mono text-xs">{r.tempPassword}</span>{r.dmed ? <Badge variant="success">DM sent</Badge> : <Badge variant="warning">no DM</Badge>}</span>
-                  )}
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end pt-2"><Button onClick={() => setSlackOpen(false)}>Done</Button></div>
-          </div>
-        ) : slackLoading ? (
-          <div className="text-sm text-muted-foreground py-6 text-center">Loading Slack members…</div>
-        ) : (
-          <div className="space-y-3">
-            <div className="max-h-72 overflow-y-auto rounded-md border divide-y">
-              {slackUsers.map((u) => (
-                <label key={u.id} className="flex items-center gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-secondary">
-                  <input type="checkbox" checked={!!picks[u.id]} onChange={(e) => setPicks({ ...picks, [u.id]: e.target.checked })} />
-                  <span className="font-medium">{u.name}</span>
-                  <span className="text-muted-foreground">{u.realName}</span>
-                </label>
-              ))}
-              {slackUsers.length === 0 && <div className="px-3 py-6 text-center text-muted-foreground text-sm">No Slack members found.</div>}
-            </div>
-            <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => setSlackOpen(false)}>Cancel</Button><Button onClick={runImport} disabled={saving}>{saving ? "Importing…" : "Import selected"}</Button></div>
-          </div>
         )}
       </Dialog>
     </div>

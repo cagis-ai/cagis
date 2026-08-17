@@ -353,3 +353,13 @@ CREATE TABLE IF NOT EXISTS user_activity_days (
 ALTER TABLE user_activity_days ADD COLUMN IF NOT EXISTS cost_usd numeric(12,6) DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS user_activity_uniq ON user_activity_days(org_id, provider, date, actor_email);
 CREATE INDEX IF NOT EXISTS user_activity_org_date ON user_activity_days(org_id, date);
+
+-- ===== Scope refocus (Security · Governance · Cost) — drop the removed remote-approval /=====
+-- notification-channel infrastructure. Idempotent (IF EXISTS), safe to re-run. Runs AFTER the
+-- CREATE/ALTER blocks above so it also cleans a from-scratch DB provisioned by this file.
+-- Slack/Teams/Twilio/Telegram delivery, the desktop-dialog escalation ladder, and ask_human were
+-- removed from the endpoint plugin and the server API; these columns/tables are now unused.
+-- NOTE: the `approvals` table is KEPT — it's the governance-decision audit log.
+DROP TABLE IF EXISTS channels;
+ALTER TABLE users DROP COLUMN IF EXISTS slack_user_id, DROP COLUMN IF EXISTS telegram_chat_id, DROP COLUMN IF EXISTS teams_ref, DROP COLUMN IF EXISTS teams_link_code, DROP COLUMN IF EXISTS phone;
+ALTER TABLE orgs DROP COLUMN IF EXISTS approval_mode, DROP COLUMN IF EXISTS escalation_chain, DROP COLUMN IF EXISTS on_timeout;

@@ -21,23 +21,30 @@ so the real-time approval *dialog* we use in Claude Code is impossible there. Wh
 
 ### The timeout constraint (drives the whole Layer-2 design)
 Remote MCP tool calls are time-boxed: **~60s on claude.ai web**, **~4 min on Cowork/Desktop**
-(both undocumented hard walls; progress notifications do NOT extend them). So a blocking approval
-**cannot** run our 480s Slack ladder on these surfaces. Two viable patterns:
+(both undocumented hard walls; progress notifications do NOT extend them). So the gateway must
+return its policy decision (allow / deny / ask) **within that window** — it can't hold the call
+open for a long out-of-band approval flow. If a future release re-adds out-of-band approval, two
+patterns fit inside the timeout:
 
-1. **Fast-approve (blocking, short window):** the gateway tool blocks ≤ ~50s waiting for a Slack
-   approval; if approved in time → returns the result; else returns a "not approved in time —
-   approve in Slack and ask me to retry" message. Good when approvers are usually quick.
+1. **Fast-approve (blocking, short window):** the gateway tool blocks briefly waiting for an
+   out-of-band approval; if approved in time → returns the result; else returns a "not approved in
+   time — approve and ask me to retry" message. Good when approvers are usually quick.
 2. **Pre-approve / retry (non-blocking):** the gateway tool returns *immediately* with
-   `status: pending` + a Slack approval link; the human approves out-of-band; the agent (or user)
+   `status: pending` + an approval link; the human approves out-of-band; the agent (or user)
    re-invokes and the gateway now finds it **pre-approved** and runs it. No timeout risk; the
-   agent just can't proceed until approved. Recommended default for hosted surfaces.
+   agent just can't proceed until approved.
+
+> **Note (scope refocus):** the remote-approval delivery channels (Slack/Teams/Twilio/Telegram)
+> and the desktop escalation ladder were removed. The MCP gateway today enforces the policy
+> **allow / deny** decision and defers `ask`; the blocking/pre-approve patterns above are design
+> notes for a future re-add, not current behavior.
 
 ## The model: detective everywhere + preventive on MCP-routed tools
 
 | Layer | Mechanism | Surfaces | Status |
 |---|---|---|---|
 | **1. Detective / visibility** | Compliance API (conversations/actions → DLP scan, audit, alert) + Analytics API (usage/cost/adoption) | claude.ai / Chat / Cowork | **mostly built** (pollers exist) — needs a dedicated dashboard view |
-| **2. Preventive (MCP-routed tools)** | Reins **remote MCP gateway** connector → per-call policy + Slack approval (fast-approve / pre-approve) | claude.ai / Chat / Cowork | **MVP this branch** (`platform/services/mcp-gateway`) |
+| **2. Preventive (MCP-routed tools)** | Reins **remote MCP gateway** connector → per-call policy decision (allow / deny / ask) | claude.ai / Chat / Cowork | **MVP this branch** (`platform/services/mcp-gateway`) |
 | **3. Admin policy** | Enterprise admin: allowed connectors, retention, SSO/SCIM | org-wide | Anthropic-native (out of scope) |
 
 **Honest positioning:** Claude Code = *preventive* control plane (gate every side-effecting tool
@@ -60,8 +67,8 @@ A publicly-reachable **remote MCP server** (Streamable HTTP + OAuth) an org adds
 connector in claude.ai/Cowork. For each tool call it:
 1. Authenticates the caller (OAuth token → user/org), via the same agent-token/identity model.
 2. Runs the org **policy** (`/v1/policy/evaluate`) on the tool + args.
-3. `allow` → forward to the real tool / return; `deny` → refuse; `ask` → **fast-approve** (block
-   ≤ ~50s on `/v1/approvals` with a short window) or **pre-approve/retry** (return `pending`).
+3. `allow` → forward to the real tool / return; `deny` → refuse; `ask` → defer (today: refuse and
+   ask the user to escalate out-of-band; the blocking / pre-approve patterns above are a future add).
 4. Records the call for audit/DLP regardless.
 
 **Coverage:** only tools the gateway exposes (the org's sensitive operations / proxied MCP

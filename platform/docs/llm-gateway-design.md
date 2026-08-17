@@ -22,7 +22,7 @@ A new service (e.g. `:8093`, nginx `/aireins/llm`), authenticated by the agent t
 MCP gateway). Speaks the **Anthropic Messages API** first (Claude Code/Cursor), OpenAI format later
 (Codex). Must support **streaming** (SSE passthrough).
 
-## Tenant routing policy (per-org `routingPolicy` jsonb — like `permissionPolicy`/`escalationChain`)
+## Tenant routing policy (per-org `routingPolicy` jsonb — like `permissionPolicy`/`budgetPolicy`)
 ```jsonc
 {
   "enabled": false,                       // opt-in per tenant; off = gateway not used

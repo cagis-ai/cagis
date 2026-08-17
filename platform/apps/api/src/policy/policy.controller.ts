@@ -55,36 +55,6 @@ export class PolicyController {
     return { ok: true, defaultEffect: effect };
   }
 
-  @Put("timeout")
-  async setTimeout(@Req() req: any, @Body() b: any) {
-    const orgId = this.orgId(req, b?.org);
-    // "ask" = defer to the AI tool's own prompt (generic across Claude / Cursor / Codex)
-    const onTimeout = ["allow", "deny", "ask"].includes(b?.onTimeout) ? b.onTimeout : "deny";
-    await this.policy.setTimeout(orgId, onTimeout);
-    await this.audit.record(orgId, this.actor(req), "policy.timeout", null, { onTimeout });
-    return { ok: true, onTimeout };
-  }
-
-  // Enforcement mode: "ladder" (ask → Reins dialog/escalation) | "guardrails" (ask → the AI tool's
-  // own native prompt; no dialog/channels). deny/allow policy is enforced the same in both.
-  @Put("approval-mode")
-  async setApprovalMode(@Req() req: any, @Body() b: any) {
-    const orgId = this.orgId(req, b?.org);
-    const mode = b?.approvalMode === "guardrails" ? "guardrails" : "ladder";
-    const res = await this.policy.setApprovalMode(orgId, mode);
-    await this.audit.record(orgId, this.actor(req), "policy.approval-mode", null, { approvalMode: mode });
-    return { ok: true, ...res };
-  }
-
-  // Ordered escalation ladder for this org: body.chain = [{channel, windowSec}, …].
-  @Put("escalation")
-  async setEscalation(@Req() req: any, @Body() b: any) {
-    const orgId = this.orgId(req, b?.org);
-    const chain = await this.policy.setEscalationChain(orgId, b?.chain || []);
-    await this.audit.record(orgId, this.actor(req), "policy.escalation", null, { chain });
-    return { ok: true, chain };
-  }
-
   // Auto-decision per risk level (low/medium/high). effect not in allow/deny/ask clears it.
   @Put("risk")
   async setRisk(@Req() req: any, @Body() b: any) {

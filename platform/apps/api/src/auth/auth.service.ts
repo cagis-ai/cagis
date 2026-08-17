@@ -40,7 +40,6 @@ export class AuthService {
       orgId: user.orgId,
       orgName: org?.name ?? null,
       plan: org?.plan === "enterprise" ? "enterprise" : "team",
-      slackUserId: user.slackUserId ?? null,
       hasToken: !!user.apiTokenHash,
       leadsTeams: (await this.teams.count({ where: { leadUserId: user.id } })) > 0, // → team-scoped analytics access
     };

@@ -47,8 +47,6 @@ export function PolicyManager({ org }: { org?: string }) {
   useEffect(() => { load(); }, [org]);
 
   async function setDefault(effect: string) { try { await apiJson("/policy/default", { method: "PUT", body: JSON.stringify({ defaultEffect: effect, ...orgBody }) }); load(); } catch (e: any) { alert(e.message); } }
-  async function setOnTimeout(v: string) { try { await apiJson("/policy/timeout", { method: "PUT", body: JSON.stringify({ onTimeout: v, ...orgBody }) }); load(); } catch (e: any) { alert(e.message); } }
-  async function setApprovalMode(v: string) { try { await apiJson("/policy/approval-mode", { method: "PUT", body: JSON.stringify({ approvalMode: v, ...orgBody }) }); load(); } catch (e: any) { alert(e.message); } }
   async function setRisk(level: string, effect: string) { try { await apiJson("/policy/risk", { method: "PUT", body: JSON.stringify({ risk: level, effect, ...orgBody }) }); load(); } catch (e: any) { alert(e.message); } }
   async function toggleRule(r: any) { try { await apiJson(`/policy/rules/${r.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !r.enabled, ...orgBody }) }); load(); } catch (e: any) { alert(e.message); } }
   async function delRule(r: any) { if (!confirm("Delete this rule?")) return; try { await apiJson(`/policy/rules/${r.id}${qs}`, { method: "DELETE" }); load(); } catch (e: any) { alert(e.message); } }
@@ -86,30 +84,9 @@ export function PolicyManager({ org }: { org?: string }) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Enforcement mode</CardTitle>
-          <CardDescription>How an <b>ask</b> decision is handled. Deny/allow rules are enforced the same either way.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          <Select value={policy.approvalMode || "ladder"} onChange={(e) => setApprovalMode(e.target.value)}>
-            <option value="ladder">Approvals ladder — Reins dialog → Slack / channels</option>
-            <option value="guardrails">Guardrails — defer to the AI tool&apos;s own prompt (no dialog / messenger)</option>
-          </Select>
-          <p className="text-xs text-muted-foreground">{policy.approvalMode === "guardrails"
-            ? "Employees see their tool's native permission prompt on an ask — no notification channel needed. The dialog + escalation settings below are ignored in this mode."
-            : "Ask decisions run the desktop dialog, then escalate through the channels below."}</p>
-        </CardContent>
+        <CardHeader><CardTitle className="text-base">Default decision</CardTitle><CardDescription>When no rule below matches.</CardDescription></CardHeader>
+        <CardContent><Select value={policy.defaultEffect} onChange={(e) => setDefault(e.target.value)}><option value="ask">Ask</option><option value="allow">Allow</option><option value="deny">Deny</option></Select></CardContent>
       </Card>
-      <div className="grid grid-cols-2 gap-4">
-        <Card>
-          <CardHeader><CardTitle className="text-base">Default decision</CardTitle><CardDescription>When no rule matches.</CardDescription></CardHeader>
-          <CardContent><Select value={policy.defaultEffect} onChange={(e) => setDefault(e.target.value)}><option value="ask">Ask (escalate)</option><option value="allow">Allow</option><option value="deny">Deny</option></Select></CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle className="text-base">On timeout</CardTitle><CardDescription>If nobody responds in time.</CardDescription></CardHeader>
-          <CardContent><Select value={policy.onTimeout} onChange={(e) => setOnTimeout(e.target.value)}><option value="deny">Deny (fail-safe)</option><option value="allow">Allow</option><option value="ask">Defer to the AI tool's own prompt</option></Select></CardContent>
-        </Card>
-      </div>
 
       <Card>
         <CardHeader>

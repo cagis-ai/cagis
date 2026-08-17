@@ -58,16 +58,14 @@ export class ApprovalsService {
     return rows.map((r) => String(r.id));
   }
 
-  // decided: "escalated" (default — hide auto-decided), "auto" (policy only), "all".
-  private decidedWhere(decided?: string): any {
-    if (decided === "auto") return { decidedBy: "policy" };
-    if (decided === "all") return {};
-    return { decidedBy: { [Op.or]: [{ [Op.ne]: "policy" }, { [Op.is]: null }] } };
+  // status: one of the decision outcomes "allow" | "deny" | "ask"; anything else = no filter.
+  private statusWhere(status?: string): any {
+    return ["allow", "deny", "ask"].includes(status || "") ? { status } : {};
   }
 
   // Paginated, filtered audit list. scope = { orgId } (admins) or { userId } (members).
-  // Returns rows + total (for the active filter) + per-category counts (for the tabs).
-  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; decided?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
+  // Returns rows + total (for the active filter) + per-outcome counts (for the tabs).
+  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
     const base: any = {};
     if (f.orgId) base.orgId = f.orgId;
     if (f.userId) base.userId = f.userId;
@@ -93,7 +91,7 @@ export class ApprovalsService {
     const pageSize = Math.min(Math.max(Number(f.pageSize) || 25, 1), 100);
     const page = Math.max(Number(f.page) || 1, 1);
     const { rows, count } = await this.approvals.findAndCountAll({
-      where: { ...base, ...this.decidedWhere(f.decided) },
+      where: { ...base, ...this.statusWhere(f.status) },
       order: [["created_at", "DESC"]],
       limit: pageSize,
       offset: (page - 1) * pageSize,
@@ -102,9 +100,13 @@ export class ApprovalsService {
     const ids = [...new Set(rows.map((r) => r.userId).filter(Boolean))];
     const users = ids.length ? await this.users.findAll({ where: { id: { [Op.in]: ids } }, attributes: ["id", "username", "email"] }) : [];
     const byId = new Map(users.map((u) => [String(u.id), { name: u.username || null, email: u.email || null }]));
-    const all = await this.approvals.count({ where: base });
-    const auto = await this.approvals.count({ where: { ...base, decidedBy: "policy" } });
-    return { rows: rows.map((a) => this.rowView(a, byId.get(String(a.userId)))), total: count, page, pageSize, counts: { all, auto, escalated: all - auto } };
+    const [all, allow, deny, ask] = await Promise.all([
+      this.approvals.count({ where: base }),
+      this.approvals.count({ where: { ...base, status: "allow" } }),
+      this.approvals.count({ where: { ...base, status: "deny" } }),
+      this.approvals.count({ where: { ...base, status: "ask" } }),
+    ]);
+    return { rows: rows.map((a) => this.rowView(a, byId.get(String(a.userId)))), total: count, page, pageSize, counts: { all, allow, deny, ask } };
   }
 
   // Log an instant auto-decision (allow/deny by policy) to the audit trail.

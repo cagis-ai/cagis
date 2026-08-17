@@ -22,15 +22,14 @@ Two pillars:
 ┌───────────────────────────┐              ┌────────────────────────────────────────┐
 │ Claude Code + Reins plugin │              │ NestJS API  (platform/apps/api, :8091) │
 │ (plugin/hooks/, zero-dep)  │   HTTPS      │  • policy engine (rule→risk→default)    │
-│  • PreToolUse    → gate    │ ──/v1/*────▶ │  • approvals (audit trail + resolve)    │
+│  • PreToolUse    → gate    │ ──/v1/*────▶ │  • audit trail (every decision)         │
 │  • UserPromptSubmit → DLP  │ agent token  │  • DLP policy + forensic tier           │
 │  • PostToolUse → DLP/token │              │  • inventory (devices + AI assets)      │
 │  • SessionStart → inventory│              │  • usage / metering + connectors        │
-│     + policy / caps sync   │              │  • escalation dispatcher (the ladder)   │
-│  • ask_human (MCP)         │              └──────┬──────────────────┬──────────────┘
-└───────────────────────────┘                     │                  │
-                                            Next.js dashboard   Slack / Telegram /
-                                            (apps/web, :8090)   SMS / voice / Teams → 📱
+│     + policy / caps sync   │              └──────┬─────────────────────────────────┘
+└───────────────────────────┘                     │
+                                            Next.js dashboard
+                                            (apps/web, :8090)
 ```
 
 Optional per-tenant data-plane services:
@@ -39,26 +38,21 @@ Optional per-tenant data-plane services:
   front of the model API (provider routing/failover, budgets, authoritative usage records).
 - **MCP gateway** (`platform/services/mcp-gateway`) — a remote MCP connector that governs
   **hosted surfaces** (claude.ai / Cowork) which have no local hook, gating their tool calls
-  through the same policy + Slack approval path.
+  through the same org policy.
 
-## The approval flow (the core loop)
+## The gating flow (the core loop)
 
 1. The agent is about to run a tool (Bash / Write / Edit / WebFetch / Task / MCP…). Claude Code
    fires the **PreToolUse** hook (`plugin/hooks/claude-approval-hook-v2.mjs`), which blocks the
    action and POSTs to `/v1/policy/evaluate` with the employee's agent token.
 2. The **policy engine** decides, first match wins: **rule** (tool/subject regex + max-risk) →
-   **risk-based auto-decision** (low / medium / high) → **default effect**. Result is
+   **risk-based auto-decision** (low / medium / high) → **default effect**. A matched
+   **behavioral threat** can raise the effective risk (never lower it). Result is
    `allow` / `deny` / `ask`.
-3. `allow` / `deny` return immediately (and are logged). `ask` enters the **escalation ladder**:
-   a local desktop dialog first, then remote rungs (Slack → Telegram → SMS / voice → Teams),
-   each with its own window, until a human decides or the ladder times out. On timeout the
-   tenant's **on-timeout** setting decides (default **deny** — fail-safe).
-4. The decision returns to the hook, which allows or blocks the tool call. Every decision —
-   auto, human, or timeout — is persisted as an **audit** record.
-
-Approval mode is per-tenant: the **ladder** (Reins dialog + remote escalation), or
-**guardrails** (an `ask` defers to the agent's own native permission prompt; `deny`/`allow`
-are still enforced).
+3. `allow` / `deny` return immediately. An `ask` defers to the agent's own native permission
+   prompt (`deny` / `allow` are still enforced by the hook regardless).
+4. The decision returns to the hook, which allows or blocks the tool call. **Every** decision is
+   persisted as an **audit** record.
 
 ## DLP: detect + tokenize, metadata-only
 
@@ -79,8 +73,8 @@ secrets (keys / tokens / assignment-style values), plus admin-defined custom det
 
 ## Org-wide policy enforcement
 
-Policy is defined per-tenant (rules, risk policy, default / timeout, approval mode, escalation
-chain, DLP actions, capabilities) and **pushed to every endpoint**. On **SessionStart** the hook
+Policy is defined per-tenant (rules, risk policy, default effect, behavioral-threat mode,
+DLP actions, capabilities) and **pushed to every endpoint**. On **SessionStart** the hook
 pulls the tenant's DLP policy, capabilities, and Claude Code permission rules: the permission
 rules are merged into each machine's `~/.claude/settings.json` (so governance works in both the
 CLI and the desktop app), and the rest are cached for the hooks to read. MDM
@@ -102,20 +96,20 @@ the dashboard — the CISO's fleet-wide view of what AI is running where.
   **agent token** (the `/v1/*` hook gateway). All data is **org-scoped**; RBAC distinguishes
   super-admin / tenant-admin / member.
 
-## Delivery channels
+## Hosted surfaces
 
-A Slack **Socket Mode** dispatcher (outbound WebSocket — no public URL required) presents
-approval requests and settles them on the button press. Telegram, Twilio SMS / voice, and Teams
-are additional rungs on the escalation ladder. `ask_human`
-(`plugin/hooks/aireins-ask-mcp.mjs`, an MCP tool) uses the same desk-then-remote path for
-free-form questions the agent wants a human to answer.
+claude.ai / Chat / Cowork have no local hook. They're governed two ways: **detective** —
+Compliance + Analytics ingestion (activity, cost, DLP scan, audit) — and **preventive** — the
+**MCP gateway** (`platform/services/mcp-gateway`), a remote connector that runs org policy on
+each MCP-routed tool call. Built-in tools (web search, code execution) remain observe-only there.
+See `platform/docs/hosted-surface-governance.md`.
 
 ## Extending
 
 - **New agent harness** (Codex / Cursor / OpenCode / headless SDK): anything that can run a
-  pre-execution hook or an MCP callback can POST to `/v1/policy/evaluate` + `/v1/approvals` with
-  an agent token and reuse the whole pipeline.
-- **New channel**: add a delivery path alongside the Slack dispatcher; the escalation ladder
-  already fans out and accepts the first responder.
+  pre-execution hook or an MCP callback can POST to `/v1/policy/evaluate` with an agent token
+  and reuse the whole pipeline.
+- **New detector**: add a DLP detector on both the endpoint (`plugin/hooks/detectors.mjs`) and
+  the server (`platform/apps/api/src/dlp/detectors.ts`) — kept in parity by the detectors-parity test.
 
 Built by **Dinesh Kandakatla**.
