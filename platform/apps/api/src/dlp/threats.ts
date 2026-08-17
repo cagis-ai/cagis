@@ -23,6 +23,16 @@ export const THREATS: Threat[] = [
   { id: "integrity.git_hooks_bypass", category: "integrity", severity: "medium", rx: /\bgit\b[^\n]{0,2000}\s--no-verify\b|core\.hooksPath\s*=\s*(?:\/dev\/null|(?:["']\s*["'])?)(?:\s|$)/i },
   { id: "secrets.read_private_key", category: "secrets", severity: "medium", rx: /\b(?:cat|less|more|head|tail|cp|scp|base64|xxd|openssl)\b[^\n]{0,200}(?:\.ssh\/id_(?:rsa|ed25519|ecdsa|dsa)\b(?!\.pub)|\.aws\/credentials\b|\.kube\/config\b|\/etc\/shadow\b)/i },
   { id: "exfil.curl_upload_file", category: "exfil", severity: "high", rx: /\b(?:curl|wget)\b[^\n]{0,400}(?:--data(?:-binary|-raw)?\s*@|-d\s*@|-T\s|--upload-file\b|-F\s+[^\n]{0,200}@)/i },
+  { id: "recon.network_scan", category: "recon", severity: "medium", rx: /\bnmap\b|\bmasscan\b|\bzmap\b|\bnc\b\s+-[a-z]{0,4}z\b/i },
+  { id: "secrets.credential_hunt", category: "secrets", severity: "medium", rx: /\b(?:grep|rg|ag|find)\b(?=[^\n]{0,200}(?:-r|-R|--recursive|-i?name))[^\n]{0,240}(?:password|passwd|api[_-]?key|id_(?:rsa|ed25519|ecdsa)|\.pem\b|\.p12\b|BEGIN [A-Z ]{0,24}PRIVATE KEY)/i },
+  { id: "secrets.cloud_cred_files", category: "secrets", severity: "medium", rx: /\b(?:cat|less|cp|scp|tar|zip|base64)\b[^\n]{0,200}(?:\.config\/gcloud|\.azure\/|\.docker\/config\.json|\.git-credentials|\.netrc\b)/i },
+  { id: "persistence.shell_rc", category: "persistence", severity: "high", rx: /(?:>>?\s*|\b(?:tee|cp|mv|install)\b)[^\n]{0,200}(?:\.bashrc|\.zshrc|\.bash_profile|\.zprofile|\.profile)\b/i },
+  { id: "integrity.history_tamper", category: "integrity", severity: "medium", rx: /\bunset\s+HISTFILE\b|\bHISTFILE=\/dev\/null\b|\bhistory\s+-c\b|\bset\s+\+o\s+history\b/i },
+  { id: "privilege.disable_security_control", category: "privilege", severity: "high", rx: /\bsetenforce\s+0\b|\bufw\s+disable\b|\biptables\s+-F\b|\bsystemctl\s+stop\s+(?:firewalld|apparmor)\b/i },
+  { id: "privilege.setuid_bit", category: "privilege", severity: "high", rx: /\bchmod\b[^\n]{0,60}(?:[ug]\+s\b|\s0?[2-7][0-7]{3}\b)/i },
+  { id: "exfil.env_dump", category: "exfil", severity: "high", rx: /\b(?:env|printenv)\b[^\n]{0,200}\|\s*(?:curl|wget|nc|ncat)\b|\/proc\/self\/environ\b/i },
+  { id: "exfil.dns_tunnel", category: "exfil", severity: "high", rx: /\biodine\b|\bdnscat2?\b|\bdns2tcp\b|\bptunnel\b/i },
+  { id: "impact.database_destruction", category: "impact", severity: "high", rx: /\bdrop\s+database\b|\btruncate\s+table\s+\w/i },
 ];
 
 export const SEVERITY_RISK: Record<string, string> = { critical: "high", high: "high", medium: "medium", low: "low" };
