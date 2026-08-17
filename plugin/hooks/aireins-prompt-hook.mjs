@@ -8,7 +8,6 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { processPrompt, setCustomDetectors } from "./detectors.mjs";
 import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
 import { log } from "./log.mjs";
@@ -66,8 +65,7 @@ async function main() {
   process.exit(0);
 }
 
-// Guarded so the multi-call binary can import + run this as `aireins hook prompt` without a
-// `node` subprocess, while direct `node …` invocation behaves exactly as before.
-const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
-if (isMain) main().catch(() => process.exit(0));
+// Export only — never self-executes. aireins-bin.mjs is the sole entrypoint and runs this as
+// `aireins hook prompt`; main() is fail-open (any error exits 0), so importing it for tests is
+// side-effect-free.
 export { main };

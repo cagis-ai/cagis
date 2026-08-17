@@ -14,7 +14,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
 import { homedir, hostname, platform, release, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { wireCodex } from "./codex-wire.mjs";
 
@@ -109,7 +109,7 @@ async function install(args = []) {
     mkdirSync(cli, { recursive: true });
     for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
     try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
-    const target = join(cli, "aireins.mjs");
+    const target = join(cli, "aireins-bin.mjs");
     const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
     let shimmed = false;
     for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
@@ -195,11 +195,13 @@ async function registerEndpoint(url, token) {
 // event names. Native-only approval: the PreToolUse gate returns allow/deny/ask fast, so a short
 // timeout is enough (no dialog/ladder to wait on).
 export function buildHooksConfig({ cliDir, binaryPath = null }) {
-  const nodeCmd = (f) => `node ${JSON.stringify(join(cliDir, f))}`;
+  // Node and binary modes are now symmetric: every hook routes through aireins-bin's dispatch (the
+  // sole self-executing entry — the individual hook modules only export). Node → `node
+  // "<cli>/aireins-bin.mjs" hook <name>`; binary → `"<binary>" hook <name>`.
+  const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "aireins-bin.mjs"))} hook ${name}`;
   const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
-  const c = binaryPath
-    ? { prompt: binCmd("prompt"), approval: binCmd("approval"), output: binCmd("output"), inventory: binCmd("inventory"), sessionEnd: binCmd("session-end") }
-    : { prompt: nodeCmd("aireins-prompt-hook.mjs"), approval: nodeCmd("claude-approval-hook-v2.mjs"), output: nodeCmd("aireins-output-hook.mjs"), inventory: nodeCmd("aireins-inventory.mjs"), sessionEnd: nodeCmd("aireins-session-end.mjs") };
+  const cmd = binaryPath ? binCmd : nodeCmd;
+  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end") };
   const hooks = {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
     PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 30 }] }],
@@ -326,8 +328,8 @@ function help() {
   console.log("  aireins help");
 }
 
-// Exported so the multi-call binary (aireins-bin.mjs) can dispatch CLI verbs without re-running this
-// module's top level. Guarded below so `node aireins.mjs …` and test imports don't collide.
+// Exported so aireins-bin.mjs (the sole self-executing entry) dispatches CLI verbs to it. This
+// module never self-executes — `aireins <verb>` runs `aireins-bin.mjs`, which calls runCli.
 export function runCli(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
@@ -336,12 +338,9 @@ export function runCli(argv = process.argv.slice(2)) {
     case "scan": return run("aireins-scan.mjs", rest);
     case "agents": return run("aireins-agents.mjs", rest);
     case "otel": return run("aireins-otel-setup.mjs", rest);
-    case "sync": return run("aireins-inventory.mjs", rest);
+    case "sync": return run("aireins-bin.mjs", ["hook", "inventory", ...rest]);
     case "status": return status();
     case "install": return install(rest);
     default: return help();
   }
 }
-
-const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
-if (isMain) runCli();

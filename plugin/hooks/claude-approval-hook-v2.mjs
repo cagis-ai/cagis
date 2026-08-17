@@ -13,7 +13,7 @@
 // Zero dependencies (Node built-ins only). Fast by design: one policy call (6s cap), then emit.
 
 import { readFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { scanText, setCustomDetectors } from "./detectors.mjs";
@@ -233,19 +233,10 @@ async function main() {
  }
 }
 
-// Runs when executed directly (`node …`) or dispatched by the binary; importing for unit tests must
-// not consume stdin or contact the server (main() is not called on import). main() self-guards, so
-// both entry paths fail safe rather than crashing the gate.
-const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
-// Belt-and-suspenders: main() self-guards, but if even failClosed's stdout.write throws (broken
-// pipe), this top-level catch still emits a deny and exits 0 — the gate never returns without a
-// decision (a crashed/silent PreToolUse hook is treated as ALLOW by Claude Code).
-if (isMain) main().catch(() => {
-  try { process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Reins: gate crashed — failing closed." } })); } catch { /* stdout gone */ }
-  process.exit(0);
-});
-
-// `main` is exported so the multi-call binary (aireins-bin.mjs → `aireins hook approval`) can run
-// this gate without a `node` subprocess; the isMain guard keeps direct `node …` and unit-test
-// imports side-effect-free. The rest are exported for unit tests.
+// This module only EXPORTS — it never self-executes. aireins-bin.mjs is the sole entrypoint and runs
+// the gate via `aireins hook approval` (both under plain Node and in the compiled binary). It calls
+// `main()`, whose top-level try/catch already fails safe (emits a decision) on any error, so the
+// gate never returns without a decision (a crashed/silent PreToolUse hook is treated as ALLOW by
+// Claude Code). Importing for unit tests consumes no stdin and contacts no server. The rest are
+// exported for unit tests.
 export { main, bashRisk, matchesAny, detokenize, scannableText, describe, adjustForDenyOnly };

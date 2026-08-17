@@ -20,14 +20,14 @@ import { homedir } from "node:os";
 // a user's own Codex hooks). Present in every command string we generate.
 const REINS_MARK = /claude-approval-hook-v2\.mjs|AIREINS_SOURCE=codex/;
 
-// The Codex Bash PreToolUse command. AIREINS_SOURCE=codex switches the SHARED Reins hook into
-// deny-only mode (Codex honors only a `deny` decision). When installed from the zero-dep binary,
-// route to `<binary> hook approval` (no `node`); otherwise `node <staged hook path>` (absolute, so
-// it doesn't depend on shell $HOME expansion).
+// The Codex Bash PreToolUse command. AIREINS_SOURCE=codex switches the SHARED Reins gate into
+// deny-only mode (Codex honors only a `deny` decision). Both forms route through aireins-bin (the
+// sole self-executing entry): the zero-dep binary as `<binary> hook approval` (no `node`), otherwise
+// `node "<staged>/aireins-bin.mjs" hook approval` (absolute, so it doesn't depend on shell $HOME
+// expansion).
 export function codexHookCommand(cliDir, binaryPath) {
   if (binaryPath) return `AIREINS_SOURCE=codex ${JSON.stringify(binaryPath)} hook approval`;
-  const hook = join(cliDir, "claude-approval-hook-v2.mjs");
-  return `AIREINS_SOURCE=codex node ${JSON.stringify(hook)}`;
+  return `AIREINS_SOURCE=codex node ${JSON.stringify(join(cliDir, "aireins-bin.mjs"))} hook approval`;
 }
 
 // Table-aware because Codex reads specifically `[features].codex_hooks`: a `codex_hooks` key at the
@@ -135,18 +135,5 @@ export function wireCodex({ home = homedir(), cliDir = join(homedir(), ".aireins
   return { cfgPath, hooksPath, command, changedConfig, changedHooks };
 }
 
-// --- CLI: `node codex-wire.mjs` wires Codex standalone (uses the staged ~/.aireins/cli hook). ---
-function main() {
-  try {
-    const r = wireCodex();
-    console.log("Wired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
-    console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
-    console.log(`  → ${r.hooksPath}  (Bash → Reins adapter, source=codex)`);
-  } catch (e) {
-    console.error(`Could not wire Codex: ${e?.message || e}`);
-    process.exit(1);
-  }
-}
-// import.meta.main is the only reliable entry check inside a Bun --compile binary (argv[1] is a
-// user arg there, not the module path); fall back to the argv/url comparison on older Node.
-if (import.meta.main ?? (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href)) main();
+// Export only — never self-executes. `aireins install --codex` calls wireCodex() directly (via
+// aireins.mjs → aireins-bin.mjs, the sole self-executing entry), so there is no standalone CLI here.

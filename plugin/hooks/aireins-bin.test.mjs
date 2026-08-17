@@ -27,10 +27,13 @@ function runScript(file, argv, stdin, extraEnv = {}) {
 
 // ---- buildHooksConfig (pure) ----------------------------------------------
 
-test("buildHooksConfig node mode → `node <path>` commands, no MCP, no Notification", () => {
+test("buildHooksConfig node mode → `node <aireins-bin> hook <name>` commands, no MCP, no Notification", () => {
   const { hooks, mcpServers } = buildHooksConfig({ cliDir: "/c" });
-  assert.equal(hooks.PreToolUse[0].hooks[0].command, 'node "/c/claude-approval-hook-v2.mjs"');
-  assert.equal(hooks.SessionStart[0].hooks[0].command, 'node "/c/aireins-inventory.mjs"');
+  assert.equal(hooks.PreToolUse[0].hooks[0].command, 'node "/c/aireins-bin.mjs" hook approval');
+  assert.equal(hooks.SessionStart[0].hooks[0].command, 'node "/c/aireins-bin.mjs" hook inventory');
+  assert.equal(hooks.UserPromptSubmit[0].hooks[0].command, 'node "/c/aireins-bin.mjs" hook prompt');
+  assert.equal(hooks.PostToolUse[0].hooks[0].command, 'node "/c/aireins-bin.mjs" hook output');
+  assert.equal(hooks.SessionEnd[0].hooks[0].command, 'node "/c/aireins-bin.mjs" hook session-end');
   assert.equal(mcpServers, undefined, "ask_human MCP removed");
   assert.equal(hooks.Notification, undefined, "Slack notify hook removed");
 });
@@ -57,44 +60,45 @@ test("dispatch: `agents` routes to the CLI (lists agents, read-only)", () => {
   assert.match(r.stdout, /AI coding agents on this machine/);
 });
 
-// ---- equivalence: `aireins hook <name>` == running the hook directly ------
-// (proves the guarded-main conversion preserved behavior and the dispatcher wires it correctly)
+// ---- `aireins hook <name>` outcomes ---------------------------------------
+// The individual hook modules no longer self-execute (aireins-bin is the sole entrypoint), so we
+// assert the OUTCOME of dispatching each hook through the binary directly.
 
 const OFFLINE = { AIREINS_POLICY_URL: "http://127.0.0.1:1/v1/policy/evaluate", AIREINS_APPROVALS_URL: "http://127.0.0.1:1/v1/approvals" };
 
-test("equivalence: hook prompt (clean prompt → silent allow)", () => {
+test("hook prompt: clean prompt → exit 0, no stdout", () => {
   const stdin = JSON.stringify({ prompt: "hello world, nothing secret here" });
-  const direct = runScript("aireins-prompt-hook.mjs", [], stdin);
   const viaBin = runScript("aireins-bin.mjs", ["hook", "prompt"], stdin);
-  assert.deepEqual(viaBin, direct);
-});
-
-test("equivalence: hook output (clean output → silent)", () => {
-  const stdin = JSON.stringify({ tool_name: "Bash", tool_output: "just some normal output" });
-  const direct = runScript("aireins-output-hook.mjs", [], stdin);
-  const viaBin = runScript("aireins-bin.mjs", ["hook", "output"], stdin);
-  assert.deepEqual(viaBin, direct);
-});
-
-test("equivalence: hook session-end (clears vault → exit 0, no stdout)", () => {
-  const stdin = JSON.stringify({ session_id: "sess-xyz" });
-  const direct = runScript("aireins-session-end.mjs", [], stdin);
-  const viaBin = runScript("aireins-bin.mjs", ["hook", "session-end"], stdin);
-  assert.deepEqual(viaBin, direct);
   assert.equal(viaBin.code, 0);
+  assert.equal(viaBin.stdout, "");
 });
 
-test("equivalence: hook approval (offline auto-allow policy → identical decision)", () => {
+test("hook output: clean output → exit 0, no stdout", () => {
+  const stdin = JSON.stringify({ tool_name: "Bash", tool_output: "just some normal output" });
+  const viaBin = runScript("aireins-bin.mjs", ["hook", "output"], stdin);
+  assert.equal(viaBin.code, 0);
+  assert.equal(viaBin.stdout, "");
+});
+
+test("hook session-end: clears vault → exit 0, no stdout", () => {
+  const stdin = JSON.stringify({ session_id: "sess-xyz" });
+  const viaBin = runScript("aireins-bin.mjs", ["hook", "session-end"], stdin);
+  assert.equal(viaBin.code, 0);
+  assert.equal(viaBin.stdout, "");
+});
+
+test("hook approval: offline auto-allow policy → a PreToolUse allow decision", () => {
   const home = mkdtempSync(join(tmpdir(), "reins-pol-"));
   try {
     const policy = join(home, "policy.json");
     writeFileSync(policy, JSON.stringify({ autoAllowTools: ["Bash"] }));
     const env = { ...OFFLINE, AIREINS_POLICY_FILE: policy, AIREINS_LOCAL_PROMPT: "off" };
     const stdin = JSON.stringify({ tool_name: "Bash", tool_input: { command: "echo hi" } });
-    const direct = runScript("claude-approval-hook-v2.mjs", [], stdin, env);
     const viaBin = runScript("aireins-bin.mjs", ["hook", "approval"], stdin, env);
-    assert.deepEqual(viaBin, direct);
-    assert.match(viaBin.stdout, /"permissionDecision":"allow"/);
+    assert.equal(viaBin.code, 0);
+    const out = JSON.parse(viaBin.stdout).hookSpecificOutput;
+    assert.equal(out.hookEventName, "PreToolUse");
+    assert.equal(out.permissionDecision, "allow");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

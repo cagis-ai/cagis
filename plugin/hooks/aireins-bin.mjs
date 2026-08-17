@@ -7,9 +7,13 @@
 //   aireins hook <approval|prompt|output|inventory|session-end>          run that hook (stdin→stdout)
 //   aireins <config|status|agents|install|scan|reveal|otel|sync|help>    the CLI (aireins.mjs)
 //
-// Under plain Node the individual scripts still run directly (each keeps its own guarded `main`);
-// this file just gives the compiler a single graph to embed. See plugin/BINARY.md.
-import { pathToFileURL } from "node:url";
+// This is the SOLE self-executing entrypoint: it unconditionally dispatches on argv. Every other
+// module in the bundle ONLY exports (no `import.meta.main`, no self-run) — so in BOTH plain Node
+// (`node aireins-bin.mjs <verb>`) and the compiled binary (`<binary> <verb>`), importing any hook
+// runs nothing on its own and only this file drives execution. That removes the reliance on
+// `import.meta.main`, which is unreliable inside a Bun `--compile` binary (there every embedded
+// module would self-execute on import, so the gate emitted foreign output / ran side effects
+// instead of a single decision). See plugin/BINARY.md.
 import { main as approval } from "./claude-approval-hook-v2.mjs";
 import { main as prompt } from "./aireins-prompt-hook.mjs";
 import { main as output } from "./aireins-output-hook.mjs";
@@ -30,10 +34,9 @@ export function dispatch(argv) {
   return runCli(argv);
 }
 
-// In a Bun `--compile` standalone binary, import.meta.url is a virtual `$bunfs/…` path that never
-// equals process.argv[1] (the real executable), so the argv comparison alone would be false and the
-// binary would be a silent no-op — the gate would emit no decision and fail OPEN. import.meta.main
-// (true for the entry module in Bun/Deno and Node >= 24.2; undefined on older Node) is the reliable
-// entry check; fall back to the argv comparison when it's undefined.
-const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
-if (isMain) dispatch(process.argv.slice(2));
+// Unconditional: this module is only ever loaded as the process entrypoint (directly via `node`
+// or as the compiled binary) — nothing imports it. No `import.meta.main` guard: that check is
+// unreliable in a Bun `--compile` binary, and here it is unnecessary because this is the one and
+// only self-executing module. Tests spawn it as a subprocess (`node aireins-bin.mjs <verb>`), never
+// import it, so the top-level dispatch runs only for a real invocation.
+dispatch(process.argv.slice(2));

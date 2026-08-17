@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync } from "node:fs";
 import { homedir, hostname, platform, release } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
 
@@ -147,7 +147,7 @@ function stageCli() {
   try { copyFileSync(join(here, "..", ".claude-plugin", "plugin.json"), join(cliDir, "plugin.json")); } catch { /* version "?" */ }
   const binDir = join(HOME, ".local", "bin");
   const shimPath = join(binDir, "aireins");
-  const shim = `#!/bin/sh\nexec "${process.execPath}" "${join(cliDir, "aireins.mjs")}" "$@"\n`;
+  const shim = `#!/bin/sh\nexec "${process.execPath}" "${join(cliDir, "aireins-bin.mjs")}" "$@"\n`;
   let cur = ""; try { cur = readFileSync(shimPath, "utf8"); } catch { /* none */ }
   if (cur !== shim) { mkdirSync(binDir, { recursive: true }); writeFileSync(shimPath, shim); chmodSync(shimPath, 0o755); }
 }
@@ -267,7 +267,6 @@ function main() {
   }
 }
 
-// Guarded so the multi-call binary can run this as `aireins hook inventory`; direct `node …` unchanged.
-const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
-if (isMain) main();
+// Export only — never self-executes. aireins-bin.mjs is the sole entrypoint and runs this as
+// `aireins hook inventory` (also reached via `aireins sync`).
 export { main };
