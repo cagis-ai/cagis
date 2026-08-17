@@ -18,6 +18,6 @@ async function main() {
 }
 
 // Guarded so the multi-call binary can run this as `aireins hook session-end`; direct `node …` unchanged.
-const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
 if (isMain) main().catch(() => process.exit(0));
 export { main };

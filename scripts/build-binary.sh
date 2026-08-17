@@ -1,35 +1,55 @@
 #!/bin/sh
-# Build the zero-dependency `aireins` binary (removes the Node prerequisite on the endpoint, so the
-# one-command install.sh matches Numbat's single-static-binary experience). Uses Bun's --compile.
+# Build the zero-dependency `aireins` binary with Bun's --compile, so the endpoint's governance runs
+# with no Node installed (matches Numbat's single-static-binary experience). Shared by CI
+# (.github/workflows/release-binary.yml) and local builds.
 #
-# Status: the multi-call entrypoint this compiles (plugin/hooks/aireins-bin.mjs) is the follow-up
-# described in plugin/BINARY.md. Until it exists, this script explains what's needed and exits 2 —
-# it never emits a half-working binary (aireins.mjs alone spawns sibling hooks by path and would
-# break when compiled). Run this in CI on each target platform once the entrypoint lands.
+#   scripts/build-binary.sh [TARGET] [OUTDIR]
+#     TARGET  os-arch: linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64  (default: this host)
+#     OUTDIR  default dist/bin
 #
-#   scripts/build-binary.sh [OUTDIR]     # default OUTDIR=dist/bin
+# Produces OUTDIR/aireins-<TARGET> and OUTDIR/aireins-<TARGET>.sha256. When TARGET is this host's
+# platform it also SMOKE-tests the binary (a compiled `aireins hook approval` MUST emit a decision —
+# this is the check that catches the import.meta.main / import-side-effect class of bug that only
+# surfaces in the compiled binary, never under Node).
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-OUT="${1:-$ROOT/dist/bin}"
 ENTRY="$ROOT/plugin/hooks/aireins-bin.mjs"
 
-command -v bun >/dev/null 2>&1 || {
-  echo "Bun is required to compile the binary. Install it:" >&2
-  echo "  curl -fsSL https://bun.sh/install | bash" >&2
-  exit 1
+host_target() {
+  _os=$(uname -s | tr '[:upper:]' '[:lower:]')            # linux | darwin
+  _arch=$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/;s/arm64/arm64/')
+  printf '%s-%s' "$_os" "$_arch"
 }
+TARGET="${1:-$(host_target)}"
+OUT="${2:-$ROOT/dist/bin}"
+BIN="$OUT/aireins-$TARGET"
 
-if [ ! -f "$ENTRY" ]; then
-  echo "Multi-call entrypoint not found: $ENTRY" >&2
-  echo "The zero-dep binary needs the dispatcher + guarded hooks described in plugin/BINARY.md." >&2
-  echo "That conversion (it touches the approval gate) is its own reviewed PR — see BINARY.md." >&2
-  exit 2
-fi
+command -v bun >/dev/null 2>&1 || {
+  echo "Bun is required: curl -fsSL https://bun.sh/install | bash" >&2; exit 1; }
+[ -f "$ENTRY" ] || { echo "Entry not found: $ENTRY" >&2; exit 2; }
 
 mkdir -p "$OUT"
-plat="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')"
-echo "Compiling $ENTRY → $OUT/aireins-$plat (Bun --compile)…"
-bun build "$ENTRY" --compile --outfile "$OUT/aireins-$plat"
-echo "Done: $OUT/aireins-$plat"
-echo "Smoke: printf '{}' | '$OUT/aireins-$plat' hook approval   # should emit a PreToolUse decision"
+echo "Compiling $ENTRY → $BIN (--target=bun-$TARGET)…"
+bun build "$ENTRY" --compile --target="bun-$TARGET" --outfile "$BIN"
+
+# Checksum (fail-closed install.sh verifies this).
+if command -v shasum >/dev/null 2>&1; then ( cd "$OUT" && shasum -a 256 "aireins-$TARGET" > "aireins-$TARGET.sha256" )
+elif command -v sha256sum >/dev/null 2>&1; then ( cd "$OUT" && sha256sum "aireins-$TARGET" > "aireins-$TARGET.sha256" )
+else echo "warn: no sha256 tool; skipping checksum" >&2; fi
+
+# Smoke — only when the built target can run on this host.
+if [ "$TARGET" = "$(host_target)" ]; then
+  echo "Smoke: aireins hook approval must emit a decision…"
+  _tmp="$(mktemp -d)"
+  _out="$(printf '{"tool_name":"Bash","tool_input":{"command":"ls"}}' | HOME="$_tmp" AIREINS_POLICY_URL="http://127.0.0.1:1/x" "$BIN" hook approval || true)"
+  rm -rf "$_tmp"
+  case "$_out" in
+    *'"permissionDecision"'*) echo "  ✓ gate emitted a decision" ;;
+    *) echo "  ✗ SMOKE FAILED — binary did not emit a PreToolUse decision. Output was:" >&2; echo "$_out" >&2; exit 3 ;;
+  esac
+else
+  echo "Cross-compiled ($TARGET != $(host_target)) — skipping runtime smoke (do it on a native runner)."
+fi
+
+echo "Done: $BIN"

@@ -1,0 +1,78 @@
+name: release-binary
+
+# Builds the zero-dependency `aireins` binary for every endpoint platform, SMOKE-tests each one
+# natively (a compiled `aireins hook approval` must emit a gate decision — catches the class of
+# bug that only surfaces in the compiled binary), and publishes the binaries + a Node bundle as
+# release assets. install.sh fetches these from the release's `latest/download`.
+#
+# Triggers: publishing a GitHub Release (attaches to that release), or a manual run with a tag.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the binaries to (leave blank to only build + smoke)"
+        required: false
+
+permissions:
+  contents: write # upload release assets
+
+jobs:
+  binary:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64,    runner: ubuntu-latest }
+          - { target: linux-arm64,  runner: ubuntu-24.04-arm } # GitHub-hosted arm64 Linux runner
+          - { target: darwin-arm64, runner: macos-latest }
+          - { target: darwin-x64,   runner: macos-13 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: latest }
+      # Builds the native target AND runs the runtime smoke (scripts/build-binary.sh smokes when the
+      # target matches the host, which it always does here — one native runner per target).
+      - name: Build + smoke
+        env:
+          TARGET: ${{ matrix.target }}
+        run: sh scripts/build-binary.sh "$TARGET" dist/bin
+      - name: Attach to release
+        if: ${{ github.event.release.tag_name != '' || github.event.inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: gh release upload "$TAG" "dist/bin/aireins-$TARGET" "dist/bin/aireins-$TARGET.sha256" --clobber
+      - name: Upload build artifact (when no release tag)
+        if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aireins-${{ matrix.target }}
+          path: dist/bin/aireins-${{ matrix.target }}*
+
+  # Node-runtime bundle: the fallback install.sh uses when no compiled binary matches the host but
+  # Node (>= 22.6) is present (e.g. where Claude Code CLI is installed). Tars the hooks + manifest.
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack the Node bundle
+        run: |
+          mkdir -p dist
+          tar -czf dist/aireins-cli.tar.gz -C plugin hooks .claude-plugin
+          ( cd dist && sha256sum aireins-cli.tar.gz > aireins-cli.tar.gz.sha256 )
+      - name: Attach to release
+        if: ${{ github.event.release.tag_name != '' || github.event.inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: gh release upload "$TAG" dist/aireins-cli.tar.gz dist/aireins-cli.tar.gz.sha256 --clobber
+      - name: Upload build artifact (when no release tag)
+        if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
+        uses: actions/upload-artifact@v4
+        with: { name: aireins-cli-bundle, path: dist/aireins-cli.tar.gz* }

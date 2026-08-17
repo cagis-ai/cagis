@@ -25,7 +25,10 @@ TOKEN=""
 URL=""
 WANT_CODEX=1
 DRY_RUN=0
-RELEASE_BASE="${REINS_RELEASE_BASE:-https://get.reins.sh}"
+# Release assets are published by .github/workflows/release-binary.yml to the GitHub Release; the
+# `latest/download` path always resolves to the newest release's assets. Override for a mirror/CDN
+# (e.g. a future get.reins.sh) via REINS_RELEASE_BASE.
+RELEASE_BASE="${REINS_RELEASE_BASE:-https://github.com/dinesh2648/AIReins/releases/latest/download}"
 
 die() { printf 'reins-install: %s\n' "$1" >&2; exit 1; }
 say() { printf '%s\n' "$1"; }
@@ -134,7 +137,7 @@ resolve_runtime() {
   # 3) Remote release — a compiled binary (preferred), else the Node bundle. Both SHA-256 verified.
   _plat="$(os_arch)"
   _tmp="$(mktemp -d "${TMPDIR:-/tmp}/reins-install.XXXXXX")"   # exec runs from here, so it must persist
-  _binurl="$RELEASE_BASE/bin/aireins-$_plat"
+  _binurl="$RELEASE_BASE/aireins-$_plat"
   if fetch "$_binurl" "$_tmp/aireins" 2>/dev/null && ! looks_like_html "$_tmp/aireins"; then
     verify_sha256 "$_tmp/aireins" "$_binurl" \
       || die "Downloaded binary failed SHA-256 verification ($_binurl.sha256) — refusing to run it."
