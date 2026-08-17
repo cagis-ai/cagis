@@ -343,5 +343,5 @@ export function runCli(argv = process.argv.slice(2)) {
   }
 }
 
-const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
 if (isMain) runCli();

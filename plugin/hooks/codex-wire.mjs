@@ -147,4 +147,6 @@ function main() {
     process.exit(1);
   }
 }
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) main();
+// import.meta.main is the only reliable entry check inside a Bun --compile binary (argv[1] is a
+// user arg there, not the module path); fall back to the argv/url comparison on older Node.
+if (import.meta.main ?? (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href)) main();

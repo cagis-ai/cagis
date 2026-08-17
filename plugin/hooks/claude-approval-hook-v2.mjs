@@ -236,7 +236,7 @@ async function main() {
 // Runs when executed directly (`node …`) or dispatched by the binary; importing for unit tests must
 // not consume stdin or contact the server (main() is not called on import). main() self-guards, so
 // both entry paths fail safe rather than crashing the gate.
-const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
 // Belt-and-suspenders: main() self-guards, but if even failClosed's stdout.write throws (broken
 // pipe), this top-level catch still emits a deny and exits 0 — the gate never returns without a
 // decision (a crashed/silent PreToolUse hook is treated as ALLOW by Claude Code).

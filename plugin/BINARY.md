@@ -1,12 +1,31 @@
 # Reins — zero-dependency binary (killing the Node prerequisite)
 
-**Status: BUILT and unit-tested; the only thing left is running the actual `bun --compile` on a CI
-box (no Bun on the dev machine here) + a live Node-free smoke test before flipping the wiring
-default.** This branch adds the multi-call dispatcher, converts all seven governance entrypoints to
-importable guarded `main()`s (behavior-preserving — the full suite stays green and equivalence tests
-prove `aireins hook <name>` is byte-identical to the direct hook), makes the settings/Codex wiring
-binary-aware (opt-in, so Node installs are unchanged), and points `install.sh` at the binary when
-published — so shipping it is a build+publish step, not more code.
+**Status: BUILT and SMOKE-VERIFIED.** Compiled with Bun 1.3.14 → a 61 MB self-contained binary
+(11 modules bundled); `aireins hook approval|prompt|output|session-end`, `hook <bad>` (exit 2),
+Codex deny-only, and the `config|status|agents` CLI verbs all pass a native smoke. `scripts/build-binary.sh`
+does build + checksum + smoke, and `.github/workflows/release-binary.yml` builds + smokes all four
+platforms (linux/darwin × x64/arm64) natively and publishes them (+ a Node bundle) as GitHub Release
+assets; `install.sh` fetches from the release's `latest/download` with SHA-256 verification.
+
+> **Compile-only bug this caught (why the local smoke mattered):** the per-module `if (isMain) main()`
+> guards used an argv/URL comparison that is WRONG inside a Bun `--compile` binary (argv[1] is a user
+> arg there, not the module path) — so *every* embedded module self-executed on import, and
+> `aireins hook approval` ran the inventory hook + wired Codex + printed help instead of gating. No
+> Node test could surface it. Fixed by switching every guard to `import.meta.main ?? <argv fallback>`.
+>
+> **Build-time enforcement (the load-bearing defense):** the source fix worked on ~35/36 builds, but
+> an adversarial review reproduced one build where the artifact still self-executed foreign modules —
+> variance *across builds* (a stale bundle/cache input), not across runs of one artifact. Since a
+> compiled binary is deterministic, the guarantee is: **a build that passes the smoke gates correctly
+> at runtime.** So `build-binary.sh`'s smoke is now STRICT — it asserts the whole stdout parses as
+> *exactly one* `PreToolUse` decision (a substring check passed when foreign output was *also*
+> present) and that no `~/.codex` side effect happened. Any bad build fails the CI job → it is never
+> published. **Recommended follow-up (defense-in-depth):** drop the reliance on `import.meta.main`
+> entirely — make `aireins-bin.mjs` the *only* module that self-executes (unconditionally dispatch)
+> and remove `if (isMain) main()` from every other module, wiring all invocations through
+> `aireins-bin <verb>`; this also fixes the `run()`-spawn CLI verbs under `--compile`.
+>
+> The remaining step to ship is operational: cut a release tag so the workflow publishes the artifacts.
 
 ## Why a binary at all
 

@@ -66,4 +66,4 @@ function main() {
   console.log("\nRead-only: only local config was inspected; nothing was changed.");
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) main();
+if (import.meta.main ?? (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href)) main();
