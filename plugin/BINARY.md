@@ -12,7 +12,20 @@ assets; `install.sh` fetches from the release's `latest/download` with SHA-256 v
 > arg there, not the module path) — so *every* embedded module self-executed on import, and
 > `aireins hook approval` ran the inventory hook + wired Codex + printed help instead of gating. No
 > Node test could surface it. Fixed by switching every guard to `import.meta.main ?? <argv fallback>`.
-> The remaining step is only operational: cut a release tag so the workflow publishes the artifacts.
+>
+> **Build-time enforcement (the load-bearing defense):** the source fix worked on ~35/36 builds, but
+> an adversarial review reproduced one build where the artifact still self-executed foreign modules —
+> variance *across builds* (a stale bundle/cache input), not across runs of one artifact. Since a
+> compiled binary is deterministic, the guarantee is: **a build that passes the smoke gates correctly
+> at runtime.** So `build-binary.sh`'s smoke is now STRICT — it asserts the whole stdout parses as
+> *exactly one* `PreToolUse` decision (a substring check passed when foreign output was *also*
+> present) and that no `~/.codex` side effect happened. Any bad build fails the CI job → it is never
+> published. **Recommended follow-up (defense-in-depth):** drop the reliance on `import.meta.main`
+> entirely — make `aireins-bin.mjs` the *only* module that self-executes (unconditionally dispatch)
+> and remove `if (isMain) main()` from every other module, wiring all invocations through
+> `aireins-bin <verb>`; this also fixes the `run()`-spawn CLI verbs under `--compile`.
+>
+> The remaining step to ship is operational: cut a release tag so the workflow publishes the artifacts.
 
 ## Why a binary at all
 

@@ -38,16 +38,26 @@ if command -v shasum >/dev/null 2>&1; then ( cd "$OUT" && shasum -a 256 "aireins
 elif command -v sha256sum >/dev/null 2>&1; then ( cd "$OUT" && sha256sum "aireins-$TARGET" > "aireins-$TARGET.sha256" )
 else echo "warn: no sha256 tool; skipping checksum" >&2; fi
 
-# Smoke — only when the built target can run on this host.
+# Smoke — only when the built target can run on this host. This is the LOAD-BEARING gate: a compiled
+# binary is a deterministic artifact, so a build that passes here gates correctly at runtime. It must
+# catch the compile-only fail-open class where an embedded module self-executes on import (the gate
+# then emits no/extra output → Claude Code can't parse a decision → treats the tool as ALLOW, and a
+# self-run codex-wire silently writes ~/.codex). So we assert the WHOLE stdout is EXACTLY one
+# PreToolUse decision (a substring check is too weak — it passes when foreign output is ALSO present)
+# and that no foreign side effect (~/.codex) happened.
 if [ "$TARGET" = "$(host_target)" ]; then
-  echo "Smoke: aireins hook approval must emit a decision…"
+  echo "Smoke: 'aireins hook approval' must emit EXACTLY one PreToolUse decision, with no side effects…"
   _tmp="$(mktemp -d)"
-  _out="$(printf '{"tool_name":"Bash","tool_input":{"command":"ls"}}' | HOME="$_tmp" AIREINS_POLICY_URL="http://127.0.0.1:1/x" "$BIN" hook approval || true)"
+  _out="$(printf '{"tool_name":"Bash","tool_input":{"command":"ls"}}' | HOME="$_tmp" AIREINS_POLICY_URL="http://127.0.0.1:1/x" "$BIN" hook approval 2>/dev/null || true)"
+  # The whole stdout must parse as ONE JSON object that is a PreToolUse decision. Any prepended
+  # inventory JSON / "Wired Codex" / help text makes JSON.parse of the whole string fail → smoke fails.
+  printf '%s' "$_out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const h=JSON.parse(s).hookSpecificOutput;process.exit(h&&h.hookEventName==="PreToolUse"&&typeof h.permissionDecision==="string"?0:1)}catch{process.exit(1)}})' \
+    || { echo "  ✗ SMOKE FAILED: stdout was not exactly one PreToolUse decision (a foreign module likely self-executed). Output was:" >&2; printf '%s\n' "$_out" >&2; rm -rf "$_tmp"; exit 3; }
+  # The approval gate never touches ~/.codex; if it exists, codex-wire self-executed on import.
+  if [ -e "$_tmp/.codex" ]; then
+    echo "  ✗ SMOKE FAILED: the gate created \$HOME/.codex — codex-wire self-executed on import." >&2; rm -rf "$_tmp"; exit 3; fi
   rm -rf "$_tmp"
-  case "$_out" in
-    *'"permissionDecision"'*) echo "  ✓ gate emitted a decision" ;;
-    *) echo "  ✗ SMOKE FAILED — binary did not emit a PreToolUse decision. Output was:" >&2; echo "$_out" >&2; exit 3 ;;
-  esac
+  echo "  ✓ exactly one PreToolUse decision; no foreign side effects"
 else
   echo "Cross-compiled ($TARGET != $(host_target)) — skipping runtime smoke (do it on a native runner)."
 fi
