@@ -54,27 +54,26 @@ what Bun's `--compile` embeds) and routes:
 | `aireins hook session-end`| `aireins-session-end.mjs` |
 | `aireins config/status/agents/scan/reveal/install/…` | today's CLI |
 
-`writeSettingsHooks()` and `wireCodex()` then emit `"<binary> hook approval"` (etc.) instead of
-`"node <path>"` **only when installed from the binary** — the Node command stays the default, so
-this is non-breaking for existing installs.
+`buildHooksConfig()` and `wireCodex()` emit `node "<cli>/aireins-bin.mjs" hook <name>` (Node) or
+`"<binary>" hook <name>` (binary) — symmetric, and **every invocation routes through `aireins-bin`**.
 
-## Entrypoint conversion — DONE in this branch
+## Entrypoint model — single self-executing entry
 
-Each entrypoint is now *importable without side effects* (guarded `main()` + `export main`), so
-`aireins-bin.mjs` can call them and Bun can embed them:
+`aireins-bin.mjs` is the **only** module that self-executes (it unconditionally
+`dispatch(process.argv.slice(2))`). Every other bundled module ONLY exports — no `import.meta.main`,
+no `if (isMain) main()`. This is deliberate: `import.meta.main` proved unreliable in a Bun
+`--compile` binary (an adversarial review reproduced a build where every embedded module
+self-executed on import, so the gate ran the inventory hook + wired Codex + printed help instead of
+gating). With a single unconditional entry there is nothing to be unreliable — 10/10 fresh builds
+pass the strict smoke. Because the hook modules no longer self-run, **all wiring must invoke
+`aireins-bin.mjs hook <name>`** (settings.json, plugin.json, the Codex adapter template, the PATH
+shim, and `install.sh`'s Node bootstrap all do).
 
-- `claude-approval-hook-v2.mjs` — ✅ exports `main` (already had the `isMain` guard).
-- `aireins-prompt-hook.mjs`, `aireins-output-hook.mjs` — ✅ guarded `main().catch(...)`, export.
-- `aireins-session-end.mjs` — ✅ top-level flow moved into a guarded `main()`.
-- `aireins-inventory.mjs` — ✅ the ~250-line SessionStart flow wrapped in `main()` (helpers stay at
-  module scope); behavior identical for direct `node …`.
-
-Still a known limitation (documented, not blocking hooks): `aireins.mjs`'s `run(script, …)` verbs
-(`scan`/`reveal`/`otel`/`sync`) still `spawn node <sibling>`, so those *manual CLI* verbs need Node
-inside the binary today. The **auto-invoked governance path** (every hook + the MCP server + inline
-`config`/`status`/`agents`/`install`) is fully embeddable and Node-free — which is what removes the
-Node prerequisite for the endpoint. Converting those four verbs to static-import dispatch is a small
-follow-up.
+Known limitation (documented, not blocking the gate): in the **compiled binary**, the
+`run()`-delegated CLI verbs (`agents`/`scan`/`reveal`/`otel`/`sync`) print help instead of executing
+— `run()` re-spawns the binary with a `$bunfs` script path it can't run. The auto-invoked governance
+path (all five hooks) and the inline verbs (`config`/`status`/`install`) work correctly in the
+binary. Converting the delegated verbs to static-import dispatch is a small follow-up.
 
 ## Build
 

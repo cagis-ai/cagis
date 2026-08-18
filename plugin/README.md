@@ -60,7 +60,8 @@ the CLI `claude plugin install` can't pre-fill `userConfig` (interactive `/plugi
 
 ## Files
 - `.claude-plugin/plugin.json` — manifest (hooks + userConfig, inline)
-- `hooks/claude-approval-hook-v2.mjs` — PreToolUse approval gate (native-only: allow/deny/ask)
+- `hooks/aireins-bin.mjs` — the single entrypoint; every hook/CLI runs via `aireins-bin.mjs <verb>`
+- `hooks/claude-approval-hook-v2.mjs` — PreToolUse approval gate logic (native-only: allow/deny/ask), dispatched by `aireins-bin.mjs hook approval`
 - `hooks/aireins-prompt-hook.mjs` / `aireins-output-hook.mjs` — DLP on prompts / tool output
 - `hooks/log.mjs` — local structured audit log (`~/.aireins/logs/aireins.log`)
 - `hooks/policy.json` — offline fallback rules

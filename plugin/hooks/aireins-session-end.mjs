@@ -2,7 +2,6 @@
 // Claude Code SessionEnd hook — wipe the session's DLP token vault (plaintext secrets used
 // for reversible tokenization). Best-effort; never throws.
 import { clearVault } from "./vault.mjs";
-import { pathToFileURL } from "node:url";
 
 async function readStdin() {
   const chunks = [];
@@ -17,7 +16,6 @@ async function main() {
   process.exit(0);
 }
 
-// Guarded so the multi-call binary can run this as `aireins hook session-end`; direct `node …` unchanged.
-const isMain = import.meta.main ?? (!!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
-if (isMain) main().catch(() => process.exit(0));
+// Export only — never self-executes. aireins-bin.mjs is the sole entrypoint and runs this as
+// `aireins hook session-end`.
 export { main };

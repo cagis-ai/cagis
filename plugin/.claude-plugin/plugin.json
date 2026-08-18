@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-prompt-hook.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-bin.mjs\" hook prompt",
             "timeout": 15
           }
         ]
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-approval-hook-v2.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-bin.mjs\" hook approval",
             "timeout": 30
           }
         ]
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-output-hook.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-bin.mjs\" hook output",
             "timeout": 30
           }
         ]
@@ -54,7 +54,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-inventory.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-bin.mjs\" hook inventory",
             "timeout": 15
           }
         ]
@@ -65,7 +65,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-session-end.mjs\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/aireins-bin.mjs\" hook session-end",
             "timeout": 10
           }
         ]
