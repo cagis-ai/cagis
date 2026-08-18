@@ -232,9 +232,13 @@ async function main() {
   const chainHits = scanChains(payload.session_id, currentTags);
   recordAction(payload.session_id, currentTags);
   if (chainHits.length) {
-    CTX.chain = chainHits.map((c) => c.id);
-    if (effect === "allow") effect = "ask"; // a chained action must not auto-approve
-    reason = `Reins: multi-step chain detected (${chainHits.map((c) => c.id).join(", ")}) — approve only if this is expected.`;
+    CTX.chain = chainHits.map((c) => c.id); // audit the chain regardless of the decision
+    // A chain only TIGHTENS: upgrade an auto-allow to `ask`. If the policy already said deny/ask,
+    // keep that decision AND its original reason (don't overwrite a deny with "approve if expected").
+    if (effect === "allow") {
+      effect = "ask";
+      reason = `Reins: multi-step chain detected (${chainHits.map((c) => c.id).join(", ")}) — approve only if this is expected.`;
+    }
   }
 
   if (effect === "allow") emit("allow", reason || "Auto-approved by policy.");

@@ -22,7 +22,6 @@ const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 // provided `first`. Coarse tags keep this robust to obfuscation and privacy-preserving.
 export const CHAIN_RULES = [
   { id: "chain.secret_read_then_egress", severity: "critical", first: "secret_access", then: "egress" },
-  { id: "chain.recon_then_egress", severity: "high", first: "recon", then: "egress" },
 ];
 
 // Coarse tags for one action, from its DLP result + a local threat scan of the subject. Never stores
@@ -33,12 +32,11 @@ export function tagAction(a) {
   const has = (re) => ids.some((id) => re.test(id));
   if (a?.dlpSecret || has(/^secrets\./)) tags.push("secret_access");
   if (has(/^exfil\./)) tags.push("egress");
-  if (has(/^recon\./)) tags.push("recon");
   return tags;
 }
 
 export function readTrail(sid) {
-  try { const t = JSON.parse(readFileSync(trailPath(sid), "utf8")); return Array.isArray(t.actions) ? t.actions : []; }
+  try { const t = JSON.parse(readFileSync(trailPath(sid), "utf8")); return (Array.isArray(t.actions) ? t.actions : []).slice(-WINDOW); }
   catch { return []; }
 }
 
