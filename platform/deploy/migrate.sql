@@ -133,6 +133,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS usage_events_org_dedupe ON usage_events(org_id
 -- user_email stays (analytics tables key on it), but user_id is the stable join key to users.
 ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS user_id uuid;
 ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS team_id uuid;
+-- Cost saved on this call by cost-optimization routing (baseline model cost − actual), computed by the gateway.
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS saved_usd numeric(12,6);
 CREATE INDEX IF NOT EXISTS usage_events_org_user_ts ON usage_events(org_id, user_id, ts);
 -- Team / cost-center dimension (a common analytics ask; the users table had only org + email).
 CREATE TABLE IF NOT EXISTS teams (

@@ -116,6 +116,7 @@ export class UsageEvent extends Model {
   @Column(DataType.INTEGER) cacheReadTokens: number;
   @Column(DataType.INTEGER) cacheWriteTokens: number;
   @Column(DataType.DECIMAL(12, 6)) costUsd: number;
+  @Column(DataType.DECIMAL(12, 6)) savedUsd: number; // saved by cost-optimization routing (baseline − actual)
   @Column(DataType.TEXT) channel: string;
   @Column(DataType.TEXT) dedupeKey: string; // gateway idempotency key — dedupes spooled re-sends (partial unique index on org_id,dedupe_key)
   @Column(DataType.UUID) userId: string; // stable join key to users (user_email kept for analytics-table joins)

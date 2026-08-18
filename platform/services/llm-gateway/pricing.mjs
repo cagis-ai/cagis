@@ -46,6 +46,15 @@ export function priceFamily(model) {
   return null;
 }
 
+// Is this a CONCRETE vendor model id (claude-…, gpt-…, o3-…, gemini-…) rather than a friendly routing
+// alias ("cagis-fast")? Used by savings crediting: we only know a request's counterfactual cost when
+// the requested name is a real model — a friendly alias has no meaningful baseline. Anchored at the
+// start so a marketing name like "opus-fast" (which priceFamily would substring-match) is NOT concrete.
+const CONCRETE_MODEL = /^(claude-[a-z0-9.\-]+|gpt-[a-z0-9.\-]+|chatgpt-[a-z0-9.\-]+|o[1345](?:-[a-z0-9.\-]+)?|gemini-[a-z0-9.\-]+)$/i;
+export function isConcreteModel(id) {
+  return CONCRETE_MODEL.test(String(id || "").trim());
+}
+
 // Compute cost in USD for a usage record. Accepts the Anthropic-style field names as well as the
 // snake_case we persist. Returns { costUsd, family, matched } — costUsd rounded to 6 dp (the
 // usage_events.cost_usd column is NUMERIC(12,6)).

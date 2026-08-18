@@ -141,7 +141,7 @@ export default function RoutingPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Cost optimization — model aliases</CardTitle>
-              <CardDescription>Rewrite a requested model to a cheaper (or preferred) substitute before it reaches the provider — e.g. route <span className="font-mono">claude-opus-4-8</span> → <span className="font-mono">claude-haiku-4-5</span> for non-critical agents. Applied to every routed request.</CardDescription>
+              <CardDescription>Rewrite a requested model to a cheaper (or preferred) substitute before it reaches the provider — e.g. route <span className="font-mono">claude-opus-4-8</span> → <span className="font-mono">claude-haiku-4-5</span> for non-critical agents. Applied to every routed request. <span className="text-muted-foreground">Map a <b>real model id</b> to a cheaper one and the savings show up on the Usage dashboard.</span></CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {Object.keys(p.aliases).length === 0 && <div className="text-sm text-muted-foreground">No aliases — models pass through unchanged.</div>}
