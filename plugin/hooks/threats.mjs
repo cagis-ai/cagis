@@ -9,6 +9,8 @@
 // it. Regexes must NOT use /g (stateful lastIndex breaks .test()), and any "[^\n]*" run must be
 // BOUNDED ({0,N}) — an unbounded run straddling a literal is a quadratic-backtracking ReDoS on the
 // gate path (scanThreats runs server-side on every gated call over the agent-supplied command).
+import { canonicalize } from "./shell-ast.mjs";
+
 export const THREATS = [
   { id: "recon.cloud_metadata", category: "recon", severity: "high", rx: /(?:^|[^\d.])169\.254\.169\.254(?![\d.])|metadata\.google\.internal|\/latest\/meta-data\/|\/computeMetadata\//i },
   { id: "exec.reverse_shell", category: "execution", severity: "critical", rx: /\/dev\/tcp\/\d|\bnc(?:at)?\b[^|&;]{0,200}\s-[a-z]*e\b|\bbash\s+-i\b[^\n]{0,200}(?:>&|\/dev\/tcp)|mkfifo\b[^\n]{0,200}\|[^\n]{0,200}\b(?:nc|ncat|bash|sh)\b/i },
@@ -97,13 +99,19 @@ export function normalizeSubject(subject) {
     .replace(/\s+/g, " ");
 }
 
-// Return every threat whose regex matches the subject, scanning BOTH the raw and the normalized
-// (de-obfuscated) view. `tool` is accepted for future tool-specific rules; today all rules key off
-// the subject string (command / url / path).
+// Return every threat whose regex matches the subject, scanning THREE de-obfuscated views: the raw
+// command, the regex-normalized view, and the parser-canonical view (shell-ast tokenizer). The parser
+// view defeats evasions the flat regex normalizer misses — line-continuations, adjacent-quote
+// concatenation, comments — and preserves pipeline operators so pipe-to-shell rules still fire. Views
+// are deduped so simple inputs scan once; the union only ADDS coverage (a rule matching ANY view
+// fires), never removes it. `tool` is accepted for future tool-specific rules.
 export function scanThreats(tool, subject) {
   const raw = String(subject || "").slice(0, SCAN_CAP);
   const norm = normalizeSubject(raw).slice(0, SCAN_CAP);
-  const views = norm === raw ? [raw] : [raw, norm];
+  const canon = canonicalize(raw).slice(0, SCAN_CAP);
+  const views = [raw];
+  if (norm !== raw) views.push(norm);
+  if (canon !== raw && canon !== norm) views.push(canon);
   const out = [];
   for (const t of THREATS) {
     let hit = false;
