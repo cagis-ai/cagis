@@ -9,7 +9,8 @@ import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
-import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, FileSearch } from "lucide-react";
 
 type Policy = { mode: string; form: string; retentionDays: number };
 type Facets = { employees: string[]; surfaces: string[] };
@@ -56,14 +57,13 @@ export default function ForensicBodiesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <Link href="/dashboard/dlp" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> PII / DLP</Link>
-          <h1 className="text-2xl font-bold tracking-tight">Forensic review</h1>
-          <p className="text-muted-foreground">Flagged LLM bodies, retained redacted &amp; encrypted — secrets are tokenized, PII masked. No live secrets are stored.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <Link href="/dashboard/dlp" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> PII / DLP</Link>
+      <PageHeader
+        icon={FileSearch}
+        title="Forensic review"
+        description={<>Flagged LLM bodies, retained redacted &amp; encrypted — secrets are tokenized, PII masked. No live secrets are stored.</>}
+        actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
@@ -86,7 +86,7 @@ export default function ForensicBodiesPage() {
             <Input type="number" min={1} max={365} defaultValue={policy.retentionDays} disabled={savingPolicy}
               onBlur={(e) => { const v = Number(e.target.value); if (v && v !== policy.retentionDays) savePolicy({ retentionDays: v }); }} className="h-9 w-[120px]" />
           </label>
-          {policy.mode === "all" && <span className="text-xs text-amber-600 self-center">Storing every body — higher volume.</span>}
+          {policy.mode === "all" && <span className="text-xs text-amber-700 self-center">Storing every body — higher volume.</span>}
         </CardContent></Card>
       )}
 

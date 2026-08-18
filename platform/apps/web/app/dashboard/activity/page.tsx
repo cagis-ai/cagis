@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { RefreshCw, ChevronLeft, ChevronRight, Activity } from "lucide-react";
 
 type Facets = { employees: string[]; actions: string[] };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; facets: Facets };
@@ -39,13 +40,12 @@ export default function ActivityPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Activity</h1>
-          <p className="text-muted-foreground">Hosted-surface activity (claude.ai / Chat) from the provider Compliance API — admin &amp; resource events, never prompt/response content.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <PageHeader
+        icon={Activity}
+        title="Activity"
+        description={<>Hosted-surface activity (claude.ai / Chat) from the provider Compliance API — admin &amp; resource events, never prompt/response content.</>}
+        actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
+      />
 
       <div className="rounded-md border bg-secondary/40 text-xs text-muted-foreground px-3 py-2">
         Only employees with <b>Hosted AI</b> enabled are fetched — disabled employees' activity is never requested from the provider. Configure the key under <Link href="/dashboard/connectors" className="underline">Connectors</Link>, then <b>Sync now</b>.

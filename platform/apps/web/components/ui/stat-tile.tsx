@@ -13,20 +13,27 @@ export function StatTile({
   tone?: "default" | "good" | "warn";
   track?: number; // 0..100 → renders a progress bar (e.g. budget burn)
 }) {
-  const toneCls = tone === "good" ? "text-emerald-600" : tone === "warn" ? "text-destructive" : "text-muted-foreground";
+  const subCls = tone === "good" ? "text-success" : tone === "warn" ? "text-destructive" : "text-muted-foreground";
+  const chipCls =
+    tone === "good" ? "bg-success/10 text-success" : tone === "warn" ? "bg-destructive/10 text-destructive" : "bg-primary/10 text-primary";
   return (
-    <Card>
+    <Card className="transition-shadow hover:shadow-card-md">
       <CardContent className="py-5">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          {Icon && <Icon className="h-4 w-4" />} {label}
+        <div className="flex items-center justify-between">
+          <div className="text-sm font-medium text-muted-foreground">{label}</div>
+          {Icon && (
+            <div className={cn("grid h-8 w-8 place-items-center rounded-lg", chipCls)}>
+              <Icon className="h-4 w-4" />
+            </div>
+          )}
         </div>
-        <div className="mt-2 text-2xl font-bold tabular-nums">{value}</div>
+        <div className="mt-2 text-[1.7rem] font-bold leading-tight tabular-nums tracking-tight">{value}</div>
         {typeof track === "number" && (
-          <div className="mt-3 h-1.5 rounded-full bg-secondary overflow-hidden">
-            <div className={cn("h-full rounded-full", track >= 100 ? "bg-destructive" : "bg-primary")} style={{ width: `${Math.min(100, Math.max(0, track))}%` }} />
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
+            <div className={cn("h-full rounded-full transition-all", track >= 100 ? "bg-destructive" : track >= 80 ? "bg-warning" : "bg-primary")} style={{ width: `${Math.min(100, Math.max(0, track))}%` }} />
           </div>
         )}
-        {sub && <div className={cn("mt-2 text-xs", toneCls)}>{sub}</div>}
+        {sub && <div className={cn("mt-2 text-xs", subCls)}>{sub}</div>}
       </CardContent>
     </Card>
   );

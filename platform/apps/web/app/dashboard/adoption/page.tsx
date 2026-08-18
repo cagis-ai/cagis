@@ -5,7 +5,8 @@ import { apiJson } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
-import { RefreshCw } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { RefreshCw, TrendingUp } from "lucide-react";
 
 type Row = any;
 type Data = { rows: Row[]; latest: Row | null };
@@ -41,13 +42,12 @@ export default function AdoptionPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Adoption</h1>
-          <p className="text-muted-foreground">Org-wide Claude engagement &amp; adoption (Enterprise Analytics) — active users, seat adoption, Cowork. Aggregate counts, no per-person data.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <PageHeader
+        icon={TrendingUp}
+        title="Adoption"
+        description="Org-wide Claude engagement & adoption (Enterprise Analytics) — active users, seat adoption, Cowork. Aggregate counts, no per-person data."
+        actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
+      />
 
       <div className="rounded-md border bg-secondary/40 text-xs text-muted-foreground px-3 py-2">
         Configure the Analytics API key (claude.ai → Organization settings → API) under <Link href="/dashboard/connectors" className="underline">Connectors → Claude Enterprise analytics</Link>, then <b>Sync now</b>. Data starts 2026-01-01, finalized with a 3-day lag.

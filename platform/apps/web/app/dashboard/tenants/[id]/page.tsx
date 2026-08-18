@@ -11,7 +11,8 @@ import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, Plus, Trash2 } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { ArrowLeft, Plus, Trash2, Building2 } from "lucide-react";
 
 export default function TenantDetailPage() {
   const { id } = useParams() as { id: string };
@@ -48,10 +49,11 @@ export default function TenantDetailPage() {
   return (
     <div className="space-y-6">
       {back}
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">{org.name}</h1>
-        <p className="text-muted-foreground">{org.slug} · {org.userCount} members · created {new Date(org.createdAt).toLocaleDateString()}</p>
-      </div>
+      <PageHeader
+        icon={Building2}
+        title={org.name}
+        description={`${org.slug} · ${org.userCount} members · created ${new Date(org.createdAt).toLocaleDateString()}`}
+      />
 
       <Card className="max-w-xl">
         <CardHeader><CardTitle className="text-base">Organization name</CardTitle><CardDescription>Rename this tenant.</CardDescription></CardHeader>

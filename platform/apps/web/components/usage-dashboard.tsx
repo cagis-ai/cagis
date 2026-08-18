@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
+import { PageHeader } from "@/components/ui/page-header";
 import { TrendChart } from "@/components/charts/trend-chart";
 import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info } from "lucide-react";
 
@@ -68,12 +69,8 @@ export function UsageDashboard({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Usage &amp; cost</h1>
-          <p className="text-muted-foreground">Token spend, trend, and per-developer breakdown across your org's AI agents.</p>
-        </div>
-        <div className="flex items-center gap-2">
+      <PageHeader icon={DollarSign} title="Usage & cost" description="Token spend, trend, and per-developer breakdown across your org's AI agents." actions={
+        <>
           {teams && teams.length > 0 && (
             <Select value={teamId || ""} onChange={(e) => onTeam?.(e.target.value)} className="w-40">
               <option value="">All teams</option>
@@ -86,8 +83,8 @@ export function UsageDashboard({
             ))}
           </div>
           <Button variant="outline" size="sm" onClick={onRefresh}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-        </div>
-      </div>
+        </>
+      } />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
@@ -161,7 +158,7 @@ export function UsageDashboard({
                               <td className="py-1.5">{label}</td>
                               <td className="py-1.5 text-right tabular-nums text-muted-foreground">{show(b)}</td>
                               <td className="py-1.5 text-right tabular-nums">{show(a)}</td>
-                              <td className={cn("py-1.5 text-right tabular-nums", delta == null ? "text-muted-foreground" : good ? "text-emerald-600" : "text-destructive")}>{delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta}%`}</td>
+                              <td className={cn("py-1.5 text-right tabular-nums", delta == null ? "text-muted-foreground" : good ? "text-success" : "text-destructive")}>{delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta}%`}</td>
                             </tr>
                           );
                         })}
@@ -249,7 +246,7 @@ export function UsageDashboard({
             <div className="mb-4 text-sm font-semibold">Seat utilization <span className="font-normal text-muted-foreground">· provisioned agents active in last {seats.activeDays}d</span></div>
             <div className="grid grid-cols-3 gap-4">
               <div><div className="text-2xl font-bold tabular-nums">{fmt(seats.assigned)}</div><div className="text-xs text-muted-foreground">Provisioned</div></div>
-              <div><div className="text-2xl font-bold tabular-nums text-emerald-600">{fmt(seats.active)}</div><div className="text-xs text-muted-foreground">Active</div></div>
+              <div><div className="text-2xl font-bold tabular-nums text-success">{fmt(seats.active)}</div><div className="text-xs text-muted-foreground">Active</div></div>
               <div><div className="text-2xl font-bold tabular-nums text-destructive">{fmt(seats.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
             </div>
             <div className="mt-4">

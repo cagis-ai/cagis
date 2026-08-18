@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { ShieldCheck, Eye, Lock, AlertTriangle } from "lucide-react";
 
 // Layer-1 (detective) + Layer-2 (MCP-gateway preventive) governance posture for the HOSTED
@@ -26,12 +27,13 @@ export default function HostedGovernancePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Hosted-surface governance</h1>
-        <p className="text-muted-foreground">claude.ai · Chat · Cowork — surfaces with no client hook. Governed by visibility (detective) + the CAGIS MCP gateway (preventive, for MCP-routed tools).</p>
-      </div>
+      <PageHeader
+        icon={ShieldCheck}
+        title="Hosted-surface governance"
+        description="claude.ai · Chat · Cowork — surfaces with no client hook. Governed by visibility (detective) + the CAGIS MCP gateway (preventive, for MCP-routed tools)."
+      />
 
-      {err && <div className="rounded-md bg-amber-50 text-amber-700 text-sm px-3 py-2">Some data needs an Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
+      {err && <div className="rounded-md bg-warning/10 text-amber-700 text-sm px-3 py-2">Some data needs an Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
 
       {/* Posture summary */}
       <div className="grid gap-4 md:grid-cols-3">

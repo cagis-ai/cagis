@@ -51,7 +51,7 @@ export function PermissionManager() {
       </CardHeader>
       <CardContent className="space-y-5">
         {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
-        {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+        {msg && <div className="rounded-md bg-emerald-50 text-success text-sm px-3 py-2">{msg}</div>}
         {!loading && isDefault && (
           <div className="rounded-md bg-blue-50 text-blue-700 text-sm px-3 py-2">
             Showing CAGIS' recommended defaults — common read-only commands that auto-allow so your team isn't prompted for safe actions. These are <b>already active</b> for everyone. Add or remove any rule to make it your org's own policy.

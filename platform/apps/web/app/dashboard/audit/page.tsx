@@ -9,7 +9,8 @@ import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
-import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { RefreshCw, ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
 
 const statusVariant = (s: string) =>
   s === "allow" ? "success" : s === "deny" ? "destructive" : s === "pending" ? "warning" : "muted";
@@ -84,13 +85,12 @@ export default function AuditPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Audit</h1>
-          <p className="text-muted-foreground">Every policy decision — allow, deny, or ask — and who the agent acted as.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <PageHeader
+        icon={ShieldCheck}
+        title="Audit"
+        description="Every policy decision — allow, deny, or ask — and who the agent acted as."
+        actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
+      />
 
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex w-fit gap-1 rounded-lg border p-1">

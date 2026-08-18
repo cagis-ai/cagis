@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatTile } from "@/components/ui/stat-tile";
+import { PageHeader } from "@/components/ui/page-header";
 import { TrendChart } from "@/components/charts/trend-chart";
 import { RefreshCw, DollarSign, ArrowDownToLine, ArrowUpFromLine, Activity, ShieldCheck, Info } from "lucide-react";
 
@@ -27,20 +28,16 @@ export function MyUsageView({ data, days, onDays, onRefresh, loading, err }: { d
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">My usage</h1>
-          <p className="text-muted-foreground">Your own AI-agent token usage and estimated cost.</p>
-        </div>
-        <div className="flex items-center gap-2">
+      <PageHeader icon={Activity} title="My usage" description="Your own AI-agent token usage and estimated cost." actions={
+        <>
           <div className="flex w-fit gap-1 rounded-lg border p-1">
             {RANGES.map((r) => (
               <button key={r} onClick={() => onDays(r)} className={cn("rounded-md px-3 py-1 text-sm font-medium transition-colors", days === r ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary")}>{r}d</button>
             ))}
           </div>
           <Button variant="outline" size="sm" onClick={onRefresh}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-        </div>
-      </div>
+        </>
+      } />
 
       <div className="flex items-start gap-3 rounded-md border bg-secondary/40 px-4 py-3 text-sm text-muted-foreground">
         <ShieldCheck className="h-4 w-4 mt-0.5 shrink-0 text-primary" />

@@ -6,49 +6,48 @@ import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart } from "lucide-react";
 
-type NavItem = { href: string; label: string; icon: any; children?: { href: string; label: string }[] };
-const DLP_ITEM: NavItem = { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] };
-const NAV: Record<string, NavItem[]> = {
-  member: [
-    { href: "/dashboard", label: "My Agent", icon: User },
-    { href: "/dashboard/my-usage", label: "My usage", icon: LineChart },
-  ],
-  tenant_admin: [
-    { href: "/dashboard", label: "My Agent", icon: User },
-    { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
-    { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
-    { href: "/dashboard/teams", label: "Teams", icon: Network },
-    { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
-    { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp },
-    { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
-    { href: "/dashboard/activity", label: "Activity", icon: Activity },
-    { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark },
-    { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck },
-    { href: "/dashboard/routing", label: "LLM routing", icon: Route },
-    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet },
-    DLP_ITEM,
-    { href: "/dashboard/team", label: "Team", icon: Users },
+type NavItem = {
+  href: string; label: string; icon: any;
+  children?: { href: string; label: string }[];
+  min?: "member" | "admin"; // lowest role that sees it (default admin)
+  enterprise?: boolean;      // hidden unless plan === enterprise
+  superOnly?: boolean;
+};
+type NavGroup = { label: string | null; items: NavItem[] };
+
+const GROUPS: NavGroup[] = [
+  { label: null, items: [
+    { href: "/dashboard", label: "My Agent", icon: User, min: "member" },
+    { href: "/dashboard/my-usage", label: "My usage", icon: LineChart, min: "member" },
+  ] },
+  { label: "Security", items: [
+    { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] },
+    { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck, enterprise: true },
+    { href: "/dashboard/activity", label: "Activity", icon: Activity, enterprise: true },
+  ] },
+  { label: "Governance", items: [
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
+    { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark, enterprise: true },
     { href: "/dashboard/audit", label: "Audit", icon: ClipboardList },
     { href: "/dashboard/audit-log", label: "Config audit", icon: History },
-  ],
-  super_admin: [
-    { href: "/dashboard", label: "My Agent", icon: User },
-    { href: "/dashboard/tenants", label: "Tenants", icon: Building2 },
-    { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
+  ] },
+  { label: "Cost & usage", items: [
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
-    { href: "/dashboard/teams", label: "Teams", icon: Network },
-    { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
-    { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp },
-    { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
-    { href: "/dashboard/activity", label: "Activity", icon: Activity },
-    { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark },
-    { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck },
+    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet, enterprise: true },
     { href: "/dashboard/routing", label: "LLM routing", icon: Route },
-    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet },
-    DLP_ITEM,
-  ],
-};
+    { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp, enterprise: true },
+    { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
+  ] },
+  { label: "Fleet", items: [
+    { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
+    { href: "/dashboard/teams", label: "Teams", icon: Network },
+    { href: "/dashboard/team", label: "Team", icon: Users },
+    { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
+  ] },
+  { label: "Admin", items: [
+    { href: "/dashboard/tenants", label: "Tenants", icon: Building2, superOnly: true },
+  ] },
+];
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -57,17 +56,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!getToken()) {
-      router.replace("/login");
-      return;
-    }
+    if (!getToken()) { router.replace("/login"); return; }
     api("/auth/me")
       .then(async (r) => {
-        if (!r.ok) {
-          clearToken();
-          router.replace("/login");
-          return;
-        }
+        if (!r.ok) { clearToken(); router.replace("/login"); return; }
         setMe(await r.json());
         setLoading(false);
       })
@@ -75,79 +67,122 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }, [router]);
 
   if (loading || !me) {
-    return <div className="min-h-screen flex items-center justify-center text-muted-foreground">Loading…</div>;
+    return (
+      <div className="min-h-screen grid place-items-center bg-background">
+        <div className="flex items-center gap-3 text-muted-foreground">
+          <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" /> Loading…
+        </div>
+      </div>
+    );
   }
 
-  // Enterprise-only dashboards (their data comes from Enterprise-plan Analytics/Compliance APIs).
-  // Hidden on Team. LLM routing is available on ALL tiers (the gateway + /org/routing aren't
-  // plan-gated) — it's the opt-in resilience/metering layer any org can turn on.
-  const ENTERPRISE_HREFS = new Set(["/dashboard/adoption", "/dashboard/activity", "/dashboard/org-governance", "/dashboard/hosted-governance", "/dashboard/budgets"]);
-  let nav = (NAV[me.role] || NAV.member).filter((item) => me.plan === "enterprise" || !ENTERPRISE_HREFS.has(item.href));
-  // A member who leads a team gets team-scoped analytics (backend scope()) — surface it in nav.
-  if (me.role === "member" && me.leadsTeams) nav = [...nav, { href: "/dashboard/usage", label: "Team usage", icon: BarChart3 }];
+  const isAdmin = me.role === "tenant_admin" || me.role === "super_admin";
+  const isEnterprise = me.plan === "enterprise";
+  const groups = GROUPS
+    .map((g) => ({
+      ...g,
+      items: g.items.filter((it) => {
+        if (it.superOnly && me.role !== "super_admin") return false;
+        if ((it.min || "admin") === "admin" && !isAdmin) return false;
+        if (it.enterprise && !isEnterprise) return false;
+        return true;
+      }),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  // A member who leads a team gets team-scoped analytics.
+  if (me.role === "member" && me.leadsTeams) {
+    groups.push({ label: "Cost & usage", items: [{ href: "/dashboard/usage", label: "Team usage", icon: BarChart3, min: "member" }] });
+  }
+
   const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : "Member";
+  const planLabel = isEnterprise ? "Enterprise" : me.plan === "team" ? "Team" : me.plan;
 
   return (
-    <div className="min-h-screen">
-      <aside className="w-64 fixed inset-y-0 left-0 bg-sidebar text-sidebar-foreground flex flex-col">
-        <div className="px-5 py-4 flex items-center gap-2 text-white border-b border-white/10">
-          <ShieldCheck className="h-5 w-5" />
-          <span className="font-bold tracking-tight">CAGIS</span>
+    <div className="min-h-screen bg-background">
+      <aside className="fixed inset-y-0 left-0 flex w-64 flex-col bg-sidebar text-sidebar-foreground">
+        {/* Brand */}
+        <div className="flex items-center gap-2.5 border-b border-white/10 px-5 py-4">
+          <div className="grid h-8 w-8 place-items-center rounded-lg bg-brand-gradient text-white shadow-card">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <span className="text-[15px] font-bold tracking-tight text-white">CAGIS<span className="text-primary">.ai</span></span>
         </div>
-        <nav className="flex-1 p-3 space-y-1">
-          {nav.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.href;
-            const inSection = pathname === item.href || pathname.startsWith(item.href + "/");
-            return (
-              <div key={item.href}>
-                <Link
-                  href={item.href}
-                  className={cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                    active ? "bg-primary text-white" : "text-sidebar-foreground hover:bg-white/10 hover:text-white",
-                  )}
-                >
-                  <Icon className="h-4 w-4" />
-                  {item.label}
-                </Link>
-                {item.children && inSection && (
-                  <div className="ml-7 mt-1 space-y-1 border-l border-white/10 pl-3">
-                    {item.children.map((c) => (
+
+        {/* Grouped nav */}
+        <nav className="flex-1 overflow-y-auto px-3 py-4">
+          {groups.map((group, gi) => (
+            <div key={gi} className={cn(gi > 0 && "mt-5")}>
+              {group.label && (
+                <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted">{group.label}</div>
+              )}
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = pathname === item.href;
+                  const inSection = pathname === item.href || pathname.startsWith(item.href + "/");
+                  return (
+                    <div key={item.href}>
                       <Link
-                        key={c.href}
-                        href={c.href}
+                        href={item.href}
                         className={cn(
-                          "block rounded-md px-3 py-1.5 text-sm transition-colors",
-                          pathname === c.href ? "bg-primary/80 text-white" : "text-sidebar-foreground hover:bg-white/10 hover:text-white",
+                          "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+                          active
+                            ? "bg-primary text-white shadow-card"
+                            : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-white",
                         )}
                       >
-                        {c.label}
+                        <Icon className={cn("h-4 w-4 shrink-0", active ? "text-white" : "text-sidebar-muted group-hover:text-white")} />
+                        {item.label}
                       </Link>
-                    ))}
-                  </div>
-                )}
+                      {item.children && inSection && (
+                        <div className="ml-[1.35rem] mt-0.5 space-y-0.5 border-l border-white/10 pl-3">
+                          {item.children.map((c) => (
+                            <Link
+                              key={c.href}
+                              href={c.href}
+                              className={cn(
+                                "block rounded-md px-3 py-1.5 text-[13px] transition-colors",
+                                pathname === c.href ? "text-white" : "text-sidebar-muted hover:text-white",
+                              )}
+                            >
+                              {c.label}
+                            </Link>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
+            </div>
+          ))}
         </nav>
-        <div className="border-t border-white/10 p-4 text-xs">
-          <div className="text-white font-semibold">{me.username}</div>
-          <div className="mt-1 inline-block rounded-full bg-white/10 px-2 py-0.5">{roleLabel}</div>
-          {me.orgName && <div className="mt-1 opacity-70">{me.orgName}</div>}
-          <button
-            onClick={() => {
-              clearToken();
-              router.replace("/login");
-            }}
-            className="mt-3 flex items-center gap-2 opacity-80 hover:text-white"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Log out
-          </button>
+
+        {/* User */}
+        <div className="border-t border-white/10 p-4">
+          <div className="flex items-center gap-3">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-sidebar-accent text-sm font-semibold text-white">
+              {String(me.username || "?").slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-white">{me.username}</div>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
+                <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-sidebar-foreground">{roleLabel}</span>
+                {planLabel && <span className="text-sidebar-muted">{planLabel}</span>}
+              </div>
+            </div>
+            <button onClick={() => { clearToken(); router.replace("/login"); }} title="Log out" className="rounded-lg p-2 text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-white">
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+          {me.orgName && <div className="mt-2 truncate px-1 text-[11px] text-sidebar-muted">{me.orgName}</div>}
         </div>
       </aside>
-      <main className="ml-64 p-8 max-w-5xl">{children}</main>
+
+      <main className="ml-64 min-h-screen">
+        <div className="mx-auto max-w-6xl animate-fade-in px-8 py-8">{children}</div>
+      </main>
     </div>
   );
 }

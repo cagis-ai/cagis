@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { RefreshCw, Trash2, Plus, Cable, ArrowRight } from "lucide-react";
 
 const statusVariant = (s: string) => (s === "active" ? "success" : s === "error" ? "destructive" : s === "syncing" ? "warning" : "muted");
@@ -68,13 +69,14 @@ export default function ConnectorsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Connectors</h1>
-        <p className="text-muted-foreground">Sync cost &amp; usage directly from your AI providers' admin APIs. Synced data appears in <Link href="/dashboard/usage" className="text-primary hover:underline">Usage &amp; cost</Link>.</p>
-      </div>
+      <PageHeader
+        icon={Cable}
+        title="Connectors"
+        description={<>Sync cost &amp; usage directly from your AI providers' admin APIs. Synced data appears in <Link href="/dashboard/usage" className="text-primary hover:underline">Usage &amp; cost</Link>.</>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
-      {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+      {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
 
       <div className="space-y-3">
         {list.map((c) => (

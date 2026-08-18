@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
-import { RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { BarChart3, RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 
 type Totals = { sessions: number; linesAdded: number; linesRemoved: number; commits: number; pullRequests: number; costUsd: number; developers: number };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; totals: Totals; facets: { employees: string[] } };
@@ -51,13 +52,12 @@ export default function CcAnalyticsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Claude Code analytics</h1>
-          <p className="text-muted-foreground">Daily developer productivity from Claude Code — sessions, code changes, commits, tool acceptance &amp; estimated cost.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <PageHeader
+        icon={BarChart3}
+        title="Claude Code analytics"
+        description="Daily developer productivity from Claude Code — sessions, code changes, commits, tool acceptance & estimated cost."
+        actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+      />
 
       <div className="rounded-md border bg-secondary/40 text-xs text-muted-foreground px-3 py-2">
         Only employees with <b>Hosted AI</b> enabled are stored. Configure the Admin API key under <Link href="/dashboard/connectors" className="underline">Connectors → Claude Code analytics</Link>, then <b>Sync now</b>.
@@ -101,7 +101,7 @@ export default function CcAnalyticsPage() {
                     <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.date).toLocaleDateString()}</TD>
                     <TD>{r.actorEmail || "—"}</TD>
                     <TD className="tabular-nums">{nf(r.numSessions)}</TD>
-                    <TD className="tabular-nums"><span className="text-emerald-600">+{nf(r.linesAdded)}</span> / <span className="text-destructive">−{nf(r.linesRemoved)}</span></TD>
+                    <TD className="tabular-nums"><span className="text-success">+{nf(r.linesAdded)}</span> / <span className="text-destructive">−{nf(r.linesRemoved)}</span></TD>
                     <TD className="tabular-nums">{nf(r.commits)}</TD>
                     <TD className="tabular-nums">{nf(r.pullRequests)}</TD>
                     <TD className="tabular-nums">{rate(r.toolAccepted, r.toolRejected)}</TD>

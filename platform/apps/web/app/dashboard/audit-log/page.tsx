@@ -4,6 +4,7 @@ import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { History } from "lucide-react";
 
 type Row = { id: string; ts: string; actor: string | null; action: string; resource: string | null; detail: any };
@@ -23,10 +24,11 @@ export default function AuditLogPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2"><History className="h-6 w-6" /> Config audit</h1>
-        <p className="text-muted-foreground">Who changed policy, routing, budgets, capabilities, plan, permissions — and when. (Approval history is under <b>Audit</b>.)</p>
-      </div>
+      <PageHeader
+        icon={History}
+        title="Config audit"
+        description={<>Who changed policy, routing, budgets, capabilities, plan, permissions — and when. (Approval history is under <b>Audit</b>.)</>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 

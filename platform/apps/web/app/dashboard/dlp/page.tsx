@@ -8,6 +8,7 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { PageHeader } from "@/components/ui/page-header";
 import Link from "next/link";
 import { RefreshCw, ShieldCheck, Play, Plus, Trash2, ArrowRight } from "lucide-react";
 
@@ -74,13 +75,12 @@ export default function DlpPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">PII / DLP</h1>
-          <p className="text-muted-foreground">Configure what each detector does to your agents' prompts, tool outputs, and actions. Detections are logged as metadata only — never the matched value.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <PageHeader
+        icon={ShieldCheck}
+        title="PII / DLP"
+        description="Configure what each detector does to your agents' prompts, tool outputs, and actions. Detections are logged as metadata only — never the matched value."
+        actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 

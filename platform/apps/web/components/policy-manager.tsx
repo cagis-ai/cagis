@@ -18,7 +18,7 @@ const EMPTY = { description: "", toolPattern: "", subjectPattern: "", low: "allo
 const RISK_LEVELS = ["low", "medium", "high"] as const;
 const EFFECT_OPTS = [{ v: "", l: "Inherit" }, { v: "allow", l: "Allow" }, { v: "ask", l: "Ask" }, { v: "deny", l: "Deny" }];
 const miniEffect = (e?: string) =>
-  e === "allow" ? "text-emerald-700" : e === "deny" ? "text-red-700" : e === "ask" ? "text-amber-700" : "text-muted-foreground";
+  e === "allow" ? "text-success" : e === "deny" ? "text-red-700" : e === "ask" ? "text-amber-700" : "text-muted-foreground";
 
 // Compact per-risk effect display for the rules table.
 function RiskEffects({ rule }: { rule: any }) {

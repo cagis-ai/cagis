@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Key, Lock, RefreshCw, Eye, BarChart3 } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { Copy, Key, Lock, RefreshCw, Eye, BarChart3, User } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 
@@ -54,11 +55,8 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the cagis_… from the Agent t
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">My Agent</h1>
-        <p className="text-muted-foreground">Connect your laptop and manage your account.</p>
-      </div>
-      {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+      <PageHeader icon={User} title="My Agent" description="Connect your laptop and manage your account." />
+      {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
 
       <Card>
         <CardHeader><CardTitle className="text-base">Account</CardTitle></CardHeader>

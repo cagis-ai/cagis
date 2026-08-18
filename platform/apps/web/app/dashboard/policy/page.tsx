@@ -1,14 +1,17 @@
 "use client";
 import { PolicyManager } from "@/components/policy-manager";
 import { PermissionManager } from "@/components/permission-manager";
+import { PageHeader } from "@/components/ui/page-header";
+import { ScrollText } from "lucide-react";
 
 export default function PolicyPage() {
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Policy</h1>
-        <p className="text-muted-foreground">Auto-allow safe calls, deny risky ones, and flag the rest for review.</p>
-      </div>
+      <PageHeader
+        icon={ScrollText}
+        title="Policy"
+        description="Auto-allow safe calls, deny risky ones, and flag the rest for review."
+      />
       <PolicyManager />
       <PermissionManager />
     </div>

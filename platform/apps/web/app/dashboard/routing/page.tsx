@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { X, Plus, Route } from "lucide-react";
 
 type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
@@ -51,13 +52,10 @@ export default function RoutingPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2"><Route className="h-6 w-6" /> LLM routing</h1>
-        <p className="text-muted-foreground">Opt-in model routing for your org: passthrough to your primary provider, with automatic <b>fallback</b> when it's down or rate-limited.</p>
-      </div>
+      <PageHeader icon={Route} title="LLM routing" description="Opt-in model routing for your org: passthrough to your primary provider, with automatic fallback when it's down or rate-limited." />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
-      {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+      {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
 
       {loading ? <div className="text-sm text-muted-foreground">Loading…</div> : (
         <>

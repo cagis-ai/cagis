@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { RefreshCw, HardDrive, Boxes, ShieldAlert } from "lucide-react";
 
 const riskVariant = (r: string) => (r === "high" ? "destructive" : r === "medium" ? "warning" : "muted");
@@ -70,13 +71,12 @@ export default function InventoryPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Inventory</h1>
-          <p className="text-muted-foreground">Every AI agent, skill, hook, MCP server and plugin reported across your org's machines.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <PageHeader
+        icon={Boxes}
+        title="Inventory"
+        description="Every AI agent, skill, hook, MCP server and plugin reported across your org's machines."
+        actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
@@ -86,7 +86,7 @@ export default function InventoryPage() {
           return (
             <Card key={s.label}>
               <CardContent className="flex items-center gap-4 py-5">
-                <div className={cn("rounded-lg p-2.5", s.accent ? "bg-amber-100 text-amber-700" : "bg-secondary text-muted-foreground")}>
+                <div className={cn("rounded-lg p-2.5", s.accent ? "bg-warning/10 text-amber-700" : "bg-secondary text-muted-foreground")}>
                   <Icon className="h-5 w-5" />
                 </div>
                 <div>

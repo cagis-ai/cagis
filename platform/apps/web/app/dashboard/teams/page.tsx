@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
+import { PageHeader } from "@/components/ui/page-header";
 import { Plus, Trash2, Pencil, Users } from "lucide-react";
 
 type Team = { id: string; name: string; slug: string; leadUserId: string | null; leadEmail: string | null; memberCount: number };
@@ -61,13 +62,12 @@ export default function TeamsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Teams</h1>
-          <p className="text-muted-foreground">Cost-center groups for per-team usage &amp; ROI. A team lead gets analytics access scoped to their own team.</p>
-        </div>
-        <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> New team</Button>
-      </div>
+      <PageHeader
+        icon={Users}
+        title="Teams"
+        description="Cost-center groups for per-team usage & ROI. A team lead gets analytics access scoped to their own team."
+        actions={<><Button size="sm" onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> New team</Button></>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 

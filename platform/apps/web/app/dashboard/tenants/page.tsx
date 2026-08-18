@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { Plus, Trash2, Building2, Settings2 } from "lucide-react";
 
 export default function TenantsPage() {
@@ -41,13 +42,12 @@ export default function TenantsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Tenants</h1>
-          <p className="text-muted-foreground">Every organization on the platform.</p>
-        </div>
-        <Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> New tenant</Button>
-      </div>
+      <PageHeader
+        icon={Building2}
+        title="Tenants"
+        description="Every organization on the platform."
+        actions={<><Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> New tenant</Button></>}
+      />
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       <Card>
         <CardContent className="p-0">

@@ -9,7 +9,8 @@ import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Key, Pencil } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { Plus, Trash2, Key, Pencil, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Per-user capability toggles (default on). Disabling makes the agent work as normal for that area.
@@ -104,15 +105,12 @@ export default function TeamPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Team</h1>
-          <p className="text-muted-foreground">Manage employees.</p>
-        </div>
-        <div className="flex gap-2">
-          <Button onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add employee</Button>
-        </div>
-      </div>
+      <PageHeader
+        icon={Users}
+        title="Team"
+        description="Manage employees."
+        actions={<><Button onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add employee</Button></>}
+      />
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
       <Card>

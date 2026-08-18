@@ -4,26 +4,89 @@
 
 @layer base {
   :root {
-    --background: 240 20% 99%;
-    --foreground: 222 47% 11%;
+    /* Neutrals — cool, slate-tinted for an enterprise feel */
+    --background: 220 33% 98%;
+    --foreground: 224 47% 12%;
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
-    --primary: 243 75% 59%;
+    --card-foreground: 224 47% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 224 47% 12%;
+    --muted: 220 20% 95%;
+    --muted-foreground: 220 12% 46%;
+    --border: 220 18% 90%;
+    --input: 220 18% 90%;
+
+    /* Brand — CAGIS indigo→violet. Control, intelligence, containment. */
+    --primary: 246 84% 60%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 240 5% 96%;
-    --secondary-foreground: 222 47% 11%;
-    --muted: 240 5% 96%;
-    --muted-foreground: 215 16% 47%;
-    --accent: 243 75% 59%;
+    --brand-2: 268 84% 62%;          /* violet, for gradients/accents */
+    --accent: 246 84% 60%;
     --accent-foreground: 0 0% 100%;
-    --destructive: 0 72% 51%;
+    --secondary: 220 20% 95%;
+    --secondary-foreground: 224 47% 12%;
+    --ring: 246 84% 60%;
+
+    /* Semantic — governance decisions map to these */
+    --success: 158 74% 38%;          /* allow / healthy */
+    --success-foreground: 0 0% 100%;
+    --warning: 34 92% 50%;           /* ask / watch */
+    --warning-foreground: 30 40% 12%;
+    --destructive: 0 72% 51%;        /* deny / block */
     --destructive-foreground: 0 0% 100%;
-    --border: 240 6% 90%;
-    --input: 240 6% 90%;
-    --ring: 243 75% 59%;
-    --sidebar: 222 47% 11%;
-    --sidebar-foreground: 215 20% 75%;
-    --radius: 0.65rem;
+    --critical: 348 83% 47%;         /* critical threat */
+
+    /* Sidebar — deep slate-indigo */
+    --sidebar: 232 38% 12%;
+    --sidebar-accent: 232 30% 18%;
+    --sidebar-foreground: 220 22% 72%;
+    --sidebar-muted: 220 14% 52%;
+
+    /* Charts */
+    --chart-1: 246 84% 60%;
+    --chart-2: 268 84% 62%;
+    --chart-3: 158 74% 38%;
+    --chart-4: 34 92% 50%;
+    --chart-5: 199 89% 48%;
+
+    --radius: 0.7rem;
+
+    /* Elevation — low-opacity, layered for depth without heaviness */
+    --shadow-sm: 0 1px 2px 0 hsl(224 47% 12% / 0.05);
+    --shadow: 0 1px 3px 0 hsl(224 47% 12% / 0.07), 0 1px 2px -1px hsl(224 47% 12% / 0.06);
+    --shadow-md: 0 4px 12px -2px hsl(224 47% 12% / 0.08), 0 2px 6px -2px hsl(224 47% 12% / 0.06);
+    --shadow-lg: 0 12px 32px -8px hsl(232 38% 20% / 0.16), 0 4px 12px -4px hsl(224 47% 12% / 0.08);
+  }
+
+  :root[data-theme="dark"], .dark {
+    --background: 228 30% 8%;
+    --foreground: 220 22% 92%;
+    --card: 228 26% 11%;
+    --card-foreground: 220 22% 92%;
+    --popover: 228 26% 11%;
+    --popover-foreground: 220 22% 92%;
+    --muted: 228 20% 16%;
+    --muted-foreground: 220 12% 60%;
+    --border: 228 18% 20%;
+    --input: 228 18% 22%;
+    --primary: 250 90% 68%;
+    --primary-foreground: 228 40% 10%;
+    --brand-2: 270 88% 70%;
+    --accent: 250 90% 68%;
+    --secondary: 228 20% 16%;
+    --secondary-foreground: 220 22% 92%;
+    --ring: 250 90% 68%;
+    --success: 158 64% 46%;
+    --warning: 34 90% 58%;
+    --destructive: 0 72% 58%;
+    --critical: 348 80% 60%;
+    --sidebar: 230 34% 9%;
+    --sidebar-accent: 230 26% 15%;
+    --sidebar-foreground: 220 20% 74%;
+    --sidebar-muted: 220 12% 50%;
+    --shadow-sm: 0 1px 2px 0 hsl(0 0% 0% / 0.3);
+    --shadow: 0 1px 3px 0 hsl(0 0% 0% / 0.4);
+    --shadow-md: 0 4px 12px -2px hsl(0 0% 0% / 0.5);
+    --shadow-lg: 0 12px 32px -8px hsl(0 0% 0% / 0.6);
   }
 }
 
@@ -33,6 +96,45 @@
 body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
-  font-feature-settings: "cv11", "ss01";
+  font-feature-settings: "cv11", "ss01", "tnum";
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: hsl(var(--primary) / 0.18);
+}
+
+/* Refined scrollbars for the dense data screens */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
+}
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--muted-foreground) / 0.3);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: hsl(var(--muted-foreground) / 0.5);
+}
+
+@layer utilities {
+  .bg-brand-gradient {
+    background-image: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--brand-2)));
+  }
+  .text-brand-gradient {
+    background-image: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--brand-2)));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .shadow-card { box-shadow: var(--shadow); }
+  .shadow-card-md { box-shadow: var(--shadow-md); }
+  .shadow-card-lg { box-shadow: var(--shadow-lg); }
 }

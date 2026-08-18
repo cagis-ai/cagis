@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft } from "lucide-react";
+import { PageHeader } from "@/components/ui/page-header";
+import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, ScanSearch } from "lucide-react";
 
 type Facets = { employees: string[]; detectors: string[]; sources: string[]; actions: string[] };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; facets: Facets };
@@ -52,14 +53,13 @@ export default function DetectionsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <Link href="/dashboard/dlp" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> PII / DLP</Link>
-          <h1 className="text-2xl font-bold tracking-tight">Detections</h1>
-          <p className="text-muted-foreground">Every PII/secret detection across your agents — metadata only, never the matched value.</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
-      </div>
+      <Link href="/dashboard/dlp" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ArrowLeft className="h-3.5 w-3.5" /> PII / DLP</Link>
+      <PageHeader
+        icon={ScanSearch}
+        title="Detections"
+        description="Every PII/secret detection across your agents — metadata only, never the matched value."
+        actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+      />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 

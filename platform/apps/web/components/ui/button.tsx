@@ -7,11 +7,12 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:opacity-90",
+        default: "bg-primary text-primary-foreground shadow-card hover:bg-primary/90",
         secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/70",
         ghost: "hover:bg-secondary",
-        destructive: "bg-destructive text-destructive-foreground hover:opacity-90",
-        outline: "border border-input bg-background hover:bg-secondary",
+        destructive: "bg-destructive text-destructive-foreground shadow-card hover:bg-destructive/90",
+        outline: "border border-input bg-card shadow-card hover:bg-muted",
+        brand: "bg-brand-gradient text-white shadow-card hover:opacity-95",
       },
       size: { default: "h-10 px-4 py-2", sm: "h-9 px-3", lg: "h-11 px-6", icon: "h-10 w-10" },
     },

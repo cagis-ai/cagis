@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { PageHeader } from "@/components/ui/page-header";
 import { Wallet } from "lucide-react";
 
 type Budget = { enabled: boolean; monthlyUsdLimit: number | null; perUserMonthlyUsdLimit: number | null; onExceed: "block" | "warn" };
@@ -39,13 +40,10 @@ export default function BudgetsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2"><Wallet className="h-6 w-6" /> LLM budgets</h1>
-        <p className="text-muted-foreground">Cap monthly model spend routed through the CAGIS gateway. Enforced off metered usage; requires <b>LLM routing</b> to be on.</p>
-      </div>
+      <PageHeader icon={Wallet} title="LLM budgets" description="Cap monthly model spend routed through the CAGIS gateway. Enforced off metered usage; requires LLM routing to be on." />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
-      {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
+      {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
 
       {loading ? <div className="text-sm text-muted-foreground">Loading…</div> : (
         <>
