@@ -16,6 +16,7 @@ import { DlpModule } from "./dlp/dlp.module";
 import { ConnectorsModule } from "./connectors/connectors.module";
 import { AuditModule } from "./audit/audit.module";
 import { ComplianceModule } from "./compliance/compliance.module";
+import { SsoModule } from "./auth/sso.module";
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { ComplianceModule } from "./compliance/compliance.module";
     ConnectorsModule,
     AuditModule,
     ComplianceModule,
+    SsoModule,
   ],
   controllers: [HealthController, DownloadController, ContactController],
 })

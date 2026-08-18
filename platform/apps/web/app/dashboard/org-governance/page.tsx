@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { SsoManager } from "@/components/sso-manager";
 import { RefreshCw, ShieldCheck } from "lucide-react";
 
 type Gov = {
@@ -47,6 +48,8 @@ export default function OrgGovernancePage() {
         description="Effective org settings, roles & groups (Compliance Org Data) — read live, nothing stored."
         actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
       />
+
+      <SsoManager />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       {loading && <div className="text-sm text-muted-foreground">Reading from the provider…</div>}

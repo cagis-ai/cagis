@@ -19,6 +19,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) permissionPolicy: any; // Claude Code permission rules synced to employees: { allow|deny|ask: string[] }
   @Column(DataType.JSONB) routingPolicy: any; // LLM gateway model routing: { enabled, primary, fallback:string[], providers:{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted
   @Column(DataType.JSONB) budgetPolicy: any; // LLM spend budgets: { enabled, monthlyUsdLimit, perUserMonthlyUsdLimit, onExceed:"block"|"warn" } — enforced by the gateway off usage_events
+  @Column(DataType.JSONB) ssoConfig: any; // OIDC SSO: { enabled, issuer, clientId, clientSecretEnc (AES), allowedDomains:string[], buttonLabel } — clientSecret encrypted at rest
   @Column(DataType.DATE) createdAt: Date;
 }
 

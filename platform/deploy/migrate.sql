@@ -208,6 +208,7 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 -- Admin-defined custom DLP detectors (per org).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_threats jsonb;
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS sso_config jsonb;
 
 -- Per-rule, per-risk effect (low/medium/high → allow|ask|deny).
 ALTER TABLE policy_rules ADD COLUMN IF NOT EXISTS risk_effects jsonb;
