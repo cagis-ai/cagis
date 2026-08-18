@@ -56,7 +56,7 @@ const SCAN_CAP = 4096;
 // KEEP THIS FUNCTION BYTE-IDENTICAL to the server mirror (threats.ts) — threats-parity.test.mjs guards it.
 export function normalizeSubject(subject) {
   return String(subject || "")
-    .replace(/\$\{?IFS[^}\s]{0,16}\}?/g, " ")
+    .replace(/\$IFS(?![A-Za-z0-9_])|\$\{IFS[^}]{0,16}\}/g, " ")
     .replace(/['"]/g, "")
     .replace(/\\/g, "")
     .replace(/\s+/g, " ");

@@ -49,3 +49,18 @@ test("normalizeSubject anti-obfuscation is byte-identical (endpoint threats.mjs 
   const ts = extractNormalize(join(ROOT, "platform", "apps", "api", "src", "dlp", "threats.ts"));
   assert.deepEqual(mjs, ts, "normalizeSubject differs between endpoint and server");
 });
+
+// The scanThreats CONTROL FLOW (the raw+normalized double-scan) also runs server-side where the cap
+// matters; guard that BOTH sides keep it, so a server-only drop of the double-scan can't pass tests.
+test("scanThreats keeps the raw+normalized double-scan on BOTH endpoint and server", () => {
+  for (const p of [join(ROOT, "plugin", "hooks", "threats.mjs"), join(ROOT, "platform", "apps", "api", "src", "dlp", "threats.ts")]) {
+    const text = readFileSync(p, "utf8");
+    const start = text.indexOf("function scanThreats");
+    assert.ok(start >= 0, `scanThreats not found in ${p}`);
+    const seg = text.slice(start, start + 900);
+    assert.match(seg, /normalizeSubject\(raw\)/, `${p}: scanThreats lost the normalize call`);
+    assert.match(seg, /norm === raw \? \[raw\] : \[raw, norm\]/, `${p}: scanThreats lost the raw/normalized views`);
+    assert.match(seg, /for \(const t of THREATS\)/, `${p}: scanThreats lost the rule loop`);
+    assert.match(seg, /for \(const v of views\)/, `${p}: scanThreats lost the double-scan inner loop`);
+  }
+});

@@ -49,7 +49,7 @@ export type ThreatHit = { id: string; category: string; severity: string };
 // (threats-parity.test.mjs guards it). Scans BOTH raw + normalized so it only adds coverage.
 export function normalizeSubject(subject: string | undefined): string {
   return String(subject || "")
-    .replace(/\$\{?IFS[^}\s]{0,16}\}?/g, " ")
+    .replace(/\$IFS(?![A-Za-z0-9_])|\$\{IFS[^}]{0,16}\}/g, " ")
     .replace(/['"]/g, "")
     .replace(/\\/g, "")
     .replace(/\s+/g, " ");
