@@ -60,7 +60,7 @@ const TIERS = [
       "Outcome-based commercial model + risk-reduction SLA",
       "Retroactive forensic scan + tamper-evident case bundles",
       "Custom DLP detectors + custom threat rules, dedicated environment (VPC / on-prem)",
-      "Compliance activity logging + audit-ready export",
+      "Compliance coverage mapping (SOC 2, ISO 27001, GDPR, HIPAA)",
       "Named security engineer + 24×7 support",
     ],
   },
@@ -71,7 +71,7 @@ const OUTCOMES = [
   { icon: ShieldCheck, label: "AI security incidents caught", d: "Dangerous actions detected and blocked at the boundary." },
   { icon: Boxes, label: "AI agents governed", d: "Every endpoint and agent under a single policy." },
   { icon: GitBranch, label: "AI operations monitored", d: "Every tool call evaluated and audited." },
-  { icon: FileCheck2, label: "Compliance evidence", d: "Audit-ready decision logs and attestations for the frameworks you report against." },
+  { icon: FileCheck2, label: "Compliance coverage", d: "CAGIS controls mapped to the SOC 2 / ISO 27001 / GDPR / HIPAA clauses you report against, with live evidence." },
   { icon: TrendingDown, label: "AI spend controlled", d: "Cost attributed, budgeted, and visible per person and team." },
 ];
 
