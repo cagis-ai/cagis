@@ -59,7 +59,7 @@ const TIERS = [
       "Everything in Business, plus:",
       "Outcome-based commercial model + risk-reduction SLA",
       "Retroactive forensic scan + tamper-evident case bundles",
-      "Custom DLP detectors + dedicated environment (VPC / on-prem)",
+      "Custom DLP detectors + custom threat rules, dedicated environment (VPC / on-prem)",
       "Compliance activity logging + audit-ready export",
       "Named security engineer + 24×7 support",
     ],
