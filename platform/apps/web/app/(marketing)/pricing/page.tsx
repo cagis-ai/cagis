@@ -43,7 +43,7 @@ const TIERS = [
       "Multi-team governance + central policy push (MDM)",
       "Hosted-surface governance (claude.ai, Cowork) via the MCP gateway",
       "Cost management: per-agent metering, budgets & optimization",
-      "Outcome & adoption analytics (leaks prevented, incidents caught, spend attributed)",
+      "Outcome & adoption analytics (leaks prevented, incidents caught, spend saved)",
       "Priority support + onboarding",
     ],
   },
@@ -72,7 +72,7 @@ const OUTCOMES = [
   { icon: Boxes, label: "AI agents governed", d: "Every endpoint and agent under a single policy." },
   { icon: GitBranch, label: "AI operations monitored", d: "Every tool call evaluated and audited." },
   { icon: FileCheck2, label: "Compliance coverage", d: "CAGIS controls mapped to the SOC 2 / ISO 27001 / GDPR / HIPAA clauses you report against, with live evidence." },
-  { icon: TrendingDown, label: "AI spend controlled", d: "Cost attributed, budgeted, and visible per person and team." },
+  { icon: TrendingDown, label: "AI spend optimized", d: "Cost attributed, budgeted, and reduced via cost-optimization routing — with the savings quantified." },
 ];
 
 export default function Pricing() {
