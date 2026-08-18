@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { scanText, setCustomDetectors } from "./detectors.mjs";
 import { readVault, readCustomDetectors } from "./vault.mjs";
+import { tagAction, scanChains, recordAction } from "./chains.mjs";
 import { log } from "./log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -55,7 +56,7 @@ function authHeaders() {
 // no secret leak — but the tool sees `RNS_…`, not the value). Auto-allowed actions resolve normally.
 let RESOLVED_INPUT = null;
 // Context for the audit log, set in main() before any decision.
-let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false };
+let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false, chain: null };
 
 // On a deny-only harness an unresolved "ask" can't prompt the user, so it must fail safe to "deny".
 function adjustForDenyOnly(decision, denyOnly) {
@@ -66,7 +67,7 @@ function emit(decision, reason) {
   if (d !== decision) reason = `${reason} (blocked — this agent cannot prompt for approval)`;
   // Audit EVERY decision locally (metadata only — never the subject/secret). The server records the
   // authoritative audit at /v1/policy/evaluate; this is the on-box trail for debugging/forensics.
-  log(d === "deny" ? "warn" : "info", "gate.decision", { tool: CTX.tool, risk: CTX.risk, decision: d, source: SOURCE, dlp: CTX.dlp, offline: CTX.offline, reason });
+  log(d === "deny" ? "warn" : "info", "gate.decision", { tool: CTX.tool, risk: CTX.risk, decision: d, source: SOURCE, dlp: CTX.dlp, offline: CTX.offline, ...(CTX.chain ? { chain: CTX.chain } : {}), reason });
   const out = { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: reason };
   // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it),
   // and native-only `ask` has no put-back path — surface that in the log rather than silently.
@@ -220,12 +221,27 @@ async function main() {
     effect = localEvaluate(toolName, subject);
     if (effect === "allow" && dlpSecrets.length) effect = "ask"; // offline: don't auto-allow a secret leak
   }
+  let reason = evald.reason;
 
-  if (effect === "allow") emit("allow", evald.reason || "Auto-approved by policy.");
-  if (effect === "deny") emit("deny", evald.reason || "Auto-denied by policy.");
+  // Multi-step chain detection (endpoint-stateful): does THIS action complete an attack chain that
+  // spans earlier calls this session (e.g. read a secret → now egress it)? Tag this action, check it
+  // against the session trail, then record it for future calls. A chain only TIGHTENS the decision —
+  // it upgrades an auto-allow to `ask` (human-in-the-loop) and is audited; it never loosens one. On a
+  // deny-only harness (Codex), that `ask` becomes a block in emit().
+  const currentTags = tagAction({ subject, toolName, dlpSecret: dlpSecrets.length > 0 });
+  const chainHits = scanChains(payload.session_id, currentTags);
+  recordAction(payload.session_id, currentTags);
+  if (chainHits.length) {
+    CTX.chain = chainHits.map((c) => c.id);
+    if (effect === "allow") effect = "ask"; // a chained action must not auto-approve
+    reason = `Reins: multi-step chain detected (${chainHits.map((c) => c.id).join(", ")}) — approve only if this is expected.`;
+  }
+
+  if (effect === "allow") emit("allow", reason || "Auto-approved by policy.");
+  if (effect === "deny") emit("deny", reason || "Auto-denied by policy.");
   // ask = explicit user approval required → defer to Claude Code's native permission prompt.
   // (On a deny-only harness, adjustForDenyOnly turns this into a block inside emit().)
-  emit("ask", evald.reason || "Reins: explicit approval required — confirm in Claude Code.");
+  emit("ask", reason || "Reins: explicit approval required — confirm in Claude Code.");
  } catch (e) {
   // Any unexpected error must fail SAFE (emit a decision), never crash — Claude Code treats a
   // crashed/non-emitting PreToolUse hook as allow.
