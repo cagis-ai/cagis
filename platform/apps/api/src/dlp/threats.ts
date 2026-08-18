@@ -6,6 +6,7 @@
 // ({0,N}) — an unbounded run straddling a literal is a quadratic ReDoS on the gate path (scanThreats
 // runs here on every gated call over the agent-supplied command).
 import { canonicalize } from "./shell-ast";
+import { RE2JS } from "re2js";
 
 export type Threat = { id: string; category: string; severity: "low" | "medium" | "high" | "critical"; rx: RegExp };
 
@@ -104,6 +105,80 @@ export function scanThreats(_tool: string | undefined, subject: string | undefin
     let hit = false;
     for (const v of views) { try { if (t.rx.test(v)) { hit = true; break; } } catch { /* a malformed rule must never crash the gate */ } }
     if (hit) out.push({ id: t.id, category: t.category, severity: t.severity });
+  }
+  return out;
+}
+
+// --- Admin-authored custom threat rules (per-org, stored in orgs.custom_threats) ---
+// These run ALONGSIDE the built-in catalog on the authoritative (server) path — they are NOT part of
+// the parity-guarded static catalog. Compiled at evaluate time from validated, capped patterns.
+export type CompiledCustomThreat = { id: string; category: string; severity: string; re: any };
+
+// Admin-supplied threat patterns run in the gate against agent-controlled input. To make
+// catastrophic-backtracking (ReDoS) STRUCTURALLY impossible — not merely hard to hit — we match them
+// with a linear-time RE2 engine (re2js) rather than the native backtracking RegExp. (An adversarial
+// review defeated an earlier heuristic guard with 10 polynomial/rewritten patterns; RE2 has no
+// backtracking, so every pattern that compiles is linear-time by construction.) Compiled matchers are
+// cached by (pattern, flags). compileSafe returns null for an invalid pattern, or one using features
+// RE2 can't represent (lookahead/lookbehind/backreferences) — callers treat null as "never matches".
+const RE2_CACHE = new Map<string, any>();
+export function compileSafe(pattern: string, flags = "i"): any | null {
+  const key = pattern + " " + flags;
+  if (RE2_CACHE.has(key)) return RE2_CACHE.get(key);
+  let re: any = null;
+  try {
+    let f = 0;
+    if (flags.includes("i")) f |= RE2JS.CASE_INSENSITIVE;
+    if (flags.includes("s")) f |= RE2JS.DOTALL;
+    if (flags.includes("m")) f |= RE2JS.MULTILINE;
+    re = RE2JS.compile(pattern, f);
+  } catch { re = null; }
+  if (RE2_CACHE.size > 2000) RE2_CACHE.clear(); // bound memory; recompiles are cheap and linear
+  RE2_CACHE.set(key, re);
+  return re;
+}
+
+// Linear-time unanchored search (native .test() semantics), never throws.
+export function safeTest(re: any, input: string): boolean {
+  if (!re) return false;
+  try { return re.matcher(String(input)).find(); } catch { return false; }
+}
+
+// Turn stored custom rules into linear-time RE2 matchers. Cap the count + pattern length and skip
+// anything RE2 can't compile. Because matching is linear, no stored rule can hang the gate.
+export function compileCustomThreats(list: any[]): CompiledCustomThreat[] {
+  const SEV = ["critical", "high", "medium", "low"];
+  const out: CompiledCustomThreat[] = [];
+  for (const c of Array.isArray(list) ? list.slice(0, 50) : []) {
+    const pattern = String(c?.pattern || "");
+    if (!pattern || pattern.length > 200) continue;
+    const re = compileSafe(pattern, String(c?.flags || "i"));
+    if (!re) continue;
+    out.push({
+      id: String(c?.id || "custom"),
+      category: String(c?.category || "custom"),
+      severity: SEV.includes(String(c?.severity)) ? String(c!.severity) : "medium",
+      re,
+    });
+  }
+  return out;
+}
+
+// Scan the same raw + regex-normalized + parser-canonical views the built-in catalog uses, so custom
+// rules can't be dodged by the obfuscations the built-ins already resist.
+export function scanCustomThreats(subject: string | undefined, compiled: CompiledCustomThreat[]): ThreatHit[] {
+  if (!compiled?.length) return [];
+  const raw = String(subject || "").slice(0, SCAN_CAP);
+  const norm = normalizeSubject(raw).slice(0, SCAN_CAP);
+  const canon = canonicalize(raw).slice(0, SCAN_CAP);
+  const views = [raw];
+  if (norm !== raw) views.push(norm);
+  if (canon !== raw && canon !== norm) views.push(canon);
+  const out: ThreatHit[] = [];
+  for (const t of compiled) {
+    let hit = false;
+    for (const v of views) { if (safeTest(t.re, v)) { hit = true; break; } }
+    if (hit) out.push({ id: t.id, category: t.category, severity: t.severity as any });
   }
   return out;
 }

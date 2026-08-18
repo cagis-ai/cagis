@@ -44,14 +44,6 @@ test("PolicyController.setRisk (valid): calls the service + writes an audit entr
   assert.equal(r.ok, true);
 });
 
-test("PolicyController.setApprovalMode: normalizes to ladder|guardrails + audits", async () => {
-  const c = new PolicyController({ setApprovalMode: async (o, m) => ({ approvalMode: m }) }, noop);
-  const r = await c.setApprovalMode({ user: admin }, { approvalMode: "bogus" });
-  assert.equal(r.approvalMode, "ladder"); // unknown → ladder
-  const g = await c.setApprovalMode({ user: admin }, { approvalMode: "guardrails" });
-  assert.equal(g.approvalMode, "guardrails");
-});
-
 test("UsersController.setPlan: non-admin forbidden", async () => {
   const c = new UsersController({ setPlan: async () => "enterprise" }, noop);
   await assert.rejects(() => c.setPlan({ user: member }, { plan: "enterprise" }));

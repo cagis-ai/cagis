@@ -13,6 +13,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) threatPolicy: any; // behavioral-threat enforcement { mode?: "enforce"|"observe", minSeverity?: "low"|"medium"|"high"|"critical" } — default enforces all
   @Column(DataType.JSONB) capabilities: any; // org-level feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled (org AND user must allow)
   @Column(DataType.JSONB) customDetectors: any; // admin-defined DLP detectors [{ id, name, category, pattern, flags? }]
+  @Column(DataType.JSONB) customThreats: any; // admin-defined behavioral threat rules [{ id, name, category, severity, pattern, flags? }]
   @Column(DataType.JSONB) forensicsPolicy: any; // forensic content-review tier { mode: flagged|all, form: redacted|raw, retentionDays }
   @Column(DataType.TEXT) plan: string; // "team" | "enterprise" (absent → team) — gates Enterprise-only connectors/dashboards
   @Column(DataType.JSONB) permissionPolicy: any; // Claude Code permission rules synced to employees: { allow|deny|ask: string[] }

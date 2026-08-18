@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, PolicyRule } from "../models";
 import { generateId } from "../common/crypto";
-import { scanThreats, worstThreatRisk, topThreat, enforcedThreats } from "../dlp/threats";
+import { scanThreats, worstThreatRisk, topThreat, enforcedThreats, compileCustomThreats, scanCustomThreats, compileSafe, safeTest } from "../dlp/threats";
 
 @Injectable()
 export class PolicyService {
@@ -11,13 +11,45 @@ export class PolicyService {
     @InjectModel(PolicyRule) private readonly rules: typeof PolicyRule,
   ) {}
 
+  // --- custom (admin-authored) behavioral threat rules, per org ---
+  async customThreats(orgId: string) {
+    const org = await this.orgs.findByPk(orgId);
+    return Array.isArray(org?.customThreats) ? (org!.customThreats as any[]) : [];
+  }
+
+  async addCustomThreat(orgId: string, d: { name?: string; category?: string; severity?: string; pattern?: string; flags?: string }) {
+    const name = String(d?.name || "").trim();
+    const pattern = String(d?.pattern || "");
+    if (!name || !pattern) throw new BadRequestException("name and pattern required");
+    if (pattern.length > 200) throw new BadRequestException("pattern too long (max 200 characters)");
+    if (!compileSafe(pattern, d?.flags || "i")) throw new BadRequestException("pattern must be a valid RE2-compatible regex (no lookahead/lookbehind/backreferences)");
+    const severity = ["critical", "high", "medium", "low"].includes(String(d?.severity)) ? String(d!.severity) : "medium";
+    const category = (String(d?.category || "custom").toLowerCase().replace(/[^a-z0-9_]+/g, "").slice(0, 24)) || "custom";
+    const org = await this.orgs.findByPk(orgId);
+    const list = Array.isArray(org?.customThreats) ? [...(org!.customThreats as any[])] : [];
+    if (list.length >= 50) throw new BadRequestException("too many custom threat rules (max 50) — every rule runs on each gated action");
+    const base = "ct_" + (name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "rule");
+    let id = base, n = 1;
+    while (list.some((x) => x.id === id)) id = base + "_" + ++n;
+    const rule = { id, name, category, severity, pattern, flags: d?.flags || undefined };
+    list.push(rule);
+    await this.orgs.update({ customThreats: list }, { where: { id: orgId } });
+    return rule;
+  }
+
+  async removeCustomThreat(orgId: string, id: string) {
+    const org = await this.orgs.findByPk(orgId);
+    const list = (Array.isArray(org?.customThreats) ? (org!.customThreats as any[]) : []).filter((x) => x.id !== id);
+    await this.orgs.update({ customThreats: list }, { where: { id: orgId } });
+  }
+
   // Validate a user-supplied regex at WRITE time (not per-request evaluate): reject invalid or
   // oversized patterns so a bad/catastrophic-backtracking pattern can't be stored and hammered.
   private assertPattern(p: any, field: string) {
     if (p == null || p === "" || p === "*") return;
     const s = String(p);
     if (s.length > 200) throw new BadRequestException(`${field} too long (max 200 characters)`);
-    try { new RegExp(s); } catch { throw new BadRequestException(`${field} is not a valid regular expression`); }
+    if (!compileSafe(s)) throw new BadRequestException(`${field} must be a valid RE2-compatible regex (no lookahead/lookbehind/backreferences)`);
   }
 
   async get(orgId: string) {
@@ -115,6 +147,10 @@ export class PolicyService {
     // existing risk→effect policy even when no rule names it. Matched threats ride in the result so
     // the gateway can name them in the audit reason.
     const threats = scanThreats(tool, subject);
+    // Admin-authored custom threat rules (per-org) scan alongside the built-in catalog — same
+    // observe/enforce + tighten-only handling, since each hit carries {id, category, severity}.
+    const compiledCustom = compileCustomThreats((org?.customThreats as any) || []);
+    if (compiledCustom.length) threats.push(...scanCustomThreats(subject, compiledCustom));
     // Observe vs enforce: only ENFORCED threats raise the effective risk; observed-only threats are
     // still surfaced + audited but don't change the decision (per-tenant safe rollout).
     const enforced = enforcedThreats(threats, (org?.threatPolicy as any) || undefined);
@@ -129,11 +165,12 @@ export class PolicyService {
       const rank = this.riskRank(riskLevel);
       for (const r of rules) {
         if (!r.enabled) continue;
+        // Linear-time RE2 matching (compileSafe) so an admin-supplied rule pattern can't ReDoS the gate.
         if (r.toolPattern && r.toolPattern !== "*") {
-          try { if (!new RegExp(r.toolPattern).test(tool)) continue; } catch { continue; }
+          if (!safeTest(compileSafe(r.toolPattern), tool)) continue;
         }
         if (r.subjectPattern) {
-          try { if (!new RegExp(r.subjectPattern).test(subject)) continue; } catch { continue; }
+          if (!safeTest(compileSafe(r.subjectPattern), subject)) continue;
         }
         // Per-risk effect (riskEffects) decides by risk; else legacy maxRisk + single effect.
         const re = r.riskEffects as any;

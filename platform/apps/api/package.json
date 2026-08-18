@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "tsc",
-    "test:api": "node --test test/controllers.test.mjs",
+    "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs",
     "start": "node --env-file=.env dist/main.js",
     "start:dev": "tsc && node --env-file=.env dist/main.js"
   },
@@ -16,6 +16,7 @@
     "@nestjs/sequelize": "^10.0.1",
     "pg": "^8.13.0",
     "pg-hstore": "^2.3.4",
+    "re2js": "^2.8.6",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "sequelize": "^6.37.4",

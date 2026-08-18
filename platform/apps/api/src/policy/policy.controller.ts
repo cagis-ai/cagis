@@ -76,4 +76,26 @@ export class PolicyController {
     await this.audit.record(orgId, this.actor(req), "policy.threat-mode", policy.mode || "enforce", policy);
     return { ok: true, threatPolicy: policy };
   }
+
+  // --- Custom (admin-authored) behavioral threat rules ---
+  @Get("custom-threats")
+  async listCustomThreats(@Req() req: any, @Query("org") org?: string) {
+    return { rules: await this.policy.customThreats(this.orgId(req, org)) };
+  }
+
+  @Post("custom-threat")
+  async addCustomThreat(@Req() req: any, @Body() b: any) {
+    const orgId = this.orgId(req, b?.org);
+    const rule = await this.policy.addCustomThreat(orgId, b || {});
+    await this.audit.record(orgId, this.actor(req), "policy.threat-rule.add", rule.id, { name: rule.name, severity: rule.severity, category: rule.category });
+    return { ok: true, rule };
+  }
+
+  @Delete("custom-threat/:id")
+  async removeCustomThreat(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    const orgId = this.orgId(req, org);
+    await this.policy.removeCustomThreat(orgId, id);
+    await this.audit.record(orgId, this.actor(req), "policy.threat-rule.remove", id, {});
+    return { ok: true };
+  }
 }
