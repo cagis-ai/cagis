@@ -9,8 +9,8 @@ event to this shape can be gated, audited, and DLP-scanned by the same server.
 
 | Schema | Purpose |
 |---|---|
-| [`governance-request.json`](v1/governance-request.json) | What an adapter POSTs to gate one tool call (`/v1/policy/evaluate`; `/v1/approvals` on `ask`). |
-| [`governance-decision.json`](v1/governance-decision.json) | The server's `allow`/`deny`/`ask` response. |
+| [`governance-request.json`](v1/governance-request.json) | What an adapter POSTs to gate one tool call (`/v1/policy/evaluate`). |
+| [`governance-decision.json`](v1/governance-decision.json) | The server's `allow`/`deny`/`ask` response — on `ask`, the adapter defers to the agent's own native permission prompt. |
 | [`dlp-finding.json`](v1/dlp-finding.json) | One metadata-only PII/secret hit (`{detector, count}` — never the value). |
 | [`threat-hit.json`](v1/threat-hit.json) | One matched behavioral-threat rule (dangerous action). |
 
@@ -36,7 +36,7 @@ the `governance-decision`. The server is already agent-agnostic; nothing server-
 
 ## Privacy
 
-Only **metadata** crosses the wire. `subject` carries tokenized (`RNS_…`) content — never a raw
+Only **metadata** crosses the wire. `subject` carries tokenized (`CGS_…`) content — never a raw
 secret — and `dlp[]` carries `{detector, count}`, never the matched value. That is the property that
 lets org-wide visibility coexist with secrets staying on the machine.
 

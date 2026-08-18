@@ -54,8 +54,8 @@ test("matchesAny: regex list matching, with bad-regex and non-array safety", () 
 });
 
 test("detokenize: re-injects vault values wherever a token appears", () => {
-  const vault = { RNS_ABC: "sk-live-secret", RNS_XYZ: "p@ss\"word" };
-  const { resolved, used } = detokenize({ command: "deploy --key RNS_ABC", env: { PW: "RNS_XYZ" } }, vault);
+  const vault = { CGS_ABC: "sk-live-secret", CGS_XYZ: "p@ss\"word" };
+  const { resolved, used } = detokenize({ command: "deploy --key CGS_ABC", env: { PW: "CGS_XYZ" } }, vault);
   assert.equal(used, true);
   assert.equal(resolved.command, "deploy --key sk-live-secret");
   assert.equal(resolved.env.PW, 'p@ss"word'); // value with a quote round-trips through JSON
@@ -63,7 +63,7 @@ test("detokenize: re-injects vault values wherever a token appears", () => {
 
 test("detokenize: no tokens present → unchanged, used=false (so nothing is attached on deny/ask)", () => {
   const input = { command: "ls -la" };
-  const { resolved, used } = detokenize(input, { RNS_ABC: "secret" });
+  const { resolved, used } = detokenize(input, { CGS_ABC: "secret" });
   assert.equal(used, false);
   assert.equal(resolved, input); // same object, untouched
 });

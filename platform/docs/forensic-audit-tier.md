@@ -7,7 +7,7 @@ today's **scan-and-discard**.
 
 **Product-owner decision (this drives the design):** controlled by the **tenant at org level**,
 with a **per-employee enable/disable** too, and **default ON** — i.e. it follows the existing
-capability framework (`gate / dlp / audit / ask / inventory`): org AND user must allow; org-disable
+capability framework (`gate / dlp / audit / inventory`): org AND user must allow; org-disable
 hides the per-employee toggle; absent = enabled.
 
 ---
@@ -32,7 +32,7 @@ current promise. Two independent knobs decouple "feature on" from "secrets store
 - **Scope** — (A) **flagged bodies only** (those with ≥1 detection) ✅ recommended  ·  (B) all bodies.
 - **Form at rest** —
   - **(1) Redacted / tokenized-at-rest** ✅ recommended default: run the *same DLP* before storing —
-    secrets → `RNS_` tokens, PII → masked. The stored body is fully reviewable for forensics but
+    secrets → `CGS_` tokens, PII → masked. The stored body is fully reviewable for forensics but
     carries no live secrets; the real values are recoverable only via the **local vault** (`cagis
     reveal`), so even a CAGIS admin viewing the stored body can't see raw credentials.
   - **(2) Raw** (explicit, logged opt-in): verbatim bodies. Maximum fidelity, maximum liability.

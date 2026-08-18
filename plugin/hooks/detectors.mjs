@@ -70,9 +70,9 @@ export function redact(text, redactCategories = ["secret"]) {
 
 // Deterministic, opaque token for a value — same value → same token (stable across a
 // session and across input/output sides). Chosen to survive an LLM verbatim (no spaces,
-// no markup): RNS_<10 hex>.
+// no markup): CGS_<10 hex>.
 export function tokenFor(value) {
-  return "RNS_" + createHash("sha256").update(String(value)).digest("hex").slice(0, 10);
+  return "CGS_" + createHash("sha256").update(String(value)).digest("hex").slice(0, 10);
 }
 
 // Partial mask: keep a few edge chars, hide the middle. For DLP "mask" action.

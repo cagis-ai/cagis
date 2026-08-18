@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // CAGIS CLI — one entrypoint for the local helpers.
 //
-//   cagis reveal RNS_xxxx            resolve DLP tokens to real values (--list, or stdin blob)
+//   cagis reveal CGS_xxxx            resolve DLP tokens to real values (--list, or stdin blob)
 //   cagis otel on [--collector]      enable raw-body telemetry  (off to disable)
 //   cagis sync                       re-run the SessionStart sync (inventory / policy / caps)
 //   cagis status                     server, plugin version, telemetry, vault, capabilities
@@ -316,7 +316,7 @@ async function configCmd(args) {
 function help() {
   console.log("CAGIS CLI\n");
   console.log("  cagis config                 set your server URL + agent token (interactive; also --url/--token)");
-  console.log("  cagis reveal RNS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
+  console.log("  cagis reveal CGS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
   console.log("  cagis scan [--case DIR]      read-only forensic scan of past agent transcripts (threats + DLP; --case writes a tamper-evident bundle)");
   console.log("  cagis agents                 list AI agents on this machine + whether CAGIS governs each");
   console.log("  cagis otel on [--collector]  enable raw-body telemetry   (otel off to disable)");

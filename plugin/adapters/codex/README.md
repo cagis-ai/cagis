@@ -1,8 +1,9 @@
 # CAGIS adapter — OpenAI Codex CLI
 
-Govern **Codex CLI** with the same CAGIS policy engine, threat catalog, DLP, and Slack/phone
-approval ladder that Claude Code uses. No new server: Codex tool calls flow through the same
-`/v1/policy/evaluate` + `/v1/approvals` endpoints, tagged `source: "codex"` in the audit.
+Govern **Codex CLI** with the same CAGIS policy engine, behavioral threat catalog (60 rules +
+multi-step chain detection + shell-AST de-obfuscation, enforced on-device), and DLP tokenization
+that Claude Code uses. No new server: Codex tool calls flow through the same
+`/v1/policy/evaluate` endpoint, tagged `source: "codex"` in the audit.
 
 This works because Codex's PreToolUse hook contract is almost identical to Claude Code's — same
 stdin fields (`session_id`, `cwd`, `tool_name`, `tool_input.command`, `hook_event_name`) and the
@@ -15,9 +16,9 @@ adapter; only two behavioural differences matter (handled automatically when `CA
 | Tool coverage | all tools | **shell (Bash) only**, by design |
 | Enablement | on by default | opt-in via `~/.codex/config.toml` |
 
-Because Codex acts only on `deny`, an `ask` decision **cannot** be deferred to a native prompt —
-the hook forces the escalation ladder (desktop dialog → Slack → …) and, if it can't resolve to
-allow/deny, **fails safe to `deny`** (`CAGIS_DENY_ONLY`, auto-set for `source=codex`).
+Because Codex acts only on `deny`, an `ask` decision **cannot** be deferred to Codex's own native
+permission prompt the way it is on Claude Code — so the gate **fails closed** and turns any
+unresolved `ask` into `deny` (`CAGIS_DENY_ONLY`, auto-set for `source=codex`).
 Reversible-tokenization put-back (`updatedInput`) is **not** available on Codex (it rejects it), so
 secrets that were tokenized in output stay tokenized for Codex tool input.
 
@@ -46,17 +47,17 @@ the staged entrypoint (`~/.cagis/cli/cagis-bin.mjs hook approval`) with `CAGIS_S
 `~/.codex/config.toml`, then merge [`hooks.json`](hooks.json) into `~/.codex/hooks.json` (create it
 if absent; if you already have Codex hooks, append this `PreToolUse` entry to the existing array).
 
-Verify: run a benign `ls` (allowed), then a gated command like `curl … | sh` (denied/escalated,
-and visible in the dashboard **Audit** with source `codex`). `cagis agents` should now show
+Verify: run a benign `ls` (allowed), then a gated command like `curl … | sh` (denied, and
+visible in the dashboard **Audit** with source `codex`). `cagis agents` should now show
 `codex … governed`.
 
 ## Normalized request
 
 The server is already agent-agnostic: every adapter POSTs the same shape to `/v1/policy/evaluate`
-— `{ toolName, subject, risk, dlp }` — and to `/v1/approvals` with a `source` tag. Adding another
-harness (Cursor, OpenCode, a headless SDK agent) is the same recipe: map its pre-tool event to that
-shape, set `CAGIS_SOURCE=<harness>`, and set `CAGIS_DENY_ONLY=1` if it (like Codex) only honors
-a block decision.
+— `{ source, toolName, subject, risk, dlp }` — which returns the decision and records the audit.
+Adding another harness (Cursor, OpenCode, a headless SDK agent) is the same recipe: map its
+pre-tool event to that shape, set `CAGIS_SOURCE=<harness>`, and set `CAGIS_DENY_ONLY=1` if it
+(like Codex) only honors a block decision.
 
 ## Not yet
 

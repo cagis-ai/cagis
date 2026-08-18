@@ -20,7 +20,9 @@ Scope: **Security, Governance, and Cost.**
 - **Approval gate** (PreToolUse hook) — routes each risky `Bash`/`Write`/`Edit`/`Task`/`WebFetch`/`mcp__*`
   through your org policy and enforces the decision: **auto-approve** (safe by policy),
   **auto-deny** (blocked), or **explicit approval** (deferred to Claude Code's own permission
-  prompt — the platform-native consent). Every decision is audited.
+  prompt — the platform-native consent). On-device behavioral threat detection (a 60-rule
+  catalog + multi-step chain detection + shell-AST de-obfuscation) runs locally as
+  defense-in-depth, and works offline via `policy.json`. Every decision is audited.
 - **DLP** — PII/secret detection on prompts and tool output, with reversible tokenization.
 - **Inventory / usage** — SessionStart sync for asset inventory and usage/cost metering.
 
@@ -63,6 +65,7 @@ the CLI `claude plugin install` can't pre-fill `userConfig` (interactive `/plugi
 - `hooks/cagis-bin.mjs` — the single entrypoint; every hook/CLI runs via `cagis-bin.mjs <verb>`
 - `hooks/claude-approval-hook-v2.mjs` — PreToolUse approval gate logic (native-only: allow/deny/ask), dispatched by `cagis-bin.mjs hook approval`
 - `hooks/cagis-prompt-hook.mjs` / `cagis-output-hook.mjs` — DLP on prompts / tool output
+- `hooks/threats.mjs` / `chains.mjs` / `shell-ast.mjs` / `detectors.mjs` — on-device threat catalog (60 rules), chain + shell-AST detection, DLP detectors
 - `hooks/log.mjs` — local structured audit log (`~/.cagis/logs/cagis.log`)
 - `hooks/policy.json` — offline fallback rules
 

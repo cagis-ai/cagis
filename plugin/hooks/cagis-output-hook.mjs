@@ -2,7 +2,7 @@
 // Claude Code PostToolUse hook — DLP on tool RESULTS before they enter the model's context.
 // Scans locally and applies the org's per-detector policy (set in the dashboard, cached at
 // ~/.cagis/dlp-policy.json by the SessionStart hook). Per detector:
-//   tokenize → RNS_ token + local vault (default for secrets; re-injectable on approval)
+//   tokenize → CGS_ token + local vault (default for secrets; re-injectable on approval)
 //   mask     → partial reveal (AKIA***5c)      redact → [REDACTED:<id>]
 //   block    → the whole output is suppressed   log → recorded only      allow → ignored
 // PII defaults to log. Only {detector,count} metadata is reported — the value never leaves the

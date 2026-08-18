@@ -36,7 +36,7 @@ dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST 
 | Full request — **real-time enforce** | LLM gateway | ❌ separate infra | block / redact / tokenize the assembled request | **yes** (gateway is a full MITM) |
 
 Reversible tokenization is the **default** for output secrets (no env needed): `PostToolUse`
-swaps a secret for a stable token (`RNS_<hash>`) and stashes the real value in a session-local
+swaps a secret for a stable token (`CGS_<hash>`) and stashes the real value in a session-local
 vault (`~/.cagis/vault/`, chmod 600); `PreToolUse` re-injects the real value via
 `updatedInput` **only on an approved action**; `SessionEnd` wipes the vault. The model and the
 server only ever see the token. Set `CAGIS_DLP_TOKENIZE=0` for destructive redaction instead.

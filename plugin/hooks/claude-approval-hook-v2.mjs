@@ -54,7 +54,7 @@ function authHeaders() {
 // When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input,
 // attached (updatedInput) ONLY on "allow". Native-only approval has no re-inject callback for
 // `ask`, so a token-bearing action that needs EXPLICIT approval runs with the token (fails safe —
-// no secret leak — but the tool sees `RNS_…`, not the value). Auto-allowed actions resolve normally.
+// no secret leak — but the tool sees `CGS_…`, not the value). Auto-allowed actions resolve normally.
 let RESOLVED_INPUT = null;
 // Context for the audit log, set in main() before any decision.
 let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false, chain: null, threats: null };
@@ -157,7 +157,7 @@ function scannableText(toolName, input) {
   }
 }
 
-// Reversible tokenization: replace any RNS_ tokens in the tool input with the real values
+// Reversible tokenization: replace any CGS_ tokens in the tool input with the real values
 // from the session vault. Substitution is done on the JSON form (JSON-escaping each value)
 // so tokens are resolved wherever they appear. Returns { resolved, used }.
 function detokenize(toolInput, vault) {
@@ -221,7 +221,7 @@ async function main() {
   let { subject, risk } = describe(toolName, toolInput);
   CTX = { tool: toolName, risk, dlp: 0, offline: false };
 
-  // Tokenize mode: resolve any RNS_ tokens against the session vault, scan the RESOLVED input for
+  // Tokenize mode: resolve any CGS_ tokens against the session vault, scan the RESOLVED input for
   // DLP (so a real secret heading to an exfil sink is still detected), attach detokenized input only
   // on an eventual "allow".
   let scanInput = toolInput;

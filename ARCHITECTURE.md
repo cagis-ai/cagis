@@ -40,19 +40,47 @@ Optional per-tenant data-plane services:
   **hosted surfaces** (claude.ai / Cowork) which have no local hook, gating their tool calls
   through the same org policy.
 
+The endpoint ships two ways: as zero-dependency Node hooks, and as a single **compiled binary**
+(`cagis-bin`, built with `bun --compile`) so a machine can be governed with **no Node installed**.
+`plugin/hooks/cagis-bin.mjs` is the sole entrypoint; every governance verb runs as `cagis-bin hook <name>`.
+
 ## The gating flow (the core loop)
 
 1. The agent is about to run a tool (Bash / Write / Edit / WebFetch / Task / MCP…). Claude Code
    fires the **PreToolUse** hook (`plugin/hooks/claude-approval-hook-v2.mjs`), which blocks the
-   action and POSTs to `/v1/policy/evaluate` with the employee's agent token.
-2. The **policy engine** decides, first match wins: **rule** (tool/subject regex + max-risk) →
-   **risk-based auto-decision** (low / medium / high) → **default effect**. A matched
-   **behavioral threat** can raise the effective risk (never lower it). Result is
-   `allow` / `deny` / `ask`.
-3. `allow` / `deny` return immediately. An `ask` defers to the agent's own native permission
-   prompt (`deny` / `allow` are still enforced by the hook regardless).
-4. The decision returns to the hook, which allows or blocks the tool call. **Every** decision is
-   persisted as an **audit** record.
+   action, scans it locally, and POSTs to `/v1/policy/evaluate` with the employee's agent token.
+2. The **server policy engine** decides, first match wins: **rule** (tool/subject regex + max-risk) →
+   **risk-based auto-decision** → **default effect**. A matched **behavioral threat** can raise the
+   effective risk (never lower it). Result is `allow` / `deny` / `ask`.
+3. The endpoint **also enforces on-device** (see below): it runs the same behavioral-threat catalog
+   locally, so it governs even offline. The local verdict can only ever **tighten** the server's
+   answer — never loosen it. Offline it *is* the decision; online it is defense-in-depth against a
+   stale or permissive server.
+4. `allow` / `deny` return immediately. An `ask` defers to the agent's own native permission prompt
+   (`deny` / `allow` are still enforced by the hook regardless). The gate **fails closed** — any error
+   ends in a decision (default `deny`), because a crashed hook is treated as *allow* by Claude Code.
+5. The decision returns to the hook, which allows or blocks the tool call. **Every** decision is
+   persisted as an **audit** record — locally (metadata only) and server-side.
+
+## Behavioral threat detection
+
+Beyond risk labels, the gate runs a **60-rule behavioral threat catalog** (`plugin/hooks/threats.mjs`,
+mirrored to the server as `threats.ts`, kept byte-identical by `scripts/threats-parity.test.mjs`)
+against every action's subject:
+
+- **Single-call rules** across recon, execution, impact, privilege, persistence, integrity,
+  credential-access, defense-evasion, C2, lateral movement, and supply-chain — each a bounded,
+  ReDoS-disciplined regex, severity-tiered (`critical → deny`, `high → ask`, `medium/low → observe`,
+  all overridable per-org via a `threatPolicy` map).
+- **Multi-step chains** (`plugin/hooks/chains.mjs`) — an endpoint-stateful, coarse-tagged session trail
+  catches attacks spanning calls (secret-read → egress; disable-defenses → egress; secret-read →
+  lateral). A chain only tightens a decision.
+- **Shell-AST de-obfuscation** (`plugin/hooks/shell-ast.mjs`) — a linear POSIX tokenizer resolves
+  quoting, `${IFS}`, comments, line-continuations, and `&`/`;`/`|` metacharacter splitting; the catalog
+  scans the raw, regex-normalized, and parser-canonical views so evasions can't hide an action.
+
+On-device enforcement means detection is always as fresh as the installed binary, decoupled from the
+server's deploy cadence.
 
 ## DLP: detect + tokenize, metadata-only
 
@@ -64,7 +92,7 @@ secrets (keys / tokens / assignment-style values), plus admin-defined custom det
 - **UserPromptSubmit** scans the prompt (secret → block; PII → log).
 - **PostToolUse** scans tool output and applies the per-detector action
   (`allow | log | mask | redact | tokenize | block`). Secrets are swapped for a stable,
-  reversible token (`RNS_<sha256[:10]>`); the real value is stashed in a local session **vault**
+  reversible token (`CGS_<sha256[:10]>`); the real value is stashed in a local session **vault**
   (`~/.cagis/vault/`, mode 0600) and re-injected only when a subsequent action is **approved**.
   The vault is wiped at SessionEnd.
 - The server only ever receives **metadata** (`{detector, count}`) — matched values never leave

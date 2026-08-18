@@ -29,7 +29,7 @@ test("scanText counts repeats and tolerates empty/garbage", () => {
 
 test("tokenFor: deterministic, opaque, no value leakage", () => {
   const t = tokenFor(AWS);
-  assert.match(t, /^RNS_[0-9a-f]{10}$/);
+  assert.match(t, /^CGS_[0-9a-f]{10}$/);
   assert.equal(t, tokenFor(AWS), "same value → same token");
   assert.notEqual(t, tokenFor("other"));
   assert.ok(!t.includes(AWS));

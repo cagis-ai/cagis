@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// CAGIS reveal — resolve DLP tokens (RNS_xxx) back to their real values from the LOCAL vault.
+// CAGIS reveal — resolve DLP tokens (CGS_xxx) back to their real values from the LOCAL vault.
 // The model and the CAGIS server only ever saw the token; this lets the authorized human (the
 // machine owner — the vault is chmod 600) recover the real value on demand. Local only, no
 // network. Safe against the agent: if the agent runs this via a tool, its output is re-scanned
 // by the PostToolUse hook and re-tokenized before the model sees it.
 //
-//   node cagis-reveal.mjs RNS_1a5d44a2dc [RNS_…]     resolve one or more tokens
-//   echo "…text with RNS_ tokens…" | node cagis-reveal.mjs   detokenize a whole blob (stdin)
+//   node cagis-reveal.mjs CGS_1a5d44a2dc [CGS_…]     resolve one or more tokens
+//   echo "…text with CGS_ tokens…" | node cagis-reveal.mjs   detokenize a whole blob (stdin)
 //   node cagis-reveal.mjs --list                      list known tokens (no values)
 
 import { readFileSync, readdirSync } from "node:fs";
@@ -36,7 +36,7 @@ if (args.includes("--list")) {
   process.exit(0);
 }
 
-const tokens = args.filter((a) => a.startsWith("RNS_"));
+const tokens = args.filter((a) => a.startsWith("CGS_"));
 if (tokens.length) {
   let missing = false;
   for (const t of tokens) {
@@ -51,14 +51,14 @@ if (!process.stdin.isTTY) {
   let input = "";
   try { input = readFileSync(0, "utf8"); } catch { /* none */ }
   if (input) {
-    process.stdout.write(input.replace(/RNS_[a-f0-9]+/g, (m) => (m in map ? map[m] : m)));
+    process.stdout.write(input.replace(/CGS_[a-f0-9]+/g, (m) => (m in map ? map[m] : m)));
     process.exit(0);
   }
 }
 
 console.log("CAGIS reveal — resolve DLP tokens to their real values (local, owner-only vault).\n");
-console.log("  node cagis-reveal.mjs RNS_xxxx              resolve one or more tokens");
-console.log("  echo '…RNS_xxxx…' | node cagis-reveal.mjs    detokenize a blob from stdin");
+console.log("  node cagis-reveal.mjs CGS_xxxx              resolve one or more tokens");
+console.log("  echo '…CGS_xxxx…' | node cagis-reveal.mjs    detokenize a blob from stdin");
 console.log("  node cagis-reveal.mjs --list               list known tokens (no values)");
 console.log(`\n  ${Object.keys(map).length} token(s) currently in the vault (wiped at session end).`);
 process.exit(0);

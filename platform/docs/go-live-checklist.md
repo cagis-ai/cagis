@@ -67,8 +67,9 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
       `deploy_service` is a demo only.
 
 ## P2 — Verify before go-live
-- [ ] **DB-backed end-to-end on staging** — approval flow, DLP, analytics ingestion, token reveal
-      (local DB was down during dev).
+- [ ] **DB-backed end-to-end on staging** — native approval decisions (policy allow/deny/ask, gate
+      fails closed, outcome audit-recorded), DLP, analytics ingestion, token reveal (local DB was
+      down during dev).
 - [ ] **Full gated action end-to-end** — confirm a real high-risk command is blocked/allowed per
       policy on a live endpoint (hook firing is proven; a DB-backed decision path is not yet).
 - [ ] **Concurrency sanity** for the pilot's user count.

@@ -1,7 +1,8 @@
 # CAGIS — employee onboarding
 
-CAGIS governs your AI coding agent (Claude Code, and OpenAI Codex): human approval for risky
-actions, PII/secret DLP, and audit.
+CAGIS governs your AI coding agent (Claude Code, and OpenAI Codex): native, policy-driven approval
+for risky actions (allow / deny / ask — where `ask` defers to the agent's own permission prompt),
+on-device behavioral threat detection, PII/secret DLP, and audit.
 
 ## Fastest path — one command
 
@@ -59,7 +60,7 @@ cagis status
 ```
 
 You should see your server URL, `agent token: set`, and (if your org enabled audit) `telemetry: on`.
-Then a risky action (e.g. `git push`) should route to your approver per your org's policy.
+Then a risky action (e.g. `git push`) should be handled per your org's policy — auto-allowed, auto-denied, or (for `ask`) surfaced as Claude Code's own permission prompt. The gate fails closed.
 
 ## 5. Optional — meter your usage & cost (only if your org runs the LLM gateway)
 
@@ -81,7 +82,7 @@ telemetry; only per-user **cost** attribution needs the gateway.
 ## What CAGIS does once configured
 
 - **Approval gating** — risky tool calls are auto-approved / auto-denied / sent for explicit approval (Claude Code's own prompt) per your org policy. Every decision is audited.
-- **PII / DLP** — secrets in tool output are tokenized (`RNS_…`) before the model/server see them; recover locally with `cagis reveal RNS_…`.
+- **PII / DLP** — secrets in tool output are tokenized (`CGS_…`) before the model/server see them; recover locally with `cagis reveal CGS_…`.
 - **Audit** — if your org enables it, prompts/responses are captured (redacted) for review.
 - **Usage & cost** — your token usage (and, via the gateway, your cost) is metered. **You can see your own** at the CAGIS dashboard → **My usage**.
 

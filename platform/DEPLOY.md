@@ -65,7 +65,9 @@ psql "postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis" < /tmp/
 
 > **Start with a clean audit?** The dump carries the existing audit history (incl. test rows).
 > Either load `cagis-db-20260617-clean.sql` instead (same data, no `approvals` rows), or run
-> `TRUNCATE approvals;` after loading. Tenants, users, policy, and Slack config are unaffected.
+> `TRUNCATE approvals;` after loading. The `approvals` table is the governance-decision **audit
+> log** (native-prompt outcomes) — truncating it only clears history. Tenants, users, and policy
+> are unaffected.
 
 Then delete the dump from `/tmp` once loaded.
 
@@ -95,8 +97,6 @@ SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
 # plugin/hooks/ when unset — leave it out unless overriding. (If you previously set
 # HOOKS_DIR=/srv/CAGIS/hooks, remove it: that dir no longer exists.)
 # HOOKS_DIR=/srv/CAGIS/plugin/hooks
-# Live Slack button delivery — enable on EXACTLY ONE instance (see the Slack note below)
-ENABLE_SLACK_DELIVERY=1
 ```
 
 Build:
@@ -335,25 +335,9 @@ curl -s https://host/cagis/api/healthz                                 # {"ok":t
 
 ---
 
-## ⚠️ Slack delivery — enable on ONLY ONE instance
-
-Slack delivery uses **Socket Mode** with the app-level token stored in the `channels` table
-(it rides along in the dump). If **both** your laptop and the server run with
-`ENABLE_SLACK_DELIVERY=1` using the **same** Slack app, Slack load-balances button clicks
-between the two connections → approvals resolve flakily.
-
-Pick one:
-- **Move delivery to the server:** set `ENABLE_SLACK_DELIVERY=0` on the laptop
-  (`com.cagis.api` plist) and restart it; keep `=1` on the server.
-- **Or** create a separate Slack app for the server and reconfigure the channel on the
-  **Integrations** page.
-
----
-
 ## ⚠️ The dump contains secrets
 
-`cagis-db-20260617.sql` includes **plaintext Slack bot/app tokens** (`channels.config`) plus
-password and agent-token **hashes**. Treat it like a credential:
+`cagis-db-20260617.sql` includes password and agent-token **hashes**. Treat it like a credential:
 
 - transfer over `scp`/`ssh` only — never email, Slack, or `git`
 - delete it from `/tmp` (and anywhere else) once loaded
@@ -378,9 +362,10 @@ non-secret and identical for everyone; the **agent token** is per-employee.
 ### What's plugin-native vs what needs config
 
 Once the plugin is enabled with a token, **everything is automatic — no env file, no flag, no
-setup command:** approval gating, ask-a-human, notifications, inventory, all DLP enforcement
-(action-input, prompt block, output tokenize-by-default), **and** usage/cost + full-context
-raw-body audit. The SessionStart hook auto-provisions the OTEL env into `~/.claude/settings.json`
+setup command:** native approval gating (policy allow/deny/ask, deferring to the agent's own
+native prompt; fails closed), on-device behavioral threat detection, inventory, all DLP
+enforcement (action-input, prompt block, output tokenize-by-default), **and** usage/cost +
+full-context raw-body audit. The SessionStart hook auto-provisions the OTEL env into `~/.claude/settings.json`
 from the install-time token + base URL (direct mode → `<base>/v1/otlp`); telemetry is live from
 the next Claude Code session. Opt out per machine with `~/.cagis/config.json` `"otel": false`
 (or `CAGIS_OTEL_AUTO=0`); MDM managed settings still take precedence if you'd rather centralize.

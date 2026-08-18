@@ -1,4 +1,4 @@
-// Session-scoped token vault for reversible DLP tokenization. Maps opaque tokens (RNS_xxx)
+// Session-scoped token vault for reversible DLP tokenization. Maps opaque tokens (CGS_xxx)
 // to the real secret values so a secret can be hidden from the model (PostToolUse output)
 // and re-injected at execution (PreToolUse input). Plaintext but LOCAL ONLY — never sent to
 // the server, chmod 600, wiped on SessionEnd.
