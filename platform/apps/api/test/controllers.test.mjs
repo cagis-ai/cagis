@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const { PolicyController } = require("../dist/policy/policy.controller.js");
 const { UsersController } = require("../dist/users/users.controller.js");
 const { assertGatewayService } = require("../dist/common/gateway-secret.js");
+const { JwtGuard } = require("../dist/auth/jwt.guard.js");
 
 const admin = { role: "tenant_admin", orgId: "org1", sub: "u1", username: "admin" };
 const member = { role: "member", orgId: "org1", sub: "u2", username: "bob" };
@@ -58,4 +59,26 @@ test("UsersController: token reveal is rate-limited (per-target cap → 429)", a
   }
   assert.ok(ok >= 1 && ok <= 6, `~5 allowed before throttle, got ${ok}`);
   assert.ok(throttled >= 1, "expected reveals beyond the cap to be throttled (429)");
+});
+
+// --- JwtGuard: only SESSION tokens authenticate; transient SSO-state tokens (same SESSION_SECRET,
+// tagged k:"sso", carrying no subject) must be rejected as bearer credentials (token confusion). ---
+function guardWith(payload) {
+  const g = new JwtGuard({ verify: () => payload });
+  const req = { headers: { authorization: "Bearer x" } };
+  const ctx = { switchToHttp: () => ({ getRequest: () => req }) };
+  return { g, ctx, req };
+}
+test("JwtGuard: accepts a session token (has sub, no type tag)", () => {
+  const { g, ctx, req } = guardWith({ sub: "u1", role: "member", orgId: "o1" });
+  assert.equal(g.canActivate(ctx), true);
+  assert.equal(req.user.sub, "u1");
+});
+test("JwtGuard: rejects the SSO state cookie (k:'sso', no sub)", () => {
+  const { g, ctx } = guardWith({ k: "sso", o: "slug", n: "n", v: "v", s: "s" });
+  assert.throws(() => g.canActivate(ctx));
+});
+test("JwtGuard: rejects any token missing sub", () => {
+  const { g, ctx } = guardWith({ role: "member", orgId: "o1" });
+  assert.throws(() => g.canActivate(ctx));
 });

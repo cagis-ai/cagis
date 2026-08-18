@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, setToken } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,26 @@ export default function LoginPage() {
   const [password, setP] = useState("");
   const [error, setErr] = useState("");
   const [loading, setLoading] = useState(false);
+  const [ssoOrg, setSsoOrg] = useState("");
+  const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
+
+  // SSO round-trip: the API redirects back to /login#sso=<token> on success (fragment → never sent to
+  // a server or leaked in a Referer), or /login?sso_error=… on failure.
+  useEffect(() => {
+    const err = new URLSearchParams(window.location.search).get("sso_error");
+    if (err) setErr(err);
+    if (window.location.hash.startsWith("#sso=")) {
+      const t = decodeURIComponent(window.location.hash.slice(5));
+      window.history.replaceState(null, "", window.location.pathname); // strip the token from the URL
+      if (t) { setToken(t); router.replace("/dashboard"); }
+    }
+  }, [router]);
+
+  function startSso(e: React.FormEvent) {
+    e.preventDefault();
+    const slug = ssoOrg.trim().toLowerCase();
+    if (slug) window.location.href = `${API}/auth/sso/${encodeURIComponent(slug)}/start`;
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -65,6 +85,13 @@ export default function LoginPage() {
               {loading ? "Signing in…" : "Sign in"}
             </Button>
           </form>
+          <div className="mt-5 space-y-2 border-t pt-4">
+            <Label htmlFor="ssoOrg" className="text-xs text-muted-foreground">Single sign-on (SSO)</Label>
+            <form onSubmit={startSso} className="flex gap-2">
+              <Input id="ssoOrg" value={ssoOrg} onChange={(e) => setSsoOrg(e.target.value)} placeholder="your-org slug" aria-label="Organization slug for SSO" />
+              <Button type="submit" variant="outline" disabled={!ssoOrg.trim()}>Continue</Button>
+            </form>
+          </div>
         </CardContent>
       </Card>
       </div>

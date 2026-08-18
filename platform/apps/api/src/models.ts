@@ -19,6 +19,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) permissionPolicy: any; // Claude Code permission rules synced to employees: { allow|deny|ask: string[] }
   @Column(DataType.JSONB) routingPolicy: any; // LLM gateway model routing: { enabled, primary, fallback:string[], providers:{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted
   @Column(DataType.JSONB) budgetPolicy: any; // LLM spend budgets: { enabled, monthlyUsdLimit, perUserMonthlyUsdLimit, onExceed:"block"|"warn" } — enforced by the gateway off usage_events
+  @Column(DataType.JSONB) ssoConfig: any; // OIDC SSO: { enabled, issuer, clientId, clientSecretEnc (AES), allowedDomains:string[], buttonLabel } — clientSecret encrypted at rest
   @Column(DataType.DATE) createdAt: Date;
 }
 
@@ -34,6 +35,7 @@ export class User extends Model {
   @Column(DataType.TEXT) apiTokenEnc: string; // AES-256-GCM of the raw agent token, so admins/self can reveal it later (opt-in convenience; weaker than hash-only)
   @Column(DataType.JSONB) capabilities: any; // per-user feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled
   @Column(DataType.UUID) teamId: string; // team / cost-center for per-team analytics (nullable)
+  @Column(DataType.TEXT) ssoSub: string; // IdP subject this account is bound to (set on first SSO login); prevents email-reassignment takeover
   @Column(DataType.DATE) createdAt: Date;
 }
 
