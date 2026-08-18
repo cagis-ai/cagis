@@ -42,7 +42,7 @@ const TIERS = [
       "Everything in Team, plus:",
       "Multi-team governance + central policy push (MDM)",
       "Hosted-surface governance (claude.ai, Cowork) via the MCP gateway",
-      "Cost management: per-agent metering + budget caps",
+      "Cost management: per-agent metering, budgets & optimization",
       "Outcome & adoption analytics (leaks prevented, incidents caught, spend attributed)",
       "Priority support + onboarding",
     ],
