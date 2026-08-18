@@ -1,6 +1,6 @@
 # CAGIS.ai
 
-**Intelligent AI, under control.**
+**Guardrails for AI agents.** Govern every move your AI agents make.
 
 CAGIS.ai is a governance and control plane for AI coding agents — Claude Code, Codex, and any agent
 that speaks a pre-tool-use hook. Every risky action an agent takes is evaluated **on the endpoint**

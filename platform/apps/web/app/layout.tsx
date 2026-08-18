@@ -15,7 +15,7 @@ export const metadata: Metadata = {
     template: "%s · CAGIS.ai",
   },
   description:
-    "CAGIS.ai is the enterprise control plane for AI coding agents — on-device behavioral threat detection, PII/secret DLP, native approval policy, fleet governance, and AI cost control. Intelligent AI, under control.",
+    "CAGIS.ai is the enterprise control plane for AI coding agents — on-device behavioral threat detection, PII/secret DLP, native approval policy, fleet governance, and AI cost control. Guardrails for AI agents.",
   keywords: [
     "AI governance", "AI security", "AI agent security", "AI coding agent governance",
     "LLM security", "DLP for AI", "data loss prevention AI", "AI compliance",
@@ -28,13 +28,13 @@ export const metadata: Metadata = {
   category: "technology",
   openGraph: {
     type: "website", url: SITE, siteName: "CAGIS.ai",
-    title: "CAGIS.ai — Intelligent AI, under control",
+    title: "CAGIS.ai — Govern every move your AI agents make",
     description:
       "The enterprise control plane for AI agents: behavioral threat detection, DLP, native approval, fleet governance, and AI cost control.",
   },
   twitter: {
     card: "summary_large_image",
-    title: "CAGIS.ai — Intelligent AI, under control",
+    title: "CAGIS.ai — Govern every move your AI agents make",
     description: "AI security, governance & cost control for AI coding agents.",
   },
   robots: { index: true, follow: true },

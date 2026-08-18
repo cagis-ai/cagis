@@ -37,8 +37,8 @@ export function SiteFooter() {
         <div>
           <Logo />
           <p className="mt-4 max-w-xs text-sm text-muted-foreground">
-            The enterprise control plane for AI agents. Intelligent AI, under control — governance,
-            security, and cost, without slowing your teams down.
+            The enterprise control plane for AI agents — guardrails, governance, and cost control,
+            without slowing your teams down.
           </p>
         </div>
         {COLS.map((col) => (
@@ -57,7 +57,7 @@ export function SiteFooter() {
       <div className="border-t border-border">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-6 py-5 text-sm text-muted-foreground sm:flex-row">
           <span>© {new Date().getFullYear()} CAGIS.ai — Cost · Agent · Governance · Intelligence · Security.</span>
-          <span>Intelligent AI, under control.</span>
+          <span>Guardrails for AI agents.</span>
         </div>
       </div>
     </footer>

@@ -9,7 +9,7 @@ import {
 export const metadata: Metadata = {
   title: "About — our mission to make AI adoption safe",
   description:
-    "CAGIS.ai exists to make enterprise AI adoption safe — on-device behavioral security, privacy-preserving DLP, and outcome-aligned governance for AI agents. Intelligent AI, under control.",
+    "CAGIS.ai exists to make enterprise AI adoption safe — on-device behavioral security, privacy-preserving DLP, and outcome-aligned governance for AI agents. Guardrails for AI agents.",
   alternates: { canonical: "/about" },
   keywords: [
     "about CAGIS.ai", "AI security company", "AI agent governance", "enterprise AI safety",
@@ -47,7 +47,7 @@ export default function About() {
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
             CAGIS.ai is the enterprise control plane for AI agents. We believe teams shouldn't have to
             choose between moving fast with AI and staying in control — so we built the guardrails that let
-            them do both. Intelligent AI, under control.
+            them do both. Guardrails for AI agents.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <Link href="/contact" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">

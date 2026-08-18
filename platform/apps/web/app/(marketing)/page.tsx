@@ -9,7 +9,7 @@ import {
 export const metadata: Metadata = {
   title: "AI security, governance & cost control for AI agents",
   description:
-    "CAGIS.ai governs AI coding agents on-device — behavioral threat detection, PII/secret DLP, native approval policy, fleet governance, and AI cost control. Intelligent AI, under control.",
+    "CAGIS.ai governs AI coding agents on-device — behavioral threat detection, PII/secret DLP, native approval policy, fleet governance, and AI cost control. Guardrails for AI agents.",
   alternates: { canonical: "/" },
 };
 
@@ -40,7 +40,7 @@ export default function Home() {
         <div className="relative mx-auto max-w-6xl px-6 py-20 text-center sm:py-28">
           <div className="mx-auto mb-6 inline-flex"><Pill tone="success"><span className="h-1.5 w-1.5 rounded-full bg-success" /> AI security · governance · cost — for AI agents</Pill></div>
           <h1 className="mx-auto max-w-4xl font-display text-5xl font-extrabold leading-[1.03] tracking-tight text-balance sm:text-6xl">
-            Intelligent AI, <span className="text-brand-gradient">under control.</span>
+            Govern <span className="text-brand-gradient">every move</span> your AI agents make.
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
             CAGIS.ai is the enterprise control plane for AI coding agents. Every risky action is evaluated

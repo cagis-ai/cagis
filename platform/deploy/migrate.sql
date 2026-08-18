@@ -363,3 +363,15 @@ CREATE INDEX IF NOT EXISTS user_activity_org_date ON user_activity_days(org_id, 
 DROP TABLE IF EXISTS channels;
 ALTER TABLE users DROP COLUMN IF EXISTS slack_user_id, DROP COLUMN IF EXISTS telegram_chat_id, DROP COLUMN IF EXISTS teams_ref, DROP COLUMN IF EXISTS teams_link_code, DROP COLUMN IF EXISTS phone;
 ALTER TABLE orgs DROP COLUMN IF EXISTS approval_mode, DROP COLUMN IF EXISTS escalation_chain, DROP COLUMN IF EXISTS on_timeout;
+
+-- Public "request a demo" submissions from the marketing site (no CRM — sales reads these from the DB).
+CREATE TABLE IF NOT EXISTS demo_requests (
+  id         UUID PRIMARY KEY,
+  name       TEXT,
+  email      TEXT,
+  company    TEXT,
+  agents     TEXT,
+  message    TEXT,
+  source     TEXT,
+  created_at TIMESTAMPTZ DEFAULT now()
+);

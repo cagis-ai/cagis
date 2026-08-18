@@ -324,4 +324,18 @@ export class McpOauthCode extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode];
+// Inbound "request a demo" submissions from the public marketing site. Stored here (no CRM) so sales
+// can read them from the DB / an internal view; the endpoint is public + unauthenticated + validated.
+@Table({ tableName: "demo_requests", timestamps: false, underscored: true })
+export class DemoRequest extends Model {
+  @PrimaryKey @Column(DataType.UUID) id: string;
+  @Column(DataType.TEXT) name: string;
+  @Column(DataType.TEXT) email: string;
+  @Column(DataType.TEXT) company: string;
+  @Column(DataType.TEXT) agents: string;   // rough band, e.g. "26–100"
+  @Column(DataType.TEXT) message: string;
+  @Column(DataType.TEXT) source: string;   // where it came from, e.g. "marketing-contact"
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest];

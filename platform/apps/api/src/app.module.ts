@@ -3,6 +3,7 @@ import { SequelizeModule } from "@nestjs/sequelize";
 import { ALL_MODELS } from "./models";
 import { HealthController } from "./health.controller";
 import { DownloadController } from "./download.controller";
+import { ContactController } from "./contact.controller";
 import { AuthModule } from "./auth/auth.module";
 import { OrgsModule } from "./orgs/orgs.module";
 import { UsersModule } from "./users/users.module";
@@ -37,6 +38,6 @@ import { AuditModule } from "./audit/audit.module";
     ConnectorsModule,
     AuditModule,
   ],
-  controllers: [HealthController, DownloadController],
+  controllers: [HealthController, DownloadController, ContactController],
 })
 export class AppModule {}

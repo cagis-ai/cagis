@@ -1,13 +1,39 @@
 "use client";
 import { useState } from "react";
-import { CheckCircle2, ArrowRight } from "lucide-react";
+import { CheckCircle2, ArrowRight, Loader2 } from "lucide-react";
 
+const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 const FIELD = "w-full rounded-lg border border-input bg-card px-3.5 py-2.5 text-sm shadow-card outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20";
 
 export function ContactForm() {
   const [sent, setSent] = useState(false);
-  const [form, setForm] = useState({ name: "", email: "", company: "", agents: "", message: "" });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ name: "", email: "", company: "", agents: "", message: "", website: "" });
   const set = (k: string) => (e: any) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/v1/contact`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      if (!res.ok) {
+        const msg = await res.json().catch(() => null);
+        setError(msg?.message || "Something went wrong — please try again, or email us directly.");
+        setLoading(false);
+        return;
+      }
+      setSent(true);
+    } catch {
+      setError("Couldn't reach the server. Please try again in a moment.");
+      setLoading(false);
+    }
+  }
 
   if (sent) {
     return (
@@ -23,10 +49,10 @@ export function ContactForm() {
   }
 
   return (
-    <form
-      onSubmit={(e) => { e.preventDefault(); setSent(true); }}
-      className="rounded-2xl border border-border bg-card p-6 shadow-card sm:p-8"
-    >
+    <form onSubmit={submit} className="rounded-2xl border border-border bg-card p-6 shadow-card sm:p-8">
+      {error && <div className="mb-4 rounded-lg bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">{error}</div>}
+      {/* honeypot — hidden from users; bots that fill it are dropped server-side */}
+      <input type="text" name="website" tabIndex={-1} autoComplete="off" value={form.website} onChange={set("website")} className="hidden" aria-hidden="true" />
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="text-sm font-medium">
           Full name
@@ -55,8 +81,8 @@ export function ContactForm() {
         What are you looking to protect or govern?
         <textarea value={form.message} onChange={set("message")} rows={4} className={`mt-1.5 ${FIELD} resize-none`} placeholder="Secrets in prompts, dangerous shell actions, AI spend, compliance coverage…" />
       </label>
-      <button type="submit" className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card transition-transform hover:-translate-y-0.5 sm:w-auto">
-        Request a demo <ArrowRight className="h-4 w-4" />
+      <button type="submit" disabled={loading} className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card transition-transform hover:-translate-y-0.5 disabled:opacity-70 sm:w-auto">
+        {loading ? <><Loader2 className="h-4 w-4 animate-spin" /> Sending…</> : <>Request a demo <ArrowRight className="h-4 w-4" /></>}
       </button>
       <p className="mt-3 text-xs text-muted-foreground">No spam. We'll only use your details to arrange the demo.</p>
     </form>
