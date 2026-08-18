@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { scanText, setCustomDetectors } from "./detectors.mjs";
 import { readVault, readCustomDetectors } from "./vault.mjs";
 import { tagAction, scanChains, recordAction } from "./chains.mjs";
-import { scanThreats, worstThreatRisk, topThreat } from "./threats.mjs";
+import { scanThreats, worstThreatRisk } from "./threats.mjs";
 import { log } from "./log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -111,7 +111,10 @@ function threatPolicy() {
 // The decision a matched threat of `severity` wants, or null to only observe (audit, no tighten).
 function threatEffect(severity, pol) {
   if (pol.mode === "observe") return null;
-  const e = pol.map[severity];
+  let e = pol.map[severity];
+  // A malformed/typo'd map value must not silently disable enforcement (fail-open for the local
+  // layer) — fall back to the built-in default for that severity ("default enforce").
+  if (e !== "deny" && e !== "ask" && e !== "observe") e = DEFAULT_THREAT_MAP[severity];
   return e === "deny" || e === "ask" ? e : null;
 }
 
@@ -243,9 +246,13 @@ async function main() {
   const threatPol = threatPolicy();
   const threats = scanThreats(toolName, subject);
   if (threats.length) {
-    CTX.threats = threats.map((t) => t.id);
-    const tRisk = worstThreatRisk(threats);
-    if (tRisk && (RISK_RANK[tRisk] || 0) > (RISK_RANK[risk] || 0)) { risk = tRisk; CTX.risk = tRisk; } // elevate only
+    CTX.threats = threats.map((t) => t.id); // audit EVERY match, even in observe mode
+    // Observe mode reports/audits only — it must tighten NOTHING, including via the risk it sends the
+    // server (which runs a risk→effect policy). So only elevate risk when actually enforcing.
+    if (threatPol.mode !== "observe") {
+      const tRisk = worstThreatRisk(threats);
+      if (tRisk && (RISK_RANK[tRisk] || 0) > (RISK_RANK[risk] || 0)) { risk = tRisk; CTX.risk = tRisk; } // elevate only
+    }
   }
 
   // Policy: server first (authoritative + audited), offline fallback to local policy.json.
@@ -262,14 +269,21 @@ async function main() {
   // the primary enforcement; online it's defense-in-depth against a stale/misconfigured server. The
   // full match set was already recorded in CTX.threats (audited regardless of the resulting decision).
   if (threats.length) {
-    const top = topThreat(threats);
-    const want = threatEffect(top.severity, threatPol);
-    // Raise the decision only when the threat is STRICTLY stricter (never loosen). When it's the
-    // tied-or-stricter driver (want >= effect) also surface the concrete threat as the reason, so the
-    // user sees WHY — but never clobber a stricter server decision's reason (want < effect → untouched).
+    // Compose the STRICTEST effect across ALL matched threats (monotonic, order-independent). Using
+    // just the single highest-SEVERITY match would let a co-matched critical mapped to `observe` mask
+    // a lower-severity rule mapped to a stricter effect (e.g. high→ask) — under-tightening. `driver`
+    // is the threat that set the effect, used for the reason.
+    let want = null, driver = null;
+    for (const t of threats) {
+      const e = threatEffect(t.severity, threatPol);
+      if (e && (DECISION_RANK[e] || 0) > (DECISION_RANK[want] || 0)) { want = e; driver = t; }
+    }
+    // Raise the decision only when the threat is STRICTLY stricter (never loosen). On a TIE (want ==
+    // effect) we still surface the concrete threat as the reason — it's more actionable than a generic
+    // one — but a STRICTER server decision (want < effect) is left fully intact, decision AND reason.
     if (want && (DECISION_RANK[want] || 0) >= (DECISION_RANK[effect] || 0)) {
       if ((DECISION_RANK[want] || 0) > (DECISION_RANK[effect] || 0)) effect = want;
-      reason = `Reins: ${top.severity} threat detected — ${top.id}${threats.length > 1 ? ` (+${threats.length - 1} more)` : ""}. ${effect === "deny" ? "Auto-blocked by policy." : "Approve only if you expect this."}`;
+      reason = `Reins: ${driver.severity} threat detected — ${driver.id}${threats.length > 1 ? ` (+${threats.length - 1} more)` : ""}. ${effect === "deny" ? "Auto-blocked by policy." : "Approve only if you expect this."}`;
     }
   }
 
