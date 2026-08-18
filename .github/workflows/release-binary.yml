@@ -29,18 +29,61 @@ jobs:
           - { target: linux-x64,    runner: ubuntu-latest }
           - { target: linux-arm64,  runner: ubuntu-24.04-arm } # GitHub-hosted arm64 Linux runner
           - { target: darwin-arm64, runner: macos-latest }
-          - { target: darwin-x64,   runner: macos-13 }
+          # darwin-x64 is CROSS-compiled on the arm64 mac (bun --target=bun-darwin-x64). We do NOT use
+          # the retired Intel `macos-13` runner — it queues indefinitely. The runtime smoke auto-skips
+          # for a cross target (see build-binary.sh); darwin-arm64 above provides the native macOS smoke,
+          # and the module-semantics bug the smoke guards against is architecture-independent.
+          - { target: darwin-x64,   runner: macos-latest }
     runs-on: ${{ matrix.runner }}
+    env:
+      # Enables the OPTIONAL macOS sign+notarize step below. Leaving these secrets unset is fine —
+      # `curl … | sh` installs are NOT Gatekeeper-quarantined, so signing only matters for binaries a
+      # user downloads via a browser from the Releases page. The guard reads env.APPLE_DEV_ID_APP.
+      APPLE_DEV_ID_APP: ${{ secrets.APPLE_DEV_ID_APP }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with: { bun-version: latest }
-      # Builds the native target AND runs the runtime smoke (scripts/build-binary.sh smokes when the
-      # target matches the host, which it always does here — one native runner per target).
+      # Builds the target (bun --target cross-compiles, so darwin-x64 builds on the arm64 mac) AND runs
+      # the runtime smoke when target == host (build-binary.sh skips the smoke for a cross target).
       - name: Build + smoke
         env:
           TARGET: ${{ matrix.target }}
         run: sh scripts/build-binary.sh "$TARGET" dist/bin
+      # OPTIONAL: Developer ID sign + notarize the macOS binaries for the browser-download path. Inert
+      # unless these repo secrets are set: APPLE_DEV_ID_APP (identity, e.g. "Developer ID Application:
+      # Acme (TEAMID)"), APPLE_DEV_ID_CERT_P12 (base64 .p12) + APPLE_DEV_ID_CERT_PASSWORD, and an App
+      # Store Connect API key APPLE_NOTARY_KEY_P8 (base64 .p8) + APPLE_NOTARY_KEY_ID + APPLE_NOTARY_ISSUER_ID.
+      - name: Sign + notarize (macOS, optional)
+        if: ${{ startsWith(matrix.target, 'darwin-') && env.APPLE_DEV_ID_APP != '' }}
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_DEV_ID_CERT_P12: ${{ secrets.APPLE_DEV_ID_CERT_P12 }}
+          APPLE_DEV_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEV_ID_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -eu
+          BIN="dist/bin/cagis-$TARGET"
+          KEYCHAIN="$RUNNER_TEMP/cagis-signing.keychain-db"
+          security create-keychain -p actions "$KEYCHAIN"
+          security set-keychain-settings -lut 900 "$KEYCHAIN"
+          security unlock-keychain -p actions "$KEYCHAIN"
+          printf '%s' "$APPLE_DEV_ID_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$APPLE_DEV_ID_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          # Hardened-runtime sign (required for notarization), then submit a zip and wait for the ticket.
+          codesign --force --options runtime --timestamp --sign "$APPLE_DEV_ID_APP" "$BIN"
+          codesign --verify --strict --verbose=2 "$BIN"
+          printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          ( cd dist/bin && /usr/bin/zip -q "cagis-$TARGET.zip" "cagis-$TARGET" )
+          xcrun notarytool submit "dist/bin/cagis-$TARGET.zip" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --wait
+          # Signing changed the bytes — refresh the checksum install.sh verifies against.
+          ( cd dist/bin && shasum -a 256 "cagis-$TARGET" > "cagis-$TARGET.sha256" )
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8" "dist/bin/cagis-$TARGET.zip"
       - name: Attach to release
         if: ${{ github.event.release.tag_name != '' || github.event.inputs.tag != '' }}
         env:

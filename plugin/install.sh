@@ -183,6 +183,11 @@ set -- install
 
 say "Installing CAGIS…"
 if [ -n "$BIN" ]; then
+  # macOS: a curl/wget download is NOT Gatekeeper-quarantined, so the binary runs as-is. But if this
+  # binary arrived by some other path that DID set com.apple.quarantine, clear it so Gatekeeper doesn't
+  # block the run. Best-effort and non-fatal (the flag is usually already absent).
+  [ "$(uname -s 2>/dev/null)" = "Darwin" ] && command -v xattr >/dev/null 2>&1 \
+    && xattr -d com.apple.quarantine "$BIN" >/dev/null 2>&1 || true
   exec "$BIN" "$@"
 else
   exec "$NODE" "$ENTRY" "$@"
