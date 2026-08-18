@@ -34,3 +34,6 @@ coverage/
 .idea/
 .vscode/
 .claude/
+
+# local dev stack runtime (pidfiles + logs)
+.run/

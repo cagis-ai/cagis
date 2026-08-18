@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# CAGIS.ai — FIRST-TIME local setup. Run once after cloning.
+#
+#   ./setup.sh
+#
+# What it does (idempotent — safe to re-run; never overwrites an existing .env):
+#   1. checks prerequisites (node, npm, and docker OR a reachable Postgres)
+#   2. writes platform/apps/api/.env  (from .env.example, with freshly generated secrets)
+#   3. writes platform/apps/web/.env.local  (points the web app at the local API)
+#   4. installs dependencies (npm workspaces: api + web)
+#   5. starts Postgres (docker compose) and applies platform/deploy/migrate.sql
+#   6. builds the API and the web app
+#
+# After this, use ./start.sh to run the stack and ./stop.sh to stop it.
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/scripts/stack-lib.sh"
+
+say "CAGIS.ai first-time setup"
+
+# 1) prerequisites -----------------------------------------------------------
+need node || die "Node.js is required (>= 22.6). Install it, then re-run ./setup.sh"
+need npm  || die "npm is required. Install Node.js (bundles npm), then re-run ./setup.sh"
+NODE_OK="$(node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.stdout.write((a>22||(a===22&&b>=6))?"1":"0")')"
+[ "$NODE_OK" = 1 ] || warn "Node $(node -v) detected; CAGIS targets >= 22.6. Continuing, but upgrade if the API refuses to boot."
+need docker || warn "docker not found — that's fine if you already run Postgres on the DATABASE_URL host; otherwise install Docker."
+gen_secret() { node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))'; }
+
+mkdir -p "$RUN_DIR"
+
+# 2) API .env ----------------------------------------------------------------
+if [ -f "$API_ENV" ]; then
+  ok "Keeping existing $API_ENV"
+else
+  [ -f "$API_ENV_EXAMPLE" ] || die "$API_ENV_EXAMPLE missing — cannot template the API .env"
+  say "Writing $API_ENV (generating SESSION_SECRET + CAGIS_GATEWAY_SECRET)"
+  tmp="$(mktemp)"
+  # Copy the example but replace the two placeholder secrets with real random values.
+  sed -e "s|^SESSION_SECRET=.*|SESSION_SECRET=$(gen_secret)|" \
+      -e "s|^CAGIS_GATEWAY_SECRET=.*|CAGIS_GATEWAY_SECRET=$(gen_secret)|" \
+      "$API_ENV_EXAMPLE" > "$tmp"
+  mv "$tmp" "$API_ENV"
+  ok "wrote $API_ENV  (DATABASE_URL + API_PORT come from the example; edit if your DB differs)"
+fi
+
+# 3) web .env.local ----------------------------------------------------------
+if [ -f "$WEB_ENV" ]; then
+  ok "Keeping existing $WEB_ENV"
+else
+  say "Writing $WEB_ENV"
+  printf '# Local dev: point the web app at the local API.\nNEXT_PUBLIC_API_URL=http://127.0.0.1:%s\n' "$API_PORT" > "$WEB_ENV"
+  ok "wrote $WEB_ENV  (NEXT_PUBLIC_API_URL=http://127.0.0.1:$API_PORT)"
+fi
+
+# 4) dependencies ------------------------------------------------------------
+say "Installing dependencies (npm workspaces: api + web)"
+if [ -f "$PLATFORM/package-lock.json" ]; then
+  ( cd "$PLATFORM" && npm ci --no-audit --no-fund ) \
+    || { warn "'npm ci' failed (lockfile drift?) — falling back to 'npm install'"; ( cd "$PLATFORM" && npm install --no-audit --no-fund ); }
+else
+  ( cd "$PLATFORM" && npm install --no-audit --no-fund )
+fi
+ok "dependencies installed"
+
+# 5) database + migrations ---------------------------------------------------
+ensure_db
+apply_migrations
+
+# 6) build -------------------------------------------------------------------
+say "Building API (tsc)"
+( cd "$PLATFORM" && npm --workspace @cagis/api run build ) || die "API build failed"
+ok "API built"
+say "Building web (next build) — this can take a minute"
+( cd "$WEB_DIR" && npx --no-install next build ) || die "web build failed"
+ok "web built"
+
+printf '\n%s✓ setup complete%s\n\n' "$c_g" "$c_0"
+cat <<EOF
+Next steps:
+  ${c_b}./start.sh${c_0}          start the stack (re-applies migrations, then API + web)
+  ${c_b}./stop.sh${c_0}           stop the stack
+
+Endpoints once started:
+  Web   http://localhost:${WEB_PORT}
+  API   http://127.0.0.1:${API_PORT}/healthz
+
+Note: this does not create a login. Create your first org/admin via the app's
+sign-up flow (or your own seed step) after the stack is up.
+EOF
