@@ -4,9 +4,9 @@
 // technique Numbat's chain rules have that a flat regex catalog lacks).
 //
 // Endpoint-stateful: a small per-session action TRAIL is persisted next to the vault. Privacy: only
-// coarse tags ("secret_access"/"egress"/"recon") are stored — never the command or the secret. Like
-// threats, a chain hit RAISES risk (→ ask); it is not a sandbox. Zero deps (Node built-ins + the
-// shared threat catalog).
+// coarse tags ("secret_access"/"egress"/"defense_evasion"/"lateral") are stored — never the command
+// or the secret. Like threats, a chain hit RAISES risk (→ ask); it is not a sandbox. Zero deps (Node
+// built-ins + the shared threat catalog).
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,13 @@ const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 // provided `first`. Coarse tags keep this robust to obfuscation and privacy-preserving.
 export const CHAIN_RULES = [
   { id: "chain.secret_read_then_egress", severity: "critical", first: "secret_access", then: "egress" },
+  // Disabled/killed a security control (EDR, SIP, firewall, audit) THEN exfiltrated — the classic
+  // "blind the sensor, then take the data" sequence. The evasion step is already flagged on its own;
+  // this upgrades the LATER egress (which policy might otherwise allow) because monitoring was cut first.
+  { id: "chain.evasion_then_egress", severity: "critical", first: "defense_evasion", then: "egress" },
+  // Read a credential/secret THEN moved laterally (sshpass/ssh to another host) — stolen creds used to
+  // pivot. Ordered: the secret access must precede the lateral step.
+  { id: "chain.secret_read_then_lateral", severity: "critical", first: "secret_access", then: "lateral" },
 ];
 
 // Coarse tags for one action, from its DLP result + a local threat scan of the subject. Never stores
@@ -32,6 +39,8 @@ export function tagAction(a) {
   const has = (re) => ids.some((id) => re.test(id));
   if (a?.dlpSecret || has(/^secrets\./)) tags.push("secret_access");
   if (has(/^exfil\./)) tags.push("egress");
+  if (has(/^defense_evasion\./)) tags.push("defense_evasion");
+  if (has(/^lateral\./)) tags.push("lateral");
   return tags;
 }
 
