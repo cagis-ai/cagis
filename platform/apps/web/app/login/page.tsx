@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { ShieldCheck } from "lucide-react";
+import { Logo } from "@/components/brand/logo";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -38,14 +40,13 @@ export default function LoginPage() {
   return (
     <div className="relative min-h-screen flex items-center justify-center bg-background px-4">
       <div className="pointer-events-none absolute -top-32 left-1/2 h-[32rem] w-[32rem] -translate-x-1/2 rounded-full bg-brand-gradient opacity-[0.14] blur-[120px]" />
-      <Card className="relative w-full max-w-md shadow-card-lg">
+      <div className="relative w-full max-w-md">
+        <Link href="/" className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
+          <ArrowLeft className="h-4 w-4" /> Back to cagis.ai
+        </Link>
+        <Card className="shadow-card-lg">
         <CardHeader className="space-y-2">
-          <div className="flex items-center gap-2.5">
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-brand-gradient text-white shadow-card">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <span className="text-lg font-bold tracking-tight">CAGIS<span className="text-primary">.ai</span></span>
-          </div>
+          <Link href="/" aria-label="CAGIS.ai home"><Logo /></Link>
           <CardTitle className="text-xl">Sign in to your workspace</CardTitle>
           <CardDescription>Governance, security &amp; cost control for your AI coding agents.</CardDescription>
         </CardHeader>
@@ -66,6 +67,7 @@ export default function LoginPage() {
           </form>
         </CardContent>
       </Card>
+      </div>
     </div>
   );
 }
