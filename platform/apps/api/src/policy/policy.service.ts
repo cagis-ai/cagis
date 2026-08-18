@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, PolicyRule } from "../models";
 import { generateId } from "../common/crypto";
-import { scanThreats, worstThreatRisk, topThreat, enforcedThreats, compileCustomThreats, scanCustomThreats, isReDoSSafe } from "../dlp/threats";
+import { scanThreats, worstThreatRisk, topThreat, enforcedThreats, compileCustomThreats, scanCustomThreats, compileSafe, safeTest } from "../dlp/threats";
 
 @Injectable()
 export class PolicyService {
@@ -22,8 +22,7 @@ export class PolicyService {
     const pattern = String(d?.pattern || "");
     if (!name || !pattern) throw new BadRequestException("name and pattern required");
     if (pattern.length > 200) throw new BadRequestException("pattern too long (max 200 characters)");
-    try { new RegExp(pattern, (d?.flags || "i").replace(/g/g, "")); } catch { throw new BadRequestException("invalid regex pattern"); }
-    if (!isReDoSSafe(pattern, d?.flags || "i")) throw new BadRequestException("pattern is catastrophic-backtracking (ReDoS) — simplify it (avoid nested quantifiers like (a+)+)");
+    if (!compileSafe(pattern, d?.flags || "i")) throw new BadRequestException("pattern must be a valid RE2-compatible regex (no lookahead/lookbehind/backreferences)");
     const severity = ["critical", "high", "medium", "low"].includes(String(d?.severity)) ? String(d!.severity) : "medium";
     const category = (String(d?.category || "custom").toLowerCase().replace(/[^a-z0-9_]+/g, "").slice(0, 24)) || "custom";
     const org = await this.orgs.findByPk(orgId);
@@ -50,8 +49,7 @@ export class PolicyService {
     if (p == null || p === "" || p === "*") return;
     const s = String(p);
     if (s.length > 200) throw new BadRequestException(`${field} too long (max 200 characters)`);
-    try { new RegExp(s); } catch { throw new BadRequestException(`${field} is not a valid regular expression`); }
-    if (!isReDoSSafe(s)) throw new BadRequestException(`${field} is a catastrophic-backtracking (ReDoS) pattern — simplify it`);
+    if (!compileSafe(s)) throw new BadRequestException(`${field} must be a valid RE2-compatible regex (no lookahead/lookbehind/backreferences)`);
   }
 
   async get(orgId: string) {
@@ -167,11 +165,12 @@ export class PolicyService {
       const rank = this.riskRank(riskLevel);
       for (const r of rules) {
         if (!r.enabled) continue;
+        // Linear-time RE2 matching (compileSafe) so an admin-supplied rule pattern can't ReDoS the gate.
         if (r.toolPattern && r.toolPattern !== "*") {
-          try { if (!new RegExp(r.toolPattern).test(tool)) continue; } catch { continue; }
+          if (!safeTest(compileSafe(r.toolPattern), tool)) continue;
         }
         if (r.subjectPattern) {
-          try { if (!new RegExp(r.subjectPattern).test(subject)) continue; } catch { continue; }
+          if (!safeTest(compileSafe(r.subjectPattern), subject)) continue;
         }
         // Per-risk effect (riskEffects) decides by risk; else legacy maxRisk + single effect.
         const re = r.riskEffects as any;

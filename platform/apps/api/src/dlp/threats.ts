@@ -6,6 +6,7 @@
 // ({0,N}) — an unbounded run straddling a literal is a quadratic ReDoS on the gate path (scanThreats
 // runs here on every gated call over the agent-supplied command).
 import { canonicalize } from "./shell-ast";
+import { RE2JS } from "re2js";
 
 export type Threat = { id: string; category: string; severity: "low" | "medium" | "high" | "critical"; rx: RegExp };
 
@@ -111,49 +112,54 @@ export function scanThreats(_tool: string | undefined, subject: string | undefin
 // --- Admin-authored custom threat rules (per-org, stored in orgs.custom_threats) ---
 // These run ALONGSIDE the built-in catalog on the authoritative (server) path — they are NOT part of
 // the parity-guarded static catalog. Compiled at evaluate time from validated, capped patterns.
-export type CompiledCustomThreat = { id: string; category: string; severity: string; rx: RegExp };
+export type CompiledCustomThreat = { id: string; category: string; severity: string; re: any };
 
-// Guard against catastrophic-backtracking (ReDoS) in admin-supplied patterns. These regexes run in the
-// gate against agent-controlled input, and Node's single thread means ONE evil pattern (e.g. "(a+)+$")
-// would spin the CPU and freeze the whole API for every tenant — a try/catch can't help because
-// backtracking hangs, it never throws. So we reject dangerous patterns up front: (a) the classic
-// nested-unbounded-quantifier shapes structurally, then (b) an EMPIRICAL probe — run the compiled regex
-// against short repeated-char inputs under a hard time budget; a catastrophic pattern blows the budget
-// while a linear one finishes in microseconds. Probes are length-24 so even a pathological pattern
-// returns in well under a second (the exponential only reaches multi-second at length ~30+).
-export function isReDoSSafe(pattern: string, flags = "i"): boolean {
-  let rx: RegExp;
-  try { rx = new RegExp(pattern, String(flags).replace(/g/g, "")); } catch { return false; }
-  if (/\([^()]{0,120}[+*][^()]{0,120}\)\s*[+*]/.test(pattern) || /[+*]\s*\)\s*[+*]/.test(pattern)) return false;
-  const chars = Array.from(new Set((pattern.match(/[A-Za-z0-9]/g) || []).slice(0, 6).concat(["a", "0", " "])));
-  const t0 = performance.now();
-  for (const ch of chars) {
-    const s = performance.now();
-    try { rx.test(ch.repeat(24) + "￿"); } catch { /* ignore */ }
-    if (performance.now() - s > 25 || performance.now() - t0 > 120) return false;
-  }
-  return true;
+// Admin-supplied threat patterns run in the gate against agent-controlled input. To make
+// catastrophic-backtracking (ReDoS) STRUCTURALLY impossible — not merely hard to hit — we match them
+// with a linear-time RE2 engine (re2js) rather than the native backtracking RegExp. (An adversarial
+// review defeated an earlier heuristic guard with 10 polynomial/rewritten patterns; RE2 has no
+// backtracking, so every pattern that compiles is linear-time by construction.) Compiled matchers are
+// cached by (pattern, flags). compileSafe returns null for an invalid pattern, or one using features
+// RE2 can't represent (lookahead/lookbehind/backreferences) — callers treat null as "never matches".
+const RE2_CACHE = new Map<string, any>();
+export function compileSafe(pattern: string, flags = "i"): any | null {
+  const key = pattern + " " + flags;
+  if (RE2_CACHE.has(key)) return RE2_CACHE.get(key);
+  let re: any = null;
+  try {
+    let f = 0;
+    if (flags.includes("i")) f |= RE2JS.CASE_INSENSITIVE;
+    if (flags.includes("s")) f |= RE2JS.DOTALL;
+    if (flags.includes("m")) f |= RE2JS.MULTILINE;
+    re = RE2JS.compile(pattern, f);
+  } catch { re = null; }
+  if (RE2_CACHE.size > 2000) RE2_CACHE.clear(); // bound memory; recompiles are cheap and linear
+  RE2_CACHE.set(key, re);
+  return re;
 }
 
-// Turn stored rules into RegExps. Defensive: cap the count, cap pattern length, strip /g (stateful
-// lastIndex breaks .test()), and skip anything that won't compile OR is ReDoS-unsafe — a bad rule must
-// never break OR hang the gate (belt-and-suspenders even if one slipped past the write-time check).
+// Linear-time unanchored search (native .test() semantics), never throws.
+export function safeTest(re: any, input: string): boolean {
+  if (!re) return false;
+  try { return re.matcher(String(input)).find(); } catch { return false; }
+}
+
+// Turn stored custom rules into linear-time RE2 matchers. Cap the count + pattern length and skip
+// anything RE2 can't compile. Because matching is linear, no stored rule can hang the gate.
 export function compileCustomThreats(list: any[]): CompiledCustomThreat[] {
   const SEV = ["critical", "high", "medium", "low"];
   const out: CompiledCustomThreat[] = [];
   for (const c of Array.isArray(list) ? list.slice(0, 50) : []) {
     const pattern = String(c?.pattern || "");
     if (!pattern || pattern.length > 200) continue;
-    const flags = String(c?.flags || "i").replace(/g/g, "");
-    if (!isReDoSSafe(pattern, flags)) continue;
-    try {
-      out.push({
-        id: String(c?.id || "custom"),
-        category: String(c?.category || "custom"),
-        severity: SEV.includes(String(c?.severity)) ? String(c!.severity) : "medium",
-        rx: new RegExp(pattern, flags),
-      });
-    } catch { /* skip bad regex */ }
+    const re = compileSafe(pattern, String(c?.flags || "i"));
+    if (!re) continue;
+    out.push({
+      id: String(c?.id || "custom"),
+      category: String(c?.category || "custom"),
+      severity: SEV.includes(String(c?.severity)) ? String(c!.severity) : "medium",
+      re,
+    });
   }
   return out;
 }
@@ -171,7 +177,7 @@ export function scanCustomThreats(subject: string | undefined, compiled: Compile
   const out: ThreatHit[] = [];
   for (const t of compiled) {
     let hit = false;
-    for (const v of views) { try { if (t.rx.test(v)) { hit = true; break; } } catch { /* never crash the gate */ } }
+    for (const v of views) { if (safeTest(t.re, v)) { hit = true; break; } }
     if (hit) out.push({ id: t.id, category: t.category, severity: t.severity as any });
   }
   return out;
