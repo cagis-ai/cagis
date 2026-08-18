@@ -8,10 +8,12 @@
 const CAP = 8192; // bound the pass; scanThreats already caps at 4096, this is a safety ceiling
 
 // Parse a command line into pipeline/list SEGMENTS, each { argv:[...], op } where op is the operator
-// that FOLLOWS the segment ("|","||","&&",";","\n") or null for the last. Quoting, backslash escapes,
-// ${IFS}/$IFS word-splitting and trailing comments are resolved; redirects (>&, 2>&1) are kept as
-// ordinary token text so reverse-shell patterns survive. Single `&` is treated as ordinary text (not a
-// separator) so `>&`/`2>&1` are never split.
+// that FOLLOWS the segment ("|","||","&&","&",";","\n") or null for the last. Quoting, backslash
+// escapes, ${IFS}/$IFS word-splitting and trailing comments are resolved. A lone `&` is a background/
+// list separator (so `rm -rf /&whoami` still segments — it runs rm in the background then whoami),
+// EXCEPT when it forms an fd-dup redirect (`>&`, `&>`, `2>&1`), which is kept as token text so
+// reverse-shell patterns survive. Known limitations (best-effort; raw view still scanned): it does not
+// decode ANSI-C `$'\xNN'` quoting, nor run command/process substitution `$(…)`/`` `…` ``.
 export function parseShell(cmd: string): { argv: string[]; op: string | null }[] {
   const s = String(cmd || "").slice(0, CAP);
   const segments = [];
@@ -51,7 +53,11 @@ export function parseShell(cmd: string): { argv: string[]; op: string | null }[]
     }
     if (c === "#" && !hasTok) { while (i < n && s[i] !== "\n") i++; continue; } // comment to end of line
     if (c === "|") { const two = s[i + 1] === "|"; endSeg(two ? "||" : "|"); i += two ? 2 : 1; continue; }
-    if (c === "&" && s[i + 1] === "&") { endSeg("&&"); i += 2; continue; }
+    if (c === "&") { // && = AND-list; lone & = background/list SEPARATOR; but >& / &> / 2>&1 are fd-dups → keep as text
+      if (s[i + 1] === "&") { endSeg("&&"); i += 2; continue; }
+      if (cur.endsWith(">") || s[i + 1] === ">") { cur += c; hasTok = true; i++; continue; }
+      endSeg("&"); i++; continue;
+    }
     if (c === ";") { endSeg(";"); i++; continue; }
     if (c === "\n") { endSeg("\n"); i++; continue; }
     if (c === " " || c === "\t" || c === "\r") { endTok(); i++; continue; }

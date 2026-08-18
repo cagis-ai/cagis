@@ -84,7 +84,11 @@ function extractBody(path, fnName) {
   assert.ok(open > at, `${fnName} body brace not found in ${path}`);
   let depth = 0, i = open;
   for (; i < text.length; i++) { if (text[i] === "{") depth++; else if (text[i] === "}" && --depth === 0) break; }
-  return text.slice(open, i + 1);              // the body braces + contents, sans the signature
+  const body = text.slice(open, i + 1);        // the body braces + contents, sans the signature
+  // The brace counter is string/comment-unaware; guard against a truncated extraction (which would
+  // make the identity test falsely PASS) by requiring a substantial, well-terminated body.
+  assert.ok(body.length > 120 && body.endsWith("}"), `${fnName} body extraction looks truncated in ${path} (${body.length} chars)`);
+  return body;
 }
 test("shell-ast tokenizer is body-identical (endpoint shell-ast.mjs ↔ server shell-ast.ts)", () => {
   const mjs = join(ROOT, "plugin", "hooks", "shell-ast.mjs");
