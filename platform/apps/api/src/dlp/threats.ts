@@ -5,6 +5,8 @@
 // RAISES risk, it is not a sandbox. Regexes must NOT use /g, and any "[^\n]*" run must be BOUNDED
 // ({0,N}) — an unbounded run straddling a literal is a quadratic ReDoS on the gate path (scanThreats
 // runs here on every gated call over the agent-supplied command).
+import { canonicalize } from "./shell-ast";
+
 export type Threat = { id: string; category: string; severity: "low" | "medium" | "high" | "critical"; rx: RegExp };
 
 export const THREATS: Threat[] = [
@@ -93,7 +95,10 @@ export function normalizeSubject(subject: string | undefined): string {
 export function scanThreats(_tool: string | undefined, subject: string | undefined): ThreatHit[] {
   const raw = String(subject || "").slice(0, SCAN_CAP);
   const norm = normalizeSubject(raw).slice(0, SCAN_CAP);
-  const views = norm === raw ? [raw] : [raw, norm];
+  const canon = canonicalize(raw).slice(0, SCAN_CAP);
+  const views = [raw];
+  if (norm !== raw) views.push(norm);
+  if (canon !== raw && canon !== norm) views.push(canon);
   const out: ThreatHit[] = [];
   for (const t of THREATS) {
     let hit = false;
