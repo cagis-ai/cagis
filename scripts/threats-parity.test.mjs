@@ -30,3 +30,37 @@ test("server threats.ts and endpoint threats.mjs define identical rules (id, cat
   assert.ok(ts.length >= 12 && mjs.length >= 12, `threat parser under-matched (ts=${ts.length}, mjs=${mjs.length})`);
   assert.deepEqual(mjs, ts, "endpoint (threats.mjs) and server (threats.ts) threat catalogs differ");
 });
+
+// normalizeSubject() (the anti-obfuscation pass scanThreats runs on the attacker-controlled command)
+// must be identical on both sides too — a drift would let the server and endpoint disagree on which
+// evasions get de-obfuscated. Compare the ordered .replace(regex, "repl") transformations.
+function extractNormalize(path) {
+  const text = readFileSync(path, "utf8");
+  const start = text.indexOf("function normalizeSubject");
+  assert.ok(start >= 0, `normalizeSubject not found in ${path}`);
+  const seg = text.slice(start, text.indexOf("scanThreats", start));
+  const calls = [...seg.matchAll(/\.replace\((\/[^\n]*?\/[a-z]*),\s*("[^"]*")\)/g)].map((m) => `${m[1]} => ${m[2]}`);
+  assert.ok(calls.length >= 3, `normalizeSubject under-matched in ${path} (${calls.length})`);
+  return calls;
+}
+
+test("normalizeSubject anti-obfuscation is byte-identical (endpoint threats.mjs ↔ server threats.ts)", () => {
+  const mjs = extractNormalize(join(ROOT, "plugin", "hooks", "threats.mjs"));
+  const ts = extractNormalize(join(ROOT, "platform", "apps", "api", "src", "dlp", "threats.ts"));
+  assert.deepEqual(mjs, ts, "normalizeSubject differs between endpoint and server");
+});
+
+// The scanThreats CONTROL FLOW (the raw+normalized double-scan) also runs server-side where the cap
+// matters; guard that BOTH sides keep it, so a server-only drop of the double-scan can't pass tests.
+test("scanThreats keeps the raw+normalized double-scan on BOTH endpoint and server", () => {
+  for (const p of [join(ROOT, "plugin", "hooks", "threats.mjs"), join(ROOT, "platform", "apps", "api", "src", "dlp", "threats.ts")]) {
+    const text = readFileSync(p, "utf8");
+    const start = text.indexOf("function scanThreats");
+    assert.ok(start >= 0, `scanThreats not found in ${p}`);
+    const seg = text.slice(start, start + 900);
+    assert.match(seg, /normalizeSubject\(raw\)/, `${p}: scanThreats lost the normalize call`);
+    assert.match(seg, /norm === raw \? \[raw\] : \[raw, norm\]/, `${p}: scanThreats lost the raw/normalized views`);
+    assert.match(seg, /for \(const t of THREATS\)/, `${p}: scanThreats lost the rule loop`);
+    assert.match(seg, /for \(const v of views\)/, `${p}: scanThreats lost the double-scan inner loop`);
+  }
+});
