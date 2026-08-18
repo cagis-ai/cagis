@@ -7,7 +7,7 @@ import { Check, ArrowRight, ShieldCheck, Eye, GitBranch, Wallet, FileCheck2, Box
 export const metadata: Metadata = {
   title: "Pricing — outcome-driven, not per-seat",
   description:
-    "CAGIS.ai is priced on the risk you remove, not headcount. Pay per governed AI agent, with outcomes — leaks prevented, incidents caught, spend saved — made visible. Team, Business, and outcome-based Enterprise plans.",
+    "CAGIS.ai is priced on the risk you remove, not headcount. Pay per governed AI agent, with outcomes — leaks prevented, incidents caught, spend attributed — made visible. Team, Business, and outcome-based Enterprise plans.",
   alternates: { canonical: "/pricing" },
   keywords: ["AI security pricing", "outcome-based pricing", "AI governance pricing", "value-based SaaS pricing", "per agent pricing"],
 };
@@ -40,10 +40,10 @@ const TIERS = [
     outcome: "Cut AI risk and spend across every team, with the ROI on a dashboard.",
     features: [
       "Everything in Team, plus:",
-      "Multi-team governance + central policy push (MDM/SSO)",
+      "Multi-team governance + central policy push (MDM)",
       "Hosted-surface governance (claude.ai, Cowork) via the MCP gateway",
-      "Cost management: per-agent metering, budgets & optimization",
-      "Outcome & adoption analytics (leaks prevented, incidents, spend saved)",
+      "Cost management: per-agent metering + budget caps",
+      "Outcome & adoption analytics (leaks prevented, incidents caught, spend attributed)",
       "Priority support + onboarding",
     ],
   },
@@ -58,9 +58,9 @@ const TIERS = [
     features: [
       "Everything in Business, plus:",
       "Outcome-based commercial model + risk-reduction SLA",
-      "Compliance coverage mapping (SOC 2, ISO 27001, GDPR, HIPAA…)",
       "Retroactive forensic scan + tamper-evident case bundles",
-      "Custom detectors & threat rules, dedicated environment (VPC / on-prem)",
+      "Custom DLP detectors + dedicated environment (VPC / on-prem)",
+      "Compliance activity logging + audit-ready export",
       "Named security engineer + 24×7 support",
     ],
   },
@@ -71,8 +71,8 @@ const OUTCOMES = [
   { icon: ShieldCheck, label: "AI security incidents caught", d: "Dangerous actions detected and blocked at the boundary." },
   { icon: Boxes, label: "AI agents governed", d: "Every endpoint and agent under a single policy." },
   { icon: GitBranch, label: "AI operations monitored", d: "Every tool call evaluated and audited." },
-  { icon: FileCheck2, label: "Compliance coverage", d: "Controls mapped to the frameworks you report against." },
-  { icon: TrendingDown, label: "AI spend optimized", d: "Cost attributed, budgeted, and reduced." },
+  { icon: FileCheck2, label: "Compliance evidence", d: "Audit-ready decision logs and attestations for the frameworks you report against." },
+  { icon: TrendingDown, label: "AI spend controlled", d: "Cost attributed, budgeted, and visible per person and team." },
 ];
 
 export default function Pricing() {
