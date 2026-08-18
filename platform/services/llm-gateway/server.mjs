@@ -17,7 +17,7 @@ import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { costFor } from "./pricing.mjs";
+import { costFor, isConcreteModel } from "./pricing.mjs";
 import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner } from "./usage-extract.mjs";
 import { CircuitBreaker, applyAlias, withinRate } from "./controls.mjs";
 import { createSpool } from "./spool.mjs";
@@ -155,12 +155,18 @@ const usageSpool = createSpool(sendUsage);
 // Durable: a failed POST is spooled and retried, deduped server-side by dedupe_key. Never throws.
 function reportCall(token, provider, { usage, latencyMs, outcome, status, attempts, error, dedupeKey, aliasedFrom }) {
   const priced = usage && usage.model ? costFor(usage.model, usage) : { costUsd: 0, matched: false };
-  // Cost-optimization savings: when routing substituted a cheaper model, credit (baseline − actual).
-  // Only when BOTH the baseline and the actual model priced (else we can't compute a real delta).
+  // Cost-optimization savings: credit (baseline − actual) only when routing downgraded a REAL model
+  // to a cheaper one. The requested name must be a CONCRETE vendor model id (a friendly alias like
+  // "cagis-fast" has no meaningful counterfactual → $0, honestly), both sides must price, and they
+  // must be DIFFERENT families (a genuine cross-family downgrade) — so a marketing name can't inflate
+  // savings and a same-family alias can't credit phantom savings.
   let savedUsd = 0, baselineModel = null;
-  if (aliasedFrom && usage && usage.model && aliasedFrom !== usage.model) {
+  if (aliasedFrom && usage && usage.model && aliasedFrom !== usage.model && isConcreteModel(aliasedFrom)) {
     const baseline = costFor(aliasedFrom, usage);
-    if (baseline.matched && priced.matched) { savedUsd = Math.max(0, +(baseline.costUsd - priced.costUsd).toFixed(6)); baselineModel = aliasedFrom; }
+    if (baseline.matched && priced.matched && baseline.family !== priced.family && baseline.costUsd > priced.costUsd) {
+      savedUsd = +(baseline.costUsd - priced.costUsd).toFixed(6);
+      baselineModel = aliasedFrom;
+    }
   }
   const body = {
     dedupe_key: dedupeKey,
