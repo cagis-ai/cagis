@@ -28,7 +28,7 @@ export default function HostedGovernancePage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">Hosted-surface governance</h1>
-        <p className="text-muted-foreground">claude.ai · Chat · Cowork — surfaces with no client hook. Governed by visibility (detective) + the Reins MCP gateway (preventive, for MCP-routed tools).</p>
+        <p className="text-muted-foreground">claude.ai · Chat · Cowork — surfaces with no client hook. Governed by visibility (detective) + the CAGIS MCP gateway (preventive, for MCP-routed tools).</p>
       </div>
 
       {err && <div className="rounded-md bg-amber-50 text-amber-700 text-sm px-3 py-2">Some data needs an Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
@@ -52,11 +52,11 @@ export default function HostedGovernancePage() {
       {/* What's gateable vs observable — set expectations honestly */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">What Reins can do on hosted surfaces</CardTitle>
+          <CardTitle className="text-base">What CAGIS can do on hosted surfaces</CardTitle>
           <CardDescription>These surfaces have no client hook — so the Claude Code real-time approval dialog isn&apos;t available. Coverage:</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <div className="flex items-start gap-2"><Badge variant="success">Preventive</Badge><span><b>Tools routed through the Reins MCP gateway</b> — each call runs org policy before it proceeds.</span></div>
+          <div className="flex items-start gap-2"><Badge variant="success">Preventive</Badge><span><b>Tools routed through the CAGIS MCP gateway</b> — each call runs org policy before it proceeds.</span></div>
           <div className="flex items-start gap-2"><Badge variant="primary">Detective</Badge><span><b>All activity</b> (prompts, conversations, cost, adoption) — ingested via the Compliance + Analytics APIs, DLP-scanned, audited, and alerted on.</span></div>
           <div className="flex items-start gap-2"><Badge variant="destructive">Not gateable</Badge><span><b>Built-in tools</b> (web search, code execution, file handling, artifacts) — controlled by Anthropic; observable only, not approvable.</span></div>
         </CardContent>
@@ -65,12 +65,12 @@ export default function HostedGovernancePage() {
       {/* The MCP gateway — the preventive layer */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Reins MCP gateway <Badge variant="muted">connector</Badge></CardTitle>
+          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> CAGIS MCP gateway <Badge variant="muted">connector</Badge></CardTitle>
           <CardDescription>Add as a custom connector in claude.ai/Cowork (Org settings → Connectors → Add custom connector). Tools that flow through it are gated by your org policy.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
           <p className="flex items-start gap-2"><AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600" /> Hosted tool calls time out (~60s claude.ai, ~4min Cowork), so the gateway returns its policy decision within that window.</p>
-          <p className="text-muted-foreground">Each user connects with their Reins agent token, so policy + approval are per-user. Setup: <code>platform/services/mcp-gateway</code>.</p>
+          <p className="text-muted-foreground">Each user connects with their CAGIS agent token, so policy + approval are per-user. Setup: <code>platform/services/mcp-gateway</code>.</p>
         </CardContent>
       </Card>
 

@@ -1,9 +1,9 @@
-// Reins LLM gateway — model → cost table + cost computation for usage metering.
+// CAGIS LLM gateway — model → cost table + cost computation for usage metering.
 //
 // Prices are USD per 1,000,000 tokens, public list prices as of early 2026. They DO change and
 // vary by provider (Anthropic API vs Bedrock vs Vertex) — treat this table as a sensible default,
-// not gospel. Override without a code change via env AIREINS_LLM_PRICING (JSON: family → rates),
-// e.g. AIREINS_LLM_PRICING='{"sonnet":{"in":3,"out":15,"cacheRead":0.3,"cacheWrite":3.75}}'.
+// not gospel. Override without a code change via env CAGIS_LLM_PRICING (JSON: family → rates),
+// e.g. CAGIS_LLM_PRICING='{"sonnet":{"in":3,"out":15,"cacheRead":0.3,"cacheWrite":3.75}}'.
 //
 // Matching is by family (ordered substring/regex on the lowercased model id) because concrete ids
 // churn (claude-opus-4-8, claude-3-5-sonnet-20241022, gpt-4o-2024-08-06, …). An unknown model
@@ -38,7 +38,7 @@ const MATCHERS = [
 ];
 
 let CUSTOM = {};
-try { if (process.env.AIREINS_LLM_PRICING) CUSTOM = JSON.parse(process.env.AIREINS_LLM_PRICING) || {}; } catch { CUSTOM = {}; }
+try { if (process.env.CAGIS_LLM_PRICING) CUSTOM = JSON.parse(process.env.CAGIS_LLM_PRICING) || {}; } catch { CUSTOM = {}; }
 
 export function priceFamily(model) {
   const m = String(model || "").toLowerCase();

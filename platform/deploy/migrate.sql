@@ -1,4 +1,4 @@
--- Reins schema migrations — idempotent (safe to re-run). Run BEFORE deploying new code,
+-- CAGIS schema migrations — idempotent (safe to re-run). Run BEFORE deploying new code,
 -- since the API uses synchronize:false and the models expect these columns to exist.
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrate.sql
 
@@ -196,7 +196,7 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS routing_policy jsonb;
 -- perUserMonthlyUsdLimit, onExceed:"block"|"warn" }. Calendar-month window.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS budget_policy jsonb;
 
--- Enforcement mode: "ladder" (default; ask → Reins dialog/escalation) or "guardrails" (ask → the
+-- Enforcement mode: "ladder" (default; ask → CAGIS dialog/escalation) or "guardrails" (ask → the
 -- AI tool's own native prompt; no dialog/channels). Policy deny/allow enforced the same either way.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS approval_mode text;
 

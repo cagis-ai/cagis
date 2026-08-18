@@ -1,6 +1,6 @@
-# Reins 🪢
+# CAGIS 🪢
 
-**Security · Governance · Cost control plane for AI coding agents.** Keep the reins on
+**Security · Governance · Cost control plane for AI coding agents.** Keep the cagis on
 Claude Code (and Cursor, Codex, …): every risky tool call is evaluated against your org's
 **policy** (allow / deny / ask), prompts and outputs are **DLP-scanned** for secrets and PII,
 the AI assets on every endpoint are **inventoried**, and token usage and cost are **metered**
@@ -10,7 +10,7 @@ per person and per team — all logged to the Audit trail.
 Agent wants to run Bash/Write/Edit/…
         │  (PreToolUse hook — blocks)
         ▼
-   Reins policy engine ──▶ allow / deny / ask   (risk + behavioral-threat + DLP aware)
+   CAGIS policy engine ──▶ allow / deny / ask   (risk + behavioral-threat + DLP aware)
         │
         ▼
    Agent continues (or is blocked) — every decision logged to the Audit trail
@@ -30,15 +30,15 @@ Agent wants to run Bash/Write/Edit/…
 
 ## Onboarding (the easy path — for non-technical users)
 
-1. Open the dashboard → **My Agent** → **Generate token** (copy the `aia_…` value).
+1. Open the dashboard → **My Agent** → **Generate token** (copy the `cagis_…` value).
 2. In Claude Code, run these **one at a time** (pasting both at once fails — the first command
    swallows the second):
    ```
-   /plugin marketplace add dinesh2648/AIReins
-   /plugin install aireins@aireins
+   /plugin marketplace add dinesh2648/CAGIS-ai
+   /plugin install cagis@cagis
    ```
 3. When prompted (on enable), paste your **token** + **server URL**
-   (e.g. `https://test-hrms.setupinsaudi.com/aireins/api`) and restart Claude Code. Done.
+   (e.g. `https://test-hrms.setupinsaudi.com/cagis/api`) and restart Claude Code. Done.
 
 That installs the policy gate + DLP scan + inventory hooks, with the token stored in
 your OS keychain. (See [`plugin/README.md`](plugin/README.md).)
@@ -53,10 +53,10 @@ docker compose up -d            # or your own Postgres on :55432
 cd platform
 cp apps/api/.env.example apps/api/.env   # fill DATABASE_URL, SESSION_SECRET
 npm install
-npm --workspace @aireins/api run build && npm --workspace @aireins/api run start   # :8091
+npm --workspace @cagis/api run build && npm --workspace @cagis/api run start   # :8091
 
 # 3. Web
-npm --workspace @aireins/web run build && npm --workspace @aireins/web run start   # :8090
+npm --workspace @cagis/web run build && npm --workspace @cagis/web run start   # :8090
 ```
 
 For a durable, start-at-login setup (launchd) + retiring the prototype, see

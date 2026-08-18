@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://reins.dev/schema/v1/governance-request.json",
-  "title": "Reins Governance Request (v1)",
+  "$id": "https://cagis.ai/schema/v1/governance-request.json",
+  "title": "CAGIS Governance Request (v1)",
   "description": "The agent-agnostic request an endpoint adapter sends to govern ONE tool call. Any AI coding agent (Claude Code, Codex, OpenCode, …) is governed by mapping its native pre-tool event to this shape and POSTing it to /v1/policy/evaluate (for the decision) and, on an `ask`, /v1/approvals (for human escalation). Only metadata leaves the endpoint — a raw secret value is never sent (secrets are tokenized first).",
   "type": "object",
   "required": ["source", "toolName"],

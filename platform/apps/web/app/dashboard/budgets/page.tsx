@@ -41,7 +41,7 @@ export default function BudgetsPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2"><Wallet className="h-6 w-6" /> LLM budgets</h1>
-        <p className="text-muted-foreground">Cap monthly model spend routed through the Reins gateway. Enforced off metered usage; requires <b>LLM routing</b> to be on.</p>
+        <p className="text-muted-foreground">Cap monthly model spend routed through the CAGIS gateway. Enforced off metered usage; requires <b>LLM routing</b> to be on.</p>
       </div>
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
@@ -85,7 +85,7 @@ export default function BudgetsPage() {
                     </Button>
                   ))}
                 </div>
-                <p className="text-xs text-muted-foreground">{b.onExceed === "block" ? "The gateway refuses further model calls until next month or the limit is raised." : "Calls still go through; over-budget responses are tagged with the X-Reins-Budget header."}</p>
+                <p className="text-xs text-muted-foreground">{b.onExceed === "block" ? "The gateway refuses further model calls until next month or the limit is raised." : "Calls still go through; over-budget responses are tagged with the X-CAGIS-Budget header."}</p>
               </div>
             </CardContent>
           </Card>

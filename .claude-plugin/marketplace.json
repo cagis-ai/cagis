@@ -1,12 +1,12 @@
 {
-  "name": "aireins",
+  "name": "cagis",
   "owner": { "name": "Dinesh Kandakatla" },
-  "description": "Reins — human-in-the-loop approval & oversight for AI coding agents (desktop dialog → Slack + ask-a-question).",
+  "description": "CAGIS.ai — governed, secure, cost-controlled AI coding agents. On-device behavioral threat detection, PII/secret DLP, and native approval policy for Claude Code, Codex, and more.",
   "plugins": [
     {
-      "name": "aireins",
+      "name": "cagis",
       "source": "./plugin",
-      "description": "Remote approval (desktop dialog → Slack) + ask-a-question for AI agent tool consent, governed by your org's AiReins policy."
+      "description": "On-device governance for AI coding agents: a 60-rule behavioral threat catalog with shell-AST de-obfuscation and multi-step chain detection, PII/secret DLP with reversible tokenization, native approval policy (auto-approve / explicit-approval), and usage/cost metering — all enforced by a zero-dependency PreToolUse gate that fails closed."
     }
   ]
 }

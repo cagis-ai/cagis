@@ -18,6 +18,6 @@ async function main() {
   process.exit(0);
 }
 
-// Export only — never self-executes. aireins-bin.mjs is the sole entrypoint and runs this as
-// `aireins hook session-end`.
+// Export only — never self-executes. cagis-bin.mjs is the sole entrypoint and runs this as
+// `cagis hook session-end`.
 export { main };

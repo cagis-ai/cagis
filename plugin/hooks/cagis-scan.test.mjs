@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { scanTranscript, aggregate, findTranscripts, buildCaseBundle } from "./aireins-scan.mjs";
+import { scanTranscript, aggregate, findTranscripts, buildCaseBundle } from "./cagis-scan.mjs";
 
 const L = (o) => JSON.stringify(o);
 const lines = [
@@ -64,8 +64,8 @@ test("a lone `null` / primitive JSONL line is tolerated, not dropped (evasion re
 test("buildCaseBundle: tamper-evident manifest + source provenance + metadata-only", () => {
   const scanned = [{ project: "-Users-x-proj", file: "/x/sess/main.jsonl", sha256: "deadbeef", result: scanTranscript(lines.join("\n")) }];
   const b = buildCaseBundle(scanned, { generatedAt: "2026-08-14T12:00:00Z", host: "laptop" });
-  assert.equal(b.findings.kind, "reins.case-bundle.findings");
-  assert.equal(b.manifest.kind, "reins.case-bundle.manifest");
+  assert.equal(b.findings.kind, "cagis.case-bundle.findings");
+  assert.equal(b.manifest.kind, "cagis.case-bundle.manifest");
   assert.equal(b.findings.totals.toolCalls, 3);
   assert.equal(b.findings.totals.bySeverity.critical, 1); // the reverse shell
   assert.ok(b.findings.projects[0].threats.some((t) => t.id === "exec.reverse_shell"));
@@ -82,7 +82,7 @@ test("buildCaseBundle: tamper-evident manifest + source provenance + metadata-on
 });
 
 test("findTranscripts recurses into nested subagent/workflow dirs (coverage regression)", () => {
-  const root = mkdtempSync(join(tmpdir(), "reins-scan-"));
+  const root = mkdtempSync(join(tmpdir(), "cagis-scan-"));
   const proj = join(root, "-Users-x-proj");
   mkdirSync(join(proj, "sess1", "subagents", "workflows", "wf_1"), { recursive: true });
   writeFileSync(join(proj, "main.jsonl"), "{}\n");

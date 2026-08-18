@@ -1,4 +1,4 @@
-// Reins LLM gateway — P3b control primitives: per-token rate limiting (quota), model aliases,
+// CAGIS LLM gateway — P3b control primitives: per-token rate limiting (quota), model aliases,
 // and a circuit breaker for the control-plane fetch. Pure/injectable-time so they unit-test cleanly.
 
 // Sliding-window rate limiter. allow(key, now) → false once `max` hits land within `windowMs`.
@@ -42,7 +42,7 @@ export function withinRate(key, maxPerMin, now = Date.now()) {
   return true;
 }
 
-// Rewrite a friendly model alias (e.g. "reins-fast" → "claude-haiku-4-5") in the request body.
+// Rewrite a friendly model alias (e.g. "cagis-fast" → "claude-haiku-4-5") in the request body.
 // Returns { body, aliased } — body unchanged (same Buffer) when no alias applies or parse fails.
 export function applyAlias(bodyBuf, aliases) {
   if (!aliases || typeof aliases !== "object" || !Object.keys(aliases).length) return { body: bodyBuf, aliased: null };

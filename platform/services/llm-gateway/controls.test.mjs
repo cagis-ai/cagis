@@ -26,9 +26,9 @@ test("CircuitBreaker: opens after threshold, fast-fails during cooldown, probes 
 });
 
 test("applyAlias rewrites the model when it matches; leaves others untouched", () => {
-  const aliases = { "reins-fast": "claude-haiku-4-5", "reins-smart": "claude-opus-4-8" };
-  const r = applyAlias(Buffer.from(JSON.stringify({ model: "reins-fast", messages: [] })), aliases);
-  assert.deepEqual(r.aliased, { from: "reins-fast", to: "claude-haiku-4-5" });
+  const aliases = { "cagis-fast": "claude-haiku-4-5", "cagis-smart": "claude-opus-4-8" };
+  const r = applyAlias(Buffer.from(JSON.stringify({ model: "cagis-fast", messages: [] })), aliases);
+  assert.deepEqual(r.aliased, { from: "cagis-fast", to: "claude-haiku-4-5" });
   assert.equal(JSON.parse(r.body.toString()).model, "claude-haiku-4-5");
 
   const none = applyAlias(Buffer.from(JSON.stringify({ model: "claude-opus-4-8" })), aliases);

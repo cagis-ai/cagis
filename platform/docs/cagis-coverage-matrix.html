@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reins Coverage Matrix</title>
+<title>CAGIS Coverage Matrix</title>
 <style>
   :root{
     --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; --card:#fff;
@@ -54,23 +54,23 @@
 <body>
 <header>
   <div class="wrap">
-    <div class="brand"><span class="dot">🛡️</span> Reins</div>
-    <h1>Where Reins governs your AI agents</h1>
-    <p>Reins <b>enforces</b> on the surface that runs its code (Claude Code) and now <b>sees</b> the hosted surfaces (claude.ai / Chat) through Anthropic's Analytics &amp; Compliance APIs — all shipped. This is the coverage map: enforce, see, or out of reach.</p>
+    <div class="brand"><span class="dot">🛡️</span> CAGIS</div>
+    <h1>Where CAGIS governs your AI agents</h1>
+    <p>CAGIS <b>enforces</b> on the surface that runs its code (Claude Code) and now <b>sees</b> the hosted surfaces (claude.ai / Chat) through Anthropic's Analytics &amp; Compliance APIs — all shipped. This is the coverage map: enforce, see, or out of reach.</p>
   </div>
 </header>
 
 <div class="wrap">
 
   <div class="principle">
-    <b>The principle —</b> Reins works by running inside the agent's harness: it intercepts and rewrites tool calls, scans prompts and outputs, and gates risky actions <i>before</i> they happen. That requires a surface that runs <b>your</b> hook code on the user's machine. Hosted surfaces run only Anthropic's code, so they can be observed but not controlled.
+    <b>The principle —</b> CAGIS works by running inside the agent's harness: it intercepts and rewrites tool calls, scans prompts and outputs, and gates risky actions <i>before</i> they happen. That requires a surface that runs <b>your</b> hook code on the user's machine. Hosted surfaces run only Anthropic's code, so they can be observed but not controlled.
   </div>
 
   <h2>Coverage by surface</h2>
   <div class="scroll">
     <table>
       <thead>
-        <tr><th>Surface</th><th>Reins coverage</th><th>Enforcement mechanism</th></tr>
+        <tr><th>Surface</th><th>CAGIS coverage</th><th>Enforcement mechanism</th></tr>
       </thead>
       <tbody>
         <tr>
@@ -123,7 +123,7 @@
   </div>
   <div class="legend"><span class="pill full">✓ Name</span> shipped — the dashboard it lands in</div>
 
-  <h2>What's shipped — the Reins visibility layer</h2>
+  <h2>What's shipped — the CAGIS visibility layer</h2>
   <p style="color:var(--muted);font-size:14px;margin:-2px 0 14px">Admin configures a provider key per connector (encrypted at rest); each lands in a dashboard. Anthropic first; the connector pattern extends to other providers.</p>
   <div class="cards">
     <div class="card"><h3>Activity</h3><p>Admin &amp; resource events (members, API keys, files, skills) from the Compliance API. <b>Only enabled employees</b> are fetched — disabled employees' data is never requested (server-side allow-list).</p></div>
@@ -141,14 +141,14 @@
   <div class="rec">
     <h3>For governed, regulated, or sensitive work — standardize on Claude Code.</h3>
     <ul>
-      <li>It's the only surface where Reins can <b>enforce</b> policy (gate actions, redact/tokenize secrets, audit prompts &amp; outputs) — not just observe.</li>
-      <li><b>Cowork is a blind spot</b> — not only can Reins not enforce on it, Anthropic's own audit logs reportedly exclude it. Restrict it for regulated workflows.</li>
+      <li>It's the only surface where CAGIS can <b>enforce</b> policy (gate actions, redact/tokenize secrets, audit prompts &amp; outputs) — not just observe.</li>
+      <li><b>Cowork is a blind spot</b> — not only can CAGIS not enforce on it, Anthropic's own audit logs reportedly exclude it. Restrict it for regulated workflows.</li>
       <li><b>Control where you can, see everywhere else</b> — Claude Code enforcement is now paired with shipped visibility across claude.ai / Chat (Activity, Org governance, Adoption, Claude Code &amp; per-employee analytics).</li>
     </ul>
   </div>
 
   <footer>
-    Coverage reflects Anthropic surface capabilities and Reins' shipped state at publication. Claude Code hook / MCP / proxy behavior is from official Claude Code docs (high confidence); the visibility connectors are verified against the live Analytics &amp; Compliance API docs (endpoint paths validated; live data pending each org's keys). Cowork specifics + the audit-exclusion detail are from secondary reporting on a recent research preview — confirm with Anthropic before contractual use. Hosted-surface visibility requires an Anthropic Enterprise plan with Analytics / Compliance API access.
+    Coverage reflects Anthropic surface capabilities and CAGIS' shipped state at publication. Claude Code hook / MCP / proxy behavior is from official Claude Code docs (high confidence); the visibility connectors are verified against the live Analytics &amp; Compliance API docs (endpoint paths validated; live data pending each org's keys). Cowork specifics + the audit-exclusion detail are from secondary reporting on a recent research preview — confirm with Anthropic before contractual use. Hosted-surface visibility requires an Anthropic Enterprise plan with Analytics / Compliance API access.
   </footer>
 
 </div>

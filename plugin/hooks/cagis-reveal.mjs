@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// Reins reveal — resolve DLP tokens (RNS_xxx) back to their real values from the LOCAL vault.
-// The model and the Reins server only ever saw the token; this lets the authorized human (the
+// CAGIS reveal — resolve DLP tokens (RNS_xxx) back to their real values from the LOCAL vault.
+// The model and the CAGIS server only ever saw the token; this lets the authorized human (the
 // machine owner — the vault is chmod 600) recover the real value on demand. Local only, no
 // network. Safe against the agent: if the agent runs this via a tool, its output is re-scanned
 // by the PostToolUse hook and re-tokenized before the model sees it.
 //
-//   node aireins-reveal.mjs RNS_1a5d44a2dc [RNS_…]     resolve one or more tokens
-//   echo "…text with RNS_ tokens…" | node aireins-reveal.mjs   detokenize a whole blob (stdin)
-//   node aireins-reveal.mjs --list                      list known tokens (no values)
+//   node cagis-reveal.mjs RNS_1a5d44a2dc [RNS_…]     resolve one or more tokens
+//   echo "…text with RNS_ tokens…" | node cagis-reveal.mjs   detokenize a whole blob (stdin)
+//   node cagis-reveal.mjs --list                      list known tokens (no values)
 
 import { readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const VAULT_DIR = join(homedir(), ".aireins", "vault");
+const VAULT_DIR = join(homedir(), ".cagis", "vault");
 
 // Merge every session vault on this machine into one { token: value } map.
 function loadVault() {
@@ -56,9 +56,9 @@ if (!process.stdin.isTTY) {
   }
 }
 
-console.log("Reins reveal — resolve DLP tokens to their real values (local, owner-only vault).\n");
-console.log("  node aireins-reveal.mjs RNS_xxxx              resolve one or more tokens");
-console.log("  echo '…RNS_xxxx…' | node aireins-reveal.mjs    detokenize a blob from stdin");
-console.log("  node aireins-reveal.mjs --list               list known tokens (no values)");
+console.log("CAGIS reveal — resolve DLP tokens to their real values (local, owner-only vault).\n");
+console.log("  node cagis-reveal.mjs RNS_xxxx              resolve one or more tokens");
+console.log("  echo '…RNS_xxxx…' | node cagis-reveal.mjs    detokenize a blob from stdin");
+console.log("  node cagis-reveal.mjs --list               list known tokens (no values)");
 console.log(`\n  ${Object.keys(map).length} token(s) currently in the vault (wiped at session end).`);
 process.exit(0);

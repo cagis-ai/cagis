@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { scanThreats } from "./threats.mjs";
 
-const DIR = join(homedir(), ".aireins", "trails");
+const DIR = join(homedir(), ".cagis", "trails");
 const safeId = (id) => String(id || "default").replace(/[^A-Za-z0-9_-]/g, "_");
 const trailPath = (sid) => join(DIR, `${safeId(sid)}.json`);
 const WINDOW = 25; // correlate against the last N tool calls this session (temporal proximity)

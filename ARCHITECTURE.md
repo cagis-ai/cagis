@@ -1,8 +1,8 @@
 # Architecture
 
-## What Reins is
+## What CAGIS is
 
-Reins is an org-level **control plane for AI coding agents** — it gives a CISO/admin
+CAGIS is an org-level **control plane for AI coding agents** — it gives a CISO/admin
 visibility into, and control over, what agents (Claude Code first) do on employee
 endpoints: human **approval-gating** of risky tool calls, PII/secret **detection with
 tokenization**, an **audit** trail, org-wide **policy** pushed to every endpoint, and an
@@ -20,7 +20,7 @@ Two pillars:
 ```
  Employee endpoint                          Control plane (per-tenant, org-scoped)
 ┌───────────────────────────┐              ┌────────────────────────────────────────┐
-│ Claude Code + Reins plugin │              │ NestJS API  (platform/apps/api, :8091) │
+│ Claude Code + CAGIS plugin │              │ NestJS API  (platform/apps/api, :8091) │
 │ (plugin/hooks/, zero-dep)  │   HTTPS      │  • policy engine (rule→risk→default)    │
 │  • PreToolUse    → gate    │ ──/v1/*────▶ │  • audit trail (every decision)         │
 │  • UserPromptSubmit → DLP  │ agent token  │  • DLP policy + forensic tier           │
@@ -65,7 +65,7 @@ secrets (keys / tokens / assignment-style values), plus admin-defined custom det
 - **PostToolUse** scans tool output and applies the per-detector action
   (`allow | log | mask | redact | tokenize | block`). Secrets are swapped for a stable,
   reversible token (`RNS_<sha256[:10]>`); the real value is stashed in a local session **vault**
-  (`~/.aireins/vault/`, mode 0600) and re-injected only when a subsequent action is **approved**.
+  (`~/.cagis/vault/`, mode 0600) and re-injected only when a subsequent action is **approved**.
   The vault is wiped at SessionEnd.
 - The server only ever receives **metadata** (`{detector, count}`) — matched values never leave
   the machine. An optional **forensic tier** retains redacted + encrypted bodies for review when

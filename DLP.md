@@ -1,6 +1,6 @@
-# Data-loss prevention (DLP) in Reins
+# Data-loss prevention (DLP) in CAGIS
 
-Reins scans for PII and secrets at every point in the agent lifecycle where sensitive data
+CAGIS scans for PII and secrets at every point in the agent lifecycle where sensitive data
 can enter or leave. The guiding principle across every tier: **scan locally, report only
 `{detector, category, count}` metadata — the matched value never leaves the machine.** The
 two exceptions (OTEL direct mode and the LLM gateway) are called out explicitly below.
@@ -29,7 +29,7 @@ dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST 
 |---------|-----------|:--------------:|-------------|:--------------:|
 | Action inputs (command, file write, fetch, MCP args) | `PreToolUse` hook | ✅ | secret → escalate to `ask`; PII logged | none |
 | User prompt | `UserPromptSubmit` hook | ✅ | secret → **block**; PII logged | none |
-| Tool output (into model context) | `PostToolUse` hook | ✅ | secret → **tokenize** (default) or redact (`AIREINS_DLP_TOKENIZE=0`); PII logged | none |
+| Tool output (into model context) | `PostToolUse` hook | ✅ | secret → **tokenize** (default) or redact (`CAGIS_DLP_TOKENIZE=0`); PII logged | none |
 | Token put-back (reversible) | vault + detok-on-approve (default on) | ✅ | real value re-injected only on an approved action | none |
 | Full request/response — **audit** | OTEL raw bodies → local collector | daemon + setup script | visibility only | **none** (collector scans locally) |
 | Full request/response — **audit (direct)** | OTEL raw bodies → `/v1/otlp/v1/logs` | settings env | visibility only | **yes** (bodies hit the server, scan-and-discard) |
@@ -37,11 +37,11 @@ dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST 
 
 Reversible tokenization is the **default** for output secrets (no env needed): `PostToolUse`
 swaps a secret for a stable token (`RNS_<hash>`) and stashes the real value in a session-local
-vault (`~/.aireins/vault/`, chmod 600); `PreToolUse` re-injects the real value via
+vault (`~/.cagis/vault/`, chmod 600); `PreToolUse` re-injects the real value via
 `updatedInput` **only on an approved action**; `SessionEnd` wipes the vault. The model and the
-server only ever see the token. Set `AIREINS_DLP_TOKENIZE=0` for destructive redaction instead.
+server only ever see the token. Set `CAGIS_DLP_TOKENIZE=0` for destructive redaction instead.
 
-OTEL collector setup is turnkey: `node <plugin>/hooks/aireins-otel-setup.mjs on` (and `off`).
+OTEL collector setup is turnkey: `node <plugin>/hooks/cagis-otel-setup.mjs on` (and `off`).
 It points `ANTHROPIC`-unrelated `OTEL_*` env at a local collector daemon that scans bodies and
 forwards metadata only.
 
@@ -59,7 +59,7 @@ proxy between Claude Code and `api.anthropic.com` that sees the **complete assem
 Pointing Claude Code at a gateway is the same `settings.json` `env` mechanism the OTEL setup
 uses — set `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`. Claude Code forwards the Messages API
 request with the `anthropic-beta`, `anthropic-version`, and `X-Claude-Code-Session-Id` headers.
-A setup script could write this exactly like `aireins-otel-setup.mjs`.
+A setup script could write this exactly like `cagis-otel-setup.mjs`.
 
 The **gateway process itself cannot be a plugin component**, and is categorically heavier and
 riskier than every other tier:
@@ -86,7 +86,7 @@ A self-hosted gateway forwarding to Anthropic needs valid upstream auth:
 ### Reference architecture (local, the only privacy-preserving shape)
 
 ```
-Claude Code  --(ANTHROPIC_BASE_URL=127.0.0.1:port)-->  Reins gateway (localhost)
+Claude Code  --(ANTHROPIC_BASE_URL=127.0.0.1:port)-->  CAGIS gateway (localhost)
                                                           |  scan assembled request
                                                           |  block secret / redact / tokenize
                                                           |  (reuse detectors.mjs + vault)
@@ -95,7 +95,7 @@ Claude Code  --(ANTHROPIC_BASE_URL=127.0.0.1:port)-->  Reins gateway (localhost)
                                                           |  (stream response back)
                                                           v
                                                         scan response, then to Claude Code
-              detections (metadata only) ----------->  Reins /v1/dlp/event
+              detections (metadata only) ----------->  CAGIS /v1/dlp/event
 ```
 
 Design constraints for any build:

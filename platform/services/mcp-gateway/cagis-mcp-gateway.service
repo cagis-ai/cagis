@@ -1,0 +1,33 @@
+# CAGIS MCP gateway — systemd unit (first-time setup; copy to /etc/systemd/system/).
+#   sudo cp platform/services/mcp-gateway/cagis-mcp-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cagis-mcp-gateway
+# After this, platform/deploy/deploy-staging.sh restarts + health-checks it automatically.
+# Adjust ExecStart's node path if `which node` differs on the server.
+[Unit]
+Description=CAGIS MCP gateway (claude.ai/Cowork governed connector)
+After=network.target
+
+[Service]
+Type=simple
+User=cagis
+WorkingDirectory=/srv/CAGIS/platform/services/mcp-gateway
+ExecStart=/usr/bin/env node /srv/CAGIS/platform/services/mcp-gateway/server.mjs
+Environment=PORT=8092
+Environment=CAGIS_API_BASE=https://test-hrms.setupinsaudi.com/cagis/api
+# Public connector URL — used to build OAuth metadata/redirects. MUST match what users add in claude.ai.
+Environment=CAGIS_GATEWAY_PUBLIC_URL=https://test-hrms.setupinsaudi.com/cagis/mcp
+# Seal key for opaque access tokens — SET A STRONG SECRET (falls back to SESSION_SECRET if unset).
+Environment=CAGIS_GATEWAY_SECRET=CHANGE-ME-strong-random-secret
+# Optional: restrict OAuth registration/redirects (default claude.ai,anthropic.com)
+# Environment=CAGIS_DCR_ALLOW=claude.ai,anthropic.com
+Environment=CAGIS_GATE_MODE=fast
+Environment=CAGIS_GATE_WINDOW_SEC=45
+# Proxy mode — gate a real upstream MCP server's tools (omit for the demo tool only):
+# Environment=CAGIS_UPSTREAM_CMD=npx -y @modelcontextprotocol/server-filesystem /data
+# (for args with spaces use CAGIS_UPSTREAM_ARGS as a JSON array instead)
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -158,7 +158,7 @@ export default function ForensicBodiesPage() {
               <div className="rounded-md border bg-secondary px-3 py-2 text-xs font-mono whitespace-pre-wrap break-words max-h-80 overflow-auto">
                 {bodyLoading ? "Decrypting…" : (body?.body || "—")}
               </div>
-              <p className="text-xs text-muted-foreground mt-1">Real values are recoverable only on the employee's machine via <code>aireins reveal</code> — never stored server-side.</p>
+              <p className="text-xs text-muted-foreground mt-1">Real values are recoverable only on the employee's machine via <code>cagis reveal</code> — never stored server-side.</p>
             </div>
           </div>
         )}

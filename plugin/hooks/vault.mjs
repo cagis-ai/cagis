@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync } from "node:
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const DIR = join(homedir(), ".aireins", "vault");
+const DIR = join(homedir(), ".cagis", "vault");
 const safeId = (id) => String(id || "default").replace(/[^A-Za-z0-9_-]/g, "_");
 export const vaultPath = (sessionId) => join(DIR, `${safeId(sessionId)}.json`);
 
@@ -30,7 +30,7 @@ export function clearVault(sessionId) {
 
 // Per-detector DLP action overrides, cached locally by the SessionStart hook and read by the
 // prompt/output hooks. Org-wide (not per-session). Missing → {} (hooks fall back to baseline).
-const POLICY_FILE = join(homedir(), ".aireins", "dlp-policy.json");
+const POLICY_FILE = join(homedir(), ".cagis", "dlp-policy.json");
 export function readDlpPolicy() {
   try { return JSON.parse(readFileSync(POLICY_FILE, "utf8")) || {}; } catch { return {}; }
 }
@@ -40,7 +40,7 @@ export function writeDlpPolicy(overrides) {
 
 // Per-user capability toggles, cached by SessionStart and read by the hooks to self-disable.
 // Missing/true = enabled; only an explicit false disables.
-const CAPS_FILE = join(homedir(), ".aireins", "capabilities.json");
+const CAPS_FILE = join(homedir(), ".cagis", "capabilities.json");
 export function readCapabilities() {
   try { return JSON.parse(readFileSync(CAPS_FILE, "utf8")) || {}; } catch { return {}; }
 }
@@ -50,7 +50,7 @@ export function writeCapabilities(caps) {
 export const capEnabled = (caps, name) => caps?.[name] !== false;
 
 // Admin-defined custom detectors, cached by SessionStart and loaded by the scanning hooks.
-const DETECTORS_FILE = join(homedir(), ".aireins", "custom-detectors.json");
+const DETECTORS_FILE = join(homedir(), ".cagis", "custom-detectors.json");
 export function readCustomDetectors() {
   try { return JSON.parse(readFileSync(DETECTORS_FILE, "utf8")) || []; } catch { return []; }
 }

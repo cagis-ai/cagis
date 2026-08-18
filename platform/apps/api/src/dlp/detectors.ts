@@ -48,7 +48,7 @@ export function scanText(text: string) {
 }
 
 // Stable token for a secret value — MUST match the plugin's tokenFor (RNS_ + sha256[:10]) so a
-// redacted stored body's tokens line up with the employee's local vault (`aireins reveal`).
+// redacted stored body's tokens line up with the employee's local vault (`cagis reveal`).
 export function tokenFor(value: string): string {
   return "RNS_" + createHash("sha256").update(String(value)).digest("hex").slice(0, 10);
 }

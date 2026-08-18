@@ -54,7 +54,7 @@ export function PermissionManager() {
         {msg && <div className="rounded-md bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{msg}</div>}
         {!loading && isDefault && (
           <div className="rounded-md bg-blue-50 text-blue-700 text-sm px-3 py-2">
-            Showing Reins' recommended defaults — common read-only commands that auto-allow so your team isn't prompted for safe actions. These are <b>already active</b> for everyone. Add or remove any rule to make it your org's own policy.
+            Showing CAGIS' recommended defaults — common read-only commands that auto-allow so your team isn't prompted for safe actions. These are <b>already active</b> for everyone. Add or remove any rule to make it your org's own policy.
           </div>
         )}
         {loading ? (

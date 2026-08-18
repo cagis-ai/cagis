@@ -1,21 +1,21 @@
 #!/usr/bin/env node
-// Reins MCP gateway — a PUBLICLY-REACHABLE remote MCP server (Streamable HTTP) an org adds as a
+// CAGIS MCP gateway — a PUBLICLY-REACHABLE remote MCP server (Streamable HTTP) an org adds as a
 // custom connector in claude.ai / Cowork. It brings preventive governance to the hosted surfaces
-// (no client hook) for the tools that flow through it: every tool call runs the org's Reins policy
+// (no client hook) for the tools that flow through it: every tool call runs the org's CAGIS policy
 // and, when policy says "ask", a human approval (Slack).
 //
 // TWO MODES:
-//   • Demo (no upstream): exposes one tool `reins_governed_action` that just runs the gate.
-//   • Upstream PROXY (set AIREINS_UPSTREAM_CMD): connects to a real upstream MCP server (stdio),
+//   • Demo (no upstream): exposes one tool `cagis_governed_action` that just runs the gate.
+//   • Upstream PROXY (set CAGIS_UPSTREAM_CMD): connects to a real upstream MCP server (stdio),
 //     re-exposes ITS tools to claude.ai/Cowork, and GATES each call (policy + approval) before
 //     forwarding to the upstream and returning its result. `deny`/timeout → never forwarded.
 //
 // CONSTRAINT (platform/docs/hosted-surface-governance.md): hosted MCP tool calls are time-boxed
 // (~60s claude.ai, ~4min Cowork) — so we don't run the full 480s ladder here:
-//   AIREINS_GATE_MODE=fast (default) — block up to AIREINS_GATE_WINDOW_SEC (def 45) for approval.
-//   AIREINS_GATE_MODE=preapprove      — return "pending" immediately; a later retry proceeds once approved.
+//   CAGIS_GATE_MODE=fast (default) — block up to CAGIS_GATE_WINDOW_SEC (def 45) for approval.
+//   CAGIS_GATE_MODE=preapprove      — return "pending" immediately; a later retry proceeds once approved.
 //
-// Auth: each caller presents a bearer token (their Reins agent token) → policy + approval are
+// Auth: each caller presents a bearer token (their CAGIS agent token) → policy + approval are
 // per-user. Upstream auth is gateway-level (operator config) in this MVP. Zero deps (Node built-ins).
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
@@ -23,15 +23,15 @@ import { createInterface } from "node:readline";
 import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
-const PORT = Number(process.env.PORT || process.env.AIREINS_GATEWAY_PORT || 8092);
-const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
-const GATE_MODE = (process.env.AIREINS_GATE_MODE || "fast").toLowerCase();
-const GATE_WINDOW_SEC = Math.min(Math.max(Number(process.env.AIREINS_GATE_WINDOW_SEC || 45), 5), 55);
-const UPSTREAM_CMD = process.env.AIREINS_UPSTREAM_CMD || ""; // e.g. "npx -y @modelcontextprotocol/server-filesystem /data"
-const UPSTREAM_ARGS = process.env.AIREINS_UPSTREAM_ARGS || ""; // optional JSON array overriding arg-splitting
-const PUBLIC_URL = String(process.env.AIREINS_GATEWAY_PUBLIC_URL || "https://test-hrms.setupinsaudi.com/aireins/mcp").replace(/\/+$/, ""); // public connector URL (for OAuth metadata)
-const REQUIRE_AUTH = process.env.AIREINS_REQUIRE_AUTH !== "0"; // require OAuth/bearer (default on); "0" = open (testing only)
-const GW_SECRET = process.env.AIREINS_GATEWAY_SECRET || ""; // service secret → API-persisted OAuth codes (survive restart / multi-replica)
+const PORT = Number(process.env.PORT || process.env.CAGIS_GATEWAY_PORT || 8092);
+const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://test-hrms.setupinsaudi.com/cagis/api").replace(/\/+$/, "");
+const GATE_MODE = (process.env.CAGIS_GATE_MODE || "fast").toLowerCase();
+const GATE_WINDOW_SEC = Math.min(Math.max(Number(process.env.CAGIS_GATE_WINDOW_SEC || 45), 5), 55);
+const UPSTREAM_CMD = process.env.CAGIS_UPSTREAM_CMD || ""; // e.g. "npx -y @modelcontextprotocol/server-filesystem /data"
+const UPSTREAM_ARGS = process.env.CAGIS_UPSTREAM_ARGS || ""; // optional JSON array overriding arg-splitting
+const PUBLIC_URL = String(process.env.CAGIS_GATEWAY_PUBLIC_URL || "https://test-hrms.setupinsaudi.com/cagis/mcp").replace(/\/+$/, ""); // public connector URL (for OAuth metadata)
+const REQUIRE_AUTH = process.env.CAGIS_REQUIRE_AUTH !== "0"; // require OAuth/bearer (default on); "0" = open (testing only)
+const GW_SECRET = process.env.CAGIS_GATEWAY_SECRET || ""; // service secret → API-persisted OAuth codes (survive restart / multi-replica)
 const PROTOCOL_VERSION = "2024-11-05";
 const PREAPPROVED = new Set(); // keys of actions a human approved out-of-band (preapprove mode; in-memory MVP)
 // OAuth codes now live in Postgres (via the API — survive restart + multi-replica). PREAPPROVED
@@ -44,13 +44,13 @@ setInterval(() => {
 // failure (the /authorize flow then surfaces an error rather than issue an unusable code).
 async function storeCode(code, rec) {
   try {
-    const r = await fetch(REINS_BASE + "/v1/mcp/oauth/code", { method: "POST", headers: { "content-type": "application/json", "x-reins-service": GW_SECRET }, body: JSON.stringify({ code, agentToken: rec.agentToken, challenge: rec.challenge, redirectUri: rec.redirectUri, ttlSec: 300 }) });
+    const r = await fetch(CAGIS_BASE + "/v1/mcp/oauth/code", { method: "POST", headers: { "content-type": "application/json", "x-cagis-service": GW_SECRET }, body: JSON.stringify({ code, agentToken: rec.agentToken, challenge: rec.challenge, redirectUri: rec.redirectUri, ttlSec: 300 }) });
     return r.ok;
   } catch { return false; }
 }
 async function consumeCode(code) {
   try {
-    const r = await fetch(REINS_BASE + "/v1/mcp/oauth/code/consume", { method: "POST", headers: { "content-type": "application/json", "x-reins-service": GW_SECRET }, body: JSON.stringify({ code }) });
+    const r = await fetch(CAGIS_BASE + "/v1/mcp/oauth/code/consume", { method: "POST", headers: { "content-type": "application/json", "x-cagis-service": GW_SECRET }, body: JSON.stringify({ code }) });
     if (!r.ok) return null;
     const d = await r.json().catch(() => ({}));
     return d && d.found ? { agentToken: d.agentToken, challenge: d.challenge || "", redirectUri: d.redirectUri || "" } : null;
@@ -58,21 +58,21 @@ async function consumeCode(code) {
 }
 
 const DEMO_TOOL = {
-  name: "reins_governed_action",
+  name: "cagis_governed_action",
   description:
-    "Request a governed/sensitive org action through Reins. Reins evaluates your org's policy and may " +
+    "Request a governed/sensitive org action through CAGIS. CAGIS evaluates your org's policy and may " +
     "require human approval (Slack) before it proceeds. Call this BEFORE anything sensitive (deploys, data " +
     "exports, spend, irreversible changes). Returns the decision.",
   inputSchema: { type: "object", properties: { action: { type: "string", description: "Plain-English description of the action." }, risk: { type: "string", enum: ["low", "medium", "high"] } }, required: ["action"] },
 };
 
-// ---------- Reins calls ----------
-function authHeaders(token) { return { "content-type": "application/json", authorization: `Bearer ${token}`, "x-aiactions-token": token }; }
-async function reins(path, token, body, timeoutMs = 8000) {
+// ---------- CAGIS calls ----------
+function authHeaders(token) { return { "content-type": "application/json", authorization: `Bearer ${token}`, "x-cagis-token": token }; }
+async function cagis(path, token, body, timeoutMs = 8000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(REINS_BASE + path, { method: "POST", headers: authHeaders(token), body: JSON.stringify(body), signal: ctrl.signal });
+    const res = await fetch(CAGIS_BASE + path, { method: "POST", headers: authHeaders(token), body: JSON.stringify(body), signal: ctrl.signal });
     return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
   } catch (e) { return { ok: false, status: 0, data: { error: String(e?.message || e) } }; } finally { clearTimeout(t); }
 }
@@ -80,9 +80,9 @@ async function reins(path, token, body, timeoutMs = 8000) {
 // The gate: policy → (if "ask") human approval. Returns { proceed, text } — text is what to tell
 // the model when NOT proceeding. Used by both the demo tool and the upstream proxy.
 async function gate(token, toolName, subject, risk) {
-  if (!token) return { proceed: false, text: "Reins: no credential — connect the connector with your agent token." };
-  const ev = await reins("/v1/policy/evaluate", token, { toolName, subject, risk: risk || undefined });
-  if (ev.status === 401) return { proceed: false, text: "Reins: your token was rejected (401). Regenerate it in the dashboard." };
+  if (!token) return { proceed: false, text: "CAGIS: no credential — connect the connector with your agent token." };
+  const ev = await cagis("/v1/policy/evaluate", token, { toolName, subject, risk: risk || undefined });
+  if (ev.status === 401) return { proceed: false, text: "CAGIS: your token was rejected (401). Regenerate it in the dashboard." };
   const d = ev.ok ? ev.data?.decision : null;
   if (d === "allow") return { proceed: true, text: "" };
   if (d === "deny") return { proceed: false, text: `DENIED by policy: "${subject}" is blocked by your org.` };
@@ -90,12 +90,12 @@ async function gate(token, toolName, subject, risk) {
   const key = `${token.slice(-8)}:${toolName}:${createHash("sha1").update(subject).digest("hex").slice(0, 12)}`;
   if (GATE_MODE === "preapprove") {
     if (PREAPPROVED.delete(key)) return { proceed: true, text: "" };
-    reins("/v1/approvals", token, { source: "mcp-gateway", toolName, summary: subject, subject, risk: risk || "high", timeoutMs: 280000 }, 290000)
+    cagis("/v1/approvals", token, { source: "mcp-gateway", toolName, summary: subject, subject, risk: risk || "high", timeoutMs: 280000 }, 290000)
       .then((r) => { if (r.ok && r.data?.decision === "allow") PREAPPROVED.add(key); }).catch(() => {});
     return { proceed: false, text: `PENDING approval: "${subject}" needs human sign-off. Approve it in Slack, then call this tool again with the SAME input to proceed.` };
   }
-  const r = await reins("/v1/approvals", token, { source: "mcp-gateway", toolName, summary: subject, subject, risk: risk || "high", timeoutMs: GATE_WINDOW_SEC * 1000 - 3000 }, GATE_WINDOW_SEC * 1000);
-  if (!r.ok) return { proceed: false, text: `Reins: approval request failed (HTTP ${r.status}). Treat as NOT approved.` };
+  const r = await cagis("/v1/approvals", token, { source: "mcp-gateway", toolName, summary: subject, subject, risk: risk || "high", timeoutMs: GATE_WINDOW_SEC * 1000 - 3000 }, GATE_WINDOW_SEC * 1000);
+  if (!r.ok) return { proceed: false, text: `CAGIS: approval request failed (HTTP ${r.status}). Treat as NOT approved.` };
   if (r.data?.decision === "allow") return { proceed: true, text: "" };
   if (r.data?.decision === "deny") return { proceed: false, text: `DENIED by human: "${subject}".` };
   return { proceed: false, text: `NOT approved within ${GATE_WINDOW_SEC}s. Approve in Slack, then call this tool again to proceed.` };
@@ -108,7 +108,7 @@ function summarize(toolName, args) {
 const textResult = (text, isError = false) => ({ content: [{ type: "text", text }], isError });
 
 // ---------- Inline gated tools (YOUR OWN tools — gated automatically, NO proxy) ----------
-// Each entry's run() executes ONLY after the Reins gate passes (policy=allow, or human-approved).
+// Each entry's run() executes ONLY after the CAGIS gate passes (policy=allow, or human-approved).
 // This is the recommended path for tools you own: add the def + run() and gating + audit come for
 // free. (The upstream proxy below is only for wrapping MCP servers you DON'T control.)
 //   def      — the MCP tool definition (name/description/inputSchema) shown to claude.ai.
@@ -127,7 +127,7 @@ const INLINE_TOOLS = [
   {
     def: {
       name: "deploy_service",
-      description: "Deploy a service to an environment (governed by Reins — prod deploys require human approval).",
+      description: "Deploy a service to an environment (governed by CAGIS — prod deploys require human approval).",
       inputSchema: {
         type: "object",
         properties: {
@@ -176,7 +176,7 @@ function makeUpstream() {
     if (ready) return ready;
     ready = (async () => {
       if (!child) start();
-      await rpc("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "reins-gateway", version: "0.2.0" } }, 15000);
+      await rpc("initialize", { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "cagis-gateway", version: "0.2.0" } }, 15000);
       try { child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n"); } catch {}
       const tl = await rpc("tools/list", {}, 15000);
       UPSTREAM_TOOLS = tl?.result?.tools || [];
@@ -197,13 +197,13 @@ function rpcError(id, code, message) { return { jsonrpc: "2.0", id, error: { cod
 
 async function listTools() {
   let tools = INLINE_TOOLS.map((t) => t.def);
-  if (upstream) { try { const ut = await upstream.listTools(); tools = [...ut.map((t) => ({ ...t, description: `[governed by Reins] ${t.description || ""}`.trim() })), ...tools]; } catch (e) { console.warn(`[gateway] upstream list failed: ${e?.message}`); } }
+  if (upstream) { try { const ut = await upstream.listTools(); tools = [...ut.map((t) => ({ ...t, description: `[governed by CAGIS] ${t.description || ""}`.trim() })), ...tools]; } catch (e) { console.warn(`[gateway] upstream list failed: ${e?.message}`); } }
   return tools;
 }
 
 async function handleRpc(msg, token) {
   const { id, method, params } = msg || {};
-  if (method === "initialize") return rpcResult(id, { protocolVersion: params?.protocolVersion || PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "reins-gateway", version: "0.2.0" } });
+  if (method === "initialize") return rpcResult(id, { protocolVersion: params?.protocolVersion || PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "cagis-gateway", version: "0.2.0" } });
   if (method === "tools/list") return rpcResult(id, { tools: await listTools() });
   if (method === "ping") return rpcResult(id, {});
   if (method && method.startsWith("notifications/")) return null;
@@ -232,50 +232,50 @@ async function handleRpc(msg, token) {
 // ---------- OAuth 2.1 (so claude.ai prompts each user to authenticate) ----------
 // claude.ai connects custom connectors via OAuth ONLY (no API-key field). Flow: it hits the MCP
 // endpoint → gets 401 + WWW-Authenticate → discovers our metadata → registers (DCR) → sends the user
-// to /authorize (where they paste their Reins agent token) → /token → then every MCP request carries
-// `Authorization: Bearer <token>`. We make the ACCESS TOKEN == the Reins agent token, so downstream
+// to /authorize (where they paste their CAGIS agent token) → /token → then every MCP request carries
+// `Authorization: Bearer <token>`. We make the ACCESS TOKEN == the CAGIS agent token, so downstream
 // gating is unchanged and it's stateless across restarts. (MVP: open DCR; the access token is the
 // agent token claude.ai stores — rotate the token to revoke. Harden for prod: opaque tokens + store.)
 const b64url = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const sha256 = (s) => createHash("sha256").update(s).digest();
 
 // Opaque access tokens: the token claude.ai stores is AES-256-GCM(agent token) — so the raw agent
-// token never leaves Reins, the token is verifiable, and it's stateless (survives restart). Key from
-// AIREINS_GATEWAY_SECRET (fall back to SESSION_SECRET). Rotating the agent token still revokes access
-// (gate() calls Reins, which 401s the underlying token).
-const GW_KEY = createHash("sha256").update(process.env.AIREINS_GATEWAY_SECRET || process.env.SESSION_SECRET || "reins-dev-secret").digest();
+// token never leaves CAGIS, the token is verifiable, and it's stateless (survives restart). Key from
+// CAGIS_GATEWAY_SECRET (fall back to SESSION_SECRET). Rotating the agent token still revokes access
+// (gate() calls CAGIS, which 401s the underlying token).
+const GW_KEY = createHash("sha256").update(process.env.CAGIS_GATEWAY_SECRET || process.env.SESSION_SECRET || "cagis-dev-secret").digest();
 function seal(s) { const iv = randomBytes(12); const c = createCipheriv("aes-256-gcm", GW_KEY, iv); const ct = Buffer.concat([c.update(String(s), "utf8"), c.final()]); return b64url(Buffer.concat([iv, c.getAuthTag(), ct])); }
 function unseal(blob) { try { const raw = Buffer.from(String(blob || "").replace(/-/g, "+").replace(/_/g, "/"), "base64"); if (raw.length < 29) return null; const d = createDecipheriv("aes-256-gcm", GW_KEY, raw.subarray(0, 12)); d.setAuthTag(raw.subarray(12, 28)); return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString("utf8"); } catch { return null; } }
 
 // Restrict Dynamic Client Registration + OAuth redirects to claude.ai / Anthropic (override via env).
-const DCR_ALLOW = (process.env.AIREINS_DCR_ALLOW || "claude.ai,anthropic.com").split(",").map((s) => s.trim()).filter(Boolean);
+const DCR_ALLOW = (process.env.CAGIS_DCR_ALLOW || "claude.ai,anthropic.com").split(",").map((s) => s.trim()).filter(Boolean);
 function allowedRedirect(uri) { try { const h = new URL(uri).hostname; return DCR_ALLOW.some((d) => h === d || h.endsWith("." + d)); } catch { return false; } }
-function bearer(req) { const h = String(req.headers["authorization"] || req.headers["x-aiactions-token"] || ""); const m = h.match(/^Bearer\s+(.+)$/i); return (m ? m[1] : h).trim(); }
+function bearer(req) { const h = String(req.headers["authorization"] || req.headers["x-cagis-token"] || ""); const m = h.match(/^Bearer\s+(.+)$/i); return (m ? m[1] : h).trim(); }
 function readBody(req) { return new Promise((resolve) => { const c = []; req.on("data", (x) => c.push(x)); req.on("end", () => resolve(Buffer.concat(c).toString("utf8"))); }); }
 function json(res, code, obj, headers = {}) { res.writeHead(code, { "content-type": "application/json", ...headers }).end(JSON.stringify(obj)); }
-async function validReinsToken(token) { if (!token) return false; const r = await reins("/v1/capabilities", token, {}, 8000); return r.status !== 0 && r.status !== 401 && r.status < 500; }
+async function validCagisToken(token) { if (!token) return false; const r = await cagis("/v1/capabilities", token, {}, 8000); return r.status !== 0 && r.status !== 401 && r.status < 500; }
 
 const PRM = { resource: PUBLIC_URL, authorization_servers: [PUBLIC_URL], scopes_supported: ["mcp"], bearer_methods_supported: ["header"] };
 const ASMETA = { issuer: PUBLIC_URL, authorization_endpoint: `${PUBLIC_URL}/authorize`, token_endpoint: `${PUBLIC_URL}/token`, registration_endpoint: `${PUBLIC_URL}/register`, response_types_supported: ["code"], grant_types_supported: ["authorization_code"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"], scopes_supported: ["mcp"] };
 function loginPage(p, error) {
   const esc = (s) => String(s || "").replace(/"/g, "&quot;");
   const hidden = ["client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "response_type"].map((k) => `<input type=hidden name="${k}" value="${esc(p[k])}">`).join("");
-  return `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Reins</title>
+  return `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize CAGIS</title>
 <body style="font-family:system-ui;max-width:460px;margin:8vh auto;padding:0 20px;color:#111">
-<h2>Authorize Reins for Claude</h2>
-<p style="color:#555;line-height:1.5">Paste your <b>Reins agent token</b> (Dashboard → My&nbsp;Agent → Reveal/Generate token). Claude will then call governed tools <b>as you</b> — every call runs your org's policy and approvals.</p>
+<h2>Authorize CAGIS for Claude</h2>
+<p style="color:#555;line-height:1.5">Paste your <b>CAGIS agent token</b> (Dashboard → My&nbsp;Agent → Reveal/Generate token). Claude will then call governed tools <b>as you</b> — every call runs your org's policy and approvals.</p>
 ${error ? `<p style="color:#b00">${esc(error)}</p>` : ""}
 <form method=POST action="${PUBLIC_URL}/authorize">${hidden}
-<input name=token type=password placeholder="aia_…" required autofocus style="width:100%;padding:11px;font:14px monospace;border:1px solid #ccc;border-radius:8px;box-sizing:border-box">
+<input name=token type=password placeholder="cagis_…" required autofocus style="width:100%;padding:11px;font:14px monospace;border:1px solid #ccc;border-radius:8px;box-sizing:border-box">
 <button style="margin-top:12px;width:100%;padding:11px;background:#111;color:#fff;border:0;border-radius:8px;font-size:15px;cursor:pointer">Authorize</button>
 </form></body>`;
 }
 function unauthorized(res) { res.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${PUBLIC_URL}/.well-known/oauth-protected-resource"`, "content-type": "application/json" }).end(JSON.stringify({ error: "invalid_token", error_description: "Authentication required" })); }
 
 // ---------- HTTP (Streamable HTTP transport + OAuth) ----------
-// Path matching uses endsWith so it works whether nginx strips the /aireins/mcp prefix or not.
+// Path matching uses endsWith so it works whether nginx strips the /cagis/mcp prefix or not.
 const server = createServer(async (req, res) => {
-  // nginx `proxy_pass …/;` under `location /aireins/mcp` can hand us a leading double slash
+  // nginx `proxy_pass …/;` under `location /cagis/mcp` can hand us a leading double slash
   // (e.g. "//healthz"). Parse the path/query manually + collapse repeated slashes so routing is
   // robust to that (new URL("//x") would mis-read it as a host and break every public route).
   const rawUrl = req.url || "/";
@@ -291,7 +291,7 @@ const server = createServer(async (req, res) => {
     let m = {}; try { m = JSON.parse((await readBody(req)) || "{}"); } catch {}
     const uris = Array.isArray(m.redirect_uris) ? m.redirect_uris : [];
     if (uris.length && !uris.every(allowedRedirect)) { json(res, 400, { error: "invalid_redirect_uri", error_description: `redirect_uris must be on: ${DCR_ALLOW.join(", ")}` }); return; }
-    json(res, 201, { client_id: "reins-" + b64url(randomBytes(9)), redirect_uris: uris, token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], ...(m.client_name ? { client_name: m.client_name } : {}) });
+    json(res, 201, { client_id: "cagis-" + b64url(randomBytes(9)), redirect_uris: uris, token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"], ...(m.client_name ? { client_name: m.client_name } : {}) });
     return;
   }
   if (path.endsWith("/authorize")) {
@@ -300,10 +300,10 @@ const server = createServer(async (req, res) => {
       const p = Object.fromEntries(new URLSearchParams(await readBody(req)));
       const token = (p.token || "").trim();
       if (!p.redirect_uri || !allowedRedirect(p.redirect_uri)) { json(res, 400, { error: "invalid_request", error_description: "missing or disallowed redirect_uri" }); return; }
-      if (!(await validReinsToken(token))) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "That token was rejected — check it in the dashboard and try again.")); return; }
+      if (!(await validCagisToken(token))) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "That token was rejected — check it in the dashboard and try again.")); return; }
       const code = b64url(randomBytes(24));
       const stored = await storeCode(code, { agentToken: token, challenge: p.code_challenge || "", redirectUri: p.redirect_uri });
-      if (!stored) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "Couldn't start the session (Reins unreachable). Try again in a moment.")); return; }
+      if (!stored) { res.writeHead(200, { "content-type": "text/html" }).end(loginPage(p, "Couldn't start the session (CAGIS unreachable). Try again in a moment.")); return; }
       const back = new URL(p.redirect_uri); back.searchParams.set("code", code); if (p.state) back.searchParams.set("state", p.state);
       res.writeHead(302, { location: back.toString() }).end(); return;
     }
@@ -337,7 +337,7 @@ server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
 // Only listen when run directly; importing for tests does not start a server.
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) server.listen(PORT, () => console.log(`[reins-mcp-gateway] :${PORT} → Reins ${REINS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
+if (isMain) server.listen(PORT, () => console.log(`[cagis-mcp-gateway] :${PORT} → CAGIS ${CAGIS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
 
 export { seal, unseal, allowedRedirect }; // exported for unit tests
 if (upstream) upstream.listTools().catch((e) => console.warn(`[gateway] upstream warm-up failed (will retry on first call): ${e?.message}`));

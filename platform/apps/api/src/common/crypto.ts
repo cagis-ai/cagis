@@ -20,7 +20,7 @@ export function verifyPassword(pw: string, stored: string): boolean {
 }
 
 export function generateAgentToken(): string {
-  return "aia_" + randomBytes(24).toString("hex");
+  return "cagis_" + randomBytes(24).toString("hex");
 }
 
 export function hashToken(token: string): string {
@@ -30,7 +30,7 @@ export function hashToken(token: string): string {
 // AES-256-GCM symmetric encryption for secrets at rest (e.g. connector admin API keys).
 // Key = sha256(SESSION_SECRET). Blob = `iv:tag:ciphertext` (base64 parts).
 function aesKey(): Buffer {
-  return createHash("sha256").update(process.env.SESSION_SECRET || "reins-dev-secret", "utf8").digest();
+  return createHash("sha256").update(process.env.SESSION_SECRET || "cagis-dev-secret", "utf8").digest();
 }
 export function encryptSecret(plain: string): string {
   const iv = randomBytes(12);

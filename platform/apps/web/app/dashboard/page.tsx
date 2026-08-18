@@ -39,15 +39,15 @@ export default function MyAgentPage() {
   }
   function copy(t: string) { navigator.clipboard?.writeText(t); setMsg("Copied to clipboard."); }
 
-  const setupSteps = `/plugin marketplace add dinesh2648/AIReins
-/plugin install aireins@aireins
-aireins install        # ← one command: stages CLI, writes the approval hooks, sets URL + token
+  const setupSteps = `/plugin marketplace add dinesh2648/CAGIS-ai
+/plugin install cagis@cagis
+cagis install        # ← one command: stages CLI, writes the approval hooks, sets URL + token
 # restart Claude Code`;
 
-  const MCP_URL = API.replace(/\/api\/?$/, "/mcp"); // Reins MCP gateway = sibling of the API path
-  const GATEWAY_URL = API.replace(/\/api\/?$/, "/llm"); // Reins LLM gateway = sibling of the API path
+  const MCP_URL = API.replace(/\/api\/?$/, "/mcp"); // CAGIS MCP gateway = sibling of the API path
+  const GATEWAY_URL = API.replace(/\/api\/?$/, "/llm"); // CAGIS LLM gateway = sibling of the API path
   const gatewaySteps = `export ANTHROPIC_BASE_URL="${GATEWAY_URL}"
-export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent token card above
+export ANTHROPIC_API_KEY="<your agent token>"   # the cagis_… from the Agent token card above
 # restart Claude Code`;
 
   if (!me) return <div className="text-muted-foreground">Loading…</div>;
@@ -79,7 +79,7 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent tok
         <CardContent className="space-y-3">
           {token && (
             <div className="rounded-md border bg-secondary p-3">
-              <div className="text-xs text-muted-foreground mb-1">{isRevealed ? "Your current agent token:" : "New token generated — copy it into ~/.aireins/config.json (or run aireins config)."}</div>
+              <div className="text-xs text-muted-foreground mb-1">{isRevealed ? "Your current agent token:" : "New token generated — copy it into ~/.cagis/config.json (or run cagis config)."}</div>
               <div className="flex items-center gap-2"><code className="flex-1 break-all text-sm">{token}</code><Button size="sm" variant="outline" onClick={() => copy(token)}><Copy className="h-4 w-4" /></Button></div>
             </div>
           )}
@@ -112,20 +112,20 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent tok
             </div>
             <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1.5 marker:text-foreground">
               <li><b className="text-foreground">Lines 1–2</b> run inside <b className="text-foreground">Claude Code</b> — paste one at a time (wait for the first to finish before the second).</li>
-              <li><b className="text-foreground">Line 3</b> (<code>aireins install</code>) runs in your <b className="text-foreground">terminal</b> — this is the one command that finishes setup: it stages the CLI, <b className="text-foreground">writes the approval hooks into <code>~/.claude/settings.json</code></b> (so governance works in both the CLI <i>and</i> the desktop app), then prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) + <b className="text-foreground">agent token</b> and verifies it.</li>
+              <li><b className="text-foreground">Line 3</b> (<code>cagis install</code>) runs in your <b className="text-foreground">terminal</b> — this is the one command that finishes setup: it stages the CLI, <b className="text-foreground">writes the approval hooks into <code>~/.claude/settings.json</code></b> (so governance works in both the CLI <i>and</i> the desktop app), then prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) + <b className="text-foreground">agent token</b> and verifies it.</li>
               <li>Then <b className="text-foreground">restart Claude Code</b>. Risky actions are evaluated against your org policy — allowed, blocked, or prompted for approval; read-only commands run without a prompt.</li>
             </ul>
-            <p className="text-muted-foreground text-xs">If <code>aireins: command not found</code>, reopen Claude Code once — installing the plugin puts <code>aireins</code> on your PATH at session start — then run line 3. Line 3 also <b className="text-foreground">disables the plugin's own hooks</b> so <code>settings.json</code> is the single source (no double prompts). Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your Reins repo path&gt;</code>.</p>
+            <p className="text-muted-foreground text-xs">If <code>cagis: command not found</code>, reopen Claude Code once — installing the plugin puts <code>cagis</code> on your PATH at session start — then run line 3. Line 3 also <b className="text-foreground">disables the plugin's own hooks</b> so <code>settings.json</code> is the single source (no double prompts). Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your CAGIS repo path&gt;</code>.</p>
           </div>
 
           <div className="space-y-2 border-t pt-4">
             <p className="font-semibold">Check it’s working</p>
-            <p className="text-muted-foreground text-xs">In Claude Code, ask it to do something risky — e.g. <code>git push</code> or deleting a file. Reins evaluates the action against your org policy and <b className="text-foreground">allows, blocks, or prompts you for approval</b>; read-only commands run without a prompt.</p>
+            <p className="text-muted-foreground text-xs">In Claude Code, ask it to do something risky — e.g. <code>git push</code> or deleting a file. CAGIS evaluates the action against your org policy and <b className="text-foreground">allows, blocks, or prompts you for approval</b>; read-only commands run without a prompt.</p>
           </div>
 
           <div className="space-y-2">
             <p className="font-semibold">Keep it updated</p>
-            <p className="text-muted-foreground text-xs">When your admin ships a Reins update, re-run inside Claude Code: <code>/plugin marketplace update</code> → <code>/plugin update aireins</code>, then <code>aireins install</code> again in your terminal, and restart Claude Code. Your token is kept.</p>
+            <p className="text-muted-foreground text-xs">When your admin ships a CAGIS update, re-run inside Claude Code: <code>/plugin marketplace update</code> → <code>/plugin update cagis</code>, then <code>cagis install</code> again in your terminal, and restart Claude Code. Your token is kept.</p>
           </div>
         </CardContent>
       </Card>
@@ -133,14 +133,14 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent tok
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2"><BarChart3 className="h-4 w-4" /> Meter usage &amp; cost <Badge variant="muted">optional</Badge></CardTitle>
-          <CardDescription>If your org runs the Reins <b>LLM gateway</b>, route Claude Code through it so your token usage and cost are attributed to <b>you</b> (plus provider failover + budgets). Ask your admin whether routing is enabled — otherwise skip this; your actions are still governed by the plugin above.</CardDescription>
+          <CardDescription>If your org runs the CAGIS <b>LLM gateway</b>, route Claude Code through it so your token usage and cost are attributed to <b>you</b> (plus provider failover + budgets). Ask your admin whether routing is enabled — otherwise skip this; your actions are still governed by the plugin above.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div className="relative">
             <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{gatewaySteps}</pre>
             <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(gatewaySteps)}><Copy className="h-4 w-4" /></Button>
           </div>
-          <p className="text-muted-foreground text-xs">Use the <b className="text-foreground">same agent token</b> as your hook. Only set these if routing is enabled — otherwise Claude Code returns <code>reins_routing_disabled</code>. Not using the gateway? Your token counts are still metered via telemetry; only per-user <b className="text-foreground">cost</b> attribution needs the gateway. Your admin can also push these via MDM.</p>
+          <p className="text-muted-foreground text-xs">Use the <b className="text-foreground">same agent token</b> as your hook. Only set these if routing is enabled — otherwise Claude Code returns <code>cagis_routing_disabled</code>. Not using the gateway? Your token counts are still metered via telemetry; only per-user <b className="text-foreground">cost</b> attribution needs the gateway. Your admin can also push these via MDM.</p>
           <div className="rounded-md border bg-secondary/40 px-3 py-2.5 text-xs text-muted-foreground">
             <b className="text-foreground">Transparency:</b> your individual usage (tokens, cost, Claude Code activity) is visible to your admins and, if you&apos;re on a team, your <b className="text-foreground">team lead</b> — for cost management and enablement, <b className="text-foreground">not performance ranking</b>. See exactly the same numbers about yourself at <a href="/dashboard/my-usage" className="text-primary font-medium">My usage</a>.
           </div>
@@ -149,8 +149,8 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent tok
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Use Reins on claude.ai &amp; Cowork <Badge variant="muted">Enterprise</Badge></CardTitle>
-          <CardDescription>Those surfaces have no plugin/hook — so add the <b>Reins MCP gateway</b> as a custom connector. Tools routed through it are gated by your org policy, just like Claude Code.</CardDescription>
+          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Use CAGIS on claude.ai &amp; Cowork <Badge variant="muted">Enterprise</Badge></CardTitle>
+          <CardDescription>Those surfaces have no plugin/hook — so add the <b>CAGIS MCP gateway</b> as a custom connector. Tools routed through it are gated by your org policy, just like Claude Code.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 text-sm">
           <div className="space-y-2">
@@ -161,8 +161,8 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the aia_… from the Agent tok
             <p className="font-semibold">Steps</p>
             <ul className="list-decimal pl-5 text-muted-foreground space-y-1.5 marker:text-foreground">
               <li><b className="text-foreground">Org owner</b> (once): claude.ai → <b className="text-foreground">Settings → Connectors → Add custom connector</b> → paste the URL above.</li>
-              <li><b className="text-foreground">Each person</b>: when you connect, Reins shows a <b className="text-foreground">login page</b> — paste your <b className="text-foreground">agent token</b> (the <code>aia_…</code> from the Agent token card above). claude.ai then calls tools <b className="text-foreground">as you</b>, so policy is enforced per-user.</li>
-              <li>In a chat or Cowork task, the agent calls <code>reins_governed_action</code> before sensitive work → Reins evaluates your org policy and allows or blocks it, then it proceeds.</li>
+              <li><b className="text-foreground">Each person</b>: when you connect, CAGIS shows a <b className="text-foreground">login page</b> — paste your <b className="text-foreground">agent token</b> (the <code>cagis_…</code> from the Agent token card above). claude.ai then calls tools <b className="text-foreground">as you</b>, so policy is enforced per-user.</li>
+              <li>In a chat or Cowork task, the agent calls <code>cagis_governed_action</code> before sensitive work → CAGIS evaluates your org policy and allows or blocks it, then it proceeds.</li>
             </ul>
           </div>
           <p className="text-muted-foreground text-xs"><b className="text-foreground">What it covers:</b> only tools routed through the gateway. Claude&apos;s built-in tools (web search, code execution, file handling) on these surfaces can&apos;t be gated — they&apos;re monitored under <b className="text-foreground">Hosted governance</b> instead.</p>

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Reins local OTEL collector — "scan and forward". NOT a Claude Code hook: run it as a
+// CAGIS local OTEL collector — "scan and forward". NOT a Claude Code hook: run it as a
 // long-lived local service (launchd/systemd) for the duration you use Claude Code.
 //
 // It listens on 127.0.0.1 for Claude Code's OTLP/HTTP log export, scans the raw Anthropic
 // API request/response bodies LOCALLY for PII/secrets, and forwards ONLY {detector,count}
-// metadata to the Reins server. The raw bodies are scanned and discarded — they never leave
+// metadata to the CAGIS server. The raw bodies are scanned and discarded — they never leave
 // the machine. This is the zero-egress alternative to exporting raw bodies to the server.
 //
 // Point Claude Code at it (set before launching Claude Code):
@@ -21,15 +21,15 @@ import { join } from "node:path";
 import { scanText } from "./detectors.mjs";
 
 function loadCfg() {
-  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+  try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
 }
 const CFG = loadCfg();
-const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "http://127.0.0.1:8091").replace(/\/+$/, "");
-const DLP_URL = process.env.AIREINS_DLP_URL || `${BASE}/v1/dlp/event`;
-const METRICS_URL = process.env.AIREINS_METRICS_URL || `${BASE}/v1/otlp/v1/metrics`;
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
-const PORT = Number(process.env.AIREINS_COLLECTOR_PORT || 4318);
-const HOST = process.env.AIREINS_COLLECTOR_HOST || "127.0.0.1";
+const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "http://127.0.0.1:8091").replace(/\/+$/, "");
+const DLP_URL = process.env.CAGIS_DLP_URL || `${BASE}/v1/dlp/event`;
+const METRICS_URL = process.env.CAGIS_METRICS_URL || `${BASE}/v1/otlp/v1/metrics`;
+const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
+const PORT = Number(process.env.CAGIS_COLLECTOR_PORT || 4318);
+const HOST = process.env.CAGIS_COLLECTOR_HOST || "127.0.0.1";
 
 function anyValueStrings(v, out) {
   if (v == null) return;
@@ -102,4 +102,4 @@ const server = http.createServer((req, res) => {
     done();
   });
 });
-server.listen(PORT, HOST, () => process.stderr.write(`Reins OTEL collector on http://${HOST}:${PORT}  (logs→scan→${DLP_URL} | metrics→${METRICS_URL})\n`));
+server.listen(PORT, HOST, () => process.stderr.write(`CAGIS OTEL collector on http://${HOST}:${PORT}  (logs→scan→${DLP_URL} | metrics→${METRICS_URL})\n`));

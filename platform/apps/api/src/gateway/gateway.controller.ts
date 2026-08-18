@@ -16,11 +16,11 @@ import { resolve } from "node:path";
 let _latest: string | null = null;
 function latestPluginVersion(): string {
   if (_latest) return _latest;
-  if (process.env.REINS_PLUGIN_VERSION) return (_latest = process.env.REINS_PLUGIN_VERSION);
+  if (process.env.CAGIS_PLUGIN_VERSION) return (_latest = process.env.CAGIS_PLUGIN_VERSION);
   for (const p of [
     resolve(__dirname, "../../../../../plugin/.claude-plugin/plugin.json"),
     resolve(process.cwd(), "../../plugin/.claude-plugin/plugin.json"),
-    "/srv/AIReins/plugin/.claude-plugin/plugin.json",
+    "/srv/CAGIS/plugin/.claude-plugin/plugin.json",
   ]) {
     try { return (_latest = JSON.parse(readFileSync(p, "utf8")).version); } catch { /* try next */ }
   }
@@ -42,7 +42,7 @@ export class GatewayController {
 
   // The LLM gateway fetches the org's routing policy here (provider keys DECRYPTED). Because that
   // exposes secrets, the per-employee agent token alone is NOT enough — the caller must also present
-  // the shared gateway service secret (AIREINS_GATEWAY_SECRET). Fail closed if it's unset/mismatched,
+  // the shared gateway service secret (CAGIS_GATEWAY_SECRET). Fail closed if it's unset/mismatched,
   // so a bare employee token can never exfiltrate provider keys.
   @Post("routing")
   async routing(@Req() req: any) {
@@ -92,7 +92,7 @@ export class GatewayController {
 
   @Post("policy/evaluate")
   async evaluate(@Req() req: any, @Body() b: any) {
-    if (!req.agent.capabilities?.gate) return { decision: "allow", reason: "Reins gating disabled for this user." };
+    if (!req.agent.capabilities?.gate) return { decision: "allow", reason: "CAGIS gating disabled for this user." };
     const result = await this.policy.evaluate(req.agent.orgId, {
       toolName: b?.toolName,
       subject: b?.subject || b?.summary,

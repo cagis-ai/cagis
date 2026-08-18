@@ -11,7 +11,7 @@ type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
 type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider> };
 const EMPTY: Policy = { enabled: false, primary: "", fallback: [], providers: {} };
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
-const LLM = API.replace(/\/api\/?$/, "/llm"); // Reins LLM gateway base (sibling of the API path)
+const LLM = API.replace(/\/api\/?$/, "/llm"); // CAGIS LLM gateway base (sibling of the API path)
 const defaultBase = (type: string) => (type === "openai" ? "https://api.openai.com" : "https://api.anthropic.com");
 
 export default function RoutingPage() {
@@ -138,10 +138,10 @@ export default function RoutingPage() {
             <CardHeader><CardTitle className="text-base">Connect a coding tool</CardTitle></CardHeader>
             <CardContent className="text-sm space-y-2">
               <p>Claude Code / Cursor (<b>Anthropic</b> API):</p>
-              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`ANTHROPIC_BASE_URL=${LLM}\nANTHROPIC_API_KEY=<your Reins agent token>`}</pre>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`ANTHROPIC_BASE_URL=${LLM}\nANTHROPIC_API_KEY=<your CAGIS agent token>`}</pre>
               <p>Codex / OpenAI-SDK tools (<b>OpenAI</b> API):</p>
-              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`OPENAI_BASE_URL=${LLM}/v1\nOPENAI_API_KEY=<your Reins agent token>`}</pre>
-              <p className="text-muted-foreground text-xs">The gateway routes as you (per-org policy + fallback), meters token usage + cost to the <b>Usage</b> dashboard, and tags responses with <code>X-Reins-Provider</code>. It's a dependency — turning routing off here makes it return 503 so clients revert to the provider directly.</p>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs">{`OPENAI_BASE_URL=${LLM}/v1\nOPENAI_API_KEY=<your CAGIS agent token>`}</pre>
+              <p className="text-muted-foreground text-xs">The gateway routes as you (per-org policy + fallback), meters token usage + cost to the <b>Usage</b> dashboard, and tags responses with <code>X-CAGIS-Provider</code>. It's a dependency — turning routing off here makes it return 503 so clients revert to the provider directly.</p>
             </CardContent>
           </Card>
         </>

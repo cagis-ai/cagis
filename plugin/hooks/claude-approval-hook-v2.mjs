@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code PreToolUse hook  ->  Reins PLATFORM API (NestJS, /v1/policy/evaluate)  ->  decision.
+// Claude Code PreToolUse hook  ->  CAGIS PLATFORM API (NestJS, /v1/policy/evaluate)  ->  decision.
 //
 // Scope: Security / Governance / Cost. The gate asks the org policy for a decision and enforces it:
 //   • allow  — auto-approved (safe by policy); the tool runs.
@@ -9,7 +9,7 @@
 // Every decision is audited: recorded server-side by /v1/policy/evaluate (with source/session/cwd)
 // and logged locally (metadata only). Offline, a local policy.json gives the same allow/deny/ask.
 //
-// Auth = per-employee AGENT TOKEN (Bearer), from env or ~/.aireins/config.json.
+// Auth = per-employee AGENT TOKEN (Bearer), from env or ~/.cagis/config.json.
 // Zero dependencies (Node built-ins only). Fast by design: one policy call (6s cap), then emit.
 
 import { readFileSync } from "node:fs";
@@ -23,32 +23,32 @@ import { scanThreats, worstThreatRisk } from "./threats.mjs";
 import { log } from "./log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TOKENIZE = process.env.AIREINS_DLP_TOKENIZE !== "0"; // default on; "0" disables detokenization
+const TOKENIZE = process.env.CAGIS_DLP_TOKENIZE !== "0"; // default on; "0" disables detokenization
 
-// Config resolution order: env AIREINS_* (highest) -> ~/.aireins/config.json -> defaults.
+// Config resolution order: env CAGIS_* (highest) -> ~/.cagis/config.json -> defaults.
 function loadCfg() {
-  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+  try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
 }
 const CFG = loadCfg();
 const CFG_BASE = String(CFG.apiBase || "").replace(/\/+$/, "");
 
-const EVALUATE_URL = process.env.AIREINS_POLICY_URL || process.env.AIACTIONS_POLICY_URL || (CFG_BASE && `${CFG_BASE}/v1/policy/evaluate`) || "http://127.0.0.1:8091/v1/policy/evaluate";
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
-const SOURCE = process.env.AIREINS_SOURCE || process.env.AIACTIONS_SOURCE || "claude-code";
+const EVALUATE_URL = process.env.CAGIS_POLICY_URL || (CFG_BASE && `${CFG_BASE}/v1/policy/evaluate`) || "http://127.0.0.1:8091/v1/policy/evaluate";
+const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
+const SOURCE = process.env.CAGIS_SOURCE || "claude-code";
 // Deny-only harness (e.g. Codex): honors ONLY a "deny" decision — it ignores allow/ask/updatedInput
 // and runs the command otherwise. So an unresolved "ask" must fail safe to "deny", and we can't
 // re-inject detokenized input.
-const DENY_ONLY = process.env.AIREINS_DENY_ONLY === "1" || SOURCE === "codex";
+const DENY_ONLY = process.env.CAGIS_DENY_ONLY === "1" || SOURCE === "codex";
 // Fail mode when the policy can't be resolved at all (server unreachable AND no local policy match
 // is inconclusive). Default "deny" = fail closed for governance. Set to "ask" or "allow" to soften.
-const FAIL_MODE = (process.env.AIREINS_FAIL_MODE || process.env.AIACTIONS_FAIL_MODE || "deny").toLowerCase();
-const POLICY_FILE = process.env.AIREINS_POLICY_FILE || process.env.AIACTIONS_POLICY_FILE || join(HERE, "policy.json");
+const FAIL_MODE = (process.env.CAGIS_FAIL_MODE || "deny").toLowerCase();
+const POLICY_FILE = process.env.CAGIS_POLICY_FILE || join(HERE, "policy.json");
 // Policy-call budget. Native-only (no dialog/ladder) so this is short — well under the hook timeout.
-const EVAL_TIMEOUT_MS = Number(process.env.AIREINS_EVAL_TIMEOUT_MS || 6000);
+const EVAL_TIMEOUT_MS = Number(process.env.CAGIS_EVAL_TIMEOUT_MS || 6000);
 
 function authHeaders() {
   if (!TOKEN) return {};
-  return { authorization: `Bearer ${TOKEN}`, "x-aiactions-token": TOKEN };
+  return { authorization: `Bearer ${TOKEN}`, "x-cagis-token": TOKEN };
 }
 
 // When tokenization re-injected real values, RESOLVED_INPUT holds the detokenized tool input,
@@ -97,7 +97,7 @@ function matchesAny(patterns, subject) {
 // dangerous *actions* works OFFLINE and stays as fresh as the installed binary — independent of the
 // server's deploy cadence. A local threat can only TIGHTEN the decision, never loosen a server/policy
 // one: offline it's the primary enforcement (no server needed); online it's defense-in-depth against
-// a stale or misconfigured server. Severity → decision is policy-overridable via ~/.aireins/config.json
+// a stale or misconfigured server. Severity → decision is policy-overridable via ~/.cagis/config.json
 // or policy.json `threatPolicy`: { mode?: "enforce"|"observe", map?: { critical|high|medium|low:
 // "deny"|"ask"|"observe" } }. mode "observe" audits every match but tightens nothing (safe rollout);
 // the default enforces the worst (critical→deny, high→ask) and only observes medium/low.
@@ -203,7 +203,7 @@ function localEvaluate(toolName, subject) {
 }
 
 function failClosed(why) {
-  const reason = `Reins: ${why}. Falling back to '${FAIL_MODE}'.`;
+  const reason = `CAGIS: ${why}. Falling back to '${FAIL_MODE}'.`;
   emit(["allow", "deny", "ask"].includes(FAIL_MODE) ? FAIL_MODE : "deny", reason);
 }
 
@@ -211,7 +211,7 @@ async function main() {
  try {
   const raw = await readStdin();
   let payload = {};
-  try { payload = JSON.parse(raw || "{}"); } catch { emit("ask", "Reins could not parse the tool request; asking for confirmation."); }
+  try { payload = JSON.parse(raw || "{}"); } catch { emit("ask", "CAGIS could not parse the tool request; asking for confirmation."); }
 
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
@@ -283,7 +283,7 @@ async function main() {
     // one — but a STRICTER server decision (want < effect) is left fully intact, decision AND reason.
     if (want && (DECISION_RANK[want] || 0) >= (DECISION_RANK[effect] || 0)) {
       if ((DECISION_RANK[want] || 0) > (DECISION_RANK[effect] || 0)) effect = want;
-      reason = `Reins: ${driver.severity} threat detected — ${driver.id}${threats.length > 1 ? ` (+${threats.length - 1} more)` : ""}. ${effect === "deny" ? "Auto-blocked by policy." : "Approve only if you expect this."}`;
+      reason = `CAGIS: ${driver.severity} threat detected — ${driver.id}${threats.length > 1 ? ` (+${threats.length - 1} more)` : ""}. ${effect === "deny" ? "Auto-blocked by policy." : "Approve only if you expect this."}`;
     }
   }
 
@@ -301,7 +301,7 @@ async function main() {
     // keep that decision AND its original reason (don't overwrite a deny with "approve if expected").
     if (effect === "allow") {
       effect = "ask";
-      reason = `Reins: multi-step chain detected (${chainHits.map((c) => c.id).join(", ")}) — approve only if this is expected.`;
+      reason = `CAGIS: multi-step chain detected (${chainHits.map((c) => c.id).join(", ")}) — approve only if this is expected.`;
     }
   }
 
@@ -309,7 +309,7 @@ async function main() {
   if (effect === "deny") emit("deny", reason || "Auto-denied by policy.");
   // ask = explicit user approval required → defer to Claude Code's native permission prompt.
   // (On a deny-only harness, adjustForDenyOnly turns this into a block inside emit().)
-  emit("ask", reason || "Reins: explicit approval required — confirm in Claude Code.");
+  emit("ask", reason || "CAGIS: explicit approval required — confirm in Claude Code.");
  } catch (e) {
   // Any unexpected error must fail SAFE (emit a decision), never crash — Claude Code treats a
   // crashed/non-emitting PreToolUse hook as allow.
@@ -317,8 +317,8 @@ async function main() {
  }
 }
 
-// This module only EXPORTS — it never self-executes. aireins-bin.mjs is the sole entrypoint and runs
-// the gate via `aireins hook approval` (both under plain Node and in the compiled binary). It calls
+// This module only EXPORTS — it never self-executes. cagis-bin.mjs is the sole entrypoint and runs
+// the gate via `cagis hook approval` (both under plain Node and in the compiled binary). It calls
 // `main()`, whose top-level try/catch already fails safe (emits a decision) on any error, so the
 // gate never returns without a decision (a crashed/silent PreToolUse hook is treated as ALLOW by
 // Claude Code). Importing for unit tests consumes no stdin and contacts no server. The rest are

@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 // chains.mjs computes its storage dir from homedir() at module load; os.homedir() honors $HOME on
 // POSIX, so set an isolated HOME BEFORE the (dynamic) import so the trail is written under a temp dir.
-process.env.HOME = mkdtempSync(join(tmpdir(), "reins-chains-"));
+process.env.HOME = mkdtempSync(join(tmpdir(), "cagis-chains-"));
 const { tagAction, scanChains, recordAction, readTrail, clearTrail, worstChainSeverity, CHAIN_RULES } =
   await import("./chains.mjs");
 

@@ -1,34 +1,34 @@
 #!/usr/bin/env node
-// aireins-bin.mjs — the multi-call binary entrypoint. It STATICALLY imports every governance
+// cagis-bin.mjs — the multi-call binary entrypoint. It STATICALLY imports every governance
 // entrypoint so `bun build --compile` embeds them all into ONE self-contained executable, removing
 // the Node prerequisite on the endpoint (Claude Code / Codex invoke the hooks as `<binary> hook …`
 // instead of `node …`). Dispatch:
 //
-//   aireins hook <approval|prompt|output|inventory|session-end>          run that hook (stdin→stdout)
-//   aireins <config|status|agents|install|scan|reveal|otel|sync|help>    the CLI (aireins.mjs)
+//   cagis hook <approval|prompt|output|inventory|session-end>          run that hook (stdin→stdout)
+//   cagis <config|status|agents|install|scan|reveal|otel|sync|help>    the CLI (cagis.mjs)
 //
 // This is the SOLE self-executing entrypoint: it unconditionally dispatches on argv. Every other
 // module in the bundle ONLY exports (no `import.meta.main`, no self-run) — so in BOTH plain Node
-// (`node aireins-bin.mjs <verb>`) and the compiled binary (`<binary> <verb>`), importing any hook
+// (`node cagis-bin.mjs <verb>`) and the compiled binary (`<binary> <verb>`), importing any hook
 // runs nothing on its own and only this file drives execution. That removes the reliance on
 // `import.meta.main`, which is unreliable inside a Bun `--compile` binary (there every embedded
 // module would self-execute on import, so the gate emitted foreign output / ran side effects
 // instead of a single decision). See plugin/BINARY.md.
 import { main as approval } from "./claude-approval-hook-v2.mjs";
-import { main as prompt } from "./aireins-prompt-hook.mjs";
-import { main as output } from "./aireins-output-hook.mjs";
-import { main as inventory } from "./aireins-inventory.mjs";
-import { main as sessionEnd } from "./aireins-session-end.mjs";
-import { runCli } from "./aireins.mjs";
+import { main as prompt } from "./cagis-prompt-hook.mjs";
+import { main as output } from "./cagis-output-hook.mjs";
+import { main as inventory } from "./cagis-inventory.mjs";
+import { main as sessionEnd } from "./cagis-session-end.mjs";
+import { runCli } from "./cagis.mjs";
 
-// hook name → entrypoint. Names match buildHooksConfig() in aireins.mjs and the wired commands.
+// hook name → entrypoint. Names match buildHooksConfig() in cagis.mjs and the wired commands.
 export const HOOKS = { approval, prompt, output, inventory, "session-end": sessionEnd };
 
 export function dispatch(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === "hook") {
     const h = HOOKS[rest[0]];
-    if (!h) { process.stderr.write(`aireins: unknown hook '${rest[0] ?? ""}'\n  known: ${Object.keys(HOOKS).join(", ")}\n`); process.exit(2); }
+    if (!h) { process.stderr.write(`cagis: unknown hook '${rest[0] ?? ""}'\n  known: ${Object.keys(HOOKS).join(", ")}\n`); process.exit(2); }
     return h(); // each hook owns its own stdin/stdout/exit (inventory has no exit — natural drain)
   }
   return runCli(argv);
@@ -37,6 +37,6 @@ export function dispatch(argv) {
 // Unconditional: this module is only ever loaded as the process entrypoint (directly via `node`
 // or as the compiled binary) — nothing imports it. No `import.meta.main` guard: that check is
 // unreliable in a Bun `--compile` binary, and here it is unnecessary because this is the one and
-// only self-executing module. Tests spawn it as a subprocess (`node aireins-bin.mjs <verb>`), never
+// only self-executing module. Tests spawn it as a subprocess (`node cagis-bin.mjs <verb>`), never
 // import it, so the top-level dispatch runs only for a real invocation.
 dispatch(process.argv.slice(2));

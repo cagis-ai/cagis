@@ -1,7 +1,7 @@
 name: release-binary
 
-# Builds the zero-dependency `aireins` binary for every endpoint platform, SMOKE-tests each one
-# natively (a compiled `aireins hook approval` must emit a gate decision — catches the class of
+# Builds the zero-dependency `cagis` binary for every endpoint platform, SMOKE-tests each one
+# natively (a compiled `cagis hook approval` must emit a gate decision — catches the class of
 # bug that only surfaces in the compiled binary), and publishes the binaries + a Node bundle as
 # release assets. install.sh fetches these from the release's `latest/download`.
 #
@@ -47,13 +47,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
           TARGET: ${{ matrix.target }}
-        run: gh release upload "$TAG" "dist/bin/aireins-$TARGET" "dist/bin/aireins-$TARGET.sha256" --clobber
+        run: gh release upload "$TAG" "dist/bin/cagis-$TARGET" "dist/bin/cagis-$TARGET.sha256" --clobber
       - name: Upload build artifact (when no release tag)
         if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: aireins-${{ matrix.target }}
-          path: dist/bin/aireins-${{ matrix.target }}*
+          name: cagis-${{ matrix.target }}
+          path: dist/bin/cagis-${{ matrix.target }}*
 
   # Node-runtime bundle: the fallback install.sh uses when no compiled binary matches the host but
   # Node (>= 22.6) is present (e.g. where Claude Code CLI is installed). Tars the hooks + manifest.
@@ -64,15 +64,15 @@ jobs:
       - name: Pack the Node bundle
         run: |
           mkdir -p dist
-          tar -czf dist/aireins-cli.tar.gz -C plugin hooks .claude-plugin
-          ( cd dist && sha256sum aireins-cli.tar.gz > aireins-cli.tar.gz.sha256 )
+          tar -czf dist/cagis-cli.tar.gz -C plugin hooks .claude-plugin
+          ( cd dist && sha256sum cagis-cli.tar.gz > cagis-cli.tar.gz.sha256 )
       - name: Attach to release
         if: ${{ github.event.release.tag_name != '' || github.event.inputs.tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
-        run: gh release upload "$TAG" dist/aireins-cli.tar.gz dist/aireins-cli.tar.gz.sha256 --clobber
+        run: gh release upload "$TAG" dist/cagis-cli.tar.gz dist/cagis-cli.tar.gz.sha256 --clobber
       - name: Upload build artifact (when no release tag)
         if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
         uses: actions/upload-artifact@v4
-        with: { name: aireins-cli-bundle, path: dist/aireins-cli.tar.gz* }
+        with: { name: cagis-cli-bundle, path: dist/cagis-cli.tar.gz* }

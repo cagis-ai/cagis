@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// Reins OTEL setup — turnkey enable/disable of the full-context (raw-body) DLP audit + usage.
+// CAGIS OTEL setup — turnkey enable/disable of the full-context (raw-body) DLP audit + usage.
 //
-//   node aireins-otel-setup.mjs on              # DEFAULT: export DIRECT to your Reins server (no daemon)
-//   node aireins-otel-setup.mjs on --collector  # zero-egress: scan locally via a collector daemon
-//   node aireins-otel-setup.mjs off             # disable (remove env; stop daemon if present)
+//   node cagis-otel-setup.mjs on              # DEFAULT: export DIRECT to your CAGIS server (no daemon)
+//   node cagis-otel-setup.mjs on --collector  # zero-egress: scan locally via a collector daemon
+//   node cagis-otel-setup.mjs off             # disable (remove env; stop daemon if present)
 //
 // Direct mode (default) is the minimal-footprint setup: it just writes the OTEL env into
 // ~/.claude/settings.json (endpoint = <apiBase>/v1/otlp, with your agent token in the OTLP auth
 // header) — nothing runs in the background. Raw API bodies go to the server, which scans them
 // and DISCARDS the bodies (records only {detector,count}). Reads token + apiBase from
-// ~/.aireins/config.json. Restart Claude Code afterwards (telemetry env is read at startup).
+// ~/.cagis/config.json. Restart Claude Code afterwards (telemetry env is read at startup).
 //
 // Flags: --no-load (skip launchctl, for testing). Honors $HOME for sandboxed runs.
 
@@ -21,13 +21,13 @@ import { execFileSync } from "node:child_process";
 
 const HOME = homedir();
 const SELF = dirname(fileURLToPath(import.meta.url));
-const AIREINS = join(HOME, ".aireins");
+const CAGIS = join(HOME, ".cagis");
 const SETTINGS = join(HOME, ".claude", "settings.json");
-const CONFIG = join(AIREINS, "config.json");
-const PLIST = join(HOME, "Library", "LaunchAgents", "com.aireins.collector.plist");
-const LABEL = "com.aireins.collector";
-const COLLECTOR = join(AIREINS, "aireins-otel-collector.mjs");
-const PORT = process.env.AIREINS_COLLECTOR_PORT || "4318";
+const CONFIG = join(CAGIS, "config.json");
+const PLIST = join(HOME, "Library", "LaunchAgents", "com.cagis.collector.plist");
+const LABEL = "com.cagis.collector";
+const COLLECTOR = join(CAGIS, "cagis-otel-collector.mjs");
+const PORT = process.env.CAGIS_COLLECTOR_PORT || "4318";
 
 // Every OTEL key this tool manages (removed on `off`, so neither mode leaves stragglers).
 const OTEL_KEYS = [
@@ -55,7 +55,7 @@ const uid = () => process.getuid?.() ?? "";
 
 function mergeEnv(extra, mode600) {
   const settings = readJson(SETTINGS);
-  if (existsSync(SETTINGS)) writeFileSync(SETTINGS + ".reins-otel.bak", readFileSync(SETTINGS));
+  if (existsSync(SETTINGS)) writeFileSync(SETTINGS + ".cagis-otel.bak", readFileSync(SETTINGS));
   settings.env = { ...(settings.env || {}), ...BASE_ENV, ...extra };
   writeJson(SETTINGS, settings, mode600 ? 0o600 : undefined);
 }
@@ -76,12 +76,12 @@ function plistXml(nodeBin) {
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
-    <key>AIREINS_COLLECTOR_PORT</key><string>${PORT}</string>
+    <key>CAGIS_COLLECTOR_PORT</key><string>${PORT}</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${join(AIREINS, "collector.log")}</string>
-  <key>StandardErrorPath</key><string>${join(AIREINS, "collector.log")}</string>
+  <key>StandardOutPath</key><string>${join(CAGIS, "collector.log")}</string>
+  <key>StandardErrorPath</key><string>${join(CAGIS, "collector.log")}</string>
 </dict>
 </plist>
 `;
@@ -96,18 +96,18 @@ function enableDirect() {
   }
   stopDaemon(); // a clean switch from any prior collector setup
   mergeEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: `${apiBase}/v1/otlp`, OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${token}` }, 0o600);
-  console.log("Reins OTEL audit: ENABLED (direct → server, no daemon)");
+  console.log("CAGIS OTEL audit: ENABLED (direct → server, no daemon)");
   console.log("  endpoint     :", `${apiBase}/v1/otlp`, "(Claude Code appends /v1/logs, /v1/metrics)");
-  console.log("  settings.json:", SETTINGS, "(chmod 600 — holds the OTLP auth token; + .reins-otel.bak)");
+  console.log("  settings.json:", SETTINGS, "(chmod 600 — holds the OTLP auth token; + .cagis-otel.bak)");
   console.log("\n  → Restart Claude Code for telemetry to take effect.");
   console.log("  → Raw bodies go to the server, which scans + DISCARDS them (records metadata only).");
 }
 
 function enableCollector() {
-  mkdirSync(AIREINS, { recursive: true });
-  for (const f of ["aireins-otel-collector.mjs", "detectors.mjs"]) {
+  mkdirSync(CAGIS, { recursive: true });
+  for (const f of ["cagis-otel-collector.mjs", "detectors.mjs"]) {
     const src = join(SELF, f);
-    if (existsSync(src)) copyFileSync(src, join(AIREINS, f));
+    if (existsSync(src)) copyFileSync(src, join(CAGIS, f));
   }
   mergeEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${PORT}` });
   mkdirSync(dirname(PLIST), { recursive: true });
@@ -117,9 +117,9 @@ function enableCollector() {
     tryExec("launchctl", ["bootout", `gui/${uid()}/${LABEL}`]);
     loaded = tryExec("launchctl", ["bootstrap", `gui/${uid()}`, PLIST]) || tryExec("launchctl", ["load", "-w", PLIST]);
   }
-  console.log("Reins OTEL audit: ENABLED (zero-egress collector)");
+  console.log("CAGIS OTEL audit: ENABLED (zero-egress collector)");
   console.log("  collector    :", COLLECTOR, `(127.0.0.1:${PORT})`, noLoad ? "(not loaded — --no-load)" : loaded ? "(loaded)" : "(written; launchctl load -w " + PLIST + ")");
-  console.log("  settings.json:", SETTINGS, "(+ .reins-otel.bak)");
+  console.log("  settings.json:", SETTINGS, "(+ .cagis-otel.bak)");
   console.log("\n  → Restart Claude Code. Raw bodies are scanned locally; only metadata leaves.");
 }
 
@@ -127,7 +127,7 @@ function disable() {
   stopDaemon();
   const settings = readJson(SETTINGS);
   if (settings.env) { for (const k of OTEL_KEYS) delete settings.env[k]; writeJson(SETTINGS, settings); }
-  console.log("Reins OTEL audit: DISABLED (env removed; daemon stopped if present). Restart Claude Code.");
+  console.log("CAGIS OTEL audit: DISABLED (env removed; daemon stopped if present). Restart Claude Code.");
 }
 
 if (mode === "off") disable();

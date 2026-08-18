@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// aireins agents — READ-ONLY discovery of the AI coding agents installed on this machine and
-// whether Reins governs each. Answers the CISO's "which agents run here, and are they under
+// cagis agents — READ-ONLY discovery of the AI coding agents installed on this machine and
+// whether CAGIS governs each. Answers the CISO's "which agents run here, and are they under
 // control?" (Numbat's `numbat agents`). No configuration required; reads only local config files
 // and changes nothing.
 import { readFileSync, existsSync } from "node:fs";
@@ -15,19 +15,19 @@ const readText = (p) => { try { return readFileSync(p, "utf8"); } catch { return
 // env: { claudeInstalled, claudeSettings, claudePluginEnabled, codexInstalled, codexHooks, codexHooksEnabled }
 export function discoverAgents(env = {}) {
   const out = [];
-  // Claude Code — governed when settings.json hooks reference the Reins approval hook (which
-  // `aireins install` writes), or the aireins plugin is enabled.
+  // Claude Code — governed when settings.json hooks reference the CAGIS approval hook (which
+  // `cagis install` writes), or the cagis plugin is enabled.
   {
     const hooksStr = JSON.stringify((env.claudeSettings && env.claudeSettings.hooks) || {});
-    const viaHooks = /aireins|claude-approval-hook/i.test(hooksStr);
+    const viaHooks = /cagis|claude-approval-hook/i.test(hooksStr);
     const gov = !!env.claudeInstalled && (viaHooks || !!env.claudePluginEnabled);
     out.push({ agent: "claude-code", installed: !!env.claudeInstalled, governed: gov, via: gov ? (viaHooks ? "settings.json hooks" : "plugin") : null });
   }
   // Codex — governed only when config.toml enables the hooks feature AND hooks.json routes a
-  // PreToolUse hook to the Reins adapter.
+  // PreToolUse hook to the CAGIS adapter.
   {
     const hooksStr = JSON.stringify(env.codexHooks || {});
-    const viaHooks = /aireins|AIREINS_SOURCE=codex|claude-approval-hook/i.test(hooksStr);
+    const viaHooks = /cagis|CAGIS_SOURCE=codex|claude-approval-hook/i.test(hooksStr);
     const gov = !!env.codexInstalled && !!env.codexHooksEnabled && viaHooks;
     out.push({ agent: "codex", installed: !!env.codexInstalled, governed: gov, via: gov ? "hooks.json" : null });
   }
@@ -39,11 +39,11 @@ function detect() {
   const home = homedir();
   const claudeSettings = loadJson(join(home, ".claude", "settings.json"), {});
   const installed = loadJson(join(home, ".claude", "plugins", "installed_plugins.json"), {});
-  const pluginPresent = Object.keys(installed.plugins || {}).some((k) => /aireins/i.test(k));
+  const pluginPresent = Object.keys(installed.plugins || {}).some((k) => /cagis/i.test(k));
   return {
     claudeInstalled: existsSync(join(home, ".claude")),
     claudeSettings,
-    claudePluginEnabled: pluginPresent && (claudeSettings.enabledPlugins || {})["aireins@aireins"] !== false,
+    claudePluginEnabled: pluginPresent && (claudeSettings.enabledPlugins || {})["cagis@cagis"] !== false,
     codexInstalled: existsSync(join(home, ".codex")),
     codexHooks: loadJson(join(home, ".codex", "hooks.json"), {}),
     codexHooksEnabled: codexHooksEnabledInToml(readText(join(home, ".codex", "config.toml"))), // table-aware (matches wireCodex)
@@ -52,8 +52,8 @@ function detect() {
 
 function main() {
   const agents = discoverAgents(detect());
-  console.log("Reins — AI coding agents on this machine\n");
-  console.log("  agent          installed   governed by Reins");
+  console.log("CAGIS — AI coding agents on this machine\n");
+  console.log("  agent          installed   governed by CAGIS");
   for (const a of agents) {
     const g = a.installed ? (a.governed ? `yes (${a.via})` : "NO — not gated") : "—";
     console.log(`  ${a.agent.padEnd(13)}  ${(a.installed ? "yes" : "no").padEnd(9)}  ${g}`);
@@ -61,7 +61,7 @@ function main() {
   const ungoverned = agents.filter((a) => a.installed && !a.governed);
   if (ungoverned.length) {
     console.log(`\n⚠ ${ungoverned.length} installed agent(s) NOT governed: ${ungoverned.map((a) => a.agent).join(", ")}.`);
-    console.log("  Claude Code → run 'aireins install'.  Codex → see plugin/adapters/codex/.");
+    console.log("  Claude Code → run 'cagis install'.  Codex → see plugin/adapters/codex/.");
   }
   console.log("\nRead-only: only local config was inspected; nothing was changed.");
 }

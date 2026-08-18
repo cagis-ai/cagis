@@ -12,10 +12,10 @@ export class DownloadController {
   serve(@Param("file") file: string, @Res() res: any) {
     // v2 approval hook only — the v1 claude-approval-hook.mjs is retired (superseded by v2; no
     // current flow uses it and it isn't in the canonical plugin/hooks/ source).
-    // Only the single multi-call entrypoint is downloadable; it is invoked as `aireins-bin.mjs hook
+    // Only the single multi-call entrypoint is downloadable; it is invoked as `cagis-bin.mjs hook
     // <name>`. The individual hook modules no longer self-execute, so serving them raw would hand out
-    // an inert (fail-open) gate. (claude-notify-hook / aireins-ask-mcp were removed in the refocus.)
-    const allowed = ["aireins-bin.mjs"];
+    // an inert (fail-open) gate. (claude-notify-hook / cagis-ask-mcp were removed in the refocus.)
+    const allowed = ["cagis-bin.mjs"];
     if (!allowed.includes(file)) throw new NotFoundException();
     const path = join(hooksDir(), file);
     if (!existsSync(path)) throw new NotFoundException();
@@ -25,7 +25,7 @@ export class DownloadController {
 }
 
 // Directory the hook scripts are served from. An explicit HOOKS_DIR still wins, but ONLY if it
-// exists — so a value left over from the old root-hooks/ layout (e.g. /srv/AIReins/hooks, now
+// exists — so a value left over from the old root-hooks/ layout (e.g. /srv/CAGIS/hooks, now
 // deleted) can't 404 the endpoint; we fall back to the repo's plugin/hooks/. Walking up from
 // __dirname finds plugin/hooks/ regardless of src-vs-dist build depth.
 function hooksDir(): string {

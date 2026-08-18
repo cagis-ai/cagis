@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://reins.dev/schema/v1/threat-hit.json",
+  "$id": "https://cagis.ai/schema/v1/threat-hit.json",
   "title": "Behavioral Threat Hit (v1)",
   "description": "One matched behavioral-threat rule — a dangerous ACTION (reverse shell, cloud-metadata SSRF, rm -rf /, …), independent of the PII/secret content matched by DLP.",
   "type": "object",

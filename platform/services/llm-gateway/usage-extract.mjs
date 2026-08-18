@@ -1,4 +1,4 @@
-// Reins LLM gateway — extract token usage from an Anthropic Messages response.
+// CAGIS LLM gateway — extract token usage from an Anthropic Messages response.
 // Two shapes: non-streaming JSON (usage + model at top level) and streaming SSE
 // (message_start carries input/cache tokens + model; message_delta carries the
 // running output_tokens). Returns snake_case fields matching usage_events columns.

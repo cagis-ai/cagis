@@ -1,8 +1,8 @@
-# Reins LLM gateway
+# CAGIS LLM gateway
 
 A model-API proxy that lets a tenant opt into **resilience + cost** routing on their own terms.
 Default = **passthrough** to the tenant's primary provider; it only reroutes when a scenario the
-tenant enabled fires (primary **unavailable / rate-limited → fallback chain**). Complements Reins'
+tenant enabled fires (primary **unavailable / rate-limited → fallback chain**). Complements CAGIS'
 tool-call governance (hooks gate *tools*; this routes *model calls*). Design:
 `platform/docs/llm-gateway-design.md`.
 
@@ -12,14 +12,14 @@ tool-call governance (hooks gate *tools*; this routes *model calls*). Design:
 
 ## Run
 ```bash
-AIREINS_API_BASE="https://test-hrms.setupinsaudi.com/aireins/api" PORT=8093 \
+CAGIS_API_BASE="https://test-hrms.setupinsaudi.com/cagis/api" PORT=8093 \
 node platform/services/llm-gateway/server.mjs
 # health: curl localhost:8093/healthz -> ok
 ```
 Must be reachable over HTTPS for the coding tools. Add this to the **same server block** that
-proxies `/aireins/api` (nginx longest-prefix match sends `/aireins/llm/*` here, not to the web app):
+proxies `/cagis/api` (nginx longest-prefix match sends `/cagis/llm/*` here, not to the web app):
 ```nginx
-location /aireins/llm {
+location /cagis/llm {
     proxy_pass http://127.0.0.1:8093/;      # trailing slash → gateway sees /v1/messages, /healthz
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -30,19 +30,19 @@ location /aireins/llm {
     proxy_request_buffering off;             # stream large prompts up without buffering to disk
     proxy_cache off;
     client_max_body_size 12m;                # REQUIRED — gateway caps bodies at 10 MB
-                                             # (AIREINS_LLM_MAX_BODY); nginx default 1 MB → big prompts 413
+                                             # (CAGIS_LLM_MAX_BODY); nginx default 1 MB → big prompts 413
     proxy_read_timeout 3600s;                # long generations / agentic turns run for minutes
     proxy_send_timeout 3600s;
 }
 ```
-Then `sudo nginx -t && sudo systemctl reload nginx`. Public health path: `https://<host>/aireins/llm/healthz`.
+Then `sudo nginx -t && sudo systemctl reload nginx`. Public health path: `https://<host>/cagis/llm/healthz`.
 
 > **Two settings are load-bearing** (the rest is passthrough): **`client_max_body_size`** — without
 > it nginx rejects large prompts/context with 413 before the gateway sees them; and
 > **`proxy_buffering off` + the long timeouts** — without them streaming responses stall (buffered)
 > and long turns are cut at nginx's 60s default.
 
-First-time: install `aireins-llm-gateway.service` (see top of the unit file), add the block above,
+First-time: install `cagis-llm-gateway.service` (see top of the unit file), add the block above,
 `nginx -t && reload`. After that, `deploy-staging.sh` restarts + health-checks it (local **and**
 through nginx) on every deploy.
 
@@ -50,12 +50,12 @@ through nginx) on every deploy.
 Routing is keyed by the **agent token** (so policy is per-org/user) — the gateway swaps in the real
 provider key. In Claude Code / Cursor:
 ```
-ANTHROPIC_BASE_URL = https://<host>/aireins/llm
-ANTHROPIC_API_KEY  = <your Reins agent token>
+ANTHROPIC_BASE_URL = https://<host>/cagis/llm
+ANTHROPIC_API_KEY  = <your CAGIS agent token>
 ```
 The gateway reads the token → fetches the org routing policy (`POST /v1/routing`, keys decrypted
 server-side) → proxies to the primary, failing over down the chain on 5xx/429/timeout. The response
-carries `X-Reins-Provider: <name>` so you can see who served it.
+carries `X-CAGIS-Provider: <name>` so you can see who served it.
 
 ## Configure routing (admin)
 Dashboard → Routing (or `PUT /org/routing`):

@@ -1,6 +1,6 @@
-# Deploying Reins to a server
+# Deploying CAGIS to a server
 
-This deploys the **Reins** platform — the NestJS **API** and the Next.js **web dashboard** —
+This deploys the **CAGIS** platform — the NestJS **API** and the Next.js **web dashboard** —
 onto a Linux server. It assumes **PostgreSQL 16 is already installed and running** on (or
 reachable from) that server.
 
@@ -22,11 +22,11 @@ entirely from the database dump below.**
 Once the box is set up (sections below), deploy subsequent changes with the bundled script:
 
 ```bash
-sudo /srv/AIReins/platform/deploy/deploy-staging.sh
+sudo /srv/CAGIS/platform/deploy/deploy-staging.sh
 ```
 
 It pulls, runs `deploy/migrate.sql` (idempotent column adds), `npm install`, builds the API +
-web (with `BASE_PATH=/aireins`), re-owns files to `aireins`, restarts both services, and
+web (with `BASE_PATH=/cagis`), re-owns files to `cagis`, restarts both services, and
 health-checks. Channel flags + secrets live in `apps/api/.env` (see `apps/api/.env.example`) and
 the dashboard — not the script. **First-time** setup (DB restore, systemd, nginx + the
 `proxy_read_timeout 600s` long-poll fix, channel credentials) is the rest of this doc.
@@ -47,7 +47,7 @@ the dashboard — not the script. **First-time** setup (DB restore, systemd, ngi
 Copy the dump to the server **securely** (it contains secrets — see the warning at the bottom):
 
 ```bash
-scp ~/aireins-deploy/aireins-db-20260617.sql  user@server:/tmp/
+scp ~/cagis-deploy/cagis-db-20260617.sql  user@server:/tmp/
 ```
 
 Create a database + role, then load the dump. The dump is `--no-owner --no-privileges`, so it
@@ -55,16 +55,16 @@ adapts to whatever role you load it as — pick any name, just match it in `DATA
 
 ```bash
 sudo -u postgres psql <<'SQL'
-CREATE ROLE aireins WITH LOGIN PASSWORD 'CHANGE-ME-strong-password';
-CREATE DATABASE aireins OWNER aireins;
+CREATE ROLE cagis WITH LOGIN PASSWORD 'CHANGE-ME-strong-password';
+CREATE DATABASE cagis OWNER cagis;
 SQL
 
 # load schema + data into the fresh DB
-psql "postgresql://aireins:CHANGE-ME-strong-password@127.0.0.1:5432/aireins" < /tmp/aireins-db-20260617.sql
+psql "postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis" < /tmp/cagis-db-20260617.sql
 ```
 
 > **Start with a clean audit?** The dump carries the existing audit history (incl. test rows).
-> Either load `aireins-db-20260617-clean.sql` instead (same data, no `approvals` rows), or run
+> Either load `cagis-db-20260617-clean.sql` instead (same data, no `approvals` rows), or run
 > `TRUNCATE approvals;` after loading. Tenants, users, policy, and Slack config are unaffected.
 
 Then delete the dump from `/tmp` once loaded.
@@ -74,27 +74,27 @@ Then delete the dump from `/tmp` once loaded.
 ## 2. Get the code
 
 ```bash
-sudo git clone https://github.com/dinesh2648/AIReins.git /srv/AIReins
-cd /srv/AIReins/platform
-npm install            # installs both workspaces (@aireins/api, @aireins/web)
+sudo git clone https://github.com/dinesh2648/CAGIS-ai.git /srv/CAGIS
+cd /srv/CAGIS/platform
+npm install            # installs both workspaces (@cagis/api, @cagis/web)
 ```
 
 ---
 
 ## 3. Configure + build the API
 
-Create `/srv/AIReins/platform/apps/api/.env`:
+Create `/srv/CAGIS/platform/apps/api/.env`:
 
 ```ini
-DATABASE_URL=postgresql://aireins:CHANGE-ME-strong-password@127.0.0.1:5432/aireins
+DATABASE_URL=postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis
 API_PORT=8091
 # Generate fresh: openssl rand -hex 32
 # (changing this just forces everyone to log in again — passwords/tokens still work)
 SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
 # Optional: dir the /download endpoint serves bootstrap hooks from. Defaults to the repo's
 # plugin/hooks/ when unset — leave it out unless overriding. (If you previously set
-# HOOKS_DIR=/srv/AIReins/hooks, remove it: that dir no longer exists.)
-# HOOKS_DIR=/srv/AIReins/plugin/hooks
+# HOOKS_DIR=/srv/CAGIS/hooks, remove it: that dir no longer exists.)
+# HOOKS_DIR=/srv/CAGIS/plugin/hooks
 # Live Slack button delivery — enable on EXACTLY ONE instance (see the Slack note below)
 ENABLE_SLACK_DELIVERY=1
 ```
@@ -102,7 +102,7 @@ ENABLE_SLACK_DELIVERY=1
 Build:
 
 ```bash
-npm --workspace @aireins/api run build      # → apps/api/dist
+npm --workspace @cagis/api run build      # → apps/api/dist
 ```
 
 ---
@@ -112,7 +112,7 @@ npm --workspace @aireins/api run build      # → apps/api/dist
 `NEXT_PUBLIC_API_URL` is **baked in at build time**, so it must be the public URL the browser
 will use to reach the API — set it **before** building.
 
-Create `/srv/AIReins/platform/apps/web/.env.local`:
+Create `/srv/CAGIS/platform/apps/web/.env.local`:
 
 ```ini
 NEXT_PUBLIC_API_URL=https://api.your-domain.com
@@ -121,7 +121,7 @@ NEXT_PUBLIC_API_URL=https://api.your-domain.com
 Build:
 
 ```bash
-npm --workspace @aireins/web run build       # → apps/web/.next
+npm --workspace @cagis/web run build       # → apps/web/.next
 ```
 
 ---
@@ -132,48 +132,48 @@ npm --workspace @aireins/web run build       # → apps/web/.next
 failure (`status=217/USER`, because systemd can't resolve a non-existent user):
 
 ```bash
-sudo useradd --system --no-create-home --home-dir /srv/AIReins --shell /usr/sbin/nologin aireins
-sudo chown -R aireins:aireins /srv/AIReins
+sudo useradd --system --no-create-home --home-dir /srv/CAGIS --shell /usr/sbin/nologin cagis
+sudo chown -R cagis:cagis /srv/CAGIS
 ```
 
 > The units use `/usr/bin/node`. If `which node` shows a different path (nvm / nodesource),
 > update `ExecStart` to match — a wrong binary path gives `status=203/EXEC`.
 
-`/etc/systemd/system/aireins-api.service`:
+`/etc/systemd/system/cagis-api.service`:
 
 ```ini
 [Unit]
-Description=Reins API
+Description=CAGIS API
 After=network.target postgresql.service
 
 [Service]
-WorkingDirectory=/srv/AIReins/platform/apps/api
+WorkingDirectory=/srv/CAGIS/platform/apps/api
 # load the .env from step 3 via systemd (works on any Node version, no cwd dependency)
-EnvironmentFile=/srv/AIReins/platform/apps/api/.env
+EnvironmentFile=/srv/CAGIS/platform/apps/api/.env
 ExecStart=/usr/bin/node dist/main.js
 Restart=always
 RestartSec=3
-User=aireins
+User=cagis
 Environment=NODE_ENV=production
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`/etc/systemd/system/aireins-web.service`:
+`/etc/systemd/system/cagis-web.service`:
 
 ```ini
 [Unit]
-Description=Reins Web
-After=network.target aireins-api.service
+Description=CAGIS Web
+After=network.target cagis-api.service
 
 [Service]
 # run from the monorepo root so npm resolves the hoisted `next` reliably
-WorkingDirectory=/srv/AIReins/platform
-ExecStart=/usr/bin/npm run start --workspace @aireins/web
+WorkingDirectory=/srv/CAGIS/platform
+ExecStart=/usr/bin/npm run start --workspace @cagis/web
 Restart=always
 RestartSec=3
-User=aireins
+User=cagis
 Environment=NODE_ENV=production
 
 [Install]
@@ -182,8 +182,8 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now aireins-api aireins-web
-sudo systemctl status aireins-api aireins-web
+sudo systemctl enable --now cagis-api cagis-web
+sudo systemctl status cagis-api cagis-web
 ```
 
 ---
@@ -233,7 +233,7 @@ Open **Audit** to confirm the dashboard talks to the API.
 
 ## 8. Point agents / the plugin at the server
 
-On each developer machine, edit `~/.aireins/config.json`:
+On each developer machine, edit `~/.cagis/config.json`:
 
 ```json
 { "token": "<unchanged — the agent tokens carried over>", "apiBase": "https://api.your-domain.com" }
@@ -244,10 +244,10 @@ working — just repoint `apiBase`. Or rotate tokens from **My Agent** in the da
 
 ---
 
-## Hosting under a sub-path (e.g. `https://host/aireins`) instead of subdomains
+## Hosting under a sub-path (e.g. `https://host/cagis`) instead of subdomains
 
-If you serve everything under one host + path — web at `https://host/aireins`, API at
-`https://host/aireins/api` — **three layers must agree on the prefix.** Missing any one gives a
+If you serve everything under one host + path — web at `https://host/cagis`, API at
+`https://host/cagis/api` — **three layers must agree on the prefix.** Missing any one gives a
 blank page with `/_next/*` 404s, or a 404 on the path itself.
 
 **1. Next.js `basePath`** — `next.config.mjs` already reads it from `BASE_PATH`:
@@ -260,48 +260,48 @@ const nextConfig = { reactStrictMode: true, basePath };
 **2. Build with the prefix + sub-path API URL baked in** (both are build-time):
 
 ```bash
-cd /srv/AIReins/platform
+cd /srv/CAGIS/platform
 rm -rf apps/web/.next
-BASE_PATH=/aireins NEXT_PUBLIC_API_URL=https://host/aireins/api \
-  npm --workspace @aireins/web run build
-grep -o '"basePath":"[^"]*"' apps/web/.next/required-server-files.json   # must print "/aireins"
+BASE_PATH=/cagis NEXT_PUBLIC_API_URL=https://host/cagis/api \
+  npm --workspace @cagis/web run build
+grep -o '"basePath":"[^"]*"' apps/web/.next/required-server-files.json   # must print "/cagis"
 ```
 
 **3. `BASE_PATH` at RUNTIME too — the easy-to-miss gotcha.** `next start` re-evaluates
 `next.config.mjs` at runtime, so without `BASE_PATH` in the service env it recomputes
-`basePath=""` and serves at root again (symptom: `/aireins` → 404 while `/` → 200, even though
-the build baked in `/aireins`). Add a systemd drop-in:
+`basePath=""` and serves at root again (symptom: `/cagis` → 404 while `/` → 200, even though
+the build baked in `/cagis`). Add a systemd drop-in:
 
 ```bash
-sudo mkdir -p /etc/systemd/system/aireins-web.service.d
-sudo tee /etc/systemd/system/aireins-web.service.d/basepath.conf >/dev/null <<'EOF'
+sudo mkdir -p /etc/systemd/system/cagis-web.service.d
+sudo tee /etc/systemd/system/cagis-web.service.d/basepath.conf >/dev/null <<'EOF'
 [Service]
-Environment=BASE_PATH=/aireins
+Environment=BASE_PATH=/cagis
 EOF
-sudo systemctl daemon-reload && sudo systemctl restart aireins-web
+sudo systemctl daemon-reload && sudo systemctl restart cagis-web
 ```
 
 **4. nginx** — strip the prefix for the API, preserve it for the web app. The trailing slashes
 are the whole trick:
 
 ```nginx
-# /aireins/api/* → API backend, prefix STRIPPED (the API has no path prefix of its own)
-location /aireins/api/ {
-    proxy_pass http://127.0.0.1:8091/;     # trailing slash strips "/aireins/api/"
+# /cagis/api/* → API backend, prefix STRIPPED (the API has no path prefix of its own)
+location /cagis/api/ {
+    proxy_pass http://127.0.0.1:8091/;     # trailing slash strips "/cagis/api/"
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
-# /aireins/mcp → MCP gateway (hosted-surface governance). Full annotated block: services/mcp-gateway/README.md
-location /aireins/mcp {
+# /cagis/mcp → MCP gateway (hosted-surface governance). Full annotated block: services/mcp-gateway/README.md
+location /cagis/mcp {
     proxy_pass http://127.0.0.1:8092/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
     proxy_read_timeout 600s; proxy_send_timeout 600s; proxy_buffering off;
 }
-# /aireins/llm → LLM gateway (model routing + per-user metering). Full block: services/llm-gateway/README.md
+# /cagis/llm → LLM gateway (model routing + per-user metering). Full block: services/llm-gateway/README.md
 #   Streaming model proxy → buffering OFF, long timeouts, and client_max_body_size (else big prompts 413).
-location /aireins/llm {
+location /cagis/llm {
     proxy_pass http://127.0.0.1:8093/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -309,28 +309,28 @@ location /aireins/llm {
     proxy_set_header Authorization $http_authorization;
     proxy_set_header X-Api-Key $http_x_api_key;
     proxy_buffering off; proxy_request_buffering off;
-    client_max_body_size 12m;              # gateway caps at 10 MB (AIREINS_LLM_MAX_BODY)
+    client_max_body_size 12m;              # gateway caps at 10 MB (CAGIS_LLM_MAX_BODY)
     proxy_read_timeout 3600s; proxy_send_timeout 3600s;
 }
-# /aireins/* → Next.js (basePath=/aireins), prefix PRESERVED (incl. /aireins/_next/*)
-location /aireins {
+# /cagis/* → Next.js (basePath=/cagis), prefix PRESERVED (incl. /cagis/_next/*)
+location /cagis {
     proxy_pass http://127.0.0.1:8090;      # NO trailing slash → full path passed through
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
 
-nginx matches the longest prefix, so `/aireins/api/*`, `/aireins/mcp/*`, and `/aireins/llm/*`
+nginx matches the longest prefix, so `/cagis/api/*`, `/cagis/mcp/*`, and `/cagis/llm/*`
 always land on their specific blocks and everything else falls through to the web app. The `/mcp`
 and `/llm` locations are only needed once you install those gateway units (their READMEs cover it).
 
-**5. Agents / plugin** — point `~/.aireins/config.json` `apiBase` at the sub-path:
-`"apiBase": "https://host/aireins/api"` (the hook appends `/v1/...`; nginx strips `/aireins/api`).
+**5. Agents / plugin** — point `~/.cagis/config.json` `apiBase` at the sub-path:
+`"apiBase": "https://host/cagis/api"` (the hook appends `/v1/...`; nginx strips `/cagis/api`).
 
 **Verify:**
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8090/aireins   # 200  (root / → 404, expected)
-curl -s https://host/aireins/api/healthz                                 # {"ok":true,...}
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8090/cagis   # 200  (root / → 404, expected)
+curl -s https://host/cagis/api/healthz                                 # {"ok":true,...}
 ```
 
 ---
@@ -344,7 +344,7 @@ between the two connections → approvals resolve flakily.
 
 Pick one:
 - **Move delivery to the server:** set `ENABLE_SLACK_DELIVERY=0` on the laptop
-  (`com.aiactions.api` plist) and restart it; keep `=1` on the server.
+  (`com.cagis.api` plist) and restart it; keep `=1` on the server.
 - **Or** create a separate Slack app for the server and reconfigure the channel on the
   **Integrations** page.
 
@@ -352,26 +352,26 @@ Pick one:
 
 ## ⚠️ The dump contains secrets
 
-`aireins-db-20260617.sql` includes **plaintext Slack bot/app tokens** (`channels.config`) plus
+`cagis-db-20260617.sql` includes **plaintext Slack bot/app tokens** (`channels.config`) plus
 password and agent-token **hashes**. Treat it like a credential:
 
 - transfer over `scp`/`ssh` only — never email, Slack, or `git`
 - delete it from `/tmp` (and anywhere else) once loaded
-- it lives in `~/aireins-deploy/` on your machine, **outside** the repo (the repo's `.gitignore`
+- it lives in `~/cagis-deploy/` on your machine, **outside** the repo (the repo's `.gitignore`
   also excludes `*.sql` dumps)
 
 To take a fresh dump later (version-matched, portable):
 
 ```bash
-docker exec aiactions-db pg_dump -U aiactions -d aiactions --no-owner --no-privileges \
-  > ~/aireins-deploy/aireins-db-$(date +%Y%m%d).sql
+docker exec cagis-db pg_dump -U cagis -d cagis --no-owner --no-privileges \
+  > ~/cagis-deploy/cagis-db-$(date +%Y%m%d).sql
 ```
 
 ---
 
 ## Fleet rollout — MDM (org-wide) or per-machine (employee)
 
-Reins is built so the company **or** the individual employee can turn it on — pick either, both
+CAGIS is built so the company **or** the individual employee can turn it on — pick either, both
 are supported. The split is the same in both paths: the **plugin + telemetry config** is
 non-secret and identical for everyone; the **agent token** is per-employee.
 
@@ -382,8 +382,8 @@ setup command:** approval gating, ask-a-human, notifications, inventory, all DLP
 (action-input, prompt block, output tokenize-by-default), **and** usage/cost + full-context
 raw-body audit. The SessionStart hook auto-provisions the OTEL env into `~/.claude/settings.json`
 from the install-time token + base URL (direct mode → `<base>/v1/otlp`); telemetry is live from
-the next Claude Code session. Opt out per machine with `~/.aireins/config.json` `"otel": false`
-(or `AIREINS_OTEL_AUTO=0`); MDM managed settings still take precedence if you'd rather centralize.
+the next Claude Code session. Opt out per machine with `~/.cagis/config.json` `"otel": false`
+(or `CAGIS_OTEL_AUTO=0`); MDM managed settings still take precedence if you'd rather centralize.
 
 ### Path A — MDM / managed settings (zero-touch for developers)
 
@@ -401,17 +401,17 @@ It registers the marketplace (`extraKnownMarketplaces`), auto-enables the plugin
 (`enabledPlugins`), and turns on telemetry (`env`). Developers do nothing. Two things remain:
 
 1. **Per-employee token** (not in managed settings — it's per-user): each user gets
-   `~/.aireins/config.json` `{ "token": "...", "apiBase": "..." }` (chmod 600) — from the
+   `~/.cagis/config.json` `{ "token": "...", "apiBase": "..." }` (chmod 600) — from the
    dashboard **My Agent → Generate token**, or dropped by a user-scoped MDM profile. Every hook
    and the collector read this file.
 2. **Telemetry mode** (the egress choice):
-   - **Direct (default, minimal footprint):** OTEL endpoint = `<reins-base>/v1/otlp` (in the
+   - **Direct (default, minimal footprint):** OTEL endpoint = `<cagis-base>/v1/otlp` (in the
      template). No daemon on the machine — Claude Code exports straight to the server, which
      scans and **discards** the bodies (records metadata only). The per-employee token rides in
      `OTEL_EXPORTER_OTLP_HEADERS`, which is the one per-user value — set it with
-     `aireins-otel-setup.mjs on` (reads `~/.aireins/config.json`) or a user-scoped MDM profile.
+     `cagis-otel-setup.mjs on` (reads `~/.cagis/config.json`) or a user-scoped MDM profile.
    - **Collector (zero-egress, opt-in):** set the OTEL endpoint to `127.0.0.1:4318` and deploy
-     the bundled `aireins-otel-collector.mjs` as a daemon (or `aireins-otel-setup.mjs on
+     the bundled `cagis-otel-collector.mjs` as a daemon (or `cagis-otel-setup.mjs on
      --collector`). Raw bodies are scanned locally; nothing but metadata leaves the machine.
 
 OTEL changes require a **Claude Code restart** to take effect.
@@ -419,12 +419,12 @@ OTEL changes require a **Claude Code restart** to take effect.
 ### Path B — per-machine (employee self-serve, no MDM)
 
 ```bash
-claude plugin marketplace add dinesh2648/AIReins   # or your fork
-claude plugin install aireins@aireins              # enter token + server URL when prompted
+claude plugin marketplace add dinesh2648/CAGIS-ai   # or your fork
+claude plugin install cagis@cagis              # enter token + server URL when prompted
 ```
 
 That's it — telemetry (usage + raw-body audit) auto-provisions on the next session, direct to
-your server. The `aireins-otel-setup.mjs` script is now only for opting into the **zero-egress
+your server. The `cagis-otel-setup.mjs` script is now only for opting into the **zero-egress
 collector** (`on --collector`) or turning telemetry **off** (`off`); the default direct mode
 needs no command and runs nothing in the background.
 

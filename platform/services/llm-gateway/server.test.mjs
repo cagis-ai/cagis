@@ -63,7 +63,7 @@ test("budgetError blocks only when the verdict is hard-blocked (warn/over/none p
   assert.equal(budgetError({ budget: { enabled: true, over: true, blocked: false } }), null); // warn mode → proceed
   const e = budgetError({ budget: { enabled: true, over: true, blocked: true, reason: "Org monthly LLM budget of $500 reached." } });
   assert.equal(e.code, 429);
-  assert.equal(e.type, "reins_budget_exceeded");
+  assert.equal(e.type, "cagis_budget_exceeded");
   assert.match(e.message, /\$500/);
 });
 

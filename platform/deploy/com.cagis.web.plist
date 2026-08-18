@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.aiactions.web</string>
-  <key>WorkingDirectory</key><string>/Users/kandakatladinesh/Documents/Personal/AiActions/platform/apps/web</string>
+  <key>Label</key><string>com.cagis.web</string>
+  <key>WorkingDirectory</key><string>/Users/kandakatladinesh/Documents/Personal/CAGIS-ai/platform/apps/web</string>
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/bin/npm</string>
@@ -17,7 +17,7 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>/Users/kandakatladinesh/Documents/Personal/AiActions/platform/web.log</string>
-  <key>StandardErrorPath</key><string>/Users/kandakatladinesh/Documents/Personal/AiActions/platform/web.log</string>
+  <key>StandardOutPath</key><string>/Users/kandakatladinesh/Documents/Personal/CAGIS-ai/platform/web.log</string>
+  <key>StandardErrorPath</key><string>/Users/kandakatladinesh/Documents/Personal/CAGIS-ai/platform/web.log</string>
 </dict>
 </plist>

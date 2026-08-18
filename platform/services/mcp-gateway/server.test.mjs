@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { seal, unseal, allowedRedirect } from "./server.mjs";
 
 test("seal/unseal round-trips the agent token, opaquely", () => {
-  const tok = "aia_EXAMPLE_fake_token_for_unit_tests_only";
+  const tok = "cagis_EXAMPLE_fake_token_for_unit_tests_only";
   const sealed = seal(tok);
   assert.notEqual(sealed, tok, "sealed token must not be the raw token");
   assert.ok(sealed.length > tok.length, "sealed is iv+tag+ct");

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Reins SessionStart hook — inventory the local AI assets (skills / agents / hooks / MCP
-// servers / installed plugins / desktop apps) and push them to the Reins server
+// CAGIS SessionStart hook — inventory the local AI assets (skills / agents / hooks / MCP
+// servers / installed plugins / desktop apps) and push them to the CAGIS server
 // (agent token → org + user). Fire-and-forget; best-effort; never blocks or fails the session.
 
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync } from "node:fs";
@@ -11,16 +11,16 @@ import { execFile } from "node:child_process";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
 
 function loadCfg() {
-  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+  try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
 }
 const CFG = loadCfg();
-const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
-const URL = process.env.AIREINS_INVENTORY_URL || process.env.AIACTIONS_INVENTORY_URL || (BASE && `${BASE}/v1/inventory`) || "http://127.0.0.1:8091/v1/inventory";
-const POLICY_URL = process.env.AIREINS_DLP_POLICY_URL || (BASE && `${BASE}/v1/dlp/policy`) || "http://127.0.0.1:8091/v1/dlp/policy";
-const CAPS_URL = process.env.AIREINS_CAPS_URL || (BASE && `${BASE}/v1/capabilities`) || "http://127.0.0.1:8091/v1/capabilities";
-const PERMS_URL = process.env.AIREINS_PERMS_URL || (BASE && `${BASE}/v1/permissions`) || "http://127.0.0.1:8091/v1/permissions";
-const VERSION_URL = process.env.AIREINS_VERSION_URL || (BASE && `${BASE}/v1/plugin/version`) || "http://127.0.0.1:8091/v1/plugin/version";
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
+const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
+const URL = process.env.CAGIS_INVENTORY_URL || (BASE && `${BASE}/v1/inventory`) || "http://127.0.0.1:8091/v1/inventory";
+const POLICY_URL = process.env.CAGIS_DLP_POLICY_URL || (BASE && `${BASE}/v1/dlp/policy`) || "http://127.0.0.1:8091/v1/dlp/policy";
+const CAPS_URL = process.env.CAGIS_CAPS_URL || (BASE && `${BASE}/v1/capabilities`) || "http://127.0.0.1:8091/v1/capabilities";
+const PERMS_URL = process.env.CAGIS_PERMS_URL || (BASE && `${BASE}/v1/permissions`) || "http://127.0.0.1:8091/v1/permissions";
+const VERSION_URL = process.env.CAGIS_VERSION_URL || (BASE && `${BASE}/v1/plugin/version`) || "http://127.0.0.1:8091/v1/plugin/version";
+const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
 const OTEL_KEYS = ["CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_LOG_RAW_API_BODIES", "OTEL_EXPORTER_OTLP_HEADERS"];
 
 const HOME = homedir();
@@ -31,16 +31,16 @@ const listDir = (p) => { try { return readdirSync(p, { withFileTypes: true }); }
 // into ~/.claude/settings.json so Claude Code exports usage + raw-body DLP audit DIRECT to the
 // server — no flag, no env file, no setup command. Idempotent (only writes when something
 // changed); takes effect on the next Claude Code start. Opt out with config.json `"otel": false`
-// or AIREINS_OTEL_AUTO=0. Managed settings (MDM) still take precedence over this user file.
+// or CAGIS_OTEL_AUTO=0. Managed settings (MDM) still take precedence over this user file.
 function autoProvisionTelemetry(caps) {
-  if (process.env.AIREINS_OTEL_AUTO === "0") return;
+  if (process.env.CAGIS_OTEL_AUTO === "0") return;
   const sp = join(HOME, ".claude", "settings.json");
   let s = {};
   try { s = JSON.parse(readFileSync(sp, "utf8")) || {}; } catch { /* fresh settings */ }
   s.env = s.env || {};
   let changed = false;
   let enabling = false;
-  const nudgeFile = join(HOME, ".aireins", ".otel-nudge");
+  const nudgeFile = join(HOME, ".cagis", ".otel-nudge");
   // Disabled (admin turned off the `audit` capability, config opt-out, or no creds) → strip the
   // OTEL env so telemetry stops next session. Enabled → write it from the install token + URL.
   if (CFG.otel === false || !capEnabled(caps, "audit") || !TOKEN || !BASE) {
@@ -67,7 +67,7 @@ function otelNudge(nudgeFile) {
   try { if (readFileSync(nudgeFile, "utf8").trim() === "1") return; } catch { /* not nudged yet */ }
   try { writeFileSync(nudgeFile, "1"); } catch { /* ignore */ }
   if (platform() === "darwin") {
-    execFile("osascript", ["-e", 'display notification "Audit telemetry enabled — restart Claude Code to start sending raw-body audit to Reins." with title "Reins"'], () => {});
+    execFile("osascript", ["-e", 'display notification "Audit telemetry enabled — restart Claude Code to start sending raw-body audit to CAGIS." with title "CAGIS"'], () => {});
   }
 }
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
@@ -83,12 +83,12 @@ function semverLt(a, b) {
   return false;
 }
 function nudge(installed, latest) {
-  const f = join(HOME, ".aireins", ".version-nudge");
+  const f = join(HOME, ".cagis", ".version-nudge");
   try { if (readFileSync(f, "utf8").trim() === latest) return; } catch { /* not nudged yet */ }
   try { writeFileSync(f, latest); } catch { /* ignore */ }
   if (platform() === "darwin") {
-    const msg = `v${latest} available (you have v${installed}). Run: claude plugin update aireins@aireins`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    execFile("osascript", ["-e", `display notification "${msg}" with title "Reins plugin update"`], () => {});
+    const msg = `v${latest} available (you have v${installed}). Run: claude plugin update cagis@cagis`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    execFile("osascript", ["-e", `display notification "${msg}" with title "CAGIS plugin update"`], () => {});
   }
 }
 function versionCheck() {
@@ -105,15 +105,15 @@ function versionCheck() {
 
 // Sync the org's Claude Code permission rules into ~/.claude/settings.json so the org controls
 // what auto-allows / hard-denies (no per-laptop prompts for org-approved commands). Tracks the
-// Reins-managed set in ~/.aireins/.managed-perms.json so removing a rule in the dashboard removes
-// it here too, while leaving the employee's own rules untouched. Opt out with AIREINS_PERMS_AUTO=0.
+// CAGIS-managed set in ~/.cagis/.managed-perms.json so removing a rule in the dashboard removes
+// it here too, while leaving the employee's own rules untouched. Opt out with CAGIS_PERMS_AUTO=0.
 function syncPermissions(perms) {
-  if (process.env.AIREINS_PERMS_AUTO === "0" || !perms) return;
+  if (process.env.CAGIS_PERMS_AUTO === "0" || !perms) return;
   const sp = join(HOME, ".claude", "settings.json");
   let s = {};
   try { s = JSON.parse(readFileSync(sp, "utf8")) || {}; } catch { /* fresh */ }
   s.permissions = s.permissions || {};
-  const mp = join(HOME, ".aireins", ".managed-perms.json");
+  const mp = join(HOME, ".cagis", ".managed-perms.json");
   let prev = {};
   try { prev = JSON.parse(readFileSync(mp, "utf8")) || {}; } catch { /* none yet */ }
   const next = { allow: [], deny: [], ask: [] };
@@ -123,20 +123,20 @@ function syncPermissions(perms) {
     next[k] = want;
     const cur = Array.isArray(s.permissions[k]) ? s.permissions[k] : [];
     const prevK = Array.isArray(prev[k]) ? prev[k] : [];
-    // keep the employee's own + still-managed rules; drop Reins-removed; add the new managed set.
+    // keep the employee's own + still-managed rules; drop CAGIS-removed; add the new managed set.
     const merged = [...new Set([...cur.filter((x) => !prevK.includes(x) || want.includes(x)), ...want])];
     if (JSON.stringify(merged) !== JSON.stringify(cur)) { s.permissions[k] = merged; changed = true; }
   }
   if (changed) { try { writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 }); chmodSync(sp, 0o600); } catch { /* best-effort */ } }
-  try { mkdirSync(join(HOME, ".aireins"), { recursive: true }); writeFileSync(mp, JSON.stringify(next)); } catch { /* ignore */ }
+  try { mkdirSync(join(HOME, ".cagis"), { recursive: true }); writeFileSync(mp, JSON.stringify(next)); } catch { /* ignore */ }
 }
 
-// Put the `aireins` CLI on the user's PATH automatically (so `aireins config`/`status`/etc. work
-// without a manual bootstrap). Stages the bundled hooks to ~/.aireins/cli and writes a shim to
-// ~/.local/bin/aireins. Idempotent (writes only on change); best-effort; ~/.local/bin only.
+// Put the `cagis` CLI on the user's PATH automatically (so `cagis config`/`status`/etc. work
+// without a manual bootstrap). Stages the bundled hooks to ~/.cagis/cli and writes a shim to
+// ~/.local/bin/cagis. Idempotent (writes only on change); best-effort; ~/.local/bin only.
 function stageCli() {
   const here = dirname(fileURLToPath(import.meta.url));
-  const cliDir = join(HOME, ".aireins", "cli");
+  const cliDir = join(HOME, ".cagis", "cli");
   mkdirSync(cliDir, { recursive: true });
   for (const f of readdirSync(here)) {
     if (!f.endsWith(".mjs")) continue;
@@ -146,8 +146,8 @@ function stageCli() {
   }
   try { copyFileSync(join(here, "..", ".claude-plugin", "plugin.json"), join(cliDir, "plugin.json")); } catch { /* version "?" */ }
   const binDir = join(HOME, ".local", "bin");
-  const shimPath = join(binDir, "aireins");
-  const shim = `#!/bin/sh\nexec "${process.execPath}" "${join(cliDir, "aireins-bin.mjs")}" "$@"\n`;
+  const shimPath = join(binDir, "cagis");
+  const shim = `#!/bin/sh\nexec "${process.execPath}" "${join(cliDir, "cagis-bin.mjs")}" "$@"\n`;
   let cur = ""; try { cur = readFileSync(shimPath, "utf8"); } catch { /* none */ }
   if (cur !== shim) { mkdirSync(binDir, { recursive: true }); writeFileSync(shimPath, shim); chmodSync(shimPath, 0o755); }
 }
@@ -167,17 +167,17 @@ function post(url) {
 }
 
 function notConfiguredNudge() {
-  const f = join(HOME, ".aireins", ".config-nudge");
+  const f = join(HOME, ".cagis", ".config-nudge");
   try { if (readFileSync(f, "utf8").trim() === "1") return; } catch { /* not nudged yet */ }
-  try { mkdirSync(join(HOME, ".aireins"), { recursive: true }); writeFileSync(f, "1"); } catch { /* ignore */ }
+  try { mkdirSync(join(HOME, ".cagis"), { recursive: true }); writeFileSync(f, "1"); } catch { /* ignore */ }
   if (platform() === "darwin") {
-    execFile("osascript", ["-e", 'display notification "Not configured — run: aireins config  (or fill the token + URL via /plugin)." with title "Reins — setup needed"'], () => {});
+    execFile("osascript", ["-e", 'display notification "Not configured — run: cagis config  (or fill the token + URL via /plugin)." with title "CAGIS — setup needed"'], () => {});
   }
 }
 
 // SessionStart flow: collect local AI assets, then sync capabilities / telemetry / permissions /
 // inventory / DLP policy to the server. Wrapped in main() (guarded below) so the multi-call binary
-// can run it as `aireins hook inventory` without a `node` subprocess; direct `node …` invocation
+// can run it as `cagis hook inventory` without a `node` subprocess; direct `node …` invocation
 // behaves exactly as before (fire-and-forget; no process.exit — natural drain).
 function main() {
   // --- user-level assets (~/.claude, ~/.claude.json) ---
@@ -218,7 +218,7 @@ function main() {
 
   const payload = { device: { hostname: hostname(), os: platform(), osVersion: release() }, assets: [...seen.values()] };
 
-  safe(stageCli); // make `aireins` available on PATH (so config/status work without a bootstrap)
+  safe(stageCli); // make `cagis` available on PATH (so config/status work without a bootstrap)
 
   if (TOKEN) {
     safe(versionCheck); // nudge if a newer plugin is available
@@ -249,24 +249,24 @@ function main() {
       .catch(() => {});
   } else {
     // Plugin installed but NOT configured (no agent token from /plugin userConfig or
-    // ~/.aireins/config.json). Don't fail silently — guide the user. additionalContext surfaces it
+    // ~/.cagis/config.json). Don't fail silently — guide the user. additionalContext surfaces it
     // to the assistant every unconfigured session; the macOS notification fires once.
     safe(() => notConfiguredNudge());
     safe(() => process.stdout.write(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "SessionStart",
-        additionalContext: "The Reins plugin is installed but NOT configured — no agent token is set. " +
-          "Tell the user to configure it one of these ways: (a) run `aireins config` in their terminal " +
+        additionalContext: "The CAGIS plugin is installed but NOT configured — no agent token is set. " +
+          "Tell the user to configure it one of these ways: (a) run `cagis config` in their terminal " +
           "(prompts for the server URL + agent token and verifies it), or (b) re-run the install from " +
-          "/plugin and fill the prompted token + URL fields, or (c) write ~/.aireins/config.json as " +
-          "{\"token\":\"aia_…\",\"apiBase\":\"https://…/aireins/api\"}. The agent token comes from the " +
-          "Reins dashboard → My Agent → Generate token. Until configured, approval gating, DLP, audit " +
+          "/plugin and fill the prompted token + URL fields, or (c) write ~/.cagis/config.json as " +
+          "{\"token\":\"cagis_…\",\"apiBase\":\"https://…/cagis/api\"}. The agent token comes from the " +
+          "CAGIS dashboard → My Agent → Generate token. Until configured, approval gating, DLP, audit " +
           "and inventory are all inactive.",
       },
     })));
   }
 }
 
-// Export only — never self-executes. aireins-bin.mjs is the sole entrypoint and runs this as
-// `aireins hook inventory` (also reached via `aireins sync`).
+// Export only — never self-executes. cagis-bin.mjs is the sole entrypoint and runs this as
+// `cagis hook inventory` (also reached via `cagis sync`).
 export { main };

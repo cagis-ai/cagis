@@ -34,7 +34,7 @@ export function effectiveCaps(stored: any): Record<string, boolean> {
 // Sensible out-of-the-box auto-allow list: common READ-ONLY / no-side-effect commands that are
 // safe to run without a prompt. Anything that writes, installs, deletes, pushes, or hits the
 // network (npm install, git push, rm, curl, …) is intentionally excluded — those still prompt /
-// hit the Reins gate. Applied until an org customizes its own permission policy.
+// hit the CAGIS gate. Applied until an org customizes its own permission policy.
 const DEFAULT_PERMISSIONS = {
   allow: [
     // File & directory inspection

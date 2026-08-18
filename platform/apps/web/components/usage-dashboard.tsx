@@ -223,7 +223,7 @@ export function UsageDashboard({
               </div>
             ) : leaderboard.length === 0 ? (
               <div className="flex items-start gap-3 text-sm text-muted-foreground">
-                <Info className="h-4 w-4 mt-0.5 shrink-0" /> No per-developer usage yet. Route agent traffic through the Reins gateway to attribute cost.
+                <Info className="h-4 w-4 mt-0.5 shrink-0" /> No per-developer usage yet. Route agent traffic through the CAGIS gateway to attribute cost.
               </div>
             ) : (
               <Table>

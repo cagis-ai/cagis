@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Claude Code PostToolUse hook — DLP on tool RESULTS before they enter the model's context.
 // Scans locally and applies the org's per-detector policy (set in the dashboard, cached at
-// ~/.aireins/dlp-policy.json by the SessionStart hook). Per detector:
+// ~/.cagis/dlp-policy.json by the SessionStart hook). Per detector:
 //   tokenize → RNS_ token + local vault (default for secrets; re-injectable on approval)
 //   mask     → partial reveal (AKIA***5c)      redact → [REDACTED:<id>]
 //   block    → the whole output is suppressed   log → recorded only      allow → ignored
 // PII defaults to log. Only {detector,count} metadata is reported — the value never leaves the
-// machine. AIREINS_DLP_TOKENIZE=0 makes the secret default redact instead of tokenize.
+// machine. CAGIS_DLP_TOKENIZE=0 makes the secret default redact instead of tokenize.
 // Fail-open: any error leaves the output untouched.
 
 import { readFileSync } from "node:fs";
@@ -17,13 +17,13 @@ import { mergeVault, readDlpPolicy, readCapabilities, capEnabled, readCustomDete
 import { log } from "./log.mjs";
 
 function loadCfg() {
-  try { return JSON.parse(readFileSync(join(homedir(), ".aireins", "config.json"), "utf8")) || {}; } catch { return {}; }
+  try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
 }
 const CFG = loadCfg();
-const BASE = String(process.env.AIREINS_API_BASE || process.env.AIACTIONS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
-const DLP_URL = process.env.AIREINS_DLP_URL || process.env.AIACTIONS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
-const TOKEN = process.env.AIREINS_TOKEN || process.env.AIACTIONS_TOKEN || CFG.token || "";
-const SECRET_BASELINE = process.env.AIREINS_DLP_TOKENIZE === "0" ? "redact" : "tokenize";
+const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
+const DLP_URL = process.env.CAGIS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
+const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
+const SECRET_BASELINE = process.env.CAGIS_DLP_TOKENIZE === "0" ? "redact" : "tokenize";
 
 async function report(source, hits, action) {
   if (!TOKEN || !hits.length) return;
@@ -77,19 +77,19 @@ async function main() {
     process.stdout.write(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
-        updatedToolOutput: `[Reins DLP: tool output suppressed — contained ${blocked}]`,
-        additionalContext: `Reins DLP blocked this tool output (policy=block: ${blocked}).`,
+        updatedToolOutput: `[CAGIS DLP: tool output suppressed — contained ${blocked}]`,
+        additionalContext: `CAGIS DLP blocked this tool output (policy=block: ${blocked}).`,
       },
     }));
   } else if (text !== raw) {
     process.stdout.write(JSON.stringify({
-      hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: text, additionalContext: `Reins DLP applied (${summary}).` },
+      hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: text, additionalContext: `CAGIS DLP applied (${summary}).` },
     }));
   }
   process.exit(0);
 }
 
-// Export only — never self-executes. aireins-bin.mjs is the sole entrypoint and runs this as
-// `aireins hook output`; main() is fail-open (any error exits 0), so importing it for tests is
+// Export only — never self-executes. cagis-bin.mjs is the sole entrypoint and runs this as
+// `cagis hook output`; main() is fail-open (any error exits 0), so importing it for tests is
 // side-effect-free.
 export { main };

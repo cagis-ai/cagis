@@ -19,7 +19,7 @@ scan raw bodies → record `{detector,count}` metadata → **discard the bodies*
 "content is never persisted."
 
 This tier adds an option to **persist** the bodies (encrypted) so they're reviewable. It is the
-**one place Reins would store LLM content**, so the design centers on *de-risking that storage*.
+**one place CAGIS would store LLM content**, so the design centers on *de-risking that storage*.
 
 ---
 
@@ -33,8 +33,8 @@ current promise. Two independent knobs decouple "feature on" from "secrets store
 - **Form at rest** —
   - **(1) Redacted / tokenized-at-rest** ✅ recommended default: run the *same DLP* before storing —
     secrets → `RNS_` tokens, PII → masked. The stored body is fully reviewable for forensics but
-    carries no live secrets; the real values are recoverable only via the **local vault** (`aireins
-    reveal`), so even a Reins admin viewing the stored body can't see raw credentials.
+    carries no live secrets; the real values are recoverable only via the **local vault** (`cagis
+    reveal`), so even a CAGIS admin viewing the stored body can't see raw credentials.
   - **(2) Raw** (explicit, logged opt-in): verbatim bodies. Maximum fidelity, maximum liability.
 - **Encryption at rest:** AES-256-GCM (reuse `encryptSecret`) in **both** forms.
 - **Location:** (i) server store (egress) · (ii) **tenant-hosted / local-collector store** (zero
@@ -96,7 +96,7 @@ AuditBody
 ```
 
 Local-collector variant: the collector applies the same transform and stores locally / forwards to
-the tenant-hosted store — no body egress to Reins.
+the tenant-hosted store — no body egress to CAGIS.
 
 ---
 
@@ -134,7 +134,7 @@ Deployed as a sidecar Python service the API calls; Phase 2.
 
 ## 9. Privacy / compliance posture (the call-out)
 
-- This is the **only** place Reins persists content → default **redacted-at-rest** keeps live secrets
+- This is the **only** place CAGIS persists content → default **redacted-at-rest** keeps live secrets
   out even here; **raw** is a deliberate, logged choice.
 - **Data residency (KSA / AstroLabs):** recommend the **tenant-hosted collector store** so bodies
   never leave the tenant's infra.

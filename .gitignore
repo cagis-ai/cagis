@@ -27,7 +27,7 @@ build/
 logs/
 
 # Runtime / local state
-.aireins/hook-debug.log
+.cagis/hook-debug.log
 coverage/
 .DS_Store
 *.swp

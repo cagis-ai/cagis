@@ -1,10 +1,10 @@
-// Reins LLM gateway — durable usage-report spool. Metering must never be silently lost: if the
-// POST to Reins /v1/llm/usage fails (control plane briefly down, network blip), the record is
+// CAGIS LLM gateway — durable usage-report spool. Metering must never be silently lost: if the
+// POST to CAGIS /v1/llm/usage fails (control plane briefly down, network blip), the record is
 // queued and retried with backoff instead of dropped. On graceful shutdown the queue is flushed to
 // a 0600 file and reloaded on next start, so a deploy/restart doesn't lose billing data. The API
 // dedupes on `dedupe_key`, so re-sending a record is safe (idempotent). Zero deps.
 //
-// Durability tiers (env AIREINS_LLM_SPOOL_PERSIST):
+// Durability tiers (env CAGIS_LLM_SPOOL_PERSIST):
 //   default  — records live in memory; only flushed to disk on graceful exit (SIGTERM/SIGINT).
 //              Survives deploys/restarts. A hard crash (SIGKILL/OOM) with in-flight records AND a
 //              simultaneously-down control plane is the one residual loss window.
@@ -15,14 +15,14 @@ import { writeFileSync, readFileSync, existsSync, unlinkSync, mkdirSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const SPOOL_DIR = process.env.AIREINS_LLM_SPOOL_DIR || tmpdir();
-const SPOOL_FILE = join(SPOOL_DIR, "reins-usage-spool.jsonl");
-const MAX_PENDING = Number(process.env.AIREINS_LLM_SPOOL_MAX || 10_000); // cap; oldest dropped beyond it
-const DRAIN_MS = Number(process.env.AIREINS_LLM_SPOOL_DRAIN_MS || 10_000); // retry cadence
-const MAX_TRIES = Number(process.env.AIREINS_LLM_SPOOL_MAX_TRIES || 500); // drop a poison record after this many failures
-const PERSIST_EACH = process.env.AIREINS_LLM_SPOOL_PERSIST === "1";
+const SPOOL_DIR = process.env.CAGIS_LLM_SPOOL_DIR || tmpdir();
+const SPOOL_FILE = join(SPOOL_DIR, "cagis-usage-spool.jsonl");
+const MAX_PENDING = Number(process.env.CAGIS_LLM_SPOOL_MAX || 10_000); // cap; oldest dropped beyond it
+const DRAIN_MS = Number(process.env.CAGIS_LLM_SPOOL_DRAIN_MS || 10_000); // retry cadence
+const MAX_TRIES = Number(process.env.CAGIS_LLM_SPOOL_MAX_TRIES || 500); // drop a poison record after this many failures
+const PERSIST_EACH = process.env.CAGIS_LLM_SPOOL_PERSIST === "1";
 
-// send(record) → Promise that resolves when Reins accepted the record, throws to trigger a retry.
+// send(record) → Promise that resolves when CAGIS accepted the record, throws to trigger a retry.
 export function createSpool(send) {
   const pending = []; // [{ record, tries }]
   let draining = false;
@@ -31,7 +31,7 @@ export function createSpool(send) {
     try {
       mkdirSync(SPOOL_DIR, { recursive: true });
       writeFileSync(SPOOL_FILE, pending.map((p) => JSON.stringify(p.record)).join("\n"), { mode: 0o600 });
-    } catch (e) { console.warn(`[reins-llm-gateway] spool persist failed: ${e?.message || e}`); }
+    } catch (e) { console.warn(`[cagis-llm-gateway] spool persist failed: ${e?.message || e}`); }
   }
 
   function loadOnStart() {
@@ -42,15 +42,15 @@ export function createSpool(send) {
         try { pending.push({ record: JSON.parse(s), tries: 0 }); } catch { /* skip corrupt line */ }
       }
       unlinkSync(SPOOL_FILE);
-      if (pending.length) console.log(`[reins-llm-gateway] recovered ${pending.length} spooled usage record(s)`);
-    } catch (e) { console.warn(`[reins-llm-gateway] spool load failed: ${e?.message || e}`); }
+      if (pending.length) console.log(`[cagis-llm-gateway] recovered ${pending.length} spooled usage record(s)`);
+    } catch (e) { console.warn(`[cagis-llm-gateway] spool load failed: ${e?.message || e}`); }
   }
 
   function enqueue(record) {
     pending.push({ record, tries: 0 });
     if (pending.length > MAX_PENDING) {
       const dropped = pending.splice(0, pending.length - MAX_PENDING);
-      console.warn(`[reins-llm-gateway] usage spool full — dropped ${dropped.length} oldest record(s)`);
+      console.warn(`[cagis-llm-gateway] usage spool full — dropped ${dropped.length} oldest record(s)`);
     }
     if (PERSIST_EACH) persist();
   }
@@ -68,9 +68,9 @@ export function createSpool(send) {
         catch (err) {
           // Terminal (definitive 4xx): drop and keep draining — a single poison record must not
           // head-of-line-block the shared queue for every other org.
-          if (err && err.terminal) { pending.shift(); console.warn(`[reins-llm-gateway] dropping usage record — terminal ${err.message} (dedupe=${item.record?.body?.dedupe_key || "?"})`); continue; }
+          if (err && err.terminal) { pending.shift(); console.warn(`[cagis-llm-gateway] dropping usage record — terminal ${err.message} (dedupe=${item.record?.body?.dedupe_key || "?"})`); continue; }
           item.tries++;
-          if (item.tries >= MAX_TRIES) { pending.shift(); console.warn(`[reins-llm-gateway] dropping usage record after ${item.tries} attempts (dedupe=${item.record?.body?.dedupe_key || "?"})`); continue; }
+          if (item.tries >= MAX_TRIES) { pending.shift(); console.warn(`[cagis-llm-gateway] dropping usage record after ${item.tries} attempts (dedupe=${item.record?.body?.dedupe_key || "?"})`); continue; }
           break; // transient — back off, retry the whole queue next tick
         }
       }
@@ -91,7 +91,7 @@ export function createSpool(send) {
     async report(record) {
       try { await send(record); }
       catch (err) {
-        if (err && err.terminal) { console.warn(`[reins-llm-gateway] usage record rejected (terminal ${err.message}) — dropped`); return; }
+        if (err && err.terminal) { console.warn(`[cagis-llm-gateway] usage record rejected (terminal ${err.message}) — dropped`); return; }
         enqueue(record);
       }
     },

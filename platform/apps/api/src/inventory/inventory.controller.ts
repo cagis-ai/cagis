@@ -8,7 +8,7 @@ import { isOrgAdmin, resolveOrg } from "../common/scope";
 export class InventoryController {
   constructor(private readonly inventory: InventoryService) {}
 
-  // Ingest from the Reins plugin (agent token → org + user).
+  // Ingest from the CAGIS plugin (agent token → org + user).
   @Post("v1/inventory")
   @UseGuards(AgentTokenGuard)
   ingest(@Req() req: any, @Body() b: any) {

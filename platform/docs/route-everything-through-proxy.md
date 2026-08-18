@@ -1,6 +1,6 @@
-# Route everything through the Reins LLM gateway — enforcement runbook
+# Route everything through the CAGIS LLM gateway — enforcement runbook
 
-**Goal:** make the Reins LLM gateway the *only* path from a developer's agent to a model provider,
+**Goal:** make the CAGIS LLM gateway the *only* path from a developer's agent to a model provider,
 so every token, cost, and (optionally) request/response is captured and governed — with no
 honor-system bypass. This is the prerequisite for trustworthy per-user/per-team cost and value
 analytics: gateway-metered rows carry real `cost_usd` and the agent-token identity, whereas the
@@ -18,7 +18,7 @@ impossible rather than discouraged:
 
 1. **Key custody — developers never hold a real provider key.** The gateway holds the org's
    provider keys (AES-encrypted at rest in `orgs.routing_policy.providers[].keyEnc`, decrypted only
-   inside `getRoutingForGateway`). Each employee gets a **Reins agent token**, which is useless
+   inside `getRoutingForGateway`). Each employee gets a **CAGIS agent token**, which is useless
    against `api.anthropic.com` directly — it's only accepted by the gateway, which swaps in the real
    key. If no human ever possesses a provider key, the gateway is the only way to reach the model.
 2. **Egress lock — the network blocks direct provider calls.** Even with no key, a determined user
@@ -39,7 +39,7 @@ regulated environments.
             │  ANTHROPIC_BASE_URL → gateway                      │  talks to Anthropic directly over
             ▼                                                    ▼  Anthropic's own auth — CANNOT be
    ┌──────────────────────┐                          ┌───────────────────────────────┐
-   │  Reins LLM gateway    │  ── usage_events ──▶      │  Anthropic Admin / Enterprise │
+   │  CAGIS LLM gateway    │  ── usage_events ──▶      │  Anthropic Admin / Enterprise │
    │  (proxy, meters here) │     source='gateway'      │  Analytics APIs (pollers)     │
    └──────────────────────┘                          └───────────────────────────────┘
             │                                                    │
@@ -62,30 +62,30 @@ regulated environments.
 ## 3. Per-surface configuration
 
 ### Claude Code
-Point the model API at the gateway; use the employee's Reins agent token as the API key.
+Point the model API at the gateway; use the employee's CAGIS agent token as the API key.
 
 ```bash
 # Anthropic dialect (default for Claude Code)
-export ANTHROPIC_BASE_URL="https://<reins-host>/aireins/llm"
-export ANTHROPIC_API_KEY="<reins-agent-token>"        # gateway swaps in the real provider key
+export ANTHROPIC_BASE_URL="https://<cagis-host>/cagis/llm"
+export ANTHROPIC_API_KEY="<cagis-agent-token>"        # gateway swaps in the real provider key
 # OpenAI-dialect tools instead:
-export OPENAI_BASE_URL="https://<reins-host>/aireins/llm"
-export OPENAI_API_KEY="<reins-agent-token>"
+export OPENAI_BASE_URL="https://<cagis-host>/cagis/llm"
+export OPENAI_API_KEY="<cagis-agent-token>"
 ```
 
 Push these via MDM (Jamf/Intune) as a managed shell profile so they can't be casually unset, or ship
-them through the Reins plugin's config so every managed machine gets them on install.
+them through the CAGIS plugin's config so every managed machine gets them on install.
 
 ### IDE extensions / SDK apps / scripts / CI
 Same idea — set the provider base-URL env var (or the SDK `baseURL` option) to
-`https://<reins-host>/aireins/llm` and use the agent token. For CI, inject the token as a masked
+`https://<cagis-host>/cagis/llm` and use the agent token. For CI, inject the token as a masked
 secret scoped to the job.
 
 ### Verify a surface is routed
 ```bash
-curl -s https://<reins-host>/aireins/llm/healthz            # → ok
+curl -s https://<cagis-host>/cagis/llm/healthz            # → ok
 # A proxied response carries the gateway's provenance header:
-#   x-reins-provider: <provider name>
+#   x-cagis-provider: <provider name>
 ```
 
 ---
@@ -125,7 +125,7 @@ Even with egress locked, reconcile the two feeds to catch gaps:
   re-provision their config.
 - **OTLP-without-gateway.** Rows with `source='otel'` and no matching `source='gateway'` row for the
   same session indicate a client reporting telemetry but sending model calls direct.
-- **`reins_routing_disabled` / `reins_unavailable` spikes** in gateway logs → clients hitting the
+- **`cagis_routing_disabled` / `cagis_unavailable` spikes** in gateway logs → clients hitting the
   gateway while it can't serve policy; they may be falling back to direct.
 
 ---
@@ -151,14 +151,14 @@ dropped*, the gateway now guarantees delivery:
 
 | Var | Default | Purpose |
 |-----|---------|---------|
-| `AIREINS_LLM_SPOOL_DIR` | OS temp | where the spool file is flushed on exit |
-| `AIREINS_LLM_SPOOL_PERSIST` | off | `1` = write-through on every enqueue (stronger durability; agent tokens land on disk `0600` between retries) |
-| `AIREINS_LLM_SPOOL_DRAIN_MS` | `10000` | retry cadence |
-| `AIREINS_LLM_SPOOL_MAX` | `10000` | max queued records before oldest are dropped (logged) |
-| `AIREINS_LLM_SPOOL_MAX_TRIES` | `500` | drop a poison record after this many failed deliveries |
+| `CAGIS_LLM_SPOOL_DIR` | OS temp | where the spool file is flushed on exit |
+| `CAGIS_LLM_SPOOL_PERSIST` | off | `1` = write-through on every enqueue (stronger durability; agent tokens land on disk `0600` between retries) |
+| `CAGIS_LLM_SPOOL_DRAIN_MS` | `10000` | retry cadence |
+| `CAGIS_LLM_SPOOL_MAX` | `10000` | max queued records before oldest are dropped (logged) |
+| `CAGIS_LLM_SPOOL_MAX_TRIES` | `500` | drop a poison record after this many failed deliveries |
 
 > Residual loss window (default tier): a hard crash (SIGKILL/OOM) with in-flight spooled records
-> **and** a simultaneously-down control plane. Set `AIREINS_LLM_SPOOL_PERSIST=1` to close it.
+> **and** a simultaneously-down control plane. Set `CAGIS_LLM_SPOOL_PERSIST=1` to close it.
 
 ---
 
@@ -168,14 +168,14 @@ dropped*, the gateway now guarantees delivery:
    tokens. Confirm developers do **not** have raw provider keys.
 2. **Opt-in:** point a pilot team's Claude Code at the gateway (§3). Confirm `usage_events`
    (`source='gateway'`) rows appear with real cost and correct `user_email`.
-3. **Default:** MDM-push the base-URL env to all managed machines / bake into the Reins plugin.
+3. **Default:** MDM-push the base-URL env to all managed machines / bake into the CAGIS plugin.
 4. **Reconcile:** run the §5 gateway-vs-Admin-API delta for a week; drive it to ~0 for API/CLI
    traffic (hosted-web delta is expected and covered by pollers).
 5. **Enforce:** enable the §4 egress lock. Decide fail-open vs fail-closed per org; ensure gateway HA
    first if fail-closed.
-6. **Monitor:** alert on `reins_all_providers_failed`, spool depth (persisted spool file growing),
+6. **Monitor:** alert on `cagis_all_providers_failed`, spool depth (persisted spool file growing),
    and reconciliation delta regressions.
 
 **Rollback:** unset the base-URL env (clients go direct) and/or set the org's
-`routing_policy.enabled = false` (the gateway returns `reins_routing_disabled` telling clients to
+`routing_policy.enabled = false` (the gateway returns `cagis_routing_disabled` telling clients to
 call the provider directly). Egress lock is the last thing on, first thing off.

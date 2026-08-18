@@ -63,7 +63,7 @@ export class UsageService {
     return rows.length;
   }
 
-  // One LLM call proxied by the Reins LLM gateway → one usage_events row (source="gateway").
+  // One LLM call proxied by the CAGIS LLM gateway → one usage_events row (source="gateway").
   // Cost is computed gateway-side (pricing table) and passed in; we clamp/validate here. This is
   // the metering feed for the Usage dashboard (and, later, per-org budgets).
   async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any, userId: string | null = null): Promise<void> {

@@ -1,11 +1,11 @@
-# Reins — tenant setup runbook (onboarding a customer org)
+# CAGIS — tenant setup runbook (onboarding a customer org)
 
 Step-by-step to stand up a new tenant (e.g. AstroLabs) and enable governance for its people.
 Audience: **tenant admin** (org creation needs **super-admin**). Each step names the dashboard page.
 
 ## 0. Prerequisites
-- Server deployed + healthy (`…/aireins/api/healthz` → ok); see `platform/deploy/deploy-staging.sh`.
-- For hosted-surface preventive governance: the MCP gateway live behind nginx at `/aireins/mcp`
+- Server deployed + healthy (`…/cagis/api/healthz` → ok); see `platform/deploy/deploy-staging.sh`.
+- For hosted-surface preventive governance: the MCP gateway live behind nginx at `/cagis/mcp`
   (see `platform/services/mcp-gateway/README.md`).
 
 ## 1. Create the tenant org  *(super-admin → Tenants)*
@@ -53,10 +53,10 @@ Add the Anthropic keys for usage/audit/visibility ingestion (each is a different
 These have no client hook. Two levers:
 - **Detective (visibility)** — the Compliance/Analytics connectors above feed the Hosted governance
   dashboard (prompts, actions, cost, DLP findings). Available on Enterprise with no per-user action.
-- **Preventive (MCP gateway)** — add the **Reins connector** in claude.ai (Org → Settings →
-  Connectors → Add custom connector → `https://<host>/aireins/mcp`). Each user authorizes via OAuth
+- **Preventive (MCP gateway)** — add the **CAGIS connector** in claude.ai (Org → Settings →
+  Connectors → Add custom connector → `https://<host>/cagis/mcp`). Each user authorizes via OAuth
   (pastes their agent token). Then tools routed through the gateway are policy-gated. Decide scope:
-  wire the customer's real tools (inline `INLINE_TOOLS` or `AIREINS_UPSTREAM_CMD`), or start
+  wire the customer's real tools (inline `INLINE_TOOLS` or `CAGIS_UPSTREAM_CMD`), or start
   visibility-only and add the connector later. Built-in tools (web search, code-exec) are
   observe-only on these surfaces — a platform limit.
 
@@ -69,12 +69,12 @@ page (`/dashboard`, the page they land on). Point them there; the steps below ar
 
 Each employee, once:
 ```
-/plugin marketplace add dinesh2648/AIReins      # in Claude Code
-/plugin install aireins@aireins                 # in Claude Code
-aireins install                                 # in a terminal — stages CLI, writes hooks, sets token/URL
+/plugin marketplace add dinesh2648/CAGIS-ai      # in Claude Code
+/plugin install cagis@cagis                 # in Claude Code
+cagis install                                 # in a terminal — stages CLI, writes hooks, sets token/URL
 # restart Claude Code
 ```
-`aireins install` writes the governance hooks into `~/.claude/settings.json` (works in the **CLI and
+`cagis install` writes the governance hooks into `~/.claude/settings.json` (works in the **CLI and
 the desktop Code tab**) and sets the agent token. Fleet alternative: push via **managed-settings**
 (MDM) so it's non-overridable and no per-laptop command is needed.
 
@@ -82,8 +82,8 @@ the desktop Code tab**) and sets the agent token. Fleet alternative: push via **
 allowed, blocked, or surfaced as an `ask` (Claude Code's own permission prompt) per policy; read-only
 commands run without a prompt (full e2e in §9).
 
-**Keep updated:** when you ship a Reins update, employees re-run inside Claude Code
-`/plugin marketplace update` → `/plugin update aireins`, then `aireins install` again, and restart.
+**Keep updated:** when you ship a CAGIS update, employees re-run inside Claude Code
+`/plugin marketplace update` → `/plugin update cagis`, then `cagis install` again, and restart.
 The agent token is preserved.
 
 ## 9. Verify end-to-end

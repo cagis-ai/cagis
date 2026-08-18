@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Reins CLI — one entrypoint for the local helpers.
+// CAGIS CLI — one entrypoint for the local helpers.
 //
-//   aireins reveal RNS_xxxx            resolve DLP tokens to real values (--list, or stdin blob)
-//   aireins otel on [--collector]      enable raw-body telemetry  (off to disable)
-//   aireins sync                       re-run the SessionStart sync (inventory / policy / caps)
-//   aireins status                     server, plugin version, telemetry, vault, capabilities
-//   aireins install                    full setup: stage CLI + write hooks/MCP into settings.json + config
-//   aireins help
+//   cagis reveal RNS_xxxx            resolve DLP tokens to real values (--list, or stdin blob)
+//   cagis otel on [--collector]      enable raw-body telemetry  (off to disable)
+//   cagis sync                       re-run the SessionStart sync (inventory / policy / caps)
+//   cagis status                     server, plugin version, telemetry, vault, capabilities
+//   cagis install                    full setup: stage CLI + write hooks/MCP into settings.json + config
+//   cagis help
 //
 // Subcommands delegate to the sibling scripts; `status`/`install` are handled here.
 
@@ -21,7 +21,7 @@ import { wireCodex } from "./codex-wire.mjs";
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
 const HOME = homedir();
-const AIREINS = join(HOME, ".aireins");
+const CAGIS = join(HOME, ".cagis");
 
 // When compiled with Bun --compile, the whole endpoint runs from ONE self-contained binary (no
 // Node on the box). In that build the `Bun` global exists and process.execPath is the binary — so
@@ -48,47 +48,47 @@ function pluginVersion() {
   try {
     const ip = loadJson(join(HOME, ".claude", "plugins", "installed_plugins.json"), {});
     for (const [k, v] of Object.entries(ip.plugins || {})) {
-      if (/aireins/i.test(k)) { const inst = Array.isArray(v) ? v[0] : v; if (inst && inst.version) return inst.version; }
+      if (/cagis/i.test(k)) { const inst = Array.isArray(v) ? v[0] : v; if (inst && inst.version) return inst.version; }
     }
   } catch { /* fall through */ }
   return (loadJson(join(DIR, "..", ".claude-plugin", "plugin.json"), null) || loadJson(join(DIR, "plugin.json"), {})).version || "?";
 }
 
 function status() {
-  const cfg = loadJson(join(AIREINS, "config.json"), {});
+  const cfg = loadJson(join(CAGIS, "config.json"), {});
   const env = loadJson(join(HOME, ".claude", "settings.json"), {}).env || {};
   const version = pluginVersion();
-  const caps = loadJson(join(AIREINS, "capabilities.json"), {});
+  const caps = loadJson(join(CAGIS, "capabilities.json"), {});
 
   let vault = 0;
-  try { for (const f of readdirSync(join(AIREINS, "vault"))) if (f.endsWith(".json")) vault += Object.keys(loadJson(join(AIREINS, "vault", f), {})).length; } catch { /* none */ }
+  try { for (const f of readdirSync(join(CAGIS, "vault"))) if (f.endsWith(".json")) vault += Object.keys(loadJson(join(CAGIS, "vault", f), {})).length; } catch { /* none */ }
   let collector = "not loaded";
-  try { execFileSync("launchctl", ["list", "com.aireins.collector"], { stdio: "ignore" }); collector = "loaded"; } catch { /* not loaded */ }
+  try { execFileSync("launchctl", ["list", "com.cagis.collector"], { stdio: "ignore" }); collector = "loaded"; } catch { /* not loaded */ }
   const off = Object.entries(caps).filter(([, v]) => v === false).map(([k]) => k);
 
-  console.log("Reins status");
+  console.log("CAGIS status");
   console.log("  plugin version  :", version);
-  console.log("  server          :", cfg.apiBase || env.AIREINS_API_BASE || "(not set)");
-  console.log("  agent token     :", cfg.token || env.AIREINS_TOKEN ? "set" : "(not set)");
+  console.log("  server          :", cfg.apiBase || env.CAGIS_API_BASE || "(not set)");
+  console.log("  agent token     :", cfg.token || env.CAGIS_TOKEN ? "set" : "(not set)");
   console.log("  telemetry       :", env.CLAUDE_CODE_ENABLE_TELEMETRY === "1" ? `on → ${env.OTEL_EXPORTER_OTLP_ENDPOINT || "?"}` : "off");
   console.log("  collector daemon:", collector);
   console.log("  vault tokens    :", vault);
   console.log("  capabilities    :", off.length ? "off: " + off.join(", ") : "all on");
 }
 
-// Stage the whole bundle in a stable location and drop an `aireins` shim on PATH, so the
+// Stage the whole bundle in a stable location and drop an `cagis` shim on PATH, so the
 // command survives plugin-cache version bumps (re-run after an update to refresh). Then wire the
 // requested surfaces (Claude CLI + desktop always; Codex with --codex) and, unless already
 // configured or opted out, set the URL + token — inline via --token/--url (for the one-command
 // install.sh and MDM) or interactively. One command instead of the old plugin + config dance.
 async function install(args = []) {
-  // Token via env (REINS_INSTALL_TOKEN) is preferred over --token so install.sh doesn't expose the
+  // Token via env (CAGIS_INSTALL_TOKEN) is preferred over --token so install.sh doesn't expose the
   // secret in this process's argv (visible to other local users via `ps`); --token still works.
-  const tokenArg = flagVal(args, "--token") ?? (process.env.REINS_INSTALL_TOKEN || undefined);
+  const tokenArg = flagVal(args, "--token") ?? (process.env.CAGIS_INSTALL_TOKEN || undefined);
   const urlArg = flagVal(args, "--url");
   const wantCodex = args.includes("--codex");
 
-  const cli = join(AIREINS, "cli");
+  const cli = join(CAGIS, "cli");
   let wiredBin = null; // stable binary path to wire (binary mode only); null → node-mode wiring
   if (RUNNING_AS_BINARY) {
     // Self-contained binary. Make sure it's at a STABLE path before wiring (the installer may have
@@ -96,36 +96,36 @@ async function install(args = []) {
     wiredBin = stabilizeBinary();
     if (!wiredBin) {
       console.error(
-        "reins: could not place the 'aireins' binary on a permanent PATH location " +
+        "cagis: could not place the 'cagis' binary on a permanent PATH location " +
         "(/usr/local/bin and ~/.local/bin are not writable) and it's running from a temp dir.\n" +
         "  Governance was NOT wired (wiring a temp path would silently stop gating after a reboot).\n" +
         "  Fix: move the binary somewhere permanent and re-run, e.g.\n" +
-        "    sudo install -m 0755 <this-binary> /usr/local/bin/aireins && aireins install …",
+        "    sudo install -m 0755 <this-binary> /usr/local/bin/cagis && cagis install …",
       );
       process.exit(1);
     }
-    console.log(`Reins binary: ${wiredBin} (zero-dependency; no Node needed)`);
+    console.log(`CAGIS binary: ${wiredBin} (zero-dependency; no Node needed)`);
   } else {
     mkdirSync(cli, { recursive: true });
     for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
     try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
-    const target = join(cli, "aireins-bin.mjs");
+    const target = join(cli, "cagis-bin.mjs");
     const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
     let shimmed = false;
     for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
       try {
         mkdirSync(dir, { recursive: true });
-        const sp = join(dir, "aireins");
+        const sp = join(dir, "cagis");
         writeFileSync(sp, shim);
         chmodSync(sp, 0o755);
-        console.log(`Installed: 'aireins' → ${sp}`);
+        console.log(`Installed: 'cagis' → ${sp}`);
         console.log(`CLI staged in ${cli}`);
-        if (dir.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
+        if (dir.includes(".local")) console.log(`If 'cagis' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
         shimmed = true;
         break;
       } catch { /* try next dir */ }
     }
-    if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias aireins='node ${target}'`);
+    if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias cagis='node ${target}'`);
   }
 
   // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
@@ -137,11 +137,11 @@ async function install(args = []) {
       const r = wireCodex({ home: HOME, cliDir: cli, binaryPath: wiredBin });
       console.log("\nWired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
       console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
-      console.log(`  → ${r.hooksPath}  (Bash → Reins adapter, source=codex)`);
+      console.log(`  → ${r.hooksPath}  (Bash → CAGIS adapter, source=codex)`);
     } catch (e) { console.log(`\n⚠ Could not wire Codex: ${e?.message || e}`); }
   }
 
-  const cfg = loadJson(join(AIREINS, "config.json"), {});
+  const cfg = loadJson(join(CAGIS, "config.json"), {});
   // Inline token (from install.sh / MDM) → configure non-interactively and verify, even if a
   // previous token existed (supports re-push). configCmd verifies + registers + exits.
   if (tokenArg !== undefined) {
@@ -152,19 +152,19 @@ async function install(args = []) {
   }
   // URL only (e.g. MDM sets the org server; the user adds their token later).
   if (urlArg !== undefined) {
-    const p = join(AIREINS, "config.json");
+    const p = join(CAGIS, "config.json");
     const c = loadJson(p, {});
-    mkdirSync(AIREINS, { recursive: true });
+    mkdirSync(CAGIS, { recursive: true });
     writeFileSync(p, JSON.stringify({ ...c, apiBase: String(urlArg).replace(/\/+$/, "") }, null, 2), { mode: 0o600 });
     try { chmodSync(p, 0o600); } catch { /* best-effort */ }
-    console.log(`\nServer URL saved (${urlArg}). Add your token: 'aireins config --token aia_…'.`);
+    console.log(`\nServer URL saved (${urlArg}). Add your token: 'cagis config --token cagis_…'.`);
     return;
   }
   // No inline creds: keep an existing token, else prompt (or defer when non-interactive).
-  if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'aireins config' to change it.`); return; }
-  if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'aireins config' to set your server URL + agent token."); return; }
+  if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'cagis config' to change it.`); return; }
+  if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'cagis config' to set your server URL + agent token."); return; }
   console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
-  await configCmd([]); // prompts, writes ~/.aireins/config.json, verifies, then exits
+  await configCmd([]); // prompts, writes ~/.cagis/config.json, verifies, then exits
 }
 
 // Best-effort: register this endpoint with the server right after config verifies, so it shows up
@@ -184,21 +184,21 @@ async function registerEndpoint(url, token) {
   } catch { /* best-effort */ }
 }
 
-// Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
-// self-loading scripts (~/.aireins/cli/*, which read ~/.aireins/config.json). This is what makes
+// Register CAGIS' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
+// self-loading scripts (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes
 // governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
 // desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
 // (no double-prompts). Backs up settings.json first. Idempotent — safe to re-run after an update.
 // Pure + testable: the `hooks` block to write into settings.json. When installed from the zero-dep
 // binary, every entrypoint runs as `<binary> hook <name>` (no `node` on the endpoint); otherwise
-// `node <staged path>`. Kept in sync with aireins-bin.mjs's dispatch table + Claude Code's hook
+// `node <staged path>`. Kept in sync with cagis-bin.mjs's dispatch table + Claude Code's hook
 // event names. Native-only approval: the PreToolUse gate returns allow/deny/ask fast, so a short
 // timeout is enough (no dialog/ladder to wait on).
 export function buildHooksConfig({ cliDir, binaryPath = null }) {
-  // Node and binary modes are now symmetric: every hook routes through aireins-bin's dispatch (the
+  // Node and binary modes are now symmetric: every hook routes through cagis-bin's dispatch (the
   // sole self-executing entry — the individual hook modules only export). Node → `node
-  // "<cli>/aireins-bin.mjs" hook <name>`; binary → `"<binary>" hook <name>`.
-  const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "aireins-bin.mjs"))} hook ${name}`;
+  // "<cli>/cagis-bin.mjs" hook <name>`; binary → `"<binary>" hook <name>`.
+  const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "cagis-bin.mjs"))} hook ${name}`;
   const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
   const cmd = binaryPath ? binCmd : nodeCmd;
   const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end") };
@@ -212,27 +212,27 @@ export function buildHooksConfig({ cliDir, binaryPath = null }) {
   return { hooks };
 }
 
-// Register Reins' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
-// self-loading scripts (~/.aireins/cli/*, which read ~/.aireins/config.json). This is what makes
+// Register CAGIS' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
+// self-loading scripts (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes
 // governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
 // desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
 // (no double-prompts). Backs up settings.json ONCE. Idempotent — safe to re-run after an update.
 function writeSettingsHooks(binaryPath = null) {
-  const cli = join(AIREINS, "cli");
+  const cli = join(CAGIS, "cli");
   const sp = join(HOME, ".claude", "settings.json");
   const s = loadJson(sp, {});
-  try { if (existsSync(sp) && !existsSync(sp + ".pre-aireins.bak")) copyFileSync(sp, sp + ".pre-aireins.bak"); } catch { /* best-effort */ }
+  try { if (existsSync(sp) && !existsSync(sp + ".pre-cagis.bak")) copyFileSync(sp, sp + ".pre-cagis.bak"); } catch { /* best-effort */ }
   const { hooks } = buildHooksConfig({ cliDir: cli, binaryPath });
   s.hooks = hooks;
   // Drop any MCP server we wired in a prior version (ask_human was removed).
-  if (s.mcpServers && s.mcpServers.aireins) { delete s.mcpServers.aireins; if (!Object.keys(s.mcpServers).length) delete s.mcpServers; }
-  s.enabledPlugins = { ...(s.enabledPlugins || {}), "aireins@aireins": false };
+  if (s.mcpServers && s.mcpServers.cagis) { delete s.mcpServers.cagis; if (!Object.keys(s.mcpServers).length) delete s.mcpServers; }
+  s.enabledPlugins = { ...(s.enabledPlugins || {}), "cagis@cagis": false };
   if (typeof s.disableAllHooks === "undefined") s.disableAllHooks = false;
   mkdirSync(dirname(sp), { recursive: true });
   writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
   try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
-  console.log("\nWrote hooks into ~/.claude/settings.json (backup: settings.json.pre-aireins.bak)");
-  console.log("  → approval gate, DLP, inventory/sync" + (binaryPath ? " — via the Reins binary (no Node needed)" : " — via ~/.aireins/cli (self-loading)"));
+  console.log("\nWrote hooks into ~/.claude/settings.json (backup: settings.json.pre-cagis.bak)");
+  console.log("  → approval gate, DLP, inventory/sync" + (binaryPath ? " — via the CAGIS binary (no Node needed)" : " — via ~/.cagis/cli (self-loading)"));
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
 }
 
@@ -242,55 +242,55 @@ function writeSettingsHooks(binaryPath = null) {
 // — with a loud warning). Binary-mode only.
 function stabilizeBinary() {
   const dests = ["/usr/local/bin", join(HOME, ".local", "bin")];
-  if (dests.some((d) => SELF_EXE === join(d, "aireins"))) return SELF_EXE; // already on PATH
+  if (dests.some((d) => SELF_EXE === join(d, "cagis"))) return SELF_EXE; // already on PATH
   for (const d of dests) {
     try {
       mkdirSync(d, { recursive: true });
-      const dest = join(d, "aireins");
+      const dest = join(d, "cagis");
       copyFileSync(SELF_EXE, dest);
       chmodSync(dest, 0o755);
-      console.log(`Installed 'aireins' → ${dest}`);
-      if (d.includes(".local")) console.log(`If 'aireins' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
+      console.log(`Installed 'cagis' → ${dest}`);
+      if (d.includes(".local")) console.log(`If 'cagis' isn't found, add to PATH:\n  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`);
       return dest;
     } catch { /* try next dir */ }
   }
   // Couldn't copy anywhere. If we're running from the installer's TEMP dir, wiring that path would
   // silently fail the gate open after tmp cleanup — refuse (return null → caller aborts). If we're
-  // at some other non-temp location (e.g. Homebrew, an explicit REINS_BIN), that path is stable
+  // at some other non-temp location (e.g. Homebrew, an explicit CAGIS_BIN), that path is stable
   // enough to wire, with a note.
-  const fromTemp = SELF_EXE.startsWith(tmpdir()) || SELF_EXE.includes("reins-install.") || /^\/(tmp|var\/folders)\//.test(SELF_EXE);
+  const fromTemp = SELF_EXE.startsWith(tmpdir()) || SELF_EXE.includes("cagis-install.") || /^\/(tmp|var\/folders)\//.test(SELF_EXE);
   if (fromTemp) return null;
   console.error(`Note: leaving the binary at ${SELF_EXE} (couldn't write /usr/local/bin or ~/.local/bin). Ensure this path is permanent.`);
   return SELF_EXE;
 }
 
-// Interactive (or flag-driven) setup: write ~/.aireins/config.json with the server URL + agent
+// Interactive (or flag-driven) setup: write ~/.cagis/config.json with the server URL + agent
 // token, which the hooks read as the source of truth (so the plugin works even if Claude Code's
 // install prompt didn't fire). Verifies the token against the server before finishing.
 async function configCmd(args) {
-  const cfgPath = join(AIREINS, "config.json");
+  const cfgPath = join(CAGIS, "config.json");
   const cfg = loadJson(cfgPath, {});
   let url = flagVal(args, "--url");
   let token = flagVal(args, "--token");
-  const defaultUrl = cfg.apiBase || "https://test-hrms.setupinsaudi.com/aireins/api";
+  const defaultUrl = cfg.apiBase || "https://test-hrms.setupinsaudi.com/cagis/api";
   // Only prompt when attached to a terminal. Under `curl … | sh` / MDM (non-TTY), NEVER block on a
   // prompt: fall back to the default/existing URL, and require the token to be supplied inline.
   let interactive = false;
   if (url === undefined || token === undefined) {
     if (process.stdin.isTTY) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
-      if (url === undefined) url = (await rl.question(`Reins server URL [${defaultUrl}]: `)).trim() || defaultUrl;
-      if (token === undefined) token = (await rl.question("Reins agent token (Dashboard → My Agent → Generate token): ")).trim();
+      if (url === undefined) url = (await rl.question(`CAGIS server URL [${defaultUrl}]: `)).trim() || defaultUrl;
+      if (token === undefined) token = (await rl.question("CAGIS agent token (Dashboard → My Agent → Generate token): ")).trim();
       rl.close();
       interactive = true;
     } else {
       if (url === undefined) url = defaultUrl;
-      if (token === undefined) { console.error("No token provided (non-interactive). Pass --token (or set ~/.aireins/config.json)."); process.exit(1); }
+      if (token === undefined) { console.error("No token provided (non-interactive). Pass --token (or set ~/.cagis/config.json)."); process.exit(1); }
     }
   }
   url = String(url || defaultUrl).replace(/\/+$/, "");
   if (!token) { console.error("No token provided — config unchanged."); process.exit(1); }
-  mkdirSync(AIREINS, { recursive: true });
+  mkdirSync(CAGIS, { recursive: true });
   writeFileSync(cfgPath, JSON.stringify({ ...cfg, apiBase: url, token }, null, 2), { mode: 0o600 }); // create private (no 0644 window)
   try { chmodSync(cfgPath, 0o600); } catch { /* best-effort */ }
   console.log(`\nSaved ${cfgPath} (chmod 600)`);
@@ -304,7 +304,7 @@ async function configCmd(args) {
   } catch (e) { console.log(`  ⚠ couldn't reach the server: ${String(e?.message || e)}`); }
   if (verified) {
     await registerEndpoint(url, token); // show up in the console right away (best-effort)
-    console.log("\n" + green("✓ Reins is governing this machine.") + " Approval gating + DLP are active for your agents.");
+    console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
   }
   console.log("\nRestart Claude Code so the hooks pick this up.");
   // Non-interactive (MDM/install.sh): a failed verify is a real failure — exit non-zero so the
@@ -314,31 +314,31 @@ async function configCmd(args) {
 }
 
 function help() {
-  console.log("Reins CLI\n");
-  console.log("  aireins config                 set your server URL + agent token (interactive; also --url/--token)");
-  console.log("  aireins reveal RNS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
-  console.log("  aireins scan [--case DIR]      read-only forensic scan of past agent transcripts (threats + DLP; --case writes a tamper-evident bundle)");
-  console.log("  aireins agents                 list AI agents on this machine + whether Reins governs each");
-  console.log("  aireins otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
-  console.log("  aireins sync                   re-run the session sync (inventory / policy / capabilities)");
-  console.log("  aireins status                 server, plugin version, telemetry, vault, capabilities");
-  console.log("  aireins install [--codex] [--token T] [--url U]");
+  console.log("CAGIS CLI\n");
+  console.log("  cagis config                 set your server URL + agent token (interactive; also --url/--token)");
+  console.log("  cagis reveal RNS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
+  console.log("  cagis scan [--case DIR]      read-only forensic scan of past agent transcripts (threats + DLP; --case writes a tamper-evident bundle)");
+  console.log("  cagis agents                 list AI agents on this machine + whether CAGIS governs each");
+  console.log("  cagis otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
+  console.log("  cagis sync                   re-run the session sync (inventory / policy / capabilities)");
+  console.log("  cagis status                 server, plugin version, telemetry, vault, capabilities");
+  console.log("  cagis install [--codex] [--token T] [--url U]");
   console.log("                                 full setup: stage CLI on PATH + hooks/MCP to settings.json (+ Codex with --codex),");
   console.log("                                 then verify + register. --token/--url configure non-interactively (MDM); --no-config to skip");
-  console.log("  aireins help");
+  console.log("  cagis help");
 }
 
-// Exported so aireins-bin.mjs (the sole self-executing entry) dispatches CLI verbs to it. This
-// module never self-executes — `aireins <verb>` runs `aireins-bin.mjs`, which calls runCli.
+// Exported so cagis-bin.mjs (the sole self-executing entry) dispatches CLI verbs to it. This
+// module never self-executes — `cagis <verb>` runs `cagis-bin.mjs`, which calls runCli.
 export function runCli(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "config": return configCmd(rest);
-    case "reveal": return run("aireins-reveal.mjs", rest);
-    case "scan": return run("aireins-scan.mjs", rest);
-    case "agents": return run("aireins-agents.mjs", rest);
-    case "otel": return run("aireins-otel-setup.mjs", rest);
-    case "sync": return run("aireins-bin.mjs", ["hook", "inventory", ...rest]);
+    case "reveal": return run("cagis-reveal.mjs", rest);
+    case "scan": return run("cagis-scan.mjs", rest);
+    case "agents": return run("cagis-agents.mjs", rest);
+    case "otel": return run("cagis-otel-setup.mjs", rest);
+    case "sync": return run("cagis-bin.mjs", ["hook", "inventory", ...rest]);
     case "status": return status();
     case "install": return install(rest);
     default: return help();

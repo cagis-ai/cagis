@@ -16,10 +16,10 @@ const member = { role: "member", orgId: "org1", sub: "u2", username: "bob" };
 const noop = { record: async () => {} };
 
 test("assertGatewayService: throws without/with-wrong secret, passes when it matches", () => {
-  process.env.AIREINS_GATEWAY_SECRET = "svc-secret-123";
+  process.env.CAGIS_GATEWAY_SECRET = "svc-secret-123";
   assert.throws(() => assertGatewayService({ headers: {} }));
-  assert.throws(() => assertGatewayService({ headers: { "x-reins-service": "wrong-length" } }));
-  assert.doesNotThrow(() => assertGatewayService({ headers: { "x-reins-service": "svc-secret-123" } }));
+  assert.throws(() => assertGatewayService({ headers: { "x-cagis-service": "wrong-length" } }));
+  assert.doesNotThrow(() => assertGatewayService({ headers: { "x-cagis-service": "svc-secret-123" } }));
 });
 
 test("PolicyController: non-admin is forbidden from admin mutations", async () => {
@@ -58,7 +58,7 @@ test("UsersController.setPlan: non-admin forbidden", async () => {
 });
 
 test("UsersController: token reveal is rate-limited (per-target cap → 429)", async () => {
-  const c = new UsersController({ revealToken: async () => "aia_tok" }, noop);
+  const c = new UsersController({ revealToken: async () => "cagis_tok" }, noop);
   let ok = 0, throttled = 0;
   for (let i = 0; i < 12; i++) {
     try { await c.revealMyToken({ user: { role: "member", orgId: "org1", sub: "rl-target", username: "x" } }); ok++; }

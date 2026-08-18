@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// aireins scan — READ-ONLY retroactive scan of on-disk agent transcripts.
+// cagis scan — READ-ONLY retroactive scan of on-disk agent transcripts.
 //
-// Reconstructs the tool calls an agent ALREADY made (before/without Reins gating) from its local
+// Reconstructs the tool calls an agent ALREADY made (before/without CAGIS gating) from its local
 // session artifacts and runs the SAME local threat + DLP detection over them — so a CISO onboarding
 // a machine can answer "what has this agent already done here?". It NEVER executes anything and
 // (when reporting to a server, a follow-up) would send only metadata — detector/threat ids + counts,
@@ -97,10 +97,10 @@ export function buildCaseBundle(scanned, meta = {}) {
   const total = aggregate(scanned.map((s) => s.result));
   const findings = {
     schemaVersion: "1.0",
-    kind: "reins.case-bundle.findings",
+    kind: "cagis.case-bundle.findings",
     generatedAt: meta.generatedAt || null,
     host: meta.host || null,
-    tool: "aireins-scan",
+    tool: "cagis-scan",
     totals: {
       toolCalls: total.toolCalls,
       bySeverity: total.bySeverity,
@@ -113,10 +113,10 @@ export function buildCaseBundle(scanned, meta = {}) {
   const findingsJson = JSON.stringify(findings, null, 2);
   const manifest = {
     schemaVersion: "1.0",
-    kind: "reins.case-bundle.manifest",
+    kind: "cagis.case-bundle.manifest",
     generatedAt: meta.generatedAt || null,
     host: meta.host || null,
-    tool: "aireins-scan",
+    tool: "cagis-scan",
     files: [{ name: "findings.json", sha256: sha256(findingsJson), bytes: Buffer.byteLength(findingsJson) }],
     sourceCount: scanned.length,
   };
@@ -145,7 +145,7 @@ export function findTranscripts(root) {
 }
 
 function main() {
-  const root = process.env.AIREINS_TRANSCRIPTS_DIR || join(homedir(), ".claude", "projects");
+  const root = process.env.CAGIS_TRANSCRIPTS_DIR || join(homedir(), ".claude", "projects");
   if (!existsSync(root)) { console.log(`No Claude Code transcripts at ${root}`); return; }
   const transcripts = findTranscripts(root);
   const perProject = new Map();
@@ -162,7 +162,7 @@ function main() {
     g.push(res); perProject.set(project, g);
   }
   const total = aggregate(allResults);
-  console.log(`Reins retroactive scan — ${transcripts.length} transcript(s) across ${perProject.size} project(s)\n`);
+  console.log(`CAGIS retroactive scan — ${transcripts.length} transcript(s) across ${perProject.size} project(s)\n`);
   for (const [project, results] of [...perProject.entries()].sort()) {
     const a = aggregate(results);
     const flagged = a.threats.length + a.dlp.length;

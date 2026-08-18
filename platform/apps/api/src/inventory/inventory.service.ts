@@ -4,7 +4,7 @@ import { Device, Asset, User } from "../models";
 import { generateId } from "../common/crypto";
 
 // Inventory of AI assets (agents/skills/MCP/hooks/automations) reported per-machine by the
-// Reins plugin. Org-scoped; upserts by (org, hostname) and (org, device, type, name).
+// CAGIS plugin. Org-scoped; upserts by (org, hostname) and (org, device, type, name).
 @Injectable()
 export class InventoryService {
   constructor(

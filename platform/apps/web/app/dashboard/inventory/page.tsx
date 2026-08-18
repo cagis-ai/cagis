@@ -149,7 +149,7 @@ export default function InventoryPage() {
                 {shown.length === 0 && (
                   <TR><TD colSpan={7} className="text-center text-muted-foreground py-8">
                     {assets.length === 0
-                      ? "No assets yet. Install the Reins plugin on a machine — it reports inventory on each session start."
+                      ? "No assets yet. Install the CAGIS plugin on a machine — it reports inventory on each session start."
                       : "No assets match the current filter."}
                   </TD></TR>
                 )}

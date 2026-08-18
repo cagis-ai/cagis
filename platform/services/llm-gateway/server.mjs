@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// Reins LLM gateway — a model-API proxy that sits between coding tools and the providers, so a
+// CAGIS LLM gateway — a model-API proxy that sits between coding tools and the providers, so a
 // tenant can opt into RESILIENCE + cost routing on their own terms. Default = passthrough to the
 // tenant's primary provider; it only reroutes when a scenario the tenant enabled fires (primary
-// unavailable / rate-limited → fallback chain). Complements Reins' tool-call governance.
+// unavailable / rate-limited → fallback chain). Complements CAGIS' tool-call governance.
 // See platform/docs/llm-gateway-design.md.
 //
 // Integration: set in the coding tool
-//   ANTHROPIC_BASE_URL = https://<host>/aireins/llm
-//   ANTHROPIC_API_KEY  = <your Reins agent token>     (the gateway swaps in the real provider key)
-// The gateway reads the agent token, fetches the org's routingPolicy from Reins (POST /v1/routing,
-// authenticated with the shared AIREINS_GATEWAY_SECRET so a bare employee token can't pull provider
+//   ANTHROPIC_BASE_URL = https://<host>/cagis/llm
+//   ANTHROPIC_API_KEY  = <your CAGIS agent token>     (the gateway swaps in the real provider key)
+// The gateway reads the agent token, fetches the org's routingPolicy from CAGIS (POST /v1/routing,
+// authenticated with the shared CAGIS_GATEWAY_SECRET so a bare employee token can't pull provider
 // keys), proxies the Anthropic Messages request to the primary, and on failure (5xx / 429 /
 // timeout / connection) walks the fallback chain. Streaming (SSE) is piped through. Zero deps.
 // MVP: Anthropic-format providers (baseUrl + key); Bedrock/Vertex adapters are phase-2.
@@ -22,15 +22,15 @@ import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner 
 import { CircuitBreaker, applyAlias, withinRate } from "./controls.mjs";
 import { createSpool } from "./spool.mjs";
 
-const PORT = Number(process.env.PORT || process.env.AIREINS_LLM_PORT || 8093);
-const REINS_BASE = String(process.env.AIREINS_API_BASE || "https://test-hrms.setupinsaudi.com/aireins/api").replace(/\/+$/, "");
-const GW_SECRET = process.env.AIREINS_GATEWAY_SECRET || ""; // shared with the API; proves "I am the gateway" on /v1/routing
-const CONNECT_TIMEOUT_MS = Number(process.env.AIREINS_LLM_CONNECT_TIMEOUT_MS || 30_000); // first-byte timeout (stream may run long after)
-const MAX_BODY = Number(process.env.AIREINS_LLM_MAX_BODY || 10 * 1024 * 1024); // 10 MB request cap
+const PORT = Number(process.env.PORT || process.env.CAGIS_LLM_PORT || 8093);
+const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://test-hrms.setupinsaudi.com/cagis/api").replace(/\/+$/, "");
+const GW_SECRET = process.env.CAGIS_GATEWAY_SECRET || ""; // shared with the API; proves "I am the gateway" on /v1/routing
+const CONNECT_TIMEOUT_MS = Number(process.env.CAGIS_LLM_CONNECT_TIMEOUT_MS || 30_000); // first-byte timeout (stream may run long after)
+const MAX_BODY = Number(process.env.CAGIS_LLM_MAX_BODY || 10 * 1024 * 1024); // 10 MB request cap
 const POLICY_TTL_MS = 30_000;
 const policyCache = new Map(); // sha256(agentToken) -> { policy, exp }
-// Fast-fail the control-plane fetch when Reins is down (else every request eats the 6s timeout).
-const policyBreaker = new CircuitBreaker(Number(process.env.AIREINS_LLM_CB_THRESHOLD || 4), Number(process.env.AIREINS_LLM_CB_COOLDOWN_MS || 15_000));
+// Fast-fail the control-plane fetch when CAGIS is down (else every request eats the 6s timeout).
+const policyBreaker = new CircuitBreaker(Number(process.env.CAGIS_LLM_CB_THRESHOLD || 4), Number(process.env.CAGIS_LLM_CB_COOLDOWN_MS || 15_000));
 const hashTok = (t) => createHash("sha256").update(String(t)).digest("hex");
 
 function bearer(req) {
@@ -41,7 +41,7 @@ function bearer(req) {
 
 // Reject baseUrls that would let an admin exfiltrate the provider key or reach internal services
 // (SSRF). Require HTTPS; block loopback/private/link-local/metadata. Returns the origin or null.
-const ALLOW_INSECURE = process.env.AIREINS_LLM_ALLOW_INSECURE === "1"; // dev/test ONLY — allow http/localhost
+const ALLOW_INSECURE = process.env.CAGIS_LLM_ALLOW_INSECURE === "1"; // dev/test ONLY — allow http/localhost
 function safeBaseUrl(base) {
   try {
     const u = new URL(base);
@@ -55,7 +55,7 @@ function safeBaseUrl(base) {
   } catch { return null; }
 }
 
-// Fetch the org routing policy from Reins. Returns { policy } | { error: "auth" | "unavailable" }.
+// Fetch the org routing policy from CAGIS. Returns { policy } | { error: "auth" | "unavailable" }.
 async function getPolicy(token) {
   const key = hashTok(token);
   const c = policyCache.get(key);
@@ -66,7 +66,7 @@ async function getPolicy(token) {
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 6000);
-    const r = await fetch(REINS_BASE + "/v1/routing", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-reins-service": GW_SECRET, "content-type": "application/json" }, body: "{}", signal: ctrl.signal });
+    const r = await fetch(CAGIS_BASE + "/v1/routing", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-cagis-service": GW_SECRET, "content-type": "application/json" }, body: "{}", signal: ctrl.signal });
     clearTimeout(t);
     if (r.status === 401 || r.status === 403) { policyBreaker.success(); return { error: "auth" }; } // reachable + definitive
     if (!r.ok) { policyBreaker.failure(); return c ? { policy: c.policy } : { error: "unavailable" }; }
@@ -109,7 +109,7 @@ function providerRequest(provider, origin, bodyBuf, clientHeaders, signal, api =
     });
   }
   if (provider.type && provider.type !== "anthropic") {
-    return Promise.resolve(new Response(JSON.stringify({ type: "error", error: { type: "reins_provider_unsupported", message: `provider type '${provider.type}' not yet supported (P2b: Bedrock/Vertex signing)` } }), { status: 501, headers: { "content-type": "application/json" } }));
+    return Promise.resolve(new Response(JSON.stringify({ type: "error", error: { type: "cagis_provider_unsupported", message: `provider type '${provider.type}' not yet supported (P2b: Bedrock/Vertex signing)` } }), { status: 501, headers: { "content-type": "application/json" } }));
   }
   const headers = { "content-type": "application/json", "anthropic-version": clientHeaders["anthropic-version"] || "2023-06-01", "x-api-key": provider.key };
   if (clientHeaders["anthropic-beta"]) headers["anthropic-beta"] = clientHeaders["anthropic-beta"];
@@ -129,15 +129,15 @@ function forceOpenAiStreamUsage(bodyBuf) {
   return bodyBuf;
 }
 
-// Deliver one usage record to Reins. Throws on failure so the spool retries it. Auth = the
+// Deliver one usage record to CAGIS. Throws on failure so the spool retries it. Auth = the
 // caller's agent token + the shared service secret (same trust as POST /v1/routing).
 async function sendUsage({ token, body }) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 5000);
   try {
-    const r = await fetch(REINS_BASE + "/v1/llm/usage", {
+    const r = await fetch(CAGIS_BASE + "/v1/llm/usage", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-reins-service": GW_SECRET },
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-cagis-service": GW_SECRET },
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
@@ -173,7 +173,7 @@ const isRetryable = (status) => status >= 500 || status === 429 || status === 40
 // Return the client error to send when hard-blocked, else null (allowed — warn mode still proceeds).
 function budgetError(policy) {
   const b = policy && policy.budget;
-  if (b && b.blocked) return { code: 429, type: "reins_budget_exceeded", message: b.reason || "LLM budget exceeded for your org." };
+  if (b && b.blocked) return { code: 429, type: "cagis_budget_exceeded", message: b.reason || "LLM budget exceeded for your org." };
   return null;
 }
 const errJson = (res, code, type, message) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type, message } }));
@@ -191,30 +191,30 @@ const server = createServer(async (req, res) => {
   if (req.method === "GET" && path.endsWith("/healthz")) { res.writeHead(200).end("ok"); return; }
   // Dialect is chosen by the path: OpenAI clients hit /v1/chat/completions, Anthropic /v1/messages.
   const api = path.endsWith("/v1/chat/completions") ? "openai" : path.endsWith("/v1/messages") ? "anthropic" : null;
-  if (req.method !== "POST" || !api) { errJson(res, 404, "not_found", "Reins LLM gateway: POST /v1/messages (Anthropic) or /v1/chat/completions (OpenAI)."); return; }
+  if (req.method !== "POST" || !api) { errJson(res, 404, "not_found", "CAGIS LLM gateway: POST /v1/messages (Anthropic) or /v1/chat/completions (OpenAI)."); return; }
   // Emit errors in the caller's dialect so its SDK can parse them.
   const emitErr = (code, type, message) => api === "openai"
     ? res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify({ error: { message, type, code: type } }))
     : errJson(res, code, type, message);
 
   const token = bearer(req);
-  if (!token) { emitErr(401, "authentication_error", "Set your Reins agent token as the API key."); return; }
+  if (!token) { emitErr(401, "authentication_error", "Set your CAGIS agent token as the API key."); return; }
   const { policy, error } = await getPolicy(token);
-  if (error === "auth") { emitErr(401, "authentication_error", "Reins: token rejected."); return; }
-  if (error === "unavailable" || !policy) { emitErr(503, "reins_unavailable", "Reins routing service unavailable — try again."); return; }
-  if (!policy.enabled) { emitErr(503, "reins_routing_disabled", "Reins routing is off for your org — point the client at the provider directly."); return; }
+  if (error === "auth") { emitErr(401, "authentication_error", "CAGIS: token rejected."); return; }
+  if (error === "unavailable" || !policy) { emitErr(503, "cagis_unavailable", "CAGIS routing service unavailable — try again."); return; }
+  if (!policy.enabled) { emitErr(503, "cagis_routing_disabled", "CAGIS routing is off for your org — point the client at the provider directly."); return; }
   const be = budgetError(policy);
   if (be) { emitErr(be.code, be.type, be.message); return; } // hard budget block (warn mode falls through)
   // P3b quota: per-org requests/minute (0/absent = unlimited). Keyed by token hash.
-  if (!withinRate(hashTok(token), Number(policy.rateLimitPerMin) || 0)) { emitErr(429, "reins_rate_limited", "Request rate limit exceeded for your org — slow down."); return; }
+  if (!withinRate(hashTok(token), Number(policy.rateLimitPerMin) || 0)) { emitErr(429, "cagis_rate_limited", "Request rate limit exceeded for your org — slow down."); return; }
 
   const chain = resolveChain(policy, api);
-  if (!chain.length) { emitErr(502, "reins_no_providers", `No usable ${api} providers configured in your routing policy.`); return; }
+  if (!chain.length) { emitErr(502, "cagis_no_providers", `No usable ${api} providers configured in your routing policy.`); return; }
 
   let bodyBuf;
   try { bodyBuf = await readBody(req); } catch { emitErr(413, "request_too_large", `Request body exceeds ${MAX_BODY} bytes.`); return; }
   const clientHeaders = { "anthropic-version": req.headers["anthropic-version"], "anthropic-beta": req.headers["anthropic-beta"] };
-  // P3b model alias: rewrite a friendly model name (e.g. reins-fast) per the org's policy.aliases.
+  // P3b model alias: rewrite a friendly model name (e.g. cagis-fast) per the org's policy.aliases.
   const aliasBody = applyAlias(bodyBuf, policy.aliases).body;
   const outBody = api === "openai" ? forceOpenAiStreamUsage(aliasBody) : aliasBody; // + force usage in OpenAI streams
   const defaultOrigin = api === "openai" ? "https://api.openai.com" : "https://api.anthropic.com";
@@ -233,7 +233,7 @@ const server = createServer(async (req, res) => {
     catch (e) { clearTimeout(t); last = `${provider.name}→${e?.message || e}`; continue; }
     if (isRetryable(up.status) && i < chain.length - 1) { last = `${provider.name}→HTTP ${up.status}`; continue; } // failover before streaming starts
     const ct = up.headers.get("content-type") || "application/json";
-    const headers = { "content-type": ct, "x-reins-provider": provider.name, ...(policy.budget && policy.budget.over ? { "x-reins-budget": "over" } : {}) };
+    const headers = { "content-type": ct, "x-cagis-provider": provider.name, ...(policy.budget && policy.budget.over ? { "x-cagis-budget": "over" } : {}) };
     for (const h of RELAY_HEADERS) { const v = up.headers.get(h); if (v) headers[h] = v; }
     res.writeHead(up.status, headers);
     const started = Date.now();
@@ -269,7 +269,7 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
-  emitErr(502, "reins_all_providers_failed", `All providers failed (last: ${last}).`);
+  emitErr(502, "cagis_all_providers_failed", `All providers failed (last: ${last}).`);
   // Every attempt failed — record the call so failover exhaustion shows up in reliability analytics.
   reportCall(token, null, { outcome: "error", status: 502, attempts: attempt || chain.length, error: last, dedupeKey: callId });
 });
@@ -280,6 +280,6 @@ server.headersTimeout = 76_000;
 
 // Only listen when run directly (`node server.mjs`); importing for tests does not start a server.
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) server.listen(PORT, () => console.log(`[reins-llm-gateway] :${PORT} → Reins ${REINS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
+if (isMain) server.listen(PORT, () => console.log(`[cagis-llm-gateway] :${PORT} → CAGIS ${CAGIS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
 
 export { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage, budgetError }; // exported for unit tests

@@ -4,12 +4,12 @@
 model, server-side `actor_ids[]` allow-list with fail-closed sync, `hosted_visibility` capability,
 Activity page. Verified locally except the live Anthropic fetch (needs a real Compliance key +
 employees whose emails match their Claude accounts). Spec confirmed against the live docs.
-**Goal:** give Reins an org-wide *visibility* layer for the surfaces it cannot enforce on
+**Goal:** give CAGIS an org-wide *visibility* layer for the surfaces it cannot enforce on
 (claude.ai web, Claude Desktop/Mobile "Chat"), by ingesting Anthropic's **Compliance API**
 into the dashboard alongside the rich Claude Code telemetry it already has.
 
 This is **visibility, not enforcement.** It does not add gating, DLP, or tokenization to hosted
-surfaces — those remain Claude-Code-only (see `reins-coverage-matrix.html`). It closes the
+surfaces — those remain Claude-Code-only (see `cagis-coverage-matrix.html`). It closes the
 "what is my org doing on claude.ai?" blind spot with admin + resource activity metadata.
 
 ## 0. Product decisions (locked)
@@ -27,7 +27,7 @@ surfaces — those remain Claude-Code-only (see `reins-coverage-matrix.html`). I
   allow-list**, so the poller requests **only the enabled employees' Anthropic user-ids** and the
   provider returns only their events. Disabled employees' activity is never transmitted to us — not
   "fetched then dropped." **Fail-closed:** if the actor filter is missing/rejected or no ids resolve,
-  store nothing. Requires a one-time **email → user_id** resolution (Reins keys employees by email;
+  store nothing. Requires a one-time **email → user_id** resolution (CAGIS keys employees by email;
   the filter is by `user_id`). (See §4.)
 
 ---
@@ -86,7 +86,7 @@ Anthropic Compliance API ──(admin key, poll)──▶ compliance.poller.ts
 ```
 ComplianceEvent
   id          uuid (pk)
-  orgId       uuid           -- Reins tenant
+  orgId       uuid           -- CAGIS tenant
   externalId  text (unique)  -- Anthropic event id → dedupe / idempotent upsert
   ts          timestamptz    -- event time (indexed)
   actor       text           -- email / member id who acted

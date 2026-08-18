@@ -1,7 +1,7 @@
-# Reins governance for claude.ai / Chat / Cowork (hosted surfaces)
+# CAGIS governance for claude.ai / Chat / Cowork (hosted surfaces)
 
 Status: **design + MVP** (branch `feat/hosted-surface-governance`). The Claude Code surfaces
-(CLI / desktop Code tab / IDE) already have **full preventive** governance via Reins hooks. This
+(CLI / desktop Code tab / IDE) already have **full preventive** governance via CAGIS hooks. This
 doc covers extending governance to the **hosted** surfaces — claude.ai (web), the desktop **Chat**
 tab, and **Cowork** — which have **no client-side hook/plugin extension point**.
 
@@ -44,12 +44,12 @@ patterns fit inside the timeout:
 | Layer | Mechanism | Surfaces | Status |
 |---|---|---|---|
 | **1. Detective / visibility** | Compliance API (conversations/actions → DLP scan, audit, alert) + Analytics API (usage/cost/adoption) | claude.ai / Chat / Cowork | **mostly built** (pollers exist) — needs a dedicated dashboard view |
-| **2. Preventive (MCP-routed tools)** | Reins **remote MCP gateway** connector → per-call policy decision (allow / deny / ask) | claude.ai / Chat / Cowork | **MVP this branch** (`platform/services/mcp-gateway`) |
+| **2. Preventive (MCP-routed tools)** | CAGIS **remote MCP gateway** connector → per-call policy decision (allow / deny / ask) | claude.ai / Chat / Cowork | **MVP this branch** (`platform/services/mcp-gateway`) |
 | **3. Admin policy** | Enterprise admin: allowed connectors, retention, SSO/SCIM | org-wide | Anthropic-native (out of scope) |
 
 **Honest positioning:** Claude Code = *preventive* control plane (gate every side-effecting tool
 in real time). Hosted surfaces = *governance via visibility* (Compliance/Analytics) **plus**
-*preventive only for tools that flow through the Reins MCP gateway*. We must NOT promise a
+*preventive only for tools that flow through the CAGIS MCP gateway*. We must NOT promise a
 per-action approval dialog on claude.ai — only Claude Code can do that.
 
 ## Layer 1 — Hosted-surface governance dashboard
@@ -61,7 +61,7 @@ Surface the data the Compliance + Analytics pollers already ingest, filtered to 
 Detective controls — monitor, audit, alert. New page: `app/dashboard/hosted-governance`.
 Gated to Enterprise plan (the Compliance/Analytics connectors are Enterprise-only).
 
-## Layer 2 — Reins MCP gateway (remote connector)
+## Layer 2 — CAGIS MCP gateway (remote connector)
 
 A publicly-reachable **remote MCP server** (Streamable HTTP + OAuth) an org adds as a custom
 connector in claude.ai/Cowork. For each tool call it:
@@ -78,7 +78,7 @@ tools). Built-in Claude tools remain ungateable on hosted surfaces — observe v
 `initialize` / `tools/list` / `tools/call`. Two ways to expose gated tools, sharing one gate:
 - **Inline tools** (`INLINE_TOOLS` registry) — the recommended path for tools **you** own: define a
   tool + handler; gating runs automatically and your handler executes only after it passes. No proxy.
-- **Upstream-proxy mode** (`AIREINS_UPSTREAM_CMD`) — for MCP servers you DON'T control: spawns a real
+- **Upstream-proxy mode** (`CAGIS_UPSTREAM_CMD`) — for MCP servers you DON'T control: spawns a real
   stdio upstream, re-exposes its tools, gates each call before forwarding; `deny`/timeout never
   reaches the upstream.
 Production follow-ups: full OAuth dialog, SSE streaming, HTTP-upstream + per-user upstream auth,

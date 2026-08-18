@@ -1,13 +1,13 @@
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000";
 
 export function getToken(): string | null {
-  return typeof window !== "undefined" ? localStorage.getItem("aia_token") : null;
+  return typeof window !== "undefined" ? localStorage.getItem("cagis_token") : null;
 }
 export function setToken(t: string) {
-  localStorage.setItem("aia_token", t);
+  localStorage.setItem("cagis_token", t);
 }
 export function clearToken() {
-  localStorage.removeItem("aia_token");
+  localStorage.removeItem("cagis_token");
 }
 
 export async function api(path: string, opts: RequestInit = {}): Promise<Response> {

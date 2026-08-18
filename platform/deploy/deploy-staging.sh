@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# Reins — staging deploy (repeatable). Run ON THE SERVER as root (or with sudo).
+# CAGIS — staging deploy (repeatable). Run ON THE SERVER as root (or with sudo).
 #
-#   sudo /srv/AIReins/platform/deploy/deploy-staging.sh
+#   sudo /srv/CAGIS/platform/deploy/deploy-staging.sh
 #
 # This ships UPDATES: pull → unit tests (gate) → migrate DB → install (npm ci) → build api+web
 # → chown → restart (api + web + gateways) → health. Aborts BEFORE touching the DB or services
 # if the security-critical unit tests fail.
 # FIRST-TIME server setup (Postgres restore, systemd units, nginx + TLS, the nginx
 # `proxy_read_timeout 600s` long-poll fix, and channel credentials) is in platform/DEPLOY.md.
-# The gateway units + their nginx locations (`/aireins/mcp`, and `/aireins/llm` — the LLM one needs
+# The gateway units + their nginx locations (`/cagis/mcp`, and `/cagis/llm` — the LLM one needs
 # client_max_body_size + streaming/long timeouts): platform/services/{mcp,llm}-gateway/README.md.
 # (their restart/health here are soft — skipped until each unit is installed; this script also
 # probes the PUBLIC nginx route for each so a missing location block shows up in the summary).
 #
 # Channel delivery + secrets are configured in apps/api/.env and the dashboard — NOT here.
 # Required env in apps/api/.env: DATABASE_URL, SESSION_SECRET (prod fail-fast if weak),
-# AIREINS_GATEWAY_SECRET (must match the gateway units, else LLM routing fails closed), API_PORT, and the
+# CAGIS_GATEWAY_SECRET (must match the gateway units, else LLM routing fails closed), API_PORT, and the
 # ENABLE_*_DELIVERY / TWILIO_PUBLIC_BASE / TEAMS_VALIDATE_JWT flags (see apps/api/.env.example).
 # (HOOKS_DIR is optional — the /download endpoint defaults to the repo's plugin/hooks/.)
 set -euo pipefail
 
-REPO="${REPO:-/srv/AIReins}"
+REPO="${REPO:-/srv/CAGIS}"
 PLATFORM="$REPO/platform"
-SERVICE_USER="${SERVICE_USER:-aireins}"
-API_BASE="${NEXT_PUBLIC_API_URL:-https://test-hrms.setupinsaudi.com/aireins/api}"
-BASE_PATH_VAL="${BASE_PATH:-/aireins}"
+SERVICE_USER="${SERVICE_USER:-cagis}"
+API_BASE="${NEXT_PUBLIC_API_URL:-https://test-hrms.setupinsaudi.com/cagis/api}"
+BASE_PATH_VAL="${BASE_PATH:-/cagis}"
 API_PORT="${API_PORT:-8091}"
-GATEWAY_PORT="${AIREINS_GATEWAY_PORT:-8092}"
+GATEWAY_PORT="${CAGIS_GATEWAY_PORT:-8092}"
 
 say() { printf '\n==> %s\n' "$*"; }
 
@@ -59,17 +59,17 @@ cd "$PLATFORM"
 # Reproducible install from the committed lockfile (avoids the dependency-drift class of bugs).
 # Falls back to `npm install` if the lockfile is out of sync, with a warning to reconcile it.
 npm ci --no-audit --no-fund || { echo "WARN: 'npm ci' failed (lockfile drift?) — falling back to 'npm install'. Reconcile platform/package-lock.json."; npm install --no-audit --no-fund; }
-npm --workspace @aireins/api run build
-npm --workspace @aireins/api run test:api   # controller unit tests (needs dist/; aborts deploy on failure)
-BASE_PATH="$BASE_PATH_VAL" NEXT_PUBLIC_API_URL="$API_BASE" npm --workspace @aireins/web run build
+npm --workspace @cagis/api run build
+npm --workspace @cagis/api run test:api   # controller unit tests (needs dist/; aborts deploy on failure)
+BASE_PATH="$BASE_PATH_VAL" NEXT_PUBLIC_API_URL="$API_BASE" npm --workspace @cagis/web run build
 
 say "Restore service-user ownership ($SERVICE_USER)"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$REPO"
 
 say "Restart services"
-systemctl restart aireins-api aireins-web
+systemctl restart cagis-api cagis-web
 # Add-on gateways — soft: only restart the ones whose unit is installed.
-for unit in aireins-mcp-gateway aireins-llm-gateway; do
+for unit in cagis-mcp-gateway cagis-llm-gateway; do
   if systemctl cat "$unit" >/dev/null 2>&1; then systemctl restart "$unit"; else echo "($unit not installed yet — see platform/services/*/README.md; skipping)"; fi
 done
 
@@ -81,7 +81,7 @@ for i in $(seq 1 30); do
 done
 if [ "$ok" != 1 ]; then
   echo "ERROR: API did not become healthy"
-  journalctl -u aireins-api -n 40 --no-pager || true
+  journalctl -u cagis-api -n 40 --no-pager || true
   exit 1
 fi
 
@@ -91,17 +91,17 @@ gw_health() {  # $1=unit $2=port → echoes status
   for i in $(seq 1 15); do if curl -fsS "http://127.0.0.1:$2/healthz" >/dev/null 2>&1; then echo "ok on :$2"; return; fi; sleep 1; done
   echo "UNHEALTHY"; journalctl -u "$1" -n 20 --no-pager || true
 }
-MCP_STATUS="$(gw_health aireins-mcp-gateway "${GATEWAY_PORT}")"
-LLM_STATUS="$(gw_health aireins-llm-gateway "${LLM_GATEWAY_PORT:-8093}")"
+MCP_STATUS="$(gw_health cagis-mcp-gateway "${GATEWAY_PORT}")"
+LLM_STATUS="$(gw_health cagis-llm-gateway "${LLM_GATEWAY_PORT:-8093}")"
 
-# Public route THROUGH nginx — surfaces a missing/misconfigured /aireins/{mcp,llm} location so
-# `export ANTHROPIC_BASE_URL=.../aireins/llm` actually resolves. Soft (never fails the deploy).
+# Public route THROUGH nginx — surfaces a missing/misconfigured /cagis/{mcp,llm} location so
+# `export ANTHROPIC_BASE_URL=.../cagis/llm` actually resolves. Soft (never fails the deploy).
 pub_health() {  # $1=unit $2=public-healthz-url → status
   systemctl cat "$1" >/dev/null 2>&1 || { echo "n/a (unit not installed)"; return; }
   if curl -fsS -o /dev/null "$2" 2>/dev/null; then echo "reachable"; else echo "NOT REACHABLE — add the nginx location + 'nginx -t && systemctl reload nginx' (see the unit's README)"; fi
 }
-MCP_PUB="$(pub_health aireins-mcp-gateway "${API_BASE%/api}/mcp/healthz")"
-LLM_PUB="$(pub_health aireins-llm-gateway "${API_BASE%/api}/llm/healthz")"
+MCP_PUB="$(pub_health cagis-mcp-gateway "${API_BASE%/api}/mcp/healthz")"
+LLM_PUB="$(pub_health cagis-llm-gateway "${API_BASE%/api}/llm/healthz")"
 
 printf '\nDeploy complete.\n  API         : %s/healthz\n  Web         : %s\n  MCP gateway : %s   | public %s/mcp : %s\n  LLM gateway : %s   | public %s/llm : %s\n' \
   "$API_BASE" "${API_BASE%/api}" \

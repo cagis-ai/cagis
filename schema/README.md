@@ -1,7 +1,7 @@
-# Reins wire schema
+# CAGIS wire schema
 
 Versioned JSON Schemas for the **agent-agnostic governance contract** — the wire format an endpoint
-adapter speaks to Reins to govern an AI coding agent's tool calls. This is what makes Reins
+adapter speaks to CAGIS to govern an AI coding agent's tool calls. This is what makes CAGIS
 *AI-agent* governance rather than *Claude-Code* governance: any harness that maps its native pre-tool
 event to this shape can be gated, audited, and DLP-scanned by the same server.
 
@@ -27,8 +27,8 @@ CISO can attribute activity per agent across the fleet.
 
 - **Claude Code** — `plugin/hooks/claude-approval-hook-v2.mjs` (PreToolUse hook). `describe()` maps
   each tool's input to `subject`/`summary`/`risk`; `scanText` produces `dlp[]`.
-- **Codex** — same hook via `plugin/adapters/codex/` with `AIREINS_SOURCE=codex` (deny-only mode).
-- **Retroactive** — `plugin/hooks/aireins-scan.mjs` reconstructs the same request shape from on-disk
+- **Codex** — same hook via `plugin/adapters/codex/` with `CAGIS_SOURCE=codex` (deny-only mode).
+- **Retroactive** — `plugin/hooks/cagis-scan.mjs` reconstructs the same request shape from on-disk
   transcripts for a read-only backfill.
 
 A new harness needs only: read its pre-tool event → build a `governance-request` → POST it → enforce
