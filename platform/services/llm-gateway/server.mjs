@@ -153,14 +153,22 @@ const usageSpool = createSpool(sendUsage);
 // error (provider failure / all-failed). Price only when the response carried a model+usage; an
 // error/partial row still records the call (tokens 0) so error rate and retry cost are visible.
 // Durable: a failed POST is spooled and retried, deduped server-side by dedupe_key. Never throws.
-function reportCall(token, provider, { usage, latencyMs, outcome, status, attempts, error, dedupeKey }) {
+function reportCall(token, provider, { usage, latencyMs, outcome, status, attempts, error, dedupeKey, aliasedFrom }) {
   const priced = usage && usage.model ? costFor(usage.model, usage) : { costUsd: 0, matched: false };
+  // Cost-optimization savings: when routing substituted a cheaper model, credit (baseline − actual).
+  // Only when BOTH the baseline and the actual model priced (else we can't compute a real delta).
+  let savedUsd = 0, baselineModel = null;
+  if (aliasedFrom && usage && usage.model && aliasedFrom !== usage.model) {
+    const baseline = costFor(aliasedFrom, usage);
+    if (baseline.matched && priced.matched) { savedUsd = Math.max(0, +(baseline.costUsd - priced.costUsd).toFixed(6)); baselineModel = aliasedFrom; }
+  }
   const body = {
     dedupe_key: dedupeKey,
     provider: provider?.name || null, providerType: provider?.type || "anthropic", model: usage?.model || null,
     input_tokens: usage?.input_tokens || 0, output_tokens: usage?.output_tokens || 0,
     cache_read_tokens: usage?.cache_read_tokens || 0, cache_write_tokens: usage?.cache_write_tokens || 0,
-    cost_usd: priced.costUsd, cost_matched: priced.matched, latency_ms: latencyMs || 0, channel: "cli",
+    cost_usd: priced.costUsd, cost_matched: priced.matched, saved_usd: savedUsd, baseline_model: baselineModel,
+    latency_ms: latencyMs || 0, channel: "cli",
     outcome: outcome || "ok", status: status || 0, attempts: attempts || 1, error: error ? String(error).slice(0, 300) : null,
   };
   usageSpool.report({ token, body }); // fire-and-forget; durably retried on failure
@@ -215,7 +223,9 @@ const server = createServer(async (req, res) => {
   try { bodyBuf = await readBody(req); } catch { emitErr(413, "request_too_large", `Request body exceeds ${MAX_BODY} bytes.`); return; }
   const clientHeaders = { "anthropic-version": req.headers["anthropic-version"], "anthropic-beta": req.headers["anthropic-beta"] };
   // P3b model alias: rewrite a friendly model name (e.g. cagis-fast) per the org's policy.aliases.
-  const aliasBody = applyAlias(bodyBuf, policy.aliases).body;
+  const aliasResult = applyAlias(bodyBuf, policy.aliases);
+  const aliasBody = aliasResult.body;
+  const aliasedFrom = aliasResult.aliased?.from || null; // the client's requested (baseline) model when substituted
   const outBody = api === "openai" ? forceOpenAiStreamUsage(aliasBody) : aliasBody; // + force usage in OpenAI streams
   const defaultOrigin = api === "openai" ? "https://api.openai.com" : "https://api.anthropic.com";
 
@@ -241,7 +251,7 @@ const server = createServer(async (req, res) => {
     // fall back to our per-call id. Meter exactly once via the `reported` guard.
     const dedupeKey = up.headers.get("request-id") || up.headers.get("x-request-id") || callId;
     let reported = false;
-    const report = (usage, outcome) => { if (reported) return; reported = true; reportCall(token, provider, { usage, latencyMs: Date.now() - started, outcome, status: up.status, attempts: attempt, error: outcome === "error" ? `HTTP ${up.status}` : null, dedupeKey }); };
+    const report = (usage, outcome) => { if (reported) return; reported = true; reportCall(token, provider, { usage, latencyMs: Date.now() - started, outcome, status: up.status, attempts: attempt, error: outcome === "error" ? `HTTP ${up.status}` : null, dedupeKey, aliasedFrom }); };
 
     if (up.status >= 400) {
       // Terminal provider error returned to the client — record it (reliability signal), no tokens.

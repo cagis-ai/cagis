@@ -7,10 +7,10 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import { TrendChart } from "@/components/charts/trend-chart";
-import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info } from "lucide-react";
+import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info, TrendingDown } from "lucide-react";
 
 export type UsageData = {
-  summary: { events: number; inputTokens: number; outputTokens: number; costUsd: number; byModel: Record<string, number> };
+  summary: { events: number; inputTokens: number; outputTokens: number; costUsd: number; savedUsd: number; byModel: Record<string, number> };
   timeseries: { day: string; costUsd: number; inputTokens: number; outputTokens: number; events: number }[];
   leaderboard: { userEmail: string | null; costUsd: number; events: number; inputTokens: number; outputTokens: number }[];
   budget: { enabled?: boolean; over?: boolean; orgSpendUsd?: number; orgLimitUsd?: number | null } | null;
@@ -26,7 +26,7 @@ type RoiRatios = { pullRequests: number; commits: number; acceptanceRate: number
 type CohortSide = { developers: number; prPerDev: number; commitPerDev: number; sessionsPerDev: number };
 
 export const EMPTY_USAGE: UsageData = {
-  summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, byModel: {} },
+  summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, savedUsd: 0, byModel: {} },
   timeseries: [], leaderboard: [], budget: null, seats: null, value: null, roi: null,
 };
 
@@ -88,11 +88,14 @@ export function UsageDashboard({
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-5">
         <StatTile label="Est. spend" icon={DollarSign} value={loading ? "…" : usd(windowSpend)}
           track={burnPct}
           tone={over ? "warn" : "default"}
           sub={limit != null ? `${Math.round(burnPct || 0)}% of ${usd(limit)} budget · month-to-date` : "no budget set"} />
+        <StatTile label="Spend saved" icon={TrendingDown} value={loading ? "…" : usd(summary.savedUsd || 0)}
+          tone={(summary.savedUsd || 0) > 0 ? "good" : "default"}
+          sub="via cost-optimization routing" />
         <StatTile label="Active developers" icon={Users} value={loading ? "…" : devSuppressed ? "—" : fmt(leaderboard.filter((l) => l.userEmail).length)} sub={devSuppressed ? "hidden — small team" : "with recorded usage"} />
         <StatTile label="Input tokens" icon={ArrowDownToLine} value={loading ? "…" : fmt(summary.inputTokens)} />
         <StatTile label="Output tokens" icon={ArrowUpFromLine} value={loading ? "…" : fmt(summary.outputTokens)} />

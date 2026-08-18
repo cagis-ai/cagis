@@ -80,10 +80,11 @@ export class UsageService {
         model: rec?.model ? String(rec.model).slice(0, 200) : null,
         inputTokens: int(rec?.input_tokens), outputTokens: int(rec?.output_tokens),
         cacheReadTokens: int(rec?.cache_read_tokens), cacheWriteTokens: int(rec?.cache_write_tokens),
-        costUsd: money(rec?.cost_usd), channel: String(rec?.channel || "cli").slice(0, 20),
+        costUsd: money(rec?.cost_usd), savedUsd: money(rec?.saved_usd), channel: String(rec?.channel || "cli").slice(0, 20),
         meta: {
           providerName: rec?.provider || null, latencyMs: int(rec?.latency_ms), costMatched: rec?.cost_matched !== false,
           outcome: String(rec?.outcome || "ok").slice(0, 20), status: int(rec?.status), attempts: int(rec?.attempts) || 1,
+          baselineModel: rec?.baseline_model ? String(rec.baseline_model).slice(0, 200) : null,
           error: rec?.error ? String(rec.error).slice(0, 300) : null,
         },
       } as any);
@@ -315,15 +316,16 @@ export class UsageService {
     const where: any = { orgId, ts: { [Op.gte]: since } };
     if (emails) where.userEmail = { [Op.in]: emails }; // team scope
     const rows = await this.events.findAll({ where });
-    let inTok = 0, outTok = 0, cost = 0;
+    let inTok = 0, outTok = 0, cost = 0, saved = 0;
     const byModel: Record<string, number> = {};
     for (const r of rows) {
       inTok += r.inputTokens || 0;
       outTok += r.outputTokens || 0;
       cost += Number(r.costUsd || 0);
+      saved += Number(r.savedUsd || 0);
       const k = r.model || "unknown";
       byModel[k] = (byModel[k] || 0) + (r.inputTokens || 0) + (r.outputTokens || 0);
     }
-    return { events: rows.length, inputTokens: inTok, outputTokens: outTok, costUsd: Number(cost.toFixed(4)), byModel };
+    return { events: rows.length, inputTokens: inTok, outputTokens: outTok, costUsd: Number(cost.toFixed(4)), savedUsd: Number(saved.toFixed(4)), byModel };
   }
 }
