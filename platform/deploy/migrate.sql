@@ -209,6 +209,8 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_threats jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS sso_config jsonb;
+-- Binds an SSO account to the IdP subject seen at first login (email-reassignment takeover guard).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sso_sub text;
 
 -- Per-rule, per-risk effect (low/medium/high → allow|ask|deny).
 ALTER TABLE policy_rules ADD COLUMN IF NOT EXISTS risk_effects jsonb;

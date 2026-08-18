@@ -35,6 +35,7 @@ export class User extends Model {
   @Column(DataType.TEXT) apiTokenEnc: string; // AES-256-GCM of the raw agent token, so admins/self can reveal it later (opt-in convenience; weaker than hash-only)
   @Column(DataType.JSONB) capabilities: any; // per-user feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled
   @Column(DataType.UUID) teamId: string; // team / cost-center for per-team analytics (nullable)
+  @Column(DataType.TEXT) ssoSub: string; // IdP subject this account is bound to (set on first SSO login); prevents email-reassignment takeover
   @Column(DataType.DATE) createdAt: Date;
 }
 
