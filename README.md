@@ -118,23 +118,170 @@ See [`plugin/README.md`](plugin/README.md) and [`plugin/ONBOARDING.md`](plugin/O
 
 ## Run the platform (for operators)
 
+### Quick start (local — macOS or Linux)
+
+Three scripts at the repo root run the whole lifecycle. `start.sh` **re-applies the idempotent DB
+migrations on every start**, so a schema change is never missed.
+
 ```bash
-# 1. Postgres
-docker compose up -d                                   # brings up Postgres on :55432
+git clone https://github.com/dinesh2648/CAGIS-ai.git
+cd CAGIS-ai
 
-# 2. API  (:8091)
-cd platform
-cp apps/api/.env.example apps/api/.env                  # set DATABASE_URL, SESSION_SECRET, CAGIS_GATEWAY_SECRET
-npm install
-npm --workspace @cagis/api run build
-npm --workspace @cagis/api run start
-
-# 3. Web  (:8090)
-npm --workspace @cagis/web run build
-npm --workspace @cagis/web run start
+./setup.sh          # first-time: env files (+ generated secrets), deps, Postgres, migrations, build
+./start.sh          # start API (:8091) + web (:8090) in the background; re-runs migrations first
+./stop.sh           # stop them   (add --db to also stop Postgres)
 ```
 
-Then open the dashboard, create your org, and generate an agent token under **My Agent**.
+`./start.sh --prod` builds and serves a production bundle (`next build && next start`) instead of the
+dev server; logs and pidfiles live in `.run/`. Then open **http://localhost:8090**, create your org,
+and generate an agent token under **My Agent**.
+
+Prereqs for the scripts: **Node ≥ 22.6**, **npm**, and either **Docker** (to run the bundled Postgres)
+or a reachable Postgres. `psql` (libpq) is used to apply migrations when present, otherwise the Docker
+`db` container's `psql` is used.
+
+### Set up on a VM (from scratch)
+
+A complete runbook for a fresh **Ubuntu 22.04 / 24.04 LTS** cloud VM (adapt `apt` for other distros).
+Run as a sudo-capable user.
+
+**1 — System packages + Node ≥ 22.6**
+
+```bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y git curl ca-certificates build-essential postgresql-client
+# Node 22.x (>= 22.6) from NodeSource:
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+node -v            # confirm v22.6 or newer
+```
+
+**2 — Docker (runs the bundled Postgres)**
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"          # run docker without sudo
+sudo systemctl enable --now docker       # start Docker now and on every boot
+newgrp docker                            # apply the group in this shell (or log out/in)
+```
+
+> Prefer a managed/native Postgres? Skip Docker — create a database and point `DATABASE_URL` in
+> `platform/apps/api/.env` at it (step 4). Everything else is identical; `setup.sh`/`start.sh` detect a
+> reachable Postgres and won't start the container.
+
+**3 — Get the code + first-time setup**
+
+```bash
+git clone https://github.com/dinesh2648/CAGIS-ai.git
+cd CAGIS-ai
+./setup.sh
+```
+
+`setup.sh` writes `platform/apps/api/.env` (with freshly generated `SESSION_SECRET` +
+`CAGIS_GATEWAY_SECRET`) and `platform/apps/web/.env.local`, installs dependencies, brings up Postgres,
+applies `platform/deploy/migrate.sql`, and builds the API and web.
+
+**4 — Configure for external access**
+
+The web app bakes `NEXT_PUBLIC_*` in **at build time**, so point it at the API's **public** address and
+rebuild:
+
+```bash
+# API served at e.g. https://cagis.example.com/api  (behind a proxy — recommended),
+# or http://VM_PUBLIC_IP:8091 for a quick raw-port trial:
+echo 'NEXT_PUBLIC_API_URL=https://cagis.example.com/api' > platform/apps/web/.env.local
+( cd platform/apps/web && npx --no-install next build )
+```
+
+Review `platform/apps/api/.env` (`DATABASE_URL`, `API_PORT`, `SESSION_SECRET`, `CAGIS_GATEWAY_SECRET`) —
+the generated secrets are fine; keep this file private (it's gitignored).
+
+**5 — Open the ports**
+
+Open the ports on the VM firewall **and** in your cloud provider's security group:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 8090/tcp        # web
+sudo ufw allow 8091/tcp        # API (omit if only reached via the proxy / same host)
+sudo ufw --force enable
+```
+
+**6 — Run it persistently (systemd)**
+
+`./start.sh --prod` is fine for a quick trial, but on a VM you want restart-on-crash and survive-reboot.
+Install three units (repo at `/opt/CAGIS-ai`; adjust `WorkingDirectory`/`User` to taste). Docker's
+Postgres already comes back on boot (`restart: unless-stopped` + `systemctl enable docker`).
+
+```ini
+# /etc/systemd/system/cagis-migrate.service — applies idempotent migrations BEFORE the API starts
+[Unit]
+Description=CAGIS DB migrations (idempotent)
+After=network-online.target docker.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/CAGIS-ai
+EnvironmentFile=/opt/CAGIS-ai/platform/apps/api/.env
+ExecStart=/bin/sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f platform/deploy/migrate.sql'
+```
+
+```ini
+# /etc/systemd/system/cagis-api.service
+[Unit]
+Description=CAGIS API
+Requires=cagis-migrate.service
+After=cagis-migrate.service
+[Service]
+WorkingDirectory=/opt/CAGIS-ai/platform/apps/api
+ExecStart=/usr/bin/node --env-file=.env dist/main.js
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/cagis-web.service
+[Unit]
+Description=CAGIS Web
+After=cagis-api.service
+[Service]
+WorkingDirectory=/opt/CAGIS-ai/platform/apps/web
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/npx --no-install next start -p 8090
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cagis-api cagis-web   # pulls in cagis-migrate.service first
+```
+
+Migrations now run automatically, before the API, on every boot and restart.
+
+**7 — (Recommended) reverse proxy + TLS**
+
+Terminate TLS and route `/` → web (`:8090`) and `/api` → API (`:8091`) with nginx or Caddy. The full
+production recipe — nginx locations, Let's Encrypt, and the **`proxy_read_timeout 600s`** long-poll fix —
+is in [`platform/DEPLOY.md`](platform/DEPLOY.md).
+
+**8 — Verify**
+
+```bash
+curl -fsS http://127.0.0.1:8091/healthz && echo    # API healthy
+sudo systemctl status cagis-api cagis-web          # if using systemd
+# then open the web app in a browser (your domain, or http://VM_PUBLIC_IP:8090)
+```
+
+Open the dashboard, create your org, and generate an agent token under **My Agent**.
+
+**Updating later:** `git pull` then `./start.sh --prod` (re-applies migrations, rebuilds, restarts). On a
+systemd VM, use [`platform/deploy/deploy-staging.sh`](platform/deploy/deploy-staging.sh) instead — it
+pulls, runs the security unit tests as a gate, migrates, rebuilds, and restarts the services.
 
 ### Configuration
 
@@ -145,7 +292,7 @@ Then open the dashboard, create your org, and generate an agent token under **My
 | `DATABASE_URL` | Postgres connection string. |
 | `SESSION_SECRET` | JWT signing secret. |
 | `CAGIS_GATEWAY_SECRET` | Shared secret the trusted gateways present (`x-cagis-service`) to reach privileged endpoints. |
-| `PORT` | API port (default `8091`). |
+| `API_PORT` | API port (default `8091`). |
 
 **Endpoint** — env `CAGIS_*` (highest precedence) → `~/.cagis/config.json` → defaults:
 
