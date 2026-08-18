@@ -44,6 +44,7 @@ const TIERS = [
       "Hosted-surface governance (claude.ai, Cowork) via the MCP gateway",
       "Cost management: per-agent metering, budgets & optimization",
       "Outcome & adoption analytics (leaks prevented, incidents caught, spend saved)",
+      "SSO (OIDC) with just-in-time user provisioning",
       "Priority support + onboarding",
     ],
   },
