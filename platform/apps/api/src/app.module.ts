@@ -15,6 +15,7 @@ import { UsageModule } from "./usage/usage.module";
 import { DlpModule } from "./dlp/dlp.module";
 import { ConnectorsModule } from "./connectors/connectors.module";
 import { AuditModule } from "./audit/audit.module";
+import { ComplianceModule } from "./compliance/compliance.module";
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { AuditModule } from "./audit/audit.module";
     DlpModule,
     ConnectorsModule,
     AuditModule,
+    ComplianceModule,
   ],
   controllers: [HealthController, DownloadController, ContactController],
 })
