@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "id": { "type": "string", "description": "Threat rule id (category.name).", "examples": ["exec.reverse_shell", "recon.cloud_metadata", "impact.destructive_recursive_delete", "persistence.ssh_authorized_keys"] },
-    "category": { "type": "string", "examples": ["recon", "execution", "impact", "privilege", "persistence", "integrity", "secrets", "exfil"] },
+    "category": { "type": "string", "examples": ["recon", "execution", "impact", "privilege", "persistence", "integrity", "secrets", "exfil", "defense_evasion", "c2", "lateral", "supply_chain"] },
     "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] }
   }
 }
