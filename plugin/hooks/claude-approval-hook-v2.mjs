@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { scanText, setCustomDetectors } from "./detectors.mjs";
 import { readVault, readCustomDetectors } from "./vault.mjs";
 import { tagAction, scanChains, recordAction } from "./chains.mjs";
+import { scanThreats, worstThreatRisk } from "./threats.mjs";
 import { log } from "./log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -56,7 +57,7 @@ function authHeaders() {
 // no secret leak — but the tool sees `RNS_…`, not the value). Auto-allowed actions resolve normally.
 let RESOLVED_INPUT = null;
 // Context for the audit log, set in main() before any decision.
-let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false, chain: null };
+let CTX = { tool: "unknown", risk: "medium", dlp: 0, offline: false, chain: null, threats: null };
 
 // On a deny-only harness an unresolved "ask" can't prompt the user, so it must fail safe to "deny".
 function adjustForDenyOnly(decision, denyOnly) {
@@ -67,7 +68,7 @@ function emit(decision, reason) {
   if (d !== decision) reason = `${reason} (blocked — this agent cannot prompt for approval)`;
   // Audit EVERY decision locally (metadata only — never the subject/secret). The server records the
   // authoritative audit at /v1/policy/evaluate; this is the on-box trail for debugging/forensics.
-  log(d === "deny" ? "warn" : "info", "gate.decision", { tool: CTX.tool, risk: CTX.risk, decision: d, source: SOURCE, dlp: CTX.dlp, offline: CTX.offline, ...(CTX.chain ? { chain: CTX.chain } : {}), reason });
+  log(d === "deny" ? "warn" : "info", "gate.decision", { tool: CTX.tool, risk: CTX.risk, decision: d, source: SOURCE, dlp: CTX.dlp, offline: CTX.offline, ...(CTX.threats ? { threats: CTX.threats } : {}), ...(CTX.chain ? { chain: CTX.chain } : {}), reason });
   const out = { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: reason };
   // updatedInput (detokenization put-back) is unsupported on deny-only harnesses (they reject it),
   // and native-only `ask` has no put-back path — surface that in the log rather than silently.
@@ -89,6 +90,32 @@ function loadPolicy() {
 function matchesAny(patterns, subject) {
   if (!Array.isArray(patterns)) return false;
   return patterns.some((rx) => { try { return new RegExp(rx).test(subject); } catch { return false; } });
+}
+
+// ── Local behavioral threat enforcement (on-device sensor) ──────────────────────────────────────
+// The endpoint runs the SAME bundled threat catalog the server uses (threats.mjs), so detection of
+// dangerous *actions* works OFFLINE and stays as fresh as the installed binary — independent of the
+// server's deploy cadence. A local threat can only TIGHTEN the decision, never loosen a server/policy
+// one: offline it's the primary enforcement (no server needed); online it's defense-in-depth against
+// a stale or misconfigured server. Severity → decision is policy-overridable via ~/.aireins/config.json
+// or policy.json `threatPolicy`: { mode?: "enforce"|"observe", map?: { critical|high|medium|low:
+// "deny"|"ask"|"observe" } }. mode "observe" audits every match but tightens nothing (safe rollout);
+// the default enforces the worst (critical→deny, high→ask) and only observes medium/low.
+const DEFAULT_THREAT_MAP = { critical: "deny", high: "ask", medium: "observe", low: "observe" };
+const DECISION_RANK = { allow: 1, ask: 2, deny: 3 };
+const RISK_RANK = { low: 1, medium: 2, high: 3 };
+function threatPolicy() {
+  const p = (CFG && CFG.threatPolicy) || loadPolicy().threatPolicy || {};
+  return { mode: p.mode === "observe" ? "observe" : "enforce", map: { ...DEFAULT_THREAT_MAP, ...(p.map || {}) } };
+}
+// The decision a matched threat of `severity` wants, or null to only observe (audit, no tighten).
+function threatEffect(severity, pol) {
+  if (pol.mode === "observe") return null;
+  let e = pol.map[severity];
+  // A malformed/typo'd map value must not silently disable enforcement (fail-open for the local
+  // layer) — fall back to the built-in default for that severity ("default enforce").
+  if (e !== "deny" && e !== "ask" && e !== "observe") e = DEFAULT_THREAT_MAP[severity];
+  return e === "deny" || e === "ask" ? e : null;
 }
 
 function bashRisk(cmd) {
@@ -213,6 +240,21 @@ async function main() {
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
   CTX.dlp = dlpHits.length;
 
+  // Local behavioral threat scan (on-device sensor). Same catalog the server runs, so the endpoint
+  // detects dangerous ACTIONS offline and independent of the server's deploy freshness. Computed
+  // BEFORE the server call so an elevated risk enriches the server's audit + risk→effect policy.
+  const threatPol = threatPolicy();
+  const threats = scanThreats(toolName, subject);
+  if (threats.length) {
+    CTX.threats = threats.map((t) => t.id); // audit EVERY match, even in observe mode
+    // Observe mode reports/audits only — it must tighten NOTHING, including via the risk it sends the
+    // server (which runs a risk→effect policy). So only elevate risk when actually enforcing.
+    if (threatPol.mode !== "observe") {
+      const tRisk = worstThreatRisk(threats);
+      if (tRisk && (RISK_RANK[tRisk] || 0) > (RISK_RANK[risk] || 0)) { risk = tRisk; CTX.risk = tRisk; } // elevate only
+    }
+  }
+
   // Policy: server first (authoritative + audited), offline fallback to local policy.json.
   const evald = await serverEvaluate(payload, toolName, subject, risk, dlpHits);
   let effect = evald.decision;
@@ -222,6 +264,28 @@ async function main() {
     if (effect === "allow" && dlpSecrets.length) effect = "ask"; // offline: don't auto-allow a secret leak
   }
   let reason = evald.reason;
+
+  // Local threat enforcement — TIGHTEN ONLY (never loosen a server/policy decision). Offline this is
+  // the primary enforcement; online it's defense-in-depth against a stale/misconfigured server. The
+  // full match set was already recorded in CTX.threats (audited regardless of the resulting decision).
+  if (threats.length) {
+    // Compose the STRICTEST effect across ALL matched threats (monotonic, order-independent). Using
+    // just the single highest-SEVERITY match would let a co-matched critical mapped to `observe` mask
+    // a lower-severity rule mapped to a stricter effect (e.g. high→ask) — under-tightening. `driver`
+    // is the threat that set the effect, used for the reason.
+    let want = null, driver = null;
+    for (const t of threats) {
+      const e = threatEffect(t.severity, threatPol);
+      if (e && (DECISION_RANK[e] || 0) > (DECISION_RANK[want] || 0)) { want = e; driver = t; }
+    }
+    // Raise the decision only when the threat is STRICTLY stricter (never loosen). On a TIE (want ==
+    // effect) we still surface the concrete threat as the reason — it's more actionable than a generic
+    // one — but a STRICTER server decision (want < effect) is left fully intact, decision AND reason.
+    if (want && (DECISION_RANK[want] || 0) >= (DECISION_RANK[effect] || 0)) {
+      if ((DECISION_RANK[want] || 0) > (DECISION_RANK[effect] || 0)) effect = want;
+      reason = `Reins: ${driver.severity} threat detected — ${driver.id}${threats.length > 1 ? ` (+${threats.length - 1} more)` : ""}. ${effect === "deny" ? "Auto-blocked by policy." : "Approve only if you expect this."}`;
+    }
+  }
 
   // Multi-step chain detection (endpoint-stateful): does THIS action complete an attack chain that
   // spans earlier calls this session (e.g. read a secret → now egress it)? Tag this action, check it
@@ -259,4 +323,4 @@ async function main() {
 // gate never returns without a decision (a crashed/silent PreToolUse hook is treated as ALLOW by
 // Claude Code). Importing for unit tests consumes no stdin and contacts no server. The rest are
 // exported for unit tests.
-export { main, bashRisk, matchesAny, detokenize, scannableText, describe, adjustForDenyOnly };
+export { main, bashRisk, matchesAny, detokenize, scannableText, describe, adjustForDenyOnly, threatPolicy, threatEffect };
