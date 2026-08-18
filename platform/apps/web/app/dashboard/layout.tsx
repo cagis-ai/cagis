@@ -4,7 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2 } from "lucide-react";
 
 type NavItem = {
   href: string; label: string; icon: any;
@@ -28,6 +28,7 @@ const GROUPS: NavGroup[] = [
   { label: "Governance", items: [
     { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
     { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark, enterprise: true },
+    { href: "/dashboard/compliance", label: "Compliance", icon: FileCheck2, enterprise: true },
     { href: "/dashboard/audit", label: "Audit", icon: ClipboardList },
     { href: "/dashboard/audit-log", label: "Config audit", icon: History },
   ] },
