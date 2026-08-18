@@ -9,8 +9,8 @@ import { PageHeader } from "@/components/ui/page-header";
 import { X, Plus, Route } from "lucide-react";
 
 type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
-type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider> };
-const EMPTY: Policy = { enabled: false, primary: "", fallback: [], providers: {} };
+type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider>; aliases: Record<string, string> };
+const EMPTY: Policy = { enabled: false, primary: "", fallback: [], providers: {}, aliases: {} };
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 const LLM = API.replace(/\/api\/?$/, "/llm"); // CAGIS LLM gateway base (sibling of the API path)
 const defaultBase = (type: string) => (type === "openai" ? "https://api.openai.com" : "https://api.anthropic.com");
@@ -19,6 +19,7 @@ export default function RoutingPage() {
   const [p, setP] = useState<Policy>(EMPTY);
   const [keys, setKeys] = useState<Record<string, string>>({}); // new/changed provider keys (blank = keep existing)
   const [np, setNp] = useState({ name: "", type: "anthropic", baseUrl: "https://api.anthropic.com", key: "" });
+  const [na, setNa] = useState({ from: "", to: "" }); // new model alias (cost optimization)
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
@@ -32,7 +33,7 @@ export default function RoutingPage() {
     const providers: any = {};
     for (const [n, pr] of Object.entries(p.providers)) providers[n] = { type: pr.type || "anthropic", baseUrl: pr.baseUrl || "", ...(keys[n]?.trim() ? { key: keys[n].trim() } : {}) };
     try {
-      const r = await apiJson<Policy>("/org/routing", { method: "PUT", body: JSON.stringify({ enabled: p.enabled, primary: p.primary, fallback: p.fallback, providers }) });
+      const r = await apiJson<Policy>("/org/routing", { method: "PUT", body: JSON.stringify({ enabled: p.enabled, primary: p.primary, fallback: p.fallback, providers, aliases: p.aliases }) });
       setP({ ...EMPTY, ...r }); setKeys({}); setMsg("Saved — the gateway picks it up within ~30s.");
     } catch (e: any) { setErr(e.message); } finally { setSaving(false); }
   }
@@ -48,6 +49,16 @@ export default function RoutingPage() {
   function removeProvider(n: string) {
     const providers = { ...p.providers }; delete providers[n];
     setP({ ...p, providers, primary: p.primary === n ? "" : p.primary, fallback: p.fallback.filter((f) => f !== n) });
+  }
+  function addAlias() {
+    const from = na.from.trim(), to = na.to.trim();
+    if (!from || !to || from === to) return;
+    setP({ ...p, aliases: { ...p.aliases, [from]: to } });
+    setNa({ from: "", to: "" });
+  }
+  function removeAlias(from: string) {
+    const aliases = { ...p.aliases }; delete aliases[from];
+    setP({ ...p, aliases });
   }
 
   return (
@@ -124,6 +135,30 @@ export default function RoutingPage() {
                   ))}
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Cost optimization — model aliases</CardTitle>
+              <CardDescription>Rewrite a requested model to a cheaper (or preferred) substitute before it reaches the provider — e.g. route <span className="font-mono">claude-opus-4-8</span> → <span className="font-mono">claude-haiku-4-5</span> for non-critical agents. Applied to every routed request.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {Object.keys(p.aliases).length === 0 && <div className="text-sm text-muted-foreground">No aliases — models pass through unchanged.</div>}
+              {Object.entries(p.aliases).map(([from, to]) => (
+                <div key={from} className="flex flex-wrap items-center gap-2 border-b pb-3 last:border-0">
+                  <span className="font-mono text-sm">{from}</span>
+                  <span className="text-muted-foreground">→</span>
+                  <span className="font-mono text-sm text-primary">{to}</span>
+                  <Button size="sm" variant="ghost" className="ml-auto" disabled={saving} onClick={() => removeAlias(from)} aria-label={`Remove alias ${from}`}><X className="h-4 w-4" /></Button>
+                </div>
+              ))}
+              <form onSubmit={(e) => { e.preventDefault(); addAlias(); }} className="flex flex-wrap items-center gap-2 pt-1">
+                <Input className="h-9 min-w-[180px] flex-1 font-mono text-xs" value={na.from} placeholder="requested model (e.g. claude-opus-4-8)" onChange={(e) => setNa({ ...na, from: e.target.value })} />
+                <span className="text-muted-foreground">→</span>
+                <Input className="h-9 min-w-[180px] flex-1 font-mono text-xs" value={na.to} placeholder="substitute model (e.g. claude-haiku-4-5)" onChange={(e) => setNa({ ...na, to: e.target.value })} />
+                <Button type="submit" size="sm" variant="outline"><Plus className="h-4 w-4" /> Add alias</Button>
+              </form>
             </CardContent>
           </Card>
 
