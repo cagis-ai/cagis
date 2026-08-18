@@ -10,11 +10,23 @@
 #   4. installs dependencies (npm workspaces: api + web)
 #   5. starts Postgres (docker compose) and applies platform/deploy/migrate.sql
 #   6. builds the API and the web app
+#   7. seeds a first org + admin so you can log in right away (idempotent; --no-seed to skip)
 #
 # After this, use ./start.sh to run the stack and ./stop.sh to stop it.
+#
+# Seed overrides (optional): SEED_ORG, SEED_USERNAME, SEED_EMAIL, SEED_PASSWORD.
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/scripts/stack-lib.sh"
+
+SEED="${SEED:-1}"
+for arg in "$@"; do
+  case "$arg" in
+    --no-seed) SEED=0 ;;
+    -h|--help) grep '^# ' "$0" | sed 's/^# //'; exit 0 ;;
+    *) die "unknown option: $arg (try --help)" ;;
+  esac
+done
 
 say "CAGIS.ai first-time setup"
 
@@ -74,6 +86,15 @@ say "Building web (next build) — this can take a minute"
 ( cd "$WEB_DIR" && npx --no-install next build ) || die "web build failed"
 ok "web built"
 
+# 7) seed first org + admin --------------------------------------------------
+if [ "$SEED" = 1 ]; then
+  say "Seeding first org + admin (idempotent)"
+  DATABASE_URL="$(database_url)" node "$STACK_LIB_DIR/seed-admin.mjs" \
+    || warn "seed step failed — run it later:  DATABASE_URL=… node scripts/seed-admin.mjs"
+else
+  ok "Skipping admin seed (--no-seed)"
+fi
+
 printf '\n%s✓ setup complete%s\n\n' "$c_g" "$c_0"
 cat <<EOF
 Next steps:
@@ -81,9 +102,9 @@ Next steps:
   ${c_b}./stop.sh${c_0}           stop the stack
 
 Endpoints once started:
-  Web   http://localhost:${WEB_PORT}
+  Web   http://localhost:${WEB_PORT}   (log in with the admin seeded above)
   API   http://127.0.0.1:${API_PORT}/healthz
 
-Note: this does not create a login. Create your first org/admin via the app's
-sign-up flow (or your own seed step) after the stack is up.
+Re-seed or customise the admin any time:
+  SEED_ORG="Acme" SEED_USERNAME="you" SEED_PASSWORD="…" node scripts/seed-admin.mjs
 EOF

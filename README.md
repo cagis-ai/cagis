@@ -133,8 +133,9 @@ cd CAGIS-ai
 ```
 
 `./start.sh --prod` builds and serves a production bundle (`next build && next start`) instead of the
-dev server; logs and pidfiles live in `.run/`. Then open **http://localhost:8090**, create your org,
-and generate an agent token under **My Agent**.
+dev server; logs and pidfiles live in `.run/`. Then open **http://localhost:8090** and log in as the
+admin `setup.sh` seeded (it prints the username + generated password on first run), then generate an
+agent token under **My Agent**.
 
 Prereqs for the scripts: **Node ≥ 22.6**, **npm**, and either **Docker** (to run the bundled Postgres)
 or a reachable Postgres. `psql` (libpq) is used to apply migrations when present, otherwise the Docker
@@ -179,7 +180,9 @@ cd CAGIS-ai
 
 `setup.sh` writes `platform/apps/api/.env` (with freshly generated `SESSION_SECRET` +
 `CAGIS_GATEWAY_SECRET`) and `platform/apps/web/.env.local`, installs dependencies, brings up Postgres,
-applies `platform/deploy/migrate.sql`, and builds the API and web.
+applies `platform/deploy/migrate.sql`, builds the API and web, and **seeds a first org + admin** — it
+prints the login on first run. Override with `SEED_ORG` / `SEED_USERNAME` / `SEED_PASSWORD`, or skip with
+`./setup.sh --no-seed` (then create the admin later: `node scripts/seed-admin.mjs`).
 
 **4 — Configure for external access**
 
@@ -277,7 +280,8 @@ sudo systemctl status cagis-api cagis-web          # if using systemd
 # then open the web app in a browser (your domain, or http://VM_PUBLIC_IP:8090)
 ```
 
-Open the dashboard, create your org, and generate an agent token under **My Agent**.
+Open the dashboard, **log in with the seeded admin** (from step 3), and generate an agent token under
+**My Agent**.
 
 **Updating later:** `git pull` then `./start.sh --prod` (re-applies migrations, rebuilds, restarts). On a
 systemd VM, use [`platform/deploy/deploy-staging.sh`](platform/deploy/deploy-staging.sh) instead — it

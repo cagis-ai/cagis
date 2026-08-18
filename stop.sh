@@ -14,7 +14,7 @@ STOP_DB=0
 for arg in "$@"; do
   case "$arg" in
     --db|--all) STOP_DB=1 ;;
-    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) grep '^# ' "$0" | sed 's/^# //'; exit 0 ;;
     *) die "unknown option: $arg (try --help)" ;;
   esac
 done

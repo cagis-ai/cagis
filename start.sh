@@ -20,7 +20,7 @@ for arg in "$@"; do
     --prod) MODE=prod ;;
     --dev)  MODE=dev ;;
     --no-build) BUILD=0 ;;
-    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) grep '^# ' "$0" | sed 's/^# //'; exit 0 ;;
     *) die "unknown option: $arg (try --help)" ;;
   esac
 done
