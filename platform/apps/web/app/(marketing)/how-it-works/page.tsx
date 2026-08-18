@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, CTABand } from "@/components/marketing/sections";
+import { DemoVideo } from "@/components/marketing/demo-video";
 import {
   ArrowRight, ArrowDown, Terminal, ShieldCheck, Radar, ServerCog, LayoutDashboard, Network,
   WifiOff, Lock, Eye, Fingerprint, Building2, ScrollText, GitBranch, CheckCircle2,
@@ -106,6 +107,15 @@ export default function HowItWorks() {
             <span className="rounded-lg bg-destructive/10 px-3 py-1.5 font-medium text-destructive">deny</span>
           </div>
         </div>
+      </section>
+
+      {/* Demo video */}
+      <section className="border-b border-border/60 bg-muted/30">
+        <DemoVideo
+          eyebrow="Watch it work"
+          heading="The whole gate, in sixty seconds"
+          lead="Before you read the step-by-step below, see it end to end: an agent action intercepted, evaluated on-device, approved by a human, and audited across the fleet."
+        />
       </section>
 
       {/* The gating flow — numbered sequence */}

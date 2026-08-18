@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } from "@/components/marketing/sections";
+import { DemoVideo } from "@/components/marketing/demo-video";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
   Terminal, Boxes, Network, Lock, AlertTriangle,
@@ -65,6 +66,11 @@ export default function Home() {
             <span className="rounded-lg bg-destructive/10 px-3 py-1.5 font-medium text-destructive">deny</span>
           </div>
         </div>
+      </section>
+
+      {/* Demo video */}
+      <section className="border-b border-border/60 bg-muted/30">
+        <DemoVideo />
       </section>
 
       {/* Problem */}
