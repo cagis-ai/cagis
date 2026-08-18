@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Claude Code SessionEnd hook — wipe the session's DLP token vault (plaintext secrets used
-// for reversible tokenization). Best-effort; never throws.
+// for reversible tokenization) and its multi-step-chain action trail. Best-effort; never throws.
 import { clearVault } from "./vault.mjs";
+import { clearTrail } from "./chains.mjs";
 
 async function readStdin() {
   const chunks = [];
@@ -13,6 +14,7 @@ async function main() {
   let payload = {};
   try { payload = JSON.parse((await readStdin()) || "{}"); } catch { /* ignore */ }
   clearVault(payload.session_id);
+  clearTrail(payload.session_id);
   process.exit(0);
 }
 
