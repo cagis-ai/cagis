@@ -54,21 +54,21 @@ export class ComplianceService {
     // Per-framework roll-up: which clauses CAGIS maps to, and how many are backed by live evidence.
     const frameworks = FRAMEWORKS.map((f) => {
       const clauses = new Set<string>();
-      let activeClauses = 0;
+      const evidenced = new Set<string>(); // dedupe: a clause shared by 2+ active controls counts once
       const contributing: string[] = [];
       for (const c of controls) {
         const cl = c.frameworks[f.id as FrameworkId] || [];
         if (!cl.length) continue;
         cl.forEach((x) => clauses.add(x));
         contributing.push(c.id);
-        if (c.active) activeClauses += cl.length;
+        if (c.active) cl.forEach((x) => evidenced.add(x));
       }
       return {
         id: f.id,
         name: f.name,
         full: f.full,
         mappedClauses: clauses.size,
-        clausesWithEvidence: activeClauses,
+        clausesWithEvidence: evidenced.size, // always <= mappedClauses
         controls: contributing,
       };
     });
