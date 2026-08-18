@@ -45,12 +45,25 @@ export type ThreatHit = { id: string; category: string; severity: string };
 
 // Every threat whose regex matches the subject. The subject is capped first: threat indicators
 // appear at the start of a command, and the cap bounds every rule's work on adversarial input.
+// Anti-obfuscation normalization — KEEP THE .replace CHAIN BYTE-IDENTICAL to plugin/hooks/threats.mjs
+// (threats-parity.test.mjs guards it). Scans BOTH raw + normalized so it only adds coverage.
+export function normalizeSubject(subject: string | undefined): string {
+  return String(subject || "")
+    .replace(/\$\{?IFS[^}\s]{0,16}\}?/g, " ")
+    .replace(/['"]/g, "")
+    .replace(/\\/g, "")
+    .replace(/\s+/g, " ");
+}
+
 export function scanThreats(_tool: string | undefined, subject: string | undefined): ThreatHit[] {
-  const s = String(subject || "").slice(0, SCAN_CAP);
+  const raw = String(subject || "").slice(0, SCAN_CAP);
+  const norm = normalizeSubject(raw).slice(0, SCAN_CAP);
+  const views = norm === raw ? [raw] : [raw, norm];
   const out: ThreatHit[] = [];
   for (const t of THREATS) {
-    try { if (t.rx.test(s)) out.push({ id: t.id, category: t.category, severity: t.severity }); }
-    catch { /* a malformed rule must never crash the gate */ }
+    let hit = false;
+    for (const v of views) { try { if (t.rx.test(v)) { hit = true; break; } } catch { /* a malformed rule must never crash the gate */ } }
+    if (hit) out.push({ id: t.id, category: t.category, severity: t.severity });
   }
   return out;
 }

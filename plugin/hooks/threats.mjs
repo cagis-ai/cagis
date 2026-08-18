@@ -48,14 +48,32 @@ const RISK_RANK = { high: 3, medium: 2, low: 1 };
 // the bounded quantifiers above).
 const SCAN_CAP = 4096;
 
-// Return every threat whose regex matches the subject. `tool` is accepted for future
-// tool-specific rules; today all rules key off the subject string (command / url / path).
+// Anti-obfuscation normalization: a de-obfuscated VIEW of the subject so the rules also catch common
+// shell evasions — quote-splitting (`c"url"` → curl), backslash breaks (`cur\l` → curl), and ${IFS}
+// used in place of a space. scanThreats scans BOTH the raw and normalized views, so this only ADDS
+// coverage, never removes it. Cheap + ReDoS-safe: only global char-class replacements (no
+// backtracking; the ${IFS} run is bounded).
+// KEEP THIS FUNCTION BYTE-IDENTICAL to the server mirror (threats.ts) — threats-parity.test.mjs guards it.
+export function normalizeSubject(subject) {
+  return String(subject || "")
+    .replace(/\$\{?IFS[^}\s]{0,16}\}?/g, " ")
+    .replace(/['"]/g, "")
+    .replace(/\\/g, "")
+    .replace(/\s+/g, " ");
+}
+
+// Return every threat whose regex matches the subject, scanning BOTH the raw and the normalized
+// (de-obfuscated) view. `tool` is accepted for future tool-specific rules; today all rules key off
+// the subject string (command / url / path).
 export function scanThreats(tool, subject) {
-  const s = String(subject || "").slice(0, SCAN_CAP);
+  const raw = String(subject || "").slice(0, SCAN_CAP);
+  const norm = normalizeSubject(raw).slice(0, SCAN_CAP);
+  const views = norm === raw ? [raw] : [raw, norm];
   const out = [];
   for (const t of THREATS) {
-    try { if (t.rx.test(s)) out.push({ id: t.id, category: t.category, severity: t.severity }); }
-    catch { /* a malformed rule must never crash the gate */ }
+    let hit = false;
+    for (const v of views) { try { if (t.rx.test(v)) { hit = true; break; } } catch { /* a malformed rule must never crash the gate */ } }
+    if (hit) out.push({ id: t.id, category: t.category, severity: t.severity });
   }
   return out;
 }
