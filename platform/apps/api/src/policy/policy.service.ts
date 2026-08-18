@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, PolicyRule } from "../models";
 import { generateId } from "../common/crypto";
-import { scanThreats, worstThreatRisk, topThreat, enforcedThreats, compileCustomThreats, scanCustomThreats } from "../dlp/threats";
+import { scanThreats, worstThreatRisk, topThreat, enforcedThreats, compileCustomThreats, scanCustomThreats, isReDoSSafe } from "../dlp/threats";
 
 @Injectable()
 export class PolicyService {
@@ -23,6 +23,7 @@ export class PolicyService {
     if (!name || !pattern) throw new BadRequestException("name and pattern required");
     if (pattern.length > 200) throw new BadRequestException("pattern too long (max 200 characters)");
     try { new RegExp(pattern, (d?.flags || "i").replace(/g/g, "")); } catch { throw new BadRequestException("invalid regex pattern"); }
+    if (!isReDoSSafe(pattern, d?.flags || "i")) throw new BadRequestException("pattern is catastrophic-backtracking (ReDoS) — simplify it (avoid nested quantifiers like (a+)+)");
     const severity = ["critical", "high", "medium", "low"].includes(String(d?.severity)) ? String(d!.severity) : "medium";
     const category = (String(d?.category || "custom").toLowerCase().replace(/[^a-z0-9_]+/g, "").slice(0, 24)) || "custom";
     const org = await this.orgs.findByPk(orgId);
@@ -50,6 +51,7 @@ export class PolicyService {
     const s = String(p);
     if (s.length > 200) throw new BadRequestException(`${field} too long (max 200 characters)`);
     try { new RegExp(s); } catch { throw new BadRequestException(`${field} is not a valid regular expression`); }
+    if (!isReDoSSafe(s)) throw new BadRequestException(`${field} is a catastrophic-backtracking (ReDoS) pattern — simplify it`);
   }
 
   async get(orgId: string) {

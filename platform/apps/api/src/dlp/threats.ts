@@ -113,8 +113,31 @@ export function scanThreats(_tool: string | undefined, subject: string | undefin
 // the parity-guarded static catalog. Compiled at evaluate time from validated, capped patterns.
 export type CompiledCustomThreat = { id: string; category: string; severity: string; rx: RegExp };
 
+// Guard against catastrophic-backtracking (ReDoS) in admin-supplied patterns. These regexes run in the
+// gate against agent-controlled input, and Node's single thread means ONE evil pattern (e.g. "(a+)+$")
+// would spin the CPU and freeze the whole API for every tenant — a try/catch can't help because
+// backtracking hangs, it never throws. So we reject dangerous patterns up front: (a) the classic
+// nested-unbounded-quantifier shapes structurally, then (b) an EMPIRICAL probe — run the compiled regex
+// against short repeated-char inputs under a hard time budget; a catastrophic pattern blows the budget
+// while a linear one finishes in microseconds. Probes are length-24 so even a pathological pattern
+// returns in well under a second (the exponential only reaches multi-second at length ~30+).
+export function isReDoSSafe(pattern: string, flags = "i"): boolean {
+  let rx: RegExp;
+  try { rx = new RegExp(pattern, String(flags).replace(/g/g, "")); } catch { return false; }
+  if (/\([^()]{0,120}[+*][^()]{0,120}\)\s*[+*]/.test(pattern) || /[+*]\s*\)\s*[+*]/.test(pattern)) return false;
+  const chars = Array.from(new Set((pattern.match(/[A-Za-z0-9]/g) || []).slice(0, 6).concat(["a", "0", " "])));
+  const t0 = performance.now();
+  for (const ch of chars) {
+    const s = performance.now();
+    try { rx.test(ch.repeat(24) + "￿"); } catch { /* ignore */ }
+    if (performance.now() - s > 25 || performance.now() - t0 > 120) return false;
+  }
+  return true;
+}
+
 // Turn stored rules into RegExps. Defensive: cap the count, cap pattern length, strip /g (stateful
-// lastIndex breaks .test()), skip anything that won't compile — a bad rule must never break the gate.
+// lastIndex breaks .test()), and skip anything that won't compile OR is ReDoS-unsafe — a bad rule must
+// never break OR hang the gate (belt-and-suspenders even if one slipped past the write-time check).
 export function compileCustomThreats(list: any[]): CompiledCustomThreat[] {
   const SEV = ["critical", "high", "medium", "low"];
   const out: CompiledCustomThreat[] = [];
@@ -122,6 +145,7 @@ export function compileCustomThreats(list: any[]): CompiledCustomThreat[] {
     const pattern = String(c?.pattern || "");
     if (!pattern || pattern.length > 200) continue;
     const flags = String(c?.flags || "i").replace(/g/g, "");
+    if (!isReDoSSafe(pattern, flags)) continue;
     try {
       out.push({
         id: String(c?.id || "custom"),
