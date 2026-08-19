@@ -94,7 +94,7 @@ jobs:
       # workflow from THIS commit. Consumers verify with `gh attestation verify <binary> --repo …`.
       # Attest the final bytes (after the optional sign+notarize step rewrote them).
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/bin/cagis-${{ matrix.target }}
       - name: Attach to release
