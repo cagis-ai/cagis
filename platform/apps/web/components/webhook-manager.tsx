@@ -18,6 +18,8 @@ const EVENT_LABELS: Record<string, string> = {
   "request.blocked": "Blocked requests (deny)",
   "request.flagged": "Flagged for review (ask)",
   "pii.detected": "PII / secret detections",
+  "injection.detected": "Prompt-injection / jailbreak",
+  "mcp.threat_detected": "MCP threats (typosquat / drift)",
 };
 
 function StatusBadge({ h }: { h: Hook }) {

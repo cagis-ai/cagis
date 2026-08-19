@@ -8,7 +8,7 @@ import { assertPublicHttps, ssrfSafeFetch } from "../common/ssrf";
 
 // The governance events a client can subscribe to. Kept small and stable — each maps to a real
 // emission point in the gate / DLP paths.
-export const WEBHOOK_EVENTS = ["request.blocked", "request.flagged", "pii.detected"] as const;
+export const WEBHOOK_EVENTS = ["request.blocked", "request.flagged", "pii.detected", "injection.detected", "mcp.threat_detected"] as const;
 type EventType = (typeof WEBHOOK_EVENTS)[number];
 const MAX_PER_ORG = 10;
 // Circuit breaker: after this many consecutive failures, stop hammering a dead endpoint until a

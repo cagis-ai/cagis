@@ -360,4 +360,23 @@ export class Webhook extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook];
+// Prompt-injection / jailbreak detections (from the prompt & output hooks) and MCP threat findings
+// (typosquat / definition-drift / suspicious-config, computed on inventory ingest). Metadata ONLY —
+// `subject` holds a non-sensitive label (server/tool name), never the matched prompt/output content.
+@Table({ tableName: "security_findings", timestamps: false, underscored: true })
+export class SecurityFinding extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.DATE) ts: Date;
+  @Column(DataType.TEXT) kind: string; // "injection" | "mcp"
+  @Column(DataType.TEXT) surface: string; // "prompt" | "output:<tool>" | "mcp:<server>"
+  @Column(DataType.TEXT) ruleId: string; // e.g. "injection.instruction_override" | "mcp.typosquat"
+  @Column(DataType.TEXT) category: string; // "injection" | "mcp"
+  @Column(DataType.TEXT) severity: string; // low|medium|high|critical
+  @Column(DataType.INTEGER) count: number;
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.TEXT) subject: string; // non-sensitive label only (never raw matched content)
+  @Column(DataType.JSONB) meta: any;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding];

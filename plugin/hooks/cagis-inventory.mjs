@@ -152,6 +152,42 @@ function stageCli() {
   if (cur !== shim) { mkdirSync(binDir, { recursive: true }); writeFileSync(shimPath, shim); chmodSync(shimPath, 0o755); }
 }
 
+// Privacy-safe MCP server metadata: the launch definition ONLY (url / transport / command / args) so
+// the server can do typosquat / drift / suspicious-config detection. NEVER include env or headers —
+// those carry secrets. Beyond field selection, we also value-scrub: credentials routinely live INSIDE
+// a url (userinfo / ?token=…) or as CLI args (--api-key VALUE, KEY=val, sk-…/ghp_… tokens). Those are
+// masked so no secret VALUE leaves the machine, while the launch shape needed for detection remains.
+const MCP_SECRET_FLAG = /^--?(?:api[-_]?key|key|token|secret|password|passwd|pwd|access[-_]?token|auth|authorization|bearer)$/i;
+function scrubSecretStr(s) {
+  return String(s)
+    .replace(/\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr)[-_][A-Za-z0-9-]{8,}/gi, "***")
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{8,}/gi, "***")
+    .replace(/\bAKIA[0-9A-Z]{12,}/g, "***")
+    .replace(/((?:api[-_]?key|token|secret|password|passwd|pwd|access[-_]?token|auth)\s*[=:]\s*)\S+/gi, "$1***")
+    .replace(/[A-Za-z0-9_-]{40,}/g, "***");
+}
+function scrubUrl(u) {
+  try {
+    const url = new URL(u);
+    url.username = ""; url.password = "";
+    const SENS = /^(?:token|key|apikey|api_key|access_token|secret|password|pass|pwd|sig|signature|auth|authorization)$/i;
+    for (const k of [...url.searchParams.keys()]) if (SENS.test(k)) url.searchParams.set(k, "***");
+    return url.toString();
+  } catch { return scrubSecretStr(u); }
+}
+function mcpMeta(e) {
+  if (!e || typeof e !== "object") return undefined;
+  const meta = {};
+  if (e.url) meta.url = scrubUrl(String(e.url)).slice(0, 300);
+  if (e.type) meta.transport = String(e.type).slice(0, 40);
+  if (e.command) meta.command = scrubSecretStr(String(e.command)).slice(0, 200);
+  if (Array.isArray(e.args)) {
+    const args = e.args.map((x) => String(x));
+    meta.args = args.slice(0, 40).map((a, i) => (i > 0 && MCP_SECRET_FLAG.test(args[i - 1]) ? "***" : scrubSecretStr(a)).slice(0, 200));
+  }
+  return Object.keys(meta).length ? meta : undefined;
+}
+
 // Dedup by (type, name) — same asset reported once even if found via two sources.
 const seen = new Map();
 const add = (type, name, meta) => { if (type && name && !seen.has(type + " " + name)) seen.set(type + " " + name, { type, name, ...(meta ? { meta } : {}) }); };
@@ -187,7 +223,7 @@ function main() {
   safe(() => {
     const s = readJson(join(HOME, ".claude.json"));
     const m = s?.mcpServers || {};
-    for (const name of Object.keys(m)) add("mcp_server", name, m[name]?.url ? { url: m[name].url } : undefined);
+    for (const name of Object.keys(m)) add("mcp_server", name, mcpMeta(m[name]));
   });
 
   // --- installed plugins + their bundled skills/agents/MCP/hooks ---
