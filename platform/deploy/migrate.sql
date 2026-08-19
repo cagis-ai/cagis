@@ -212,6 +212,22 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS sso_config jsonb;
 -- Binds an SSO account to the IdP subject seen at first login (email-reassignment takeover guard).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sso_sub text;
 
+-- Outbound event webhooks (Integrations): per-org HTTPS endpoints for blocked/flagged requests + PII detections.
+CREATE TABLE IF NOT EXISTS webhooks (
+  id               text PRIMARY KEY,
+  org_id           uuid NOT NULL,
+  url              text NOT NULL,
+  secret_enc       text,
+  events           jsonb,
+  enabled          boolean DEFAULT true,
+  description      text,
+  last_status      text,
+  last_delivery_at timestamptz,
+  failure_count    integer DEFAULT 0,
+  created_at       timestamptz DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS webhooks_org ON webhooks(org_id);
+
 -- Per-rule, per-risk effect (low/medium/high → allow|ask|deny).
 ALTER TABLE policy_rules ADD COLUMN IF NOT EXISTS risk_effects jsonb;
 

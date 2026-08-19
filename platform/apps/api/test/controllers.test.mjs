@@ -82,3 +82,16 @@ test("JwtGuard: rejects any token missing sub", () => {
   const { g, ctx } = guardWith({ role: "member", orgId: "o1" });
   assert.throws(() => g.canActivate(ctx));
 });
+
+// --- Shared SSRF guard (common/ssrf) — used by SSO discovery/token fetches AND client webhooks. ---
+const { assertPublicHttps, isPrivateAddr } = require("../dist/common/ssrf.js");
+test("SSRF guard: isPrivateAddr flags loopback / metadata / private ranges", () => {
+  for (const ip of ["127.0.0.1", "169.254.169.254", "10.0.0.5", "192.168.1.1", "172.16.0.1", "100.100.0.1", "::1", "fc00::1", "fe80::1"]) assert.equal(isPrivateAddr(ip), true, `${ip} should be private`);
+  for (const ip of ["8.8.8.8", "1.1.1.1", "93.184.216.34"]) assert.equal(isPrivateAddr(ip), false, `${ip} should be public`);
+});
+test("SSRF guard: assertPublicHttps rejects non-https, loopback, private, metadata", async () => {
+  await assert.rejects(assertPublicHttps("http://example.com", "x"));      // http scheme
+  await assert.rejects(assertPublicHttps("https://169.254.169.254", "x")); // cloud metadata
+  await assert.rejects(assertPublicHttps("https://10.0.0.5", "x"));         // RFC1918
+  await assert.rejects(assertPublicHttps("https://localhost", "x"));        // localhost
+});

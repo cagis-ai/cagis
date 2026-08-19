@@ -342,4 +342,22 @@ export class DemoRequest extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest];
+// Outbound event webhooks (Integrations). A tenant admin registers an HTTPS endpoint to receive
+// governance events — blocked/flagged requests, PII detections. Payloads are HMAC-signed with
+// secret_enc; delivery is SSRF-guarded and fire-and-forget (never blocks the gate hot path).
+@Table({ tableName: "webhooks", timestamps: false, underscored: true })
+export class Webhook extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) url: string;
+  @Column(DataType.TEXT) secretEnc: string;      // AES-256-GCM of the HMAC signing secret
+  @Column(DataType.JSONB) events: any;           // subscribed types, e.g. ["request.blocked","pii.detected"]
+  @Column(DataType.BOOLEAN) enabled: boolean;
+  @Column(DataType.TEXT) description: string;
+  @Column(DataType.TEXT) lastStatus: string;     // last delivery outcome (e.g. "200", "timeout", "blocked: …")
+  @Column(DataType.DATE) lastDeliveryAt: Date;
+  @Column(DataType.INTEGER) failureCount: number; // consecutive failures (reset on success)
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook];

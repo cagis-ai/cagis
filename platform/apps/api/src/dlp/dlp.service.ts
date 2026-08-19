@@ -3,6 +3,7 @@ import { InjectModel } from "@nestjs/sequelize";
 import { Detection, Org, AuditBody } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { DETECTORS, scanText, scanWith, redactForStorage } from "./detectors";
+import { WebhooksService } from "../webhooks/webhooks.service";
 import { Op } from "sequelize";
 
 const slug = (s: string) => "cd_" + String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
@@ -19,6 +20,7 @@ export class DlpService {
     @InjectModel(Detection) private readonly detections: typeof Detection,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(AuditBody) private readonly auditBodies: typeof AuditBody,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   // ---- Forensic content-review tier (redacted, encrypted body retention) ----
@@ -173,7 +175,11 @@ export class DlpService {
   async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged") {
     const now = new Date();
     const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action, count: h.count, userEmail, meta: null }));
-    if (rows.length) await this.detections.bulkCreate(rows as any);
+    if (!rows.length) return;
+    await this.detections.bulkCreate(rows as any);
+    // Emit a PII-detection event to client webhooks (Integrations). Metadata ONLY (detector + count)
+    // — the matched value never reaches here, so the scan-and-discard guarantee holds end to end.
+    this.webhooks.deliver(orgId, "pii.detected", { source, action, detectors: hits, user: userEmail || null }).catch(() => {});
   }
 
   // Paginated + filtered detections, plus distinct facet values for the filter dropdowns.

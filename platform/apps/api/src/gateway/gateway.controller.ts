@@ -6,6 +6,7 @@ import { ApprovalsService } from "../approvals/approvals.service";
 import { DlpService } from "../dlp/dlp.service";
 import { UsersService } from "../users/users.service";
 import { UsageService } from "../usage/usage.service";
+import { WebhooksService } from "../webhooks/webhooks.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 import { scanWith } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
@@ -38,6 +39,7 @@ export class GatewayController {
     private readonly dlp: DlpService,
     private readonly users: UsersService,
     private readonly usage: UsageService,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   // The LLM gateway fetches the org's routing policy here (provider keys DECRYPTED). Because that
@@ -138,6 +140,22 @@ export class GatewayController {
         reason,
       })
       .catch(() => {});
+
+    // Emit a governance event to any registered client webhook (Integrations). Fire-and-forget and
+    // self-contained (never throws), so a client's endpoint can't add latency to the decision.
+    if (decision === "deny" || decision === "ask") {
+      this.webhooks
+        .deliver(req.agent.orgId, decision === "deny" ? "request.blocked" : "request.flagged", {
+          tool: b?.toolName || null,
+          subject: String(b?.subject || b?.summary || "").slice(0, 500),
+          risk: b?.risk || null,
+          decision,
+          reason,
+          threat: threat?.id || null,
+          user: req.agent.username || null,
+        })
+        .catch(() => {});
+    }
     return { ...result, decision, reason, dlp: rawHits.length ? { hits: rawHits } : undefined };
   }
 
