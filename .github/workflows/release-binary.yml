@@ -106,7 +106,7 @@ jobs:
         run: gh release upload "$TAG" "dist/bin/cagis-$TARGET" "dist/bin/cagis-$TARGET.sha256" --clobber
       - name: Upload build artifact (when no release tag)
         if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cagis-${{ matrix.target }}
           path: dist/bin/cagis-${{ matrix.target }}*
@@ -130,7 +130,7 @@ jobs:
         run: gh release upload "$TAG" dist/cagis-cli.tar.gz dist/cagis-cli.tar.gz.sha256 --clobber
       - name: Upload build artifact (when no release tag)
         if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: cagis-cli-bundle, path: dist/cagis-cli.tar.gz* }
 
   # CycloneDX SBOM for the platform workspaces (API + web + shared) — a machine-readable inventory
@@ -164,5 +164,5 @@ jobs:
         run: gh release upload "$TAG" dist/cagis-platform.cdx.json dist/cagis-platform.cdx.json.sha256 --clobber
       - name: Upload build artifact (when no release tag)
         if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with: { name: cagis-sbom, path: dist/cagis-platform.cdx.json* }
