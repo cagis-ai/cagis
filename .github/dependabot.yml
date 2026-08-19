@@ -1,0 +1,37 @@
+version: 2
+# Dependency update + vulnerability alerting across every manifest in the monorepo.
+# Grouped so a week's patch/minor bumps arrive as one PR per ecosystem instead of dozens.
+updates:
+  # ---- npm: the monorepo root + each workspace that carries its own dependencies ----
+  - package-ecosystem: npm
+    directory: "/"
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    groups:
+      root-minor-patch:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies"]
+
+  # The npm-workspaces root. A single lockfile (platform/package-lock.json) covers apps/api, apps/web
+  # and packages/shared, so ONE entry here resolves + updates every workspace member atomically —
+  # separate per-member entries (no own lockfile) would desync the shared lockfile. Grouped per member
+  # via distinct group globs so PRs stay legible.
+  - package-ecosystem: npm
+    directory: "/platform"
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 8
+    groups:
+      api:
+        patterns: ["@nestjs/*", "sequelize*", "pg*", "jose", "re2js"]
+      web:
+        patterns: ["next", "react*", "@types/react*", "tailwind*", "lucide-react"]
+      platform-other:
+        update-types: ["minor", "patch"]
+    labels: ["dependencies"]
+
+  # ---- our own GitHub Actions (pin drift + action CVEs) ----
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    labels: ["ci"]

@@ -2,6 +2,8 @@ import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Device, Asset, User } from "../models";
 import { generateId } from "../common/crypto";
+import { SecurityService } from "../security/security.service";
+import { scanMcpServer, worstMcpRisk, mcpDefHash, scrubMcpMeta } from "../security/mcp-threats";
 
 // Inventory of AI assets (agents/skills/MCP/hooks/automations) reported per-machine by the
 // CAGIS plugin. Org-scoped; upserts by (org, hostname) and (org, device, type, name).
@@ -11,7 +13,13 @@ export class InventoryService {
     @InjectModel(Device) private readonly devices: typeof Device,
     @InjectModel(Asset) private readonly assets: typeof Asset,
     @InjectModel(User) private readonly users: typeof User,
+    private readonly security: SecurityService,
   ) {}
+
+  private readonly RISK_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 };
+  private higherRisk(a?: string | null, b?: string | null): string {
+    return (this.RISK_RANK[a || ""] || 0) >= (this.RISK_RANK[b || ""] || 0) ? (a || "low") : (b as string);
+  }
 
   // Lower-cased email → display name (username) for everyone in the org. Assets/devices store an
   // owner *email* (from the plugin); this lets the dashboard show a human name. Case-insensitive
@@ -51,8 +59,29 @@ export class InventoryService {
     let count = 0;
     for (const a of Array.isArray(body?.assets) ? body.assets : []) {
       if (!a?.type || !a?.name) continue;
-      const risk = this.riskFor(a.type, a.meta);
+      let risk = this.riskFor(a.type, a.meta);
       const existing = await this.assets.findOne({ where: { orgId, deviceId: device.id, type: a.type, name: a.name } });
+
+      // MCP threat scan — only on FIRST sight, or when the launch definition CHANGED (rug-pull),
+      // so a static config doesn't file a fresh finding (and webhook) on every session start.
+      if (a.type === "mcp_server") {
+        a.meta = scrubMcpMeta(a.meta); // defensive: never persist/scan raw creds embedded in url/command/args
+        const prevSafe = existing ? scrubMcpMeta(existing.meta) : undefined;
+        const isNew = !existing;
+        // Compare SCRUBBED defs so a scrub-format change isn't mistaken for a rug-pull.
+        const changed = existing && mcpDefHash(prevSafe) !== mcpDefHash(a.meta);
+        if ((isNew || changed) && a.meta) {
+          const findings = scanMcpServer(a.name, a.meta, changed ? prevSafe : undefined);
+          if (findings.length) {
+            risk = this.higherRisk(risk, worstMcpRisk(findings));
+            // Fire-and-forget: persistence + webhook must not block or fail inventory ingest.
+            this.security.record(orgId, "mcp", `mcp:${String(a.name).slice(0, 80)}`, d.userEmail || null, findings, a.name).catch(() => {});
+          }
+        }
+        // Never downgrade a previously-elevated asset — applies to new/changed/unchanged alike.
+        if (existing) risk = this.higherRisk(risk, existing.riskLevel);
+      }
+
       if (existing) {
         await this.assets.update({ lastSeenAt: now, riskLevel: risk, meta: a.meta ?? existing.meta }, { where: { id: existing.id } });
       } else {

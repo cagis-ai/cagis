@@ -397,3 +397,23 @@ CREATE TABLE IF NOT EXISTS demo_requests (
   source     TEXT,
   created_at TIMESTAMPTZ DEFAULT now()
 );
+
+-- Prompt-injection / jailbreak detections (prompt + output hooks) and MCP threat findings
+-- (typosquat / definition-drift / suspicious-config). Metadata only — `subject` is a non-sensitive
+-- label (server/tool name), never the matched prompt/output content.
+CREATE TABLE IF NOT EXISTS security_findings (
+  id         TEXT PRIMARY KEY,
+  org_id     UUID NOT NULL,
+  ts         TIMESTAMPTZ DEFAULT now(),
+  kind       TEXT NOT NULL,          -- injection | mcp
+  surface    TEXT,                   -- prompt | output:<tool> | mcp:<server>
+  rule_id    TEXT,                   -- injection.instruction_override | mcp.typosquat | …
+  category   TEXT,                   -- injection | mcp
+  severity   TEXT,                   -- low | medium | high | critical
+  count      INTEGER DEFAULT 1,
+  user_email TEXT,
+  subject    TEXT,                   -- non-sensitive label only
+  meta       JSONB
+);
+CREATE INDEX IF NOT EXISTS security_findings_org_ts ON security_findings(org_id, ts DESC);
+CREATE INDEX IF NOT EXISTS security_findings_org_kind ON security_findings(org_id, kind);

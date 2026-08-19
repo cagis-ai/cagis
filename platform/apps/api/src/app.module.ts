@@ -18,6 +18,7 @@ import { AuditModule } from "./audit/audit.module";
 import { ComplianceModule } from "./compliance/compliance.module";
 import { SsoModule } from "./auth/sso.module";
 import { WebhooksModule } from "./webhooks/webhooks.module";
+import { SecurityModule } from "./security/security.module";
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { WebhooksModule } from "./webhooks/webhooks.module";
     ComplianceModule,
     SsoModule,
     WebhooksModule,
+    SecurityModule,
   ],
   controllers: [HealthController, DownloadController, ContactController],
 })

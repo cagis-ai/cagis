@@ -17,11 +17,17 @@ on:
         required: false
 
 permissions:
-  contents: write # upload release assets
+  contents: write # upload release assets (all jobs)
 
 jobs:
   binary:
     name: ${{ matrix.target }}
+    # Scope OIDC token-minting + attestation writes to the ONLY job that attests, so the sbom/bundle
+    # jobs (which run untrusted `npm install` lifecycle scripts) can't mint an OIDC token.
+    permissions:
+      contents: write
+      id-token: write # OIDC for build-provenance attestation (SLSA)
+      attestations: write # record the provenance attestation
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +90,13 @@ jobs:
           # Signing changed the bytes — refresh the checksum install.sh verifies against.
           ( cd dist/bin && shasum -a 256 "cagis-$TARGET" > "cagis-$TARGET.sha256" )
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8" "dist/bin/cagis-$TARGET.zip"
+      # SLSA build provenance: a signed, verifiable attestation that THIS binary was built by THIS
+      # workflow from THIS commit. Consumers verify with `gh attestation verify <binary> --repo …`.
+      # Attest the final bytes (after the optional sign+notarize step rewrote them).
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: dist/bin/cagis-${{ matrix.target }}
       - name: Attach to release
         if: ${{ github.event.release.tag_name != '' || github.event.inputs.tag != '' }}
         env:
@@ -119,3 +132,37 @@ jobs:
         if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
         uses: actions/upload-artifact@v4
         with: { name: cagis-cli-bundle, path: dist/cagis-cli.tar.gz* }
+
+  # CycloneDX SBOM for the platform workspaces (API + web + shared) — a machine-readable inventory
+  # of every production dependency and its version, so a downstream consumer or auditor can diff the
+  # release against a CVE feed. Attached to the release alongside the binaries.
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install platform deps
+        working-directory: platform
+        # --ignore-scripts: a CycloneDX SBOM only needs the resolved dependency tree, not executed
+        # install/postinstall lifecycle scripts (defense-in-depth against a malicious dependency).
+        run: npm install --no-audit --no-fund --ignore-scripts
+      - name: Generate CycloneDX SBOM
+        working-directory: platform
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          npx --yes @cyclonedx/cyclonedx-npm@latest \
+            --omit dev --output-format JSON \
+            --output-file "$GITHUB_WORKSPACE/dist/cagis-platform.cdx.json"
+          ( cd "$GITHUB_WORKSPACE/dist" && sha256sum cagis-platform.cdx.json > cagis-platform.cdx.json.sha256 )
+      - name: Attach to release
+        if: ${{ github.event.release.tag_name != '' || github.event.inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: gh release upload "$TAG" dist/cagis-platform.cdx.json dist/cagis-platform.cdx.json.sha256 --clobber
+      - name: Upload build artifact (when no release tag)
+        if: ${{ github.event.release.tag_name == '' && github.event.inputs.tag == '' }}
+        uses: actions/upload-artifact@v4
+        with: { name: cagis-sbom, path: dist/cagis-platform.cdx.json* }

@@ -1,0 +1,35 @@
+name: ci
+
+# Fast correctness gate on every push/PR to main: the repo unit + parity test suite (detector /
+# threat / injection catalogs stay in endpoint<->server sync, gate behavior holds) and a strict
+# typecheck of the NestJS API. Cheap, and it makes the security-relevant parity tests run on
+# every change instead of only locally.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Unit + parity tests
+        run: npm test
+      - name: Install API deps
+        working-directory: platform/apps/api
+        run: npm install --no-audit --no-fund
+      - name: Typecheck API (tsc --noEmit)
+        working-directory: platform/apps/api
+        run: npx tsc --noEmit
+      - name: API controller tests
+        working-directory: platform/apps/api
+        run: npm run test:api
