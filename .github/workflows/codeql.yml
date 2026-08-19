@@ -1,0 +1,40 @@
+name: codeql
+
+# Static application security testing (SAST) for the JS/TS surface — the NestJS API, the Next.js
+# web app, and the endpoint plugin hooks. Runs on every push/PR to main and weekly so a newly-
+# disclosed query catches latent issues. Findings surface in the repo's Security -> Code scanning tab.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "27 4 * * 1" # Mondays 04:27 UTC
+
+permissions:
+  contents: read
+  security-events: write # upload CodeQL SARIF
+
+jobs:
+  analyze:
+    name: analyze (javascript-typescript)
+    # Code scanning needs GitHub Advanced Security, which isn't available on private personal-account
+    # repos — running it there would hard-fail every push and block merges. Gate on visibility so it
+    # activates automatically once the repo is public (or moved to an org with GHAS).
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          # security-extended adds higher-signal queries beyond the default set.
+          queries: security-extended
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:javascript-typescript"

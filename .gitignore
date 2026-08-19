@@ -37,3 +37,6 @@ coverage/
 
 # local dev stack runtime (pidfiles + logs)
 .run/
+
+# Scratch: third-party UI scrapes (Lindy.ai) kept locally for reference — NEVER serve/commit these.
+platform/apps/web/public/lindy/
