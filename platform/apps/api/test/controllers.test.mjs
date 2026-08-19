@@ -89,6 +89,12 @@ test("SSRF guard: isPrivateAddr flags loopback / metadata / private ranges", () 
   for (const ip of ["127.0.0.1", "169.254.169.254", "10.0.0.5", "192.168.1.1", "172.16.0.1", "100.100.0.1", "::1", "fc00::1", "fe80::1"]) assert.equal(isPrivateAddr(ip), true, `${ip} should be private`);
   for (const ip of ["8.8.8.8", "1.1.1.1", "93.184.216.34"]) assert.equal(isPrivateAddr(ip), false, `${ip} should be public`);
 });
+test("SSRF guard: IPv4-mapped/compat/NAT64 IPv6 forms don't bypass the private check", () => {
+  // hex hextet forms that route to private IPv4 targets — the exact reported bypass
+  for (const ip of ["::ffff:a9fe:a9fe", "::ffff:7f00:1", "::ffff:0a00:1", "64:ff9b::a9fe:a9fe", "::ffff:169.254.169.254", "::127.0.0.1"]) assert.equal(isPrivateAddr(ip), true, `${ip} embeds a private IPv4 and must be blocked`);
+  // mapped PUBLIC IPv4 stays public
+  assert.equal(isPrivateAddr("::ffff:0808:0808"), false, "::ffff:8.8.8.8 is public");
+});
 test("SSRF guard: assertPublicHttps rejects non-https, loopback, private, metadata", async () => {
   await assert.rejects(assertPublicHttps("http://example.com", "x"));      // http scheme
   await assert.rejects(assertPublicHttps("https://169.254.169.254", "x")); // cloud metadata
