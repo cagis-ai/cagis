@@ -2,58 +2,14 @@ import { BadRequestException, Injectable, UnauthorizedException } from "@nestjs/
 import { InjectModel } from "@nestjs/sequelize";
 import { JwtService } from "@nestjs/jwt";
 import { randomBytes, createHash } from "node:crypto";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import { jwtVerify, createRemoteJWKSet } from "jose";
 import { Org, User } from "../models";
 import { encryptSecret, decryptSecret, generateId } from "../common/crypto";
+import { assertPublicHttps as assertPublicHttpsBase, ssrfSafeFetch } from "../common/ssrf";
 
 const b64url = (buf: Buffer) => buf.toString("base64url");
 const sha256 = (s: string) => createHash("sha256").update(s).digest();
-
-// SSRF guard for admin-supplied / discovery-derived endpoints. The issuer (and therefore the
-// server-fetched token & JWKS endpoints) is set by a tenant admin — without this, it could point at
-// cloud metadata (169.254.169.254), loopback, or internal services, and the token exchange would
-// ship the client secret there. Reject non-public targets.
-function isPrivateAddr(ip: string): boolean {
-  const addr = ip.replace(/^\[|\]$/g, "").split("%")[0].toLowerCase();
-  const fam = isIP(addr);
-  if (fam === 4) {
-    const o = addr.split(".").map((n) => parseInt(n, 10));
-    if (o.length !== 4 || o.some((n) => Number.isNaN(n))) return true;
-    if (o[0] === 0 || o[0] === 10 || o[0] === 127) return true;
-    if (o[0] === 169 && o[1] === 254) return true;              // link-local incl. cloud metadata
-    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true;
-    if (o[0] === 192 && o[1] === 168) return true;
-    if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return true; // CGNAT 100.64/10
-    if (o[0] >= 224) return true;                               // multicast / reserved
-    return false;
-  }
-  if (fam === 6) {
-    if (addr === "::1" || addr === "::") return true;
-    if (addr.startsWith("fc") || addr.startsWith("fd")) return true;                       // ULA fc00::/7
-    if (["fe8", "fe9", "fea", "feb"].some((p) => addr.startsWith(p))) return true;         // link-local fe80::/10
-    const m = addr.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);                                    // IPv4-mapped
-    if (m) return isPrivateAddr(m[1]);
-    return false;
-  }
-  return true; // not a recognized IP literal → treat as unsafe
-}
-
-// Require https + a publicly-routable host. Resolved at call time (right before the fetch) so a
-// rebind narrows to a small window rather than being decided once at config time.
-async function assertPublicHttps(u: string): Promise<void> {
-  let url: URL;
-  try { url = new URL(u); } catch { throw new BadRequestException("SSO endpoint is not a valid URL"); }
-  if (url.protocol !== "https:") throw new BadRequestException("SSO endpoints must use https");
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal"))
-    throw new BadRequestException("SSO endpoint host is not allowed");
-  if (isIP(host)) { if (isPrivateAddr(host)) throw new BadRequestException("SSO endpoint resolves to a non-public address"); return; }
-  let addrs: { address: string }[];
-  try { addrs = await lookup(host, { all: true }); } catch { throw new BadRequestException("SSO endpoint host could not be resolved"); }
-  if (!addrs.length || addrs.some((a) => isPrivateAddr(a.address))) throw new BadRequestException("SSO endpoint resolves to a non-public address");
-}
+const assertPublicHttps = (u: string) => assertPublicHttpsBase(u, "SSO endpoint");
 
 // OIDC SSO (authorization-code + PKCE). Per-org IdP config; login provisions a MEMBER account
 // just-in-time, gated by a verified email in an admin-allowlisted domain. Security controls:
@@ -109,12 +65,10 @@ export class SsoService {
     const hit = this.disco.get(key);
     if (hit && hit.exp > Date.now()) return hit.doc;
     const discoveryUrl = key + "/.well-known/openid-configuration";
-    await assertPublicHttps(discoveryUrl);
-    // redirect:"manual" → a 3xx becomes a non-ok response we reject, rather than being followed to an
-    // arbitrary (possibly internal) location.
-    const r = await fetch(discoveryUrl, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+    // ssrfSafeFetch validates the connected IP (rebind-proof) + https-only, and never follows redirects.
+    const r = await ssrfSafeFetch(discoveryUrl, { timeoutMs: 5000, label: "SSO endpoint" });
     if (!r.ok) throw new BadRequestException(`OIDC discovery failed (${r.status})`);
-    const doc: any = await r.json();
+    const doc: any = r.json();
     if (!doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri || !doc.issuer) throw new BadRequestException("OIDC discovery document is missing required endpoints");
     // The discovered issuer MUST equal the configured issuer (OIDC spec §4.3) — binds discovery to the
     // admin's configured issuer so a doc can't relocate token/JWKS trust elsewhere.
@@ -163,12 +117,12 @@ export class SsoService {
     if (!org || !c.enabled) throw new UnauthorizedException("SSO is not enabled");
     const doc = await this.discover(c.issuer);
 
-    // Exchange the authorization code (client secret + PKCE verifier) for tokens. Re-check the
-    // endpoint right before sending the secret (narrows the DNS-rebind window since discovery cached).
-    await assertPublicHttps(doc.token_endpoint);
+    // Exchange the authorization code (client secret + PKCE verifier) for tokens. ssrfSafeFetch
+    // validates the connected IP at resolution time — the client secret can never be shipped to a
+    // rebound private/metadata target.
     const secret = c.clientSecretEnc ? decryptSecret(c.clientSecretEnc) : "";
-    const tr = await fetch(doc.token_endpoint, {
-      method: "POST", redirect: "manual", signal: AbortSignal.timeout(8000),
+    const tr = await ssrfSafeFetch(doc.token_endpoint, {
+      method: "POST", timeoutMs: 8000, label: "SSO endpoint",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: new URLSearchParams({
         grant_type: "authorization_code", code, redirect_uri: redirectUri,
@@ -176,7 +130,7 @@ export class SsoService {
       }).toString(),
     });
     if (!tr.ok) throw new UnauthorizedException(`SSO token exchange failed (${tr.status})`);
-    const tok: any = await tr.json();
+    const tok: any = tr.json();
     if (!tok.id_token) throw new UnauthorizedException("no id_token from the identity provider");
 
     // Verify the ID token: signature via the IdP JWKS + issuer + audience + exp; then our nonce.

@@ -6,6 +6,7 @@ import { ApprovalsService } from "../approvals/approvals.service";
 import { DlpService } from "../dlp/dlp.service";
 import { UsersService } from "../users/users.service";
 import { UsageService } from "../usage/usage.service";
+import { WebhooksService } from "../webhooks/webhooks.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 import { scanWith } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
@@ -38,6 +39,7 @@ export class GatewayController {
     private readonly dlp: DlpService,
     private readonly users: UsersService,
     private readonly usage: UsageService,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   // The LLM gateway fetches the org's routing policy here (provider keys DECRYPTED). Because that
@@ -138,6 +140,22 @@ export class GatewayController {
         reason,
       })
       .catch(() => {});
+
+    // Emit a governance event to any registered client webhook (Integrations). Fire-and-forget and
+    // self-contained (never throws), so a client's endpoint can't add latency to the decision.
+    if (decision === "deny" || decision === "ask") {
+      this.webhooks
+        .deliver(req.agent.orgId, decision === "deny" ? "request.blocked" : "request.flagged", {
+          tool: b?.toolName || null,
+          subject: String(b?.subject || b?.summary || "").slice(0, 500),
+          risk: b?.risk || null,
+          decision,
+          reason,
+          threat: threat?.id || null,
+          user: req.agent.username || null,
+        })
+        .catch(() => {});
+    }
     return { ...result, decision, reason, dlp: rawHits.length ? { hits: rawHits } : undefined };
   }
 
@@ -147,7 +165,10 @@ export class GatewayController {
   async dlpEvent(@Req() req: any, @Body() b: any) {
     if (!req.agent.capabilities?.dlp) return { ok: true, recorded: 0 };
     const raw = Array.isArray(b?.dlp) ? b.dlp : Array.isArray(b?.hits) ? b.hits : [];
-    const hits = raw.filter((h: any) => h && h.detector).map((h: any) => ({ detector: String(h.detector), count: Number(h.count) || 1 }));
+    const overrides = await this.dlp.getPolicy(req.agent.orgId);
+    const hits = raw
+      .filter((h: any) => h && h.detector && overrides[String(h.detector)] !== "allow")
+      .map((h: any) => ({ detector: String(h.detector), count: Number(h.count) || 1 }));
     if (hits.length) {
       await this.dlp.record(req.agent.orgId, String(b?.source || "prompt"), req.agent.username || null, hits, String(b?.action || "logged"));
     }
@@ -186,8 +207,12 @@ export class GatewayController {
         agg[src] = agg[src] || {};
         for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
       }
+      // Honor per-detector "allow" overrides here too (mirrors the evaluate() path) so an admin who
+      // allow-lists a detector gets neither detection rows nor pii.detected webhooks from this surface.
+      const overrides = await this.dlp.getPolicy(req.agent.orgId);
       for (const [src, m] of Object.entries(agg)) {
-        await this.dlp.record(req.agent.orgId, src, req.agent.username || null, Object.entries(m).map(([detector, count]) => ({ detector, count })), "logged");
+        const rows = Object.entries(m).filter(([detector]) => overrides[detector] !== "allow").map(([detector, count]) => ({ detector, count }));
+        if (rows.length) await this.dlp.record(req.agent.orgId, src, req.agent.username || null, rows, "logged");
       }
     } catch { /* never fail the exporter */ }
     return {}; // OTLP/HTTP success
