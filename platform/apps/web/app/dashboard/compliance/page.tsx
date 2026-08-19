@@ -7,13 +7,6 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { FileCheck2, ArrowUpRight } from "lucide-react";
 
-const FW = [
-  { id: "soc2", name: "SOC 2" },
-  { id: "iso27001", name: "ISO 27001" },
-  { id: "gdpr", name: "GDPR" },
-  { id: "hipaa", name: "HIPAA" },
-];
-
 export default function CompliancePage() {
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState("");
@@ -69,17 +62,17 @@ export default function CompliancePage() {
                       <span className="tabular-nums">{Number(c.evidenceCount).toLocaleString()}</span> <ArrowUpRight className="h-3.5 w-3.5" />
                     </Link>
                   </div>
-                  <div className="mt-3 grid gap-2 sm:grid-cols-4">
-                    {FW.map((fw) => (
-                      <div key={fw.id}>
-                        <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{fw.name}</div>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {(c.frameworks[fw.id] || []).length
-                            ? c.frameworks[fw.id].map((x: string) => <span key={x} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{x}</span>)
-                            : <span className="text-[11px] text-muted-foreground">—</span>}
+                  <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
+                    {data.frameworks
+                      .filter((fw: any) => (c.frameworks[fw.id] || []).length)
+                      .map((fw: any) => (
+                        <div key={fw.id}>
+                          <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{fw.name}</div>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {c.frameworks[fw.id].map((x: string) => <span key={x} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{x}</span>)}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
                   </div>
                 </div>
               ))}

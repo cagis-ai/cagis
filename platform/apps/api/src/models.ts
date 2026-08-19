@@ -20,6 +20,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) routingPolicy: any; // LLM gateway model routing: { enabled, primary, fallback:string[], providers:{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted
   @Column(DataType.JSONB) budgetPolicy: any; // LLM spend budgets: { enabled, monthlyUsdLimit, perUserMonthlyUsdLimit, onExceed:"block"|"warn" } — enforced by the gateway off usage_events
   @Column(DataType.JSONB) ssoConfig: any; // OIDC SSO: { enabled, issuer, clientId, clientSecretEnc (AES), allowedDomains:string[], buttonLabel } — clientSecret encrypted at rest
+  @Column(DataType.JSONB) killSwitch: any; // emergency stop: { armed, reason, by, at } — when armed, the gate denies ALL actions org-wide + permissions lock
   @Column(DataType.DATE) createdAt: Date;
 }
 
@@ -69,6 +70,12 @@ export class Approval extends Model {
   @Column(DataType.TEXT) status: string;
   @Column(DataType.TEXT) decidedBy: string;
   @Column(DataType.TEXT) reason: string;
+  // Tamper-evident hash chain (per-org): seq is a per-org monotonic counter; rowHash =
+  // sha256(orgId|seq|prevHash|immutable-fields); prevHash links to the previous row's rowHash.
+  // A verify pass detects any mutated/deleted/reordered row. Null on legacy (pre-chain) rows.
+  @Column(DataType.BIGINT) seq: number;
+  @Column(DataType.TEXT) prevHash: string;
+  @Column(DataType.TEXT) rowHash: string;
   @Column(DataType.DATE) createdAt: Date;
   @Column(DataType.DATE) resolvedAt: Date;
 }
@@ -379,4 +386,15 @@ export class SecurityFinding extends Model {
   @Column(DataType.JSONB) meta: any;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding];
+// Per-org head anchor for the approvals hash chain: the highest issued seq + its rowHash, updated
+// monotonically inside logAuto's advisory-locked txn. verifyChain compares the chain's tail to this
+// so DELETING the newest rows (tail truncation) is detectable — otherwise a valid prefix looks intact.
+@Table({ tableName: "chain_heads", timestamps: false, underscored: true })
+export class ChainHead extends Model {
+  @PrimaryKey @Column(DataType.UUID) orgId: string;
+  @Column(DataType.BIGINT) headSeq: number;
+  @Column(DataType.TEXT) headHash: string;
+  @Column(DataType.DATE) updatedAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead];

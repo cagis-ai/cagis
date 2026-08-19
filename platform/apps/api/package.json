@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "tsc",
-    "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs",
+    "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs",
     "start": "node --env-file=.env dist/main.js",
     "start:dev": "tsc && node --env-file=.env dist/main.js"
   },

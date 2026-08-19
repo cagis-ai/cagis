@@ -20,6 +20,7 @@ const EVENT_LABELS: Record<string, string> = {
   "pii.detected": "PII / secret detections",
   "injection.detected": "Prompt-injection / jailbreak",
   "mcp.threat_detected": "MCP threats (typosquat / drift)",
+  "decision.logged": "All decisions (full trail → SIEM)",
 };
 
 function StatusBadge({ h }: { h: Hook }) {

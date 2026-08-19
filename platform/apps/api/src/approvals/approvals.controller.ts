@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Controller, ForbiddenException, Get, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { ApprovalsService } from "./approvals.service";
 import { resolveOrg } from "../common/scope";
@@ -7,6 +7,15 @@ import { resolveOrg } from "../common/scope";
 @UseGuards(JwtGuard)
 export class ApprovalsController {
   constructor(private readonly approvals: ApprovalsService) {}
+
+  // Tamper-evidence: verify the org's governance-decision hash chain. Admin-only (org-wide integrity).
+  @Get("verify")
+  verify(@Req() req: any, @Query("org") org?: string) {
+    if (req.user.role === "member") throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.approvals.verifyChain(orgId);
+  }
 
   @Get()
   async list(

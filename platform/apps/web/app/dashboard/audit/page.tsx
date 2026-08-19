@@ -47,6 +47,7 @@ export default function AuditPage() {
   const [q, setQ] = useState("");           // debounced value actually sent to the API
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<any>(null);
+  const [integrity, setIntegrity] = useState<any>(null); // tamper-evident hash-chain verify (admin)
 
   // Debounce the Action-text search so we don't fire a request per keystroke. Committing a new
   // query resets to page 1. Setting state to an unchanged value is a no-op (no extra load).
@@ -62,6 +63,12 @@ export default function AuditPage() {
       .then((rows: any[]) => { setEmployees(Array.isArray(rows) ? rows : []); setIsAdmin(true); })
       .catch(() => setIsAdmin(false));
   }, []);
+
+  // Verify the tamper-evident hash chain (admin-only) — surfaces a "chain verified / broken" badge.
+  useEffect(() => {
+    if (!isAdmin) return;
+    apiJson("/approvals/verify").then(setIntegrity).catch(() => setIntegrity(null));
+  }, [isAdmin]);
 
   function load() {
     setLoading(true);
@@ -89,7 +96,12 @@ export default function AuditPage() {
         icon={ShieldCheck}
         title="Audit"
         description="Every policy decision — allow, deny, or ask — and who the agent acted as."
-        actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
+        actions={<>
+          {integrity && (integrity.ok
+            ? <Badge variant="success" title={`Hash chain verified through #${integrity.throughSeq ?? 0}`}>Chain verified{integrity.chained ? ` · ${integrity.chained}` : ""}</Badge>
+            : <Badge variant="destructive" title={integrity.reason}>Chain broken @ #{integrity.brokenAtSeq}</Badge>)}
+          <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>
+        </>}
       />
 
       <div className="flex flex-wrap items-end justify-between gap-4">

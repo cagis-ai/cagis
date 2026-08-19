@@ -139,6 +139,16 @@ export class PolicyService {
   // A rule's maxRisk means "applies only when the request's risk is at or below it".
   async evaluate(orgId: string, input: { toolName?: string; subject?: string; risk?: string }) {
     const org = await this.orgs.findByPk(orgId);
+    // Emergency stop: when armed, EVERY agent action is denied org-wide, ahead of any rule. Immediate
+    // (the hook re-evaluates per call), authoritative, and named in the audit reason.
+    const ks = org?.killSwitch as any;
+    if (ks?.armed) {
+      return {
+        decision: "deny",
+        matchedRule: { id: "kill_switch", description: ks.reason ? `Emergency stop: ${ks.reason}` : "Emergency stop active — all agent actions are blocked" },
+        threats: [] as any[], threat: null as any, effectiveRisk: input.risk || null,
+      };
+    }
     const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
     const tool = input.toolName || "";
     const subject = input.subject || "";
@@ -222,5 +232,20 @@ export class PolicyService {
     if (["low", "medium", "high", "critical"].includes(policy?.minSeverity)) p.minSeverity = policy.minSeverity;
     await this.orgs.update({ threatPolicy: p }, { where: { id: orgId } });
     return p;
+  }
+
+  // --- Emergency stop (kill switch) ---
+  async getKillSwitch(orgId: string) {
+    const org = await this.orgs.findByPk(orgId);
+    const ks = (org?.killSwitch as any) || {};
+    return { armed: !!ks.armed, reason: ks.reason || null, by: ks.by || null, at: ks.at || null };
+  }
+
+  async setKillSwitch(orgId: string, armed: boolean, reason?: string, by?: string | null) {
+    const ks = armed
+      ? { armed: true, reason: String(reason || "").trim().slice(0, 300) || null, by: by || null, at: new Date().toISOString() }
+      : { armed: false };
+    await this.orgs.update({ killSwitch: ks }, { where: { id: orgId } });
+    return this.getKillSwitch(orgId);
   }
 }

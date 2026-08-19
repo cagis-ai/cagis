@@ -77,6 +77,21 @@ export class PolicyController {
     return { ok: true, threatPolicy: policy };
   }
 
+  // --- Emergency stop (kill switch): arm → gate denies ALL agent actions org-wide + permission lock ---
+  @Get("kill-switch")
+  killSwitch(@Req() req: any, @Query("org") org?: string) {
+    return this.policy.getKillSwitch(this.orgId(req, org));
+  }
+
+  @Post("kill-switch")
+  async setKillSwitch(@Req() req: any, @Body() b: any) {
+    const orgId = this.orgId(req, b?.org);
+    const armed = !!b?.armed;
+    const ks = await this.policy.setKillSwitch(orgId, armed, b?.reason, req.user?.username || req.user?.sub || null);
+    await this.audit.record(orgId, this.actor(req), armed ? "policy.killswitch.arm" : "policy.killswitch.disarm", null, { reason: ks.reason });
+    return { ok: true, killSwitch: ks };
+  }
+
   // --- Custom (admin-authored) behavioral threat rules ---
   @Get("custom-threats")
   async listCustomThreats(@Req() req: any, @Query("org") org?: string) {

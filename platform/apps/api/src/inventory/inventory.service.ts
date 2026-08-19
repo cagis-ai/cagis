@@ -80,10 +80,22 @@ export class InventoryService {
         }
         // Never downgrade a previously-elevated asset — applies to new/changed/unchanged alike.
         if (existing) risk = this.higherRisk(risk, existing.riskLevel);
+      } else if (existing && a?.meta?.sha && existing.meta?.sha && a.meta.sha !== existing.meta.sha) {
+        // Content-integrity drift for a file-backed asset (skill/agent): its SHA changed since we last
+        // saw it — a silent redefinition / supply-chain tamper. (mcp_server drift is the def-hash above.)
+        risk = this.higherRisk(risk, "medium");
+        this.security.record(orgId, "integrity", `${a.type}:${String(a.name).slice(0, 80)}`, d.userEmail || null,
+          [{ id: "asset.content_drift", category: "integrity", severity: "medium", meta: { type: a.type, before: existing.meta.sha, after: a.meta.sha } }], a.name).catch(() => {});
       }
+      if (existing) risk = this.higherRisk(risk, existing.riskLevel); // preserve prior elevation for non-mcp assets too
 
       if (existing) {
-        await this.assets.update({ lastSeenAt: now, riskLevel: risk, meta: a.meta ?? existing.meta }, { where: { id: existing.id } });
+        // Carry a prior integrity SHA forward if this report omits one (e.g. the file was momentarily
+        // unreadable) — otherwise the baseline is lost and a later real change goes undetected.
+        const mergedMeta = a.meta
+          ? { ...a.meta, ...(a.meta.sha == null && (existing.meta as any)?.sha ? { sha: (existing.meta as any).sha } : {}) }
+          : existing.meta;
+        await this.assets.update({ lastSeenAt: now, riskLevel: risk, meta: mergedMeta }, { where: { id: existing.id } });
       } else {
         await this.assets.create({ id: generateId(), orgId, deviceId: device.id, type: a.type, name: a.name, ownerEmail: d.userEmail || null, source: "plugin", riskLevel: risk, firstSeenAt: now, lastSeenAt: now, meta: a.meta || null, createdAt: now } as any);
       }

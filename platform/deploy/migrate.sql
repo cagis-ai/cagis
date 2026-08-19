@@ -417,3 +417,23 @@ CREATE TABLE IF NOT EXISTS security_findings (
 );
 CREATE INDEX IF NOT EXISTS security_findings_org_ts ON security_findings(org_id, ts DESC);
 CREATE INDEX IF NOT EXISTS security_findings_org_kind ON security_findings(org_id, kind);
+
+-- Emergency stop (kill switch): { armed, reason, by, at }. When armed, the gate denies ALL actions
+-- for the org and the permission sync locks new sessions.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS kill_switch jsonb;
+
+-- Tamper-evident hash chain over the governance-decision log (approvals). Per-org monotonic seq +
+-- prev_hash/row_hash linkage so a mutated/deleted/reordered row is detectable by a verify pass.
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS seq bigint;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS prev_hash text;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS row_hash text;
+CREATE INDEX IF NOT EXISTS approvals_org_seq ON approvals(org_id, seq);
+
+-- Per-org head anchor for the approvals hash chain (highest issued seq + its rowHash), so a verify
+-- pass can detect TAIL TRUNCATION (deleting the newest rows leaves a valid-looking prefix otherwise).
+CREATE TABLE IF NOT EXISTS chain_heads (
+  org_id     uuid PRIMARY KEY,
+  head_seq   bigint NOT NULL,
+  head_hash  text NOT NULL,
+  updated_at timestamptz DEFAULT now()
+);
