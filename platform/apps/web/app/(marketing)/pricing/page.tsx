@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, CTABand } from "@/components/marketing/sections";
 import { cn } from "@/lib/utils";
-import { Check, ArrowRight, ShieldCheck, Eye, GitBranch, Wallet, FileCheck2, Boxes, TrendingDown } from "lucide-react";
+import { Check, ArrowRight, ShieldCheck, Eye, GitBranch, Wallet, FileCheck2, Boxes, TrendingDown, Activity } from "lucide-react";
 
 export const metadata: Metadata = {
   title: "Pricing — outcome-driven, not per-seat",
@@ -22,12 +22,14 @@ const TIERS = [
     highlight: false,
     outcome: "Stop secret leaks and dangerous agent actions from day one.",
     features: [
-      "On-device behavioral threat detection (60-rule catalog + chains)",
-      "PII / secret DLP with reversible tokenization",
-      "Native approval policy (allow / ask / deny), fails closed",
-      "Full decision audit trail + fleet inventory",
-      "Claude Code + Codex, one-command install",
-      "Email support",
+      "On-device behavioral threat detection — 60+ rules / 12 attack categories, multi-step (cross-call) chain detection, anti-obfuscation (shell-AST) scanning",
+      "PII / secret DLP — 12 detectors with reversible, on-device tokenization",
+      "Approval policy — allow / ask / deny with per-risk effects; fails closed, even offline",
+      "Decision audit trail + risk-scored fleet inventory (devices & AI assets)",
+      "Per-agent usage metering + a personal “my usage” view",
+      "Claude Code + Codex — one-command install, zero-dependency binary (macOS + Linux, arm64 / x64)",
+      "Agent discovery + governance-coverage check across the fleet",
+      "Self-service agent-token management + email support",
     ],
   },
   {
@@ -40,12 +42,14 @@ const TIERS = [
     outcome: "Cut AI risk and spend across every team, with the ROI on a dashboard.",
     features: [
       "Everything in Team, plus:",
-      "Multi-team governance + central policy push (MDM)",
-      "Hosted-surface governance (claude.ai, Cowork) via the MCP gateway",
-      "Cost management: per-agent metering, budgets & optimization",
-      "Outcome & adoption analytics (leaks prevented, incidents caught, spend saved)",
-      "SSO (OIDC) with just-in-time user provisioning",
-      "Priority support + onboarding",
+      "Multi-team governance + central Claude Code policy push (MDM) to every machine",
+      "Role-based access control (member / admin / super-admin) + per-user capability toggles",
+      "Hosted-surface governance for claude.ai & Cowork via the MCP gateway",
+      "Cost management — per-agent & per-team metering, gateway-enforced budgets (block / warn), cost-optimization routing with spend-saved tracking",
+      "Outcome & adoption analytics — leaks prevented, incidents caught, spend saved, seat utilization, per-developer leaderboard",
+      "Tunable rollout — threat enforce / observe modes + per-detector DLP actions (mask / redact / tokenize / block)",
+      "SSO (OIDC + PKCE) with just-in-time provisioning",
+      "Org-wide searchable audit trail (decisions + admin config changes) · priority support & onboarding",
     ],
   },
   {
@@ -59,21 +63,25 @@ const TIERS = [
     features: [
       "Everything in Business, plus:",
       "Outcome-based commercial model + risk-reduction SLA",
-      "Retroactive forensic scan + tamper-evident case bundles",
-      "Custom DLP detectors + custom threat rules, dedicated environment (VPC / on-prem)",
-      "Compliance coverage mapping (SOC 2, ISO 27001, GDPR, HIPAA)",
-      "Named security engineer + 24×7 support",
+      "Retroactive forensic scan of past agent transcripts — read-only, metadata-only — with tamper-evident, SHA-256-signed case bundles",
+      "Forensic content review — opt-in redacted, AES-256-GCM-encrypted body retention (configurable 1–365 days) with browse & decrypt",
+      "Custom DLP detectors + custom threat rules (RE2-guarded)",
+      "Deep hosted-surface analytics — activity monitoring, engagement (DAU / WAU / MAU), per-user cost, live org-governance read",
+      "ROI triangulation & value indicators — cost per PR, cost per commit, acceptance rate",
+      "Compliance coverage mapping (SOC 2, ISO 27001, GDPR, HIPAA) with live evidence",
+      "Dedicated environment (VPC / on-prem) + named security engineer + 24×7 support",
     ],
   },
 ];
 
 const OUTCOMES = [
-  { icon: Eye, label: "Potential data leaks prevented", d: "Secrets & PII stopped before they reach a model or the wire." },
-  { icon: ShieldCheck, label: "AI security incidents caught", d: "Dangerous actions detected and blocked at the boundary." },
-  { icon: Boxes, label: "AI agents governed", d: "Every endpoint and agent under a single policy." },
-  { icon: GitBranch, label: "AI operations monitored", d: "Every tool call evaluated and audited." },
+  { icon: Eye, label: "Potential data leaks prevented", d: "Secrets & PII detected and stopped before they reach a model or the wire." },
+  { icon: ShieldCheck, label: "AI security incidents caught", d: "Dangerous agent actions detected and blocked at the boundary — fail-closed." },
+  { icon: Boxes, label: "AI agents governed", d: "Every endpoint and agent under one policy, with a live, risk-scored fleet inventory." },
+  { icon: GitBranch, label: "AI operations monitored", d: "Every tool call evaluated, decided, and audited — searchable and attributed." },
+  { icon: TrendingDown, label: "AI spend attributed & optimized", d: "Cost metered per agent and per team, budgeted with gateway enforcement, and reduced via routing — savings quantified." },
+  { icon: Activity, label: "Adoption & ROI proven", d: "Seat utilization, before/after adoption, and value ratios (cost per PR / commit) on a dashboard." },
   { icon: FileCheck2, label: "Compliance coverage", d: "CAGIS controls mapped to the SOC 2 / ISO 27001 / GDPR / HIPAA clauses you report against, with live evidence." },
-  { icon: TrendingDown, label: "AI spend optimized", d: "Cost attributed, budgeted, and reduced via cost-optimization routing — with the savings quantified." },
 ];
 
 export default function Pricing() {
