@@ -94,12 +94,16 @@ export class GatewayController {
 
   @Post("policy/evaluate")
   async evaluate(@Req() req: any, @Body() b: any) {
-    if (!req.agent.capabilities?.gate) return { decision: "allow", reason: "CAGIS gating disabled for this user." };
     const result = await this.policy.evaluate(req.agent.orgId, {
       toolName: b?.toolName,
       subject: b?.subject || b?.summary,
       risk: b?.risk,
     });
+    // A per-user gate opt-out lets NORMAL decisions through — but the org-wide emergency stop overrides
+    // it (an emergency must apply to everyone, including users who disabled their own gating).
+    if (!req.agent.capabilities?.gate && result.matchedRule?.id !== "kill_switch") {
+      return { decision: "allow", reason: "CAGIS gating disabled for this user." };
+    }
     let decision = result.decision;
     let reason = result.matchedRule?.description || `default ${decision}`;
     // Name a matched behavioral threat in the audit reason. It already raised the effective risk in
@@ -143,19 +147,22 @@ export class GatewayController {
 
     // Emit a governance event to any registered client webhook (Integrations). Fire-and-forget and
     // self-contained (never throws), so a client's endpoint can't add latency to the decision.
+    const eventPayload = {
+      tool: b?.toolName || null,
+      subject: String(b?.subject || b?.summary || "").slice(0, 500),
+      risk: b?.risk || null,
+      decision,
+      reason,
+      threat: threat?.id || null,
+      user: req.agent.username || null,
+    };
     if (decision === "deny" || decision === "ask") {
-      this.webhooks
-        .deliver(req.agent.orgId, decision === "deny" ? "request.blocked" : "request.flagged", {
-          tool: b?.toolName || null,
-          subject: String(b?.subject || b?.summary || "").slice(0, 500),
-          risk: b?.risk || null,
-          decision,
-          reason,
-          threat: threat?.id || null,
-          user: req.agent.username || null,
-        })
-        .catch(() => {});
+      this.webhooks.deliver(req.agent.orgId, decision === "deny" ? "request.blocked" : "request.flagged", eventPayload).catch(() => {});
     }
+    // Full-trail streaming (opt-in): emit EVERY decision to any webhook subscribed to decision.logged,
+    // so a SIEM can ingest the complete governance trail (allow included), not just blocks/flags. A
+    // no-op when no webhook subscribes; fire-and-forget, so it never adds latency to the decision.
+    this.webhooks.deliver(req.agent.orgId, "decision.logged", eventPayload).catch(() => {});
     return { ...result, decision, reason, dlp: rawHits.length ? { hits: rawHits } : undefined };
   }
 

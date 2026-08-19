@@ -174,14 +174,21 @@ export class UsersService {
   // Org-managed Claude Code permission rules ({ allow, deny, ask } of rule strings like
   // "Bash(npm audit:*)"), synced to every employee's ~/.claude/settings.json by the SessionStart
   // hook — so the org controls what auto-allows / hard-denies, not each laptop.
-  async getPermissions(orgId: string): Promise<{ allow: string[]; deny: string[]; ask: string[]; isDefault?: boolean }> {
+  async getPermissions(orgId: string): Promise<{ allow: string[]; deny: string[]; ask: string[]; isDefault?: boolean; killSwitch?: boolean }> {
     const org = await this.orgs.findByPk(orgId);
     // Never customized → ship the sensible defaults (active out of the box). Once an admin saves
     // (even an empty list), permissionPolicy is non-null and their explicit choice wins.
-    if (!org?.permissionPolicy) return { ...DEFAULT_PERMISSIONS, allow: [...DEFAULT_PERMISSIONS.allow], isDefault: true };
-    const p = org.permissionPolicy as any;
     const arr = (x: any) => (Array.isArray(x) ? x.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim()) : []);
-    return { allow: arr(p.allow), deny: arr(p.deny), ask: arr(p.ask) };
+    const base = !org?.permissionPolicy
+      ? { allow: [...DEFAULT_PERMISSIONS.allow], deny: [...DEFAULT_PERMISSIONS.deny], ask: [...DEFAULT_PERMISSIONS.ask], isDefault: true }
+      : { allow: arr((org.permissionPolicy as any).allow), deny: arr((org.permissionPolicy as any).deny), ask: arr((org.permissionPolicy as any).ask) };
+    // Emergency stop: on top of the gate denying everything server-side, hard-deny the high-impact
+    // tools at the Claude Code layer so a NEW session is locked even before it reaches the gate.
+    if ((org?.killSwitch as any)?.armed) {
+      const KILL_DENY = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task"];
+      return { allow: [], deny: [...new Set([...base.deny, ...KILL_DENY])], ask: base.ask, killSwitch: true };
+    }
+    return base;
   }
   async setPermissions(orgId: string, p: { allow?: any; deny?: any; ask?: any }) {
     const arr = (x: any) => (Array.isArray(x) ? [...new Set(x.filter((s) => typeof s === "string" && s.trim()).map((s) => s.trim()))] : []);

@@ -17,7 +17,7 @@ const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, summary7d: { in
 const EMPTY_F = { from: "", to: "", employee: "", kind: "", severity: "", surface: "" };
 
 const sevVariant = (s: string) => (s === "critical" || s === "high" ? "destructive" : s === "medium" ? "warning" : "muted");
-const KIND_LABEL: Record<string, string> = { injection: "Prompt injection", mcp: "MCP threat" };
+const KIND_LABEL: Record<string, string> = { injection: "Prompt injection", mcp: "MCP threat", integrity: "Integrity drift" };
 
 // A short, human detail line derived from the (metadata-only) finding meta.
 function detailOf(r: any): string {
@@ -27,6 +27,7 @@ function detailOf(r: any): string {
   if (r.ruleId === "mcp.hidden_instruction") return Array.isArray(m.rules) ? m.rules.join(", ") : "hidden instructions in config";
   if (r.ruleId === "mcp.suspicious_command") return "launch command pipes to a shell";
   if (r.ruleId === "mcp.insecure_transport") return "non-HTTPS transport";
+  if (r.ruleId === "asset.content_drift") return `${m.type || "asset"} content changed since last seen`;
   return r.subject || "";
 }
 
@@ -89,7 +90,7 @@ export default function ThreatsPage() {
           <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">Kind
-          <Select value={f.kind} onChange={(e) => set("kind", e.target.value)} className="h-9 w-[150px]"><option value="">All</option><option value="injection">Prompt injection</option><option value="mcp">MCP threat</option></Select>
+          <Select value={f.kind} onChange={(e) => set("kind", e.target.value)} className="h-9 w-[150px]"><option value="">All</option><option value="injection">Prompt injection</option><option value="mcp">MCP threat</option><option value="integrity">Integrity drift</option></Select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">Severity
           <Select value={f.severity} onChange={(e) => set("severity", e.target.value)} className="h-9 w-[130px]"><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></Select>

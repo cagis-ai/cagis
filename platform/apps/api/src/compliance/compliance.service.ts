@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { AuditLog, Approval, Detection, Device, User, PolicyRule, UsageEvent } from "../models";
+import { Op } from "sequelize";
+import { AuditLog, Approval, Detection, Device, User, PolicyRule, UsageEvent, SecurityFinding } from "../models";
 import { COVERAGE, FRAMEWORKS, FrameworkId } from "./coverage-map";
 
 // Compliance COVERAGE mapping: the curated CAGIS-control → framework-clause crosswalk, annotated with
@@ -15,11 +16,12 @@ export class ComplianceService {
     @InjectModel(User) private readonly users: typeof User,
     @InjectModel(PolicyRule) private readonly rules: typeof PolicyRule,
     @InjectModel(UsageEvent) private readonly usage: typeof UsageEvent,
+    @InjectModel(SecurityFinding) private readonly findings: typeof SecurityFinding,
   ) {}
 
   private async counts(orgId: string): Promise<Record<string, number>> {
     const where = { where: { orgId } };
-    const [decisions, policyRules, detections, auditLogs, devices, users, usageEvents] = await Promise.all([
+    const [decisions, policyRules, detections, auditLogs, devices, users, usageEvents, injectionFindings, mcpFindings, chainedDecisions] = await Promise.all([
       this.approvals.count(where),
       this.rules.count(where),
       this.detections.count(where),
@@ -27,8 +29,11 @@ export class ComplianceService {
       this.devices.count(where),
       this.users.count(where),
       this.usage.count(where),
+      this.findings.count({ where: { orgId, kind: "injection" } }),
+      this.findings.count({ where: { orgId, kind: "mcp" } }),
+      this.approvals.count({ where: { orgId, seq: { [Op.ne]: null } } }), // hash-chained decisions
     ]);
-    return { decisions, policyRules, detections, auditLogs, devices, users, usageEvents };
+    return { decisions, policyRules, detections, auditLogs, devices, users, usageEvents, injectionFindings, mcpFindings, chainedDecisions };
   }
 
   async coverage(orgId: string) {

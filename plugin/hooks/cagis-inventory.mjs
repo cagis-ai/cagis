@@ -8,6 +8,7 @@ import { homedir, hostname, platform, release } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
 
 function loadCfg() {
@@ -26,6 +27,9 @@ const OTEL_KEYS = ["CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_M
 const HOME = homedir();
 const safe = (fn) => { try { fn(); } catch { /* best-effort */ } };
 const listDir = (p) => { try { return readdirSync(p, { withFileTypes: true }); } catch { return []; } };
+// Content hash of a file-backed asset (skill SKILL.md / agent .md) so the server can detect a silent
+// redefinition (integrity drift) across sessions. Metadata only — the CONTENT never leaves the machine.
+const fileSha = (p) => { try { return createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16); } catch { return undefined; } };
 
 // Zero-setup telemetry: from the token + base URL given at plugin install, write the OTEL env
 // into ~/.claude/settings.json so Claude Code exports usage + raw-body DLP audit DIRECT to the
@@ -217,8 +221,8 @@ function notConfiguredNudge() {
 // behaves exactly as before (fire-and-forget; no process.exit — natural drain).
 function main() {
   // --- user-level assets (~/.claude, ~/.claude.json) ---
-  safe(() => { for (const e of listDir(join(HOME, ".claude", "skills"))) if (e.isDirectory()) add("skill", e.name); });
-  safe(() => { for (const e of listDir(join(HOME, ".claude", "agents"))) if (e.isFile() && e.name.endsWith(".md")) add("agent", e.name.replace(/\.md$/, "")); });
+  safe(() => { const base = join(HOME, ".claude", "skills"); for (const e of listDir(base)) if (e.isDirectory()) { const sha = fileSha(join(base, e.name, "SKILL.md")); add("skill", e.name, sha ? { sha } : undefined); } });
+  safe(() => { const base = join(HOME, ".claude", "agents"); for (const e of listDir(base)) if (e.isFile() && e.name.endsWith(".md")) { const sha = fileSha(join(base, e.name)); add("agent", e.name.replace(/\.md$/, ""), sha ? { sha } : undefined); } });
   safe(() => { const s = readJson(join(HOME, ".claude", "settings.json")); for (const ev of Object.keys(s?.hooks || {})) add("hook", ev); });
   safe(() => {
     const s = readJson(join(HOME, ".claude.json"));
@@ -235,8 +239,8 @@ function main() {
       const root = inst?.installPath;
       if (!root) continue;
       const pluginName = key.split("@")[0];
-      safe(() => { for (const e of listDir(join(root, "skills"))) if (e.isDirectory()) add("skill", e.name, { plugin: pluginName }); });
-      safe(() => { for (const e of listDir(join(root, "agents"))) if (e.isFile() && e.name.endsWith(".md")) add("agent", e.name.replace(/\.md$/, ""), { plugin: pluginName }); });
+      safe(() => { const sd = join(root, "skills"); for (const e of listDir(sd)) if (e.isDirectory()) { const sha = fileSha(join(sd, e.name, "SKILL.md")); add("skill", e.name, { plugin: pluginName, ...(sha ? { sha } : {}) }); } });
+      safe(() => { const ad = join(root, "agents"); for (const e of listDir(ad)) if (e.isFile() && e.name.endsWith(".md")) { const sha = fileSha(join(ad, e.name)); add("agent", e.name.replace(/\.md$/, ""), { plugin: pluginName, ...(sha ? { sha } : {}) }); } });
       safe(() => {
         const man = readJson(join(root, ".claude-plugin", "plugin.json"));
         for (const name of Object.keys(man?.mcpServers || {})) add("mcp_server", name, { plugin: pluginName });

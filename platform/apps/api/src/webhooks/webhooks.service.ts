@@ -8,7 +8,7 @@ import { assertPublicHttps, ssrfSafeFetch } from "../common/ssrf";
 
 // The governance events a client can subscribe to. Kept small and stable — each maps to a real
 // emission point in the gate / DLP paths.
-export const WEBHOOK_EVENTS = ["request.blocked", "request.flagged", "pii.detected", "injection.detected", "mcp.threat_detected"] as const;
+export const WEBHOOK_EVENTS = ["request.blocked", "request.flagged", "pii.detected", "injection.detected", "mcp.threat_detected", "decision.logged"] as const;
 type EventType = (typeof WEBHOOK_EVENTS)[number];
 const MAX_PER_ORG = 10;
 // Circuit breaker: after this many consecutive failures, stop hammering a dead endpoint until a
@@ -19,6 +19,14 @@ const CB_COOLDOWN_MS = 10 * 60 * 1000;
 @Injectable()
 export class WebhooksService {
   private allowPrivate() { return process.env.CAGIS_WEBHOOK_ALLOW_PRIVATE === "1"; }
+
+  // Short-TTL per-org cache of which event types ANY enabled webhook subscribes to. Lets the
+  // high-volume decision.logged / allow path skip the DB query when nothing subscribes. Invalidated
+  // on every create/update/remove so a config change takes effect immediately (single-process cache;
+  // a multi-replica deployment tolerates up to SUB_TTL_MS of staleness for a just-added subscription).
+  private subCache = new Map<string, { events: Set<string>; at: number }>();
+  private static readonly SUB_TTL_MS = 15000;
+  private invalidateSubCache(orgId: string) { this.subCache.delete(orgId); }
 
   constructor(@InjectModel(Webhook) private readonly hooks: typeof Webhook) {}
 
@@ -67,6 +75,7 @@ export class WebhooksService {
       description: String(body?.description || "").trim().slice(0, 120),
       failureCount: 0, createdAt: new Date(),
     } as any);
+    this.invalidateSubCache(orgId);
     // The signing secret is returned exactly ONCE (never retrievable again).
     return { webhook: this.mask(row), signingSecret: secret };
   }
@@ -85,6 +94,7 @@ export class WebhooksService {
     let signingSecret: string | undefined;
     if (body?.rotateSecret) { signingSecret = randomBytes(24).toString("base64url"); patch.secretEnc = encryptSecret(signingSecret); }
     if (Object.keys(patch).length) await this.hooks.update(patch, { where: { id, orgId } });
+    this.invalidateSubCache(orgId);
     const fresh = await this.hooks.findOne({ where: { id, orgId } });
     return { webhook: this.mask(fresh!), ...(signingSecret ? { signingSecret } : {}) };
   }
@@ -92,6 +102,7 @@ export class WebhooksService {
   async remove(orgId: string, id: string) {
     const n = await this.hooks.destroy({ where: { id, orgId } });
     if (!n) throw new NotFoundException("webhook not found");
+    this.invalidateSubCache(orgId);
     return { ok: true };
   }
 
@@ -113,8 +124,15 @@ export class WebhooksService {
   async deliver(orgId: string, type: EventType, data: any): Promise<void> {
     try {
       if (!orgId) return;
-      const rows = await this.hooks.findAll({ where: { orgId, enabled: true } });
       const now = Date.now();
+      // Skip the query entirely when a fresh cache shows no enabled hook subscribes to this event.
+      const cached = this.subCache.get(orgId);
+      if (cached && now - cached.at < WebhooksService.SUB_TTL_MS && !cached.events.has(type)) return;
+      const rows = await this.hooks.findAll({ where: { orgId, enabled: true } });
+      // Refresh the subscribed-event cache from live config (null events = subscribes to ALL).
+      const subs = new Set<string>();
+      for (const h of rows) for (const e of (Array.isArray(h.events) ? h.events : [...WEBHOOK_EVENTS])) subs.add(String(e));
+      this.subCache.set(orgId, { events: subs, at: now });
       const targets = rows.filter((h) => {
         if (!(Array.isArray(h.events) ? h.events : [...WEBHOOK_EVENTS]).includes(type)) return false;
         // circuit breaker: skip an endpoint that has failed persistently until the cooldown passes
