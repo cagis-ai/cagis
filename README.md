@@ -38,9 +38,9 @@ Agent wants to run Bash / Write / Edit / WebFetch / MCP call …
 
 | Path | What |
 |---|---|
-| **`plugin/`** | The **endpoint**. A zero-dependency Claude Code plugin (also a Codex adapter) + a compiled, Node-free binary. Runs the PreToolUse **gate**, the **behavioral threat catalog**, PII/secret **DLP** with tokenization, **inventory**, and usage hooks. One-command install. |
-| **`platform/apps/api`** | NestJS API (`:8091`) — JWT auth, orgs/users/teams, the **policy engine** (`/v1/policy/evaluate`), DLP policy + forensic tier, the **audit** trail, **inventory**, usage/cost metering + connectors, and the `/v1/*` hook gateway. Sequelize → Postgres. |
-| **`platform/apps/web`** | Next.js 14 + Tailwind dashboard (`:8090`) — login, My Agent (token + setup), Team, Policy, DLP, Usage & cost, Inventory, Audit, Hosted governance, multi-tenant admin. |
+| **`plugin/`** | The **endpoint**. A zero-dependency Claude Code plugin (also a Codex adapter) + a compiled, Node-free binary. Runs the PreToolUse **gate**, the **behavioral threat catalog**, **prompt-injection / jailbreak** scanning, PII/secret **DLP** with tokenization, **inventory**, and usage hooks. One-command install. |
+| **`platform/apps/api`** | NestJS 11 API (`:8091`) — JWT auth + **SSO (OIDC & SAML 2.0)**, orgs/users/teams, the **policy engine** (`/v1/policy/evaluate`), **emergency kill switch**, **tamper-evident audit** (HMAC-keyed hash chain + `verify` + signed checkpoints), **injection / MCP-threat** findings, **compliance** crosswalk, DLP policy + forensic tier, outbound **SIEM connectors**, **inventory**, usage/cost + connectors, and the `/v1/*` hook gateway. Sequelize → Postgres. |
+| **`platform/apps/web`** | Next.js 16 + React 19 + Tailwind 4 dashboard (`:8090`) — login (password + SSO/SAML), My Agent, Team, Policy (+ kill switch), Threats, PII/DLP, Compliance, Usage & cost, Inventory, Audit, Org governance (SSO/SAML + SIEM connectors), Hosted governance, multi-tenant admin. |
 | **`platform/services/llm-gateway`** | Optional LLM proxy (`:8093`) — meters tokens/cost, enforces budgets, and can route/failover across providers. |
 | **`platform/services/mcp-gateway`** | Optional OAuth MCP connector (`:8092`) — extends governance to hosted surfaces (claude.ai, Cowork). |
 | **`schema/`** | Versioned JSON Schemas for the normalized governance events (request, decision, DLP finding, threat hit). |
@@ -58,27 +58,59 @@ Agent wants to run Bash / Write / Edit / WebFetch / MCP call …
   (read a secret → exfiltrate it; disable defenses → exfiltrate; steal creds → move laterally).
 - **Shell-AST de-obfuscation** — a linear POSIX tokenizer resolves quoting, `${IFS}`, comments,
   line-continuations, and metacharacter splitting so evasions can't hide an action from the rules.
+- **Prompt-injection / jailbreak detection** — a ReDoS-safe rule catalog (identical on endpoint and
+  server) scans the user's prompt and, critically, **tool output** for *indirect* injection: an
+  injected instruction in fetched content is flagged as untrusted DATA, not obeyed. Report-only by
+  default; hard-block is opt-in (`CAGIS_INJECTION_BLOCK=1`).
+- **MCP supply-chain scanning** — on inventory ingest, connected MCP servers are checked for
+  tool-name typosquatting (edit-distance), definition drift, hidden-instruction / tool-poisoning, and
+  insecure transport, surfaced as findings with a risk score.
 - **PII/secret DLP** with reversible **tokenization** — a detected secret is swapped for a vault token
   so its value never reaches the model, the logs, or the wire (only `{detector, count}` metadata leaves
   the machine).
 
-**Governance — native approval policy**
+**Governance — native approval policy + fleet controls**
 - Policy decides **allow** (auto-approved), **ask** (deferred to the agent's own permission prompt — no
   custom dialog), or **deny** (blocked). The gate **fails closed** on any error.
 - **Local/offline enforcement**: the endpoint runs the same catalog the server does, so it governs even
   with no connectivity — `critical → deny`, `high → ask`, `medium/low → observe` (audit-only), all
   overridable per-org. Online, the server policy is authoritative and the local layer is defense-in-depth
   that can only *tighten* the decision, never loosen it.
+- **Emergency kill switch** — an org admin can arm a fleet-wide stop: the gate denies every action and
+  the permission set locks, org-wide, until disarmed (each toggle audited).
+- **Custom threat rules & DLP detectors** — admin-authored, ReDoS-guarded, enforced identically on the
+  endpoint and server.
+
+**Audit — tamper-evident + streamed**
 - Every allow/deny/ask is **audited** — locally (metadata only) and server-side (attributed to
   source / session / cwd / user).
+- The server audit is an **append-only hash chain, keyed with HMAC-SHA256** (per-org `seq`/`prevHash`/
+  `rowHash` + a head anchor): a DB-only actor can't forge or silently rewrite history. `GET /approvals/verify`
+  walks the chain and reports any mutation, reorder, interior-delete, or tail-truncation.
+- **Signed out-of-band checkpoints** stream to your SIEM (and an admin endpoint) so even a
+  server-secret-holding rewrite — or a full erase of the table — is detectable against the copy your
+  SIEM already received.
+- **Asset-integrity drift** — endpoint content-hashes of skill/agent files raise a drift finding when a
+  governed asset changes underfoot.
+
+**Identity & integrations**
+- **SSO** — OIDC (authorization-code + PKCE) **and** SAML 2.0 (SP-initiated), per-org, with JIT
+  member provisioning gated by an allowed-email-domain list.
+- **SIEM / event connectors** — stream the governance event trail (blocked/flagged, PII & injection
+  detections, the full `decision.logged` trail, audit checkpoints) to **Splunk HEC, Datadog, Microsoft
+  Sentinel, Elasticsearch, syslog (TCP/TLS)**, or a generic HMAC-signed webhook — all SSRF-guarded, no
+  custom collector needed.
+- **Compliance crosswalk** — controls mapped live to **SOC 2, ISO 27001, GDPR, HIPAA, OWASP Agentic
+  Top 10, NIST AI RMF, and the EU AI Act**, backed by real enforcement evidence.
 
 **Cost & intelligence**
 - Per-user and per-team **token & cost metering** (via telemetry, or precisely via the LLM proxy),
-  budgets, adoption analytics, and an **inventory** of the AI assets on each endpoint.
+  budgets, model routing/failover, ROI / "spend saved" analytics, and an **inventory** of the AI assets
+  on each endpoint.
 
 **Reach**
-- Claude Code + Codex (via the deny-only adapter), hosted surfaces via the MCP gateway, and a normalized
-  event schema so new agents plug in without changing the server.
+- Claude Code + Codex (via the deny-only adapter), hosted surfaces (claude.ai / Cowork) via the MCP
+  gateway, and a normalized event schema so new agents plug in without changing the server.
 
 ---
 

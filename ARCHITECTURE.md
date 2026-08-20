@@ -10,10 +10,14 @@ tokenization**, an **audit** trail, org-wide **policy** pushed to every endpoint
 
 Two pillars:
 
-1. **Security / governance** (primary) — approval gating, DLP, audit, inventory, policy
-   enforcement, and hosted-surface (claude.ai / Cowork) governance.
+1. **Security / governance** (primary) — approval gating, behavioral-threat + prompt-injection +
+   MCP-supply-chain detection, DLP, a tamper-evident audit trail, an emergency kill switch, inventory,
+   policy enforcement, and hosted-surface (claude.ai / Cowork) governance.
 2. **FinOps / productivity** (secondary) — token/cost metering, budgets, provider routing,
    and adoption / ROI analytics.
+
+Cross-cutting: **enterprise identity** (OIDC + SAML SSO), **SIEM/event connectors**, and a live
+**compliance crosswalk** (SOC 2, ISO 27001, GDPR, HIPAA, OWASP Agentic, NIST AI RMF, EU AI Act).
 
 ## The moving parts
 
@@ -82,6 +86,19 @@ against every action's subject:
 On-device enforcement means detection is always as fresh as the installed binary, decoupled from the
 server's deploy cadence.
 
+## Prompt-injection & MCP supply-chain detection
+
+- **Injection / jailbreak** (`plugin/hooks/injection.mjs` ↔ `injection.ts`, byte-identical): a
+  ReDoS-safe rule catalog scans the **UserPromptSubmit** prompt and, on **PostToolUse**, the tool
+  *output* — the latter catching *indirect* injection (an instruction smuggled into fetched web
+  content / a file). Output injection never blocks; it appends an "untrusted DATA, don't obey" note.
+  Prompt injection is report-only by default (the user is trusted), hard-block opt-in via
+  `CAGIS_INJECTION_BLOCK=1`. Both surface as `SecurityFinding`s and fire an `injection.detected` event.
+- **MCP supply-chain** (`platform/apps/api/src/security/mcp-threats.ts`): when an endpoint reports its
+  MCP servers to `/v1/inventory`, the server checks each for tool-name **typosquatting** (edit
+  distance), definition **drift** vs the last-seen hash, hidden-instruction / **tool-poisoning**, and
+  insecure transport — emitting `mcp.threat_detected` findings with a worst-risk score.
+
 ## DLP: detect + tokenize, metadata-only
 
 Detectors live in `plugin/hooks/detectors.mjs` on the endpoint and are mirrored by
@@ -114,15 +131,40 @@ governance can't simply be switched off. Endpoints keep an offline fallback
 
 The SessionStart hook also reports the machine and the AI assets on it (agents, skills, hooks,
 MCP servers, plugins) to `/v1/inventory` → `Device` / `Asset` rows, risk-scored and surfaced in
-the dashboard — the CISO's fleet-wide view of what AI is running where.
+the dashboard — the CISO's fleet-wide view of what AI is running where. Endpoints also content-hash
+file-backed skill/agent assets, so a change underfoot raises an **asset-integrity drift** finding.
+
+## Tamper-evident audit + SIEM streaming
+
+Every governance decision is an audit record, but the server audit is more than a log:
+
+- **HMAC-keyed hash chain** — each org's `approvals` rows carry `seq` / `prevHash` / `rowHash`
+  (HMAC-SHA256 keyed with `SESSION_SECRET`) plus a `chain_heads` anchor, so a DB-only actor can't
+  forge or silently rewrite history. `GET /approvals/verify` walks the chain and reports mutation,
+  reorder, interior-delete, or tail-truncation.
+- **Signed out-of-band checkpoints** (`checkpointSig` over org|seq|head|ts) stream to the SIEM every N
+  decisions (and via an admin endpoint) — so even a `SESSION_SECRET`-holding rewrite, or a full erase
+  of the table, is detectable against the copy the SIEM already holds.
+- **SIEM / event connectors** (`platform/apps/api/src/webhooks`): the event trail (blocked/flagged, PII
+  & injection detections, the full `decision.logged` trail, `audit.checkpoint`) streams to Splunk HEC,
+  Datadog, Microsoft Sentinel, Elasticsearch, syslog (TCP/TLS), or a generic HMAC-signed webhook — each
+  SSRF-guarded, vendor credentials AES-encrypted at rest, with a per-endpoint circuit breaker.
+
+## Fleet controls & compliance
+
+- **Emergency kill switch** (`Org.killSwitch`) — armed by an org admin, `policy.evaluate` short-circuits
+  to deny org-wide and `/v1/permissions` injects a deny-lock, until disarmed (each toggle audited).
+- **Compliance crosswalk** (`/compliance/coverage`) — controls mapped to SOC 2, ISO 27001, GDPR, HIPAA,
+  OWASP Agentic Top 10, NIST AI RMF, and the EU AI Act, each backed by live enforcement evidence.
 
 ## Data + auth
 
-- **Postgres** via Sequelize; the API runs `synchronize:false` (schema comes from the
-  migrations / DB dump, never auto-created).
-- Two auth surfaces: a **dashboard JWT** (the admin / user web UI) and a per-employee
-  **agent token** (the `/v1/*` hook gateway). All data is **org-scoped**; RBAC distinguishes
-  super-admin / tenant-admin / member.
+- **Postgres** via Sequelize; the API runs `synchronize:false` in production (schema from the
+  migrations / DB dump; a fresh DB can be bootstrapped once with `DB_SYNC=1`).
+- Three sign-in paths, all issuing the same org-scoped **dashboard JWT**: password, **OIDC SSO**
+  (auth-code + PKCE), and **SAML 2.0** (SP-initiated) — SSO paths JIT-provision a member gated by an
+  allowed-email-domain list. The `/v1/*` hook gateway authenticates with a per-employee **agent token**.
+  All data is **org-scoped**; RBAC distinguishes super-admin / tenant-admin / member.
 
 ## Hosted surfaces
 
