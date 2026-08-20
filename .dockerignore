@@ -1,0 +1,11 @@
+# Build fresh inside the image — never copy host build output or deps.
+**/node_modules
+**/dist
+**/.next
+.git
+.github
+.run
+*.log
+.env
+**/.env
+platform/apps/web/public/lindy
