@@ -197,7 +197,10 @@ The API binds to `127.0.0.1`, so nginx must run on the **same host** (or change 
 # API — api.your-domain.com → 127.0.0.1:8091
 server {
   server_name api.your-domain.com;
-  location / { proxy_pass http://127.0.0.1:8091; proxy_set_header Host $host; }
+  location / {
+    proxy_pass http://127.0.0.1:8091; proxy_set_header Host $host;
+    proxy_read_timeout 300s;   # audit-chain verify on a large history can exceed nginx's 60s default
+  }
 }
 # Dashboard — app.your-domain.com → 127.0.0.1:8090
 server {
@@ -205,6 +208,10 @@ server {
   location / { proxy_pass http://127.0.0.1:8090; proxy_set_header Host $host; }
 }
 ```
+
+(If you run the LLM / MCP gateways, add their `/cagis/llm` and `/cagis/mcp` locations from
+[`platform/deploy/nginx/cagis.conf`](deploy/nginx/cagis.conf) — the LLM one **needs** the long
+streaming timeout + `client_max_body_size`.)
 
 ```bash
 sudo certbot --nginx -d api.your-domain.com -d app.your-domain.com
@@ -282,7 +289,10 @@ sudo systemctl daemon-reload && sudo systemctl restart cagis-web
 ```
 
 **4. nginx** — strip the prefix for the API, preserve it for the web app. The trailing slashes
-are the whole trick:
+are the whole trick. **The canonical, ready-to-use copy of this whole block lives at
+[`platform/deploy/nginx/cagis.conf`](deploy/nginx/cagis.conf)** (with the per-location
+`proxy_read_timeout` rationale) — copy that to `/etc/nginx/sites-available/`, fill the host +
+cert placeholders, `nginx -t && systemctl reload nginx`. The excerpt below is kept in sync:
 
 ```nginx
 # /cagis/api/* → API backend, prefix STRIPPED (the API has no path prefix of its own)
@@ -290,6 +300,8 @@ location /cagis/api/ {
     proxy_pass http://127.0.0.1:8091/;     # trailing slash strips "/cagis/api/"
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 300s;               # audit-chain verify on a large history can exceed the 60s default
+    proxy_send_timeout 300s;
 }
 # /cagis/mcp → MCP gateway (hosted-surface governance). Full annotated block: services/mcp-gateway/README.md
 location /cagis/mcp {
@@ -297,7 +309,7 @@ location /cagis/mcp {
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;
-    proxy_read_timeout 600s; proxy_send_timeout 600s; proxy_buffering off;
+    proxy_read_timeout 600s; proxy_send_timeout 600s; proxy_buffering off;  # headroom; gate hold is clamped <=55s
 }
 # /cagis/llm → LLM gateway (model routing + per-user metering). Full block: services/llm-gateway/README.md
 #   Streaming model proxy → buffering OFF, long timeouts, and client_max_body_size (else big prompts 413).

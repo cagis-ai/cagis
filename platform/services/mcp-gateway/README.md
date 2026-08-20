@@ -73,7 +73,7 @@ location /cagis/mcp {
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Authorization $http_authorization;   # pass the user's bearer token through
-    proxy_read_timeout 600s;               # allow the short-window approval long-poll
+    proxy_read_timeout 600s;               # headroom only — the gate hold is clamped <=55s (CAGIS_GATE_WINDOW_SEC)
     proxy_send_timeout 600s;
     proxy_buffering off;                    # for future SSE streaming
 }

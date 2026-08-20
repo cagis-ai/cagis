@@ -6,10 +6,11 @@
 # This ships UPDATES: pull → unit tests (gate) → migrate DB → install (npm ci) → build api+web
 # → chown → restart (api + web + gateways) → health. Aborts BEFORE touching the DB or services
 # if the security-critical unit tests fail.
-# FIRST-TIME server setup (Postgres restore, systemd units, nginx + TLS, the nginx
-# `proxy_read_timeout 600s` long-poll fix, and channel credentials) is in platform/DEPLOY.md.
-# The gateway units + their nginx locations (`/cagis/mcp`, and `/cagis/llm` — the LLM one needs
-# client_max_body_size + streaming/long timeouts): platform/services/{mcp,llm}-gateway/README.md.
+# FIRST-TIME server setup (Postgres restore, systemd units, nginx + TLS, and channel credentials)
+# is in platform/DEPLOY.md. The canonical nginx config — including the per-location proxy_read_timeout
+# fix (llm 3600s streaming, api 300s for audit verify, mcp 600s headroom) — is committed at
+# platform/deploy/nginx/cagis.conf; copy it to /etc/nginx and `nginx -t && systemctl reload nginx`.
+# The gateway units are documented in platform/services/{mcp,llm}-gateway/README.md.
 # (their restart/health here are soft — skipped until each unit is installed; this script also
 # probes the PUBLIC nginx route for each so a missing location block shows up in the summary).
 #
