@@ -20,6 +20,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) routingPolicy: any; // LLM gateway model routing: { enabled, primary, fallback:string[], providers:{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted
   @Column(DataType.JSONB) budgetPolicy: any; // LLM spend budgets: { enabled, monthlyUsdLimit, perUserMonthlyUsdLimit, onExceed:"block"|"warn" } — enforced by the gateway off usage_events
   @Column(DataType.JSONB) ssoConfig: any; // OIDC SSO: { enabled, issuer, clientId, clientSecretEnc (AES), allowedDomains:string[], buttonLabel } — clientSecret encrypted at rest
+  @Column(DataType.JSONB) samlConfig: any; // SAML 2.0 SP: { enabled, idpEntityId, idpSsoUrl, idpCert (public signing cert), allowedDomains:string[], buttonLabel, nameIdFormat, wantAuthnResponseSigned }
   @Column(DataType.JSONB) killSwitch: any; // emergency stop: { armed, reason, by, at } — when armed, the gate denies ALL actions org-wide + permissions lock
   @Column(DataType.DATE) createdAt: Date;
 }

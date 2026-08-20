@@ -17,6 +17,7 @@ import { ConnectorsModule } from "./connectors/connectors.module";
 import { AuditModule } from "./audit/audit.module";
 import { ComplianceModule } from "./compliance/compliance.module";
 import { SsoModule } from "./auth/sso.module";
+import { SamlModule } from "./auth/saml.module";
 import { WebhooksModule } from "./webhooks/webhooks.module";
 import { SecurityModule } from "./security/security.module";
 
@@ -43,6 +44,7 @@ import { SecurityModule } from "./security/security.module";
     AuditModule,
     ComplianceModule,
     SsoModule,
+    SamlModule,
     WebhooksModule,
     SecurityModule,
   ],

@@ -37,6 +37,11 @@ export default function LoginPage() {
     if (slug) window.location.href = `${API}/auth/sso/${encodeURIComponent(slug)}/start`;
   }
 
+  function startSaml() {
+    const slug = ssoOrg.trim().toLowerCase();
+    if (slug) window.location.href = `${API}/auth/saml/${encodeURIComponent(slug)}/login`;
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr("");
@@ -86,10 +91,11 @@ export default function LoginPage() {
             </Button>
           </form>
           <div className="mt-5 space-y-2 border-t pt-4">
-            <Label htmlFor="ssoOrg" className="text-xs text-muted-foreground">Single sign-on (SSO)</Label>
+            <Label htmlFor="ssoOrg" className="text-xs text-muted-foreground">Single sign-on — enter your org, then choose your identity provider</Label>
             <form onSubmit={startSso} className="flex gap-2">
               <Input id="ssoOrg" value={ssoOrg} onChange={(e) => setSsoOrg(e.target.value)} placeholder="your-org slug" aria-label="Organization slug for SSO" />
-              <Button type="submit" variant="outline" disabled={!ssoOrg.trim()}>Continue</Button>
+              <Button type="submit" variant="outline" disabled={!ssoOrg.trim()}>OIDC</Button>
+              <Button type="button" variant="outline" onClick={startSaml} disabled={!ssoOrg.trim()}>SAML</Button>
             </form>
           </div>
         </CardContent>
