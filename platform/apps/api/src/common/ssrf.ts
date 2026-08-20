@@ -85,9 +85,22 @@ export async function assertPublicHttps(u: string, label = "endpoint"): Promise<
   if (!addrs.length || addrs.some((a) => isPrivateAddr(a.address))) throw new BadRequestException(`${label} resolves to a non-public address`);
 }
 
+// Require a publicly-routable host (no protocol) — config-time validation for a bare host:port
+// endpoint such as a syslog collector. Connect-time validation is still enforced by guardedLookup.
+export async function assertPublicHost(host: string, label = "host"): Promise<void> {
+  const h = String(host || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (!h) throw new BadRequestException(`${label} is required`);
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) throw new BadRequestException(`${label} is not allowed`);
+  if (isIP(h)) { if (isPrivateAddr(h)) throw new BadRequestException(`${label} resolves to a non-public address`); return; }
+  let addrs: { address: string }[];
+  try { addrs = await dnsLookup(h, { all: true }); } catch { throw new BadRequestException(`${label} could not be resolved`); }
+  if (!addrs.length || addrs.some((a) => isPrivateAddr(a.address))) throw new BadRequestException(`${label} resolves to a non-public address`);
+}
+
 // A `lookup` that validates the address the socket will ACTUALLY connect to — closing the
 // DNS-rebind TOCTOU (the resolved IP is the one checked, not a separate earlier resolution).
-function guardedLookup(allowPrivate: boolean) {
+// Exported so the syslog (raw TCP/TLS) sender can reuse the exact same connect-time guard.
+export function guardedLookup(allowPrivate: boolean) {
   return (hostname: string, options: any, cb: any) => {
     dnsLookupCb(hostname, options, (err: any, address: any, family?: any) => {
       if (err) return cb(err, address, family);
@@ -120,12 +133,25 @@ export function ssrfSafeFetch(
   return new Promise((resolve, reject) => {
     const req = mod.request(url, { method, headers, lookup: guardedLookup(allowPrivate) as any, timeout: timeoutMs }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c as Buffer));
-      res.on("end", () => {
+      let total = 0, done = false;
+      // Callers need the status + at most a small ack body. Cap accumulation so a huge or slow-drip
+      // collector response can't drive the process toward OOM (delivery fans out per governance event).
+      const MAX_BODY = 1024 * 1024; // 1 MiB
+      const finish = () => {
+        if (done) return; done = true;
         const status = res.statusCode || 0;
         const text = Buffer.concat(chunks).toString("utf8");
         resolve({ ok: status >= 200 && status < 300, status, text: () => text, json: () => JSON.parse(text) });
+      };
+      res.on("data", (c) => {
+        if (done) return;
+        const b = c as Buffer;
+        total += b.length;
+        if (total > MAX_BODY) { res.destroy(); return; } // stop buffering; 'close' settles with the status
+        chunks.push(b);
       });
+      res.on("end", finish);
+      res.on("close", finish);
     });
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
