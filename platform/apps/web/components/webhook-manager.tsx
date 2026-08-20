@@ -21,6 +21,7 @@ const EVENT_LABELS: Record<string, string> = {
   "injection.detected": "Prompt-injection / jailbreak",
   "mcp.threat_detected": "MCP threats (typosquat / drift)",
   "decision.logged": "All decisions (full trail → SIEM)",
+  "audit.checkpoint": "Audit-chain checkpoints (tamper-evidence)",
 };
 const KINDS = [
   { id: "generic", label: "Generic (signed JSON)" },

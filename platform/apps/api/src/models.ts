@@ -76,6 +76,7 @@ export class Approval extends Model {
   @Column(DataType.BIGINT) seq: number;
   @Column(DataType.TEXT) prevHash: string;
   @Column(DataType.TEXT) rowHash: string;
+  @Column(DataType.TEXT) hashAlg: string; // "hmac-sha256" (keyed, current) | null → legacy "sha256"
   @Column(DataType.DATE) createdAt: Date;
   @Column(DataType.DATE) resolvedAt: Date;
 }

@@ -9,12 +9,25 @@ export class ApprovalsController {
   constructor(private readonly approvals: ApprovalsService) {}
 
   // Tamper-evidence: verify the org's governance-decision hash chain. Admin-only (org-wide integrity).
+  // Optionally pass a previously-archived out-of-band checkpoint (sinceSeq + sinceHash) to detect a
+  // rewrite of history up to that point.
   @Get("verify")
-  verify(@Req() req: any, @Query("org") org?: string) {
+  verify(@Req() req: any, @Query("org") org?: string, @Query("sinceSeq") sinceSeq?: string, @Query("sinceHash") sinceHash?: string) {
     if (req.user.role === "member") throw new ForbiddenException();
     const orgId = resolveOrg(req.user, org);
     if (!orgId) throw new BadRequestException("org required");
-    return this.approvals.verifyChain(orgId);
+    const opts = sinceSeq && sinceHash ? { sinceSeq: Number(sinceSeq), sinceHash: String(sinceHash) } : {};
+    return this.approvals.verifyChain(orgId, opts);
+  }
+
+  // A signed checkpoint of the current chain head, for out-of-band archival (SIEM / external store).
+  // Admin-only. Archive these; feed one back to /verify (sinceSeq + sinceHash) to prove no rewrite.
+  @Get("checkpoint")
+  checkpoint(@Req() req: any, @Query("org") org?: string) {
+    if (req.user.role === "member") throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.approvals.checkpoint(orgId);
   }
 
   @Get()
