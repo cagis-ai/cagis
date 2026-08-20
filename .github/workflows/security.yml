@@ -17,13 +17,16 @@ permissions:
 
 jobs:
   gitleaks:
+    # Dependabot PRs run with a restricted token that breaks the action; a version bump can't add a
+    # secret, and the push-to-main scan still covers the merged result.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # full history so gitleaks scans every commit on a PR, not just the tip
       - name: Scan for committed secrets
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3 # v2 targets Node 20 (deprecated) and crashes on the Node-24 runner
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
