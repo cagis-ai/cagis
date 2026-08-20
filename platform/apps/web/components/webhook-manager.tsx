@@ -27,9 +27,16 @@ const KINDS = [
   { id: "generic", label: "Generic (signed JSON)" },
   { id: "splunk_hec", label: "Splunk HEC" },
   { id: "datadog", label: "Datadog Logs" },
+  { id: "sentinel", label: "Microsoft Sentinel" },
+  { id: "elastic", label: "Elasticsearch / Elastic" },
   { id: "syslog", label: "Syslog (TCP/TLS)" },
 ];
-const KIND_LABEL: Record<string, string> = { generic: "Generic", splunk_hec: "Splunk HEC", datadog: "Datadog", syslog: "Syslog" };
+const KIND_LABEL: Record<string, string> = { generic: "Generic", splunk_hec: "Splunk HEC", datadog: "Datadog", sentinel: "Sentinel", elastic: "Elastic", syslog: "Syslog" };
+const SENTINEL_CLOUDS = [
+  { id: "commercial", label: "Azure Commercial" },
+  { id: "gov", label: "Azure Government" },
+  { id: "china", label: "Azure China" },
+];
 const DATADOG_DEFAULT_URL = "https://http-intake.logs.datadoghq.com/api/v2/logs";
 
 function StatusBadge({ h }: { h: Hook }) {
@@ -66,13 +73,14 @@ export function WebhookManager() {
     setKind(k);
     setUrl(k === "datadog" ? DATADOG_DEFAULT_URL : "");
     setToken("");
-    setCfg(k === "syslog" ? { tls: true, port: 6514 } : {});
+    setCfg(k === "syslog" ? { tls: true, port: 6514 } : k === "sentinel" ? { cloud: "commercial" } : {});
   }
   const setC = (patch: any) => setCfg((c: any) => ({ ...c, ...patch }));
   const toggleEvent = (e: string) => setEvents((cur) => cur.includes(e) ? cur.filter((x) => x !== e) : [...cur, e]);
 
-  const canAdd = events.length > 0 && (kind === "syslog"
-    ? !!String(cfg.host || "").trim()
+  const canAdd = events.length > 0 && (
+    kind === "syslog" ? !!String(cfg.host || "").trim()
+    : kind === "sentinel" ? (!!String(cfg.workspaceId || "").trim() && !!token.trim())
     : (!!url.trim() && (kind === "generic" || !!token.trim())));
 
   async function create() {
@@ -81,10 +89,15 @@ export function WebhookManager() {
       const body: any = { kind, description: desc.trim(), events };
       if (kind === "syslog") {
         body.config = { host: String(cfg.host || "").trim(), port: Number(cfg.port) || undefined, tls: cfg.tls !== false, appName: String(cfg.appName || "").trim() || undefined };
+      } else if (kind === "sentinel") {
+        // No URL — the API derives the ingest host from the workspace ID (+ sovereign cloud).
+        body.config = { workspaceId: String(cfg.workspaceId || "").trim(), logType: String(cfg.logType || "").trim() || undefined, cloud: cfg.cloud || "commercial" };
+        body.token = token.trim();
       } else {
         body.url = url.trim();
         if (kind === "splunk_hec") body.config = { sourcetype: String(cfg.sourcetype || "").trim() || undefined, index: String(cfg.index || "").trim() || undefined };
         if (kind === "datadog") body.config = { service: String(cfg.service || "").trim() || undefined, tags: String(cfg.tags || "").trim() || undefined };
+        if (kind === "elastic") body.config = { index: String(cfg.index || "").trim() || undefined, pipeline: String(cfg.pipeline || "").trim() || undefined };
         if (kind !== "generic") body.token = token.trim();
       }
       const r = await apiJson<{ webhook: Hook; signingSecret?: string }>("/integrations/webhooks", { method: "POST", body: JSON.stringify(body) });
@@ -116,8 +129,8 @@ export function WebhookManager() {
           <CardTitle className="text-base flex items-center gap-2"><WebhookIcon className="h-4 w-4 text-primary" /> Event connectors</CardTitle>
           <CardDescription>
             Stream governance events — blocked / flagged requests, PII &amp; injection detections, the full decision trail — to your SIEM.
-            Turnkey <b>Splunk HEC</b>, <b>Datadog</b>, and <b>syslog</b> connectors need no custom collector; a <b>generic</b> HMAC-signed
-            JSON webhook is also available (<span className="font-mono text-xs">X-CAGIS-Signature: t=&lt;ts&gt;,v1=HMAC_SHA256(secret,"&lt;ts&gt;.&lt;body&gt;")</span>).
+            Turnkey <b>Splunk HEC</b>, <b>Datadog</b>, <b>Microsoft Sentinel</b>, <b>Elasticsearch</b>, and <b>syslog</b> connectors need no custom collector;
+            a <b>generic</b> HMAC-signed JSON webhook is also available (<span className="font-mono text-xs">X-CAGIS-Signature: t=&lt;ts&gt;,v1=HMAC_SHA256(secret,"&lt;ts&gt;.&lt;body&gt;")</span>).
             Payloads carry metadata only — never the matched value.
           </CardDescription>
         </CardHeader>
@@ -143,10 +156,11 @@ export function WebhookManager() {
           </div>
 
           {/* Per-connector fields */}
-          {kind !== "syslog" && (
+          {kind !== "syslog" && kind !== "sentinel" && (
             <div className="space-y-1.5">
-              <Label>{kind === "splunk_hec" ? "HEC collector URL" : kind === "datadog" ? "Logs intake URL" : "Endpoint URL"}</Label>
-              <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={kind === "splunk_hec" ? "https://splunk.acme.com:8088/services/collector" : "https://siem.acme.com/hooks/cagis"} className="font-mono text-xs" />
+              <Label>{kind === "splunk_hec" ? "HEC collector URL" : kind === "datadog" ? "Logs intake URL" : kind === "elastic" ? "Elasticsearch base URL" : "Endpoint URL"}</Label>
+              <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={kind === "splunk_hec" ? "https://splunk.acme.com:8088/services/collector" : kind === "elastic" ? "https://abc123.es.us-east-1.aws.elastic-cloud.com:443" : "https://siem.acme.com/hooks/cagis"} className="font-mono text-xs" />
+              {kind === "elastic" && <p className="text-xs text-muted-foreground">Events are indexed via <span className="font-mono">POST &lt;base&gt;/&lt;index&gt;/_doc</span>.</p>}
             </div>
           )}
           {(kind === "splunk_hec" || kind === "datadog") && (
@@ -163,6 +177,21 @@ export function WebhookManager() {
                   <div className="space-y-1.5"><Label>Tags</Label><Input value={cfg.tags || ""} onChange={(e) => setC({ tags: e.target.value })} placeholder="env:prod,team:sec" /></div>
                 </div>
               )}
+            </div>
+          )}
+          {kind === "sentinel" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5"><Label>Workspace ID</Label><Input value={cfg.workspaceId || ""} onChange={(e) => setC({ workspaceId: e.target.value })} placeholder="00000000-0000-0000-0000-000000000000" className="font-mono text-xs" /></div>
+              <div className="space-y-1.5"><Label>Primary / secondary key</Label><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="stored encrypted, shown once" className="font-mono text-xs" /></div>
+              <div className="space-y-1.5"><Label>Log type (table)</Label><Input value={cfg.logType || ""} onChange={(e) => setC({ logType: e.target.value })} placeholder="CAGISGovernance" /></div>
+              <div className="space-y-1.5"><Label>Azure cloud</Label><Select value={cfg.cloud || "commercial"} onChange={(e) => setC({ cloud: e.target.value })} className="h-9">{SENTINEL_CLOUDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}</Select></div>
+            </div>
+          )}
+          {kind === "elastic" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5"><Label>API key</Label><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="base64 id:key — stored encrypted" className="font-mono text-xs" /></div>
+              <div className="space-y-1.5"><Label>Index</Label><Input value={cfg.index || ""} onChange={(e) => setC({ index: e.target.value })} placeholder="cagis-governance" /></div>
+              <div className="space-y-1.5"><Label>Ingest pipeline (optional)</Label><Input value={cfg.pipeline || ""} onChange={(e) => setC({ pipeline: e.target.value })} placeholder="(none)" /></div>
             </div>
           )}
           {kind === "syslog" && (
