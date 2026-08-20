@@ -69,10 +69,11 @@ function guardWith(payload) {
   const ctx = { switchToHttp: () => ({ getRequest: () => req }) };
   return { g, ctx, req };
 }
-test("JwtGuard: accepts a session token (has sub, no type tag)", () => {
-  const { g, ctx, req } = guardWith({ sub: "u1", role: "member", orgId: "o1" });
+const UUID_SUB = "27a855c8-d3dc-4e93-b623-733b218b6d5f";
+test("JwtGuard: accepts a session token (UUID sub, no type tag)", () => {
+  const { g, ctx, req } = guardWith({ sub: UUID_SUB, role: "member", orgId: "o1" });
   assert.equal(g.canActivate(ctx), true);
-  assert.equal(req.user.sub, "u1");
+  assert.equal(req.user.sub, UUID_SUB);
 });
 test("JwtGuard: rejects the SSO state cookie (k:'sso', no sub)", () => {
   const { g, ctx } = guardWith({ k: "sso", o: "slug", n: "n", v: "v", s: "s" });
@@ -81,6 +82,14 @@ test("JwtGuard: rejects the SSO state cookie (k:'sso', no sub)", () => {
 test("JwtGuard: rejects any token missing sub", () => {
   const { g, ctx } = guardWith({ role: "member", orgId: "o1" });
   assert.throws(() => g.canActivate(ctx));
+});
+test("JwtGuard: rejects a non-UUID sub (would hit a uuid-cast 500 on findByPk)", () => {
+  // A validly-signed token whose sub isn't a UUID must 401 up front, not reach findByPk(sub) on the
+  // UUID id column (where the Postgres cast throws → 500). QA-found robustness gap.
+  for (const sub of ["u1", "admin", "1; DROP TABLE users", "../etc", ""]) {
+    const { g, ctx } = guardWith({ sub, role: "member", orgId: "o1" });
+    assert.throws(() => g.canActivate(ctx), `sub=${JSON.stringify(sub)} must be rejected`);
+  }
 });
 
 // --- Shared SSRF guard (common/ssrf) — used by SSO discovery/token fetches AND client webhooks. ---
