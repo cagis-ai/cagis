@@ -27,9 +27,11 @@ jobs:
       - name: Install API deps
         working-directory: platform/apps/api
         run: npm install --no-audit --no-fund
-      - name: Typecheck API (tsc --noEmit)
+      - name: Build API (typecheck + emit dist)
         working-directory: platform/apps/api
-        run: npx tsc --noEmit
+        # `npm run build` runs tsc (fails on type errors) AND emits dist/, which the API test suite
+        # imports from — a plain `tsc --noEmit` typechecks but leaves no dist/, so the tests can't load.
+        run: npm run build
       - name: API controller tests
         working-directory: platform/apps/api
         run: npm run test:api
