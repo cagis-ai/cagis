@@ -1,0 +1,104 @@
+# Full CAGIS platform in one command:  docker compose -f docker-compose.stack.yml up --build
+#
+# ONE image (built once by the `api` service, reused by the rest) runs all four services, each selected
+# by its `command:` — API, web dashboard, MCP gateway, LLM gateway — plus Postgres and an nginx front
+# door. Everything is reachable on http://localhost:8080/cagis .
+#
+# Secrets fall back to dev defaults so `up` works out of the box; OVERRIDE them for anything real:
+#   SESSION_SECRET=… CAGIS_GATEWAY_SECRET=… docker compose -f docker-compose.stack.yml up --build
+# A fresh DB is bootstrapped by the API (DB_SYNC=1) but starts with NO org/user — create the first
+# tenant + admin before signing in (see README → "Run the whole platform with Docker Compose").
+
+x-secrets: &secrets
+  SESSION_SECRET: ${SESSION_SECRET:-local-dev-session-secret-0123456789abcdef}
+  CAGIS_GATEWAY_SECRET: ${CAGIS_GATEWAY_SECRET:-local-dev-gateway-secret-0123456789}
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cagis
+      POSTGRES_PASSWORD: cagis
+      POSTGRES_DB: cagis
+    volumes:
+      - cagis_stack_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cagis"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Core control plane. Builds the shared image; the other app services reuse `cagis:stack`.
+  api:
+    build: { context: ., dockerfile: Dockerfile }
+    image: cagis:stack
+    restart: unless-stopped
+    environment:
+      <<: *secrets
+      DATABASE_URL: postgres://cagis:cagis@db:5432/cagis
+      API_PORT: "8091"
+      API_HOST: 0.0.0.0        # containers reach the API by service DNS, not loopback
+      DB_SYNC: "1"             # bootstrap the schema on a fresh DB (prod uses migrate.sql instead)
+      NODE_ENV: production
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8091/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Next.js dashboard (same image, `next start`). Built with basePath=/cagis + a relative API base.
+  web:
+    image: cagis:stack
+    restart: unless-stopped
+    working_dir: /app/platform
+    command: ["npm", "run", "start", "-w", "@cagis/web"]
+    environment:
+      BASE_PATH: /cagis
+      NODE_ENV: production
+    depends_on:
+      api: { condition: service_healthy }
+
+  # MCP gateway — governs claude.ai / Cowork tool calls (OAuth). Same image, gateway command.
+  mcp-gateway:
+    image: cagis:stack
+    restart: unless-stopped
+    command: ["node", "platform/services/mcp-gateway/server.mjs"]
+    environment:
+      <<: *secrets
+      PORT: "8092"
+      CAGIS_API_BASE: http://api:8091
+      CAGIS_GATEWAY_PUBLIC_URL: ${CAGIS_PUBLIC_URL:-http://localhost:8080}/cagis/mcp
+    depends_on:
+      api: { condition: service_healthy }
+
+  # LLM gateway — streaming model proxy + per-user metering/routing. Same image, gateway command.
+  llm-gateway:
+    image: cagis:stack
+    restart: unless-stopped
+    command: ["node", "platform/services/llm-gateway/server.mjs"]
+    environment:
+      <<: *secrets
+      PORT: "8093"
+      CAGIS_API_BASE: http://api:8091
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Front door: one URL (:8080) routes /cagis, /cagis/api, /cagis/mcp, /cagis/llm to the services.
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${CAGIS_HTTP_PORT:-8080}:80"
+    volumes:
+      - ./platform/deploy/nginx/cagis.compose.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+      - web
+      - mcp-gateway
+      - llm-gateway
+
+volumes:
+  cagis_stack_pg:

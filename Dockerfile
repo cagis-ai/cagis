@@ -1,27 +1,36 @@
-# Multi-stage Dockerfile for the CAGIS API.
+# Single multi-stage image for the whole CAGIS platform. ONE image runs any of the four services —
+# API, web dashboard, MCP gateway, LLM gateway — selected by the container's command (see
+# docker-compose.stack.yml). The gateways are dependency-free Node scripts, so they ride along in the
+# same image with no extra install. Default command is the API (keeps the existing single-service use).
 FROM node:22-alpine AS builder
 WORKDIR /app
 
-# Full source (host node_modules/dist excluded via .dockerignore so we build fresh).
+# Full source (host node_modules/dist/.next excluded via .dockerignore so we build fresh).
 COPY . .
 
-# Install the API workspace's dependencies and compile TypeScript -> platform/apps/api/dist.
-RUN cd platform/apps/api && npm install --no-audit --no-fund && npm run build
+# Install every workspace (api + web) once, then build both.
+RUN cd platform && npm install --no-audit --no-fund
+RUN cd platform && npm run build -w @cagis/api
+# Web is served behind the reverse proxy under /cagis with a RELATIVE API base, so the image is
+# host-agnostic: the browser resolves /cagis/api against whatever origin nginx is published on.
+RUN cd platform && BASE_PATH=/cagis NEXT_PUBLIC_API_URL=/cagis/api npm run build -w @cagis/web
 
-# ---- Production image ----
+# ---- Runtime image ----
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-# main.ts reads API_PORT (NOT PORT); its default is 4000, so set it explicitly.
+# main.ts reads API_PORT (NOT PORT); default 4000, so set it explicitly for the API command.
 ENV API_PORT=8091
 
-# The API's compiled output AND its installed dependencies both live under platform/ (the workspace
-# root and the api member), so copying platform/ brings dist + node_modules. Node resolves modules by
-# walking up from platform/apps/api/dist. plugin/ + schema/ are referenced at runtime.
+# platform/ holds both builds (api/dist + web/.next) AND the hoisted node_modules; plugin/ + schema/
+# are referenced at runtime; services/*.mjs (the gateways) live under platform/services.
 COPY --from=builder /app/platform ./platform
 COPY --from=builder /app/plugin ./plugin
 COPY --from=builder /app/schema ./schema
+COPY --from=builder /app/scripts ./scripts
 
-EXPOSE 8091
-# DATABASE_URL / SESSION_SECRET / CAGIS_GATEWAY_SECRET must be supplied at runtime (-e or an env file).
+# API 8091 · web 8090 · MCP gateway 8092 · LLM gateway 8093 (compose maps what it needs).
+EXPOSE 8091 8090 8092 8093
+# DATABASE_URL / SESSION_SECRET / CAGIS_GATEWAY_SECRET are supplied at runtime (-e or compose env).
+# Override `command:` to run the web/gateway services from this same image.
 CMD ["node", "platform/apps/api/dist/main.js"]

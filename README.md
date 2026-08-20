@@ -184,6 +184,45 @@ applies `platform/deploy/migrate.sql`, builds the API and web, and **seeds a fir
 prints the login on first run. Override with `SEED_ORG` / `SEED_USERNAME` / `SEED_PASSWORD`, or skip with
 `./setup.sh --no-seed` (then create the admin later: `node scripts/seed-admin.mjs`).
 
+### Or: run the whole platform with Docker Compose
+
+One image, one command — brings up **all** services (API, web dashboard, MCP gateway, LLM gateway)
+behind an nginx front door, plus Postgres. The gateways are dependency-free scripts that run from the
+same image, so there's only one image to build.
+
+```bash
+docker compose -f docker-compose.stack.yml up --build
+```
+
+Everything is then served under **http://localhost:8080/cagis**:
+
+| Path | Service |
+|------|---------|
+| `/cagis` | Web dashboard |
+| `/cagis/api` | Control-plane API |
+| `/cagis/mcp` | MCP gateway (claude.ai / Cowork connector) |
+| `/cagis/llm` | LLM gateway (model proxy + metering) |
+
+The API bootstraps a fresh schema on first boot (`DB_SYNC=1`). The DB starts with **no org/user** —
+create the first admin, then sign in at `/cagis`:
+
+```bash
+docker compose -f docker-compose.stack.yml exec \
+  -e SEED_ORG="Acme" -e SEED_USERNAME="admin" -e SEED_PASSWORD="change-me-please" \
+  api node scripts/seed-admin.mjs
+```
+
+Notes:
+- **Secrets:** `SESSION_SECRET` and `CAGIS_GATEWAY_SECRET` fall back to dev defaults so `up` works out
+  of the box — **override them** for anything real (`SESSION_SECRET=… CAGIS_GATEWAY_SECRET=… docker compose -f docker-compose.stack.yml up --build`).
+- **Port:** set `CAGIS_HTTP_PORT` if `8080` is taken (e.g. `CAGIS_HTTP_PORT=8088`).
+- **TLS:** the compose nginx serves plain HTTP — terminate TLS at your real edge/LB in front of it.
+- This stack is for local/self-host demo + integration. The production single-host layout (systemd
+  units + host nginx from [`platform/deploy/nginx/cagis.conf`](platform/deploy/nginx/cagis.conf)) is
+  in [`platform/DEPLOY.md`](platform/DEPLOY.md).
+
+---
+
 **4 — Configure for external access**
 
 The web app bakes `NEXT_PUBLIC_*` in **at build time**, so point it at the API's **public** address and
