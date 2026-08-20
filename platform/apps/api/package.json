@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "build": "tsc",
-    "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs test/siem.test.mjs test/audit-chain.test.mjs",
+    "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs test/siem.test.mjs test/audit-chain.test.mjs test/saml.test.mjs",
     "start": "node --env-file=.env dist/main.js",
     "start:dev": "tsc && node --env-file=.env dist/main.js"
   },
@@ -14,6 +14,7 @@
     "@nestjs/jwt": "^11.0.2",
     "@nestjs/platform-express": "^11.2.1",
     "@nestjs/sequelize": "^11.0.1",
+    "@node-saml/node-saml": "^5.1.0",
     "jose": "^6.2.9",
     "pg": "^8.13.0",
     "pg-hstore": "^2.3.4",

@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 
 async function bootstrap() {
@@ -14,20 +15,28 @@ async function bootstrap() {
   }
   if (weak) console.warn("[cagis] WARNING: SESSION_SECRET is the dev default/weak — set a strong secret before production.");
 
-  const app = await NestFactory.create(AppModule, { cors: true });
+  // Register body parsers manually so the large limit is SCOPED to the SAML ACS route only (a signed
+  // SAMLResponse with a big cert/attribute set can exceed 100kb) — the rest of the app keeps the small
+  // default so no other (unauthenticated) route buffers oversized bodies.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: true, bodyParser: false });
+  const { json, urlencoded } = require("express");
+  app.use("/auth/saml/acs", urlencoded({ extended: true, limit: "2mb" })); // mounted first → wins for ACS
+  app.use(json({ limit: "100kb" }));                                        // global defaults (match Nest's)
+  app.use(urlencoded({ extended: true, limit: "100kb" }));
   const port = Number(process.env.API_PORT) || 4000;
   await app.listen(port, "127.0.0.1");
 
   // HTTP socket tuning for running behind nginx. (The long-poll approval / ask endpoints that
   // originally motivated these were removed with the remote-approval channels; the tuning stays
   // because it still keeps reused upstream connections healthy.)
-  //   • requestTimeout — 300s since Node 18 — can reset slow requests (e.g. large OTLP raw-body
-  //     ingest). Disable it; leave request duration governed at the application level.
+  //   • requestTimeout — bounded at 300s (matches nginx's /cagis/api proxy_read_timeout, which covers
+  //     the longest legitimate request, an audit-chain verify on a large history). NOT 0/disabled: an
+  //     unbounded request timeout on public endpoints (e.g. the SAML ACS) is a slow-request DoS lever.
   //   • keepAliveTimeout — 5s default — when below nginx's upstream keepalive, reused connections
   //     get reset and surface as intermittent 502s. Raise it above nginx's, with headersTimeout
   //     just above that (Node requires headersTimeout > keepAliveTimeout).
   const server: any = app.getHttpServer();
-  server.requestTimeout = 0;
+  server.requestTimeout = 300_000;
   server.keepAliveTimeout = 75_000;
   server.headersTimeout = 76_000;
 

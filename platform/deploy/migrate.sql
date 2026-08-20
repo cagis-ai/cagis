@@ -209,7 +209,9 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_threats jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS sso_config jsonb;
--- Binds an SSO account to the IdP subject seen at first login (email-reassignment takeover guard).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS saml_config jsonb; -- SAML 2.0 SP: IdP entityID/SSO URL/signing cert + allowed domains
+-- Binds an SSO/SAML account to the IdP subject (OIDC sub, or "saml:<NameID>") seen at first login
+-- (email-reassignment takeover guard). Shared column across both SSO methods.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sso_sub text;
 
 -- Outbound event webhooks (Integrations): per-org HTTPS endpoints for blocked/flagged requests + PII detections.
