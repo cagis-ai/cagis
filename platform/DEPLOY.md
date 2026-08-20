@@ -8,12 +8,19 @@ reachable from) that server.
 
 | Component | Port | Binds | Notes |
 |-----------|------|-------|-------|
-| API (NestJS) | `8091` | `127.0.0.1` only | Reverse-proxied; the browser calls it directly via `NEXT_PUBLIC_API_URL` |
-| Web (Next.js) | `8090` | all | `next start` |
+| API (NestJS 11) | `8091` | `127.0.0.1` (set `API_HOST=0.0.0.0` in containers) | Reverse-proxied; the browser calls it directly via `NEXT_PUBLIC_API_URL` |
+| Web (Next.js 16) | `8090` | all | `next start` |
 | Postgres 16 | `5432` | — | assumed already present |
+| MCP gateway (optional) | `8092` | all | Hosted-surface (claude.ai / Cowork) governance — `services/mcp-gateway/README.md` |
+| LLM gateway (optional) | `8093` | all | Model proxy + metering/routing — `services/llm-gateway/README.md` |
 
-The API has `synchronize:false` — it never creates or alters tables. **The schema comes
-entirely from the database dump below.**
+The API has `synchronize:false` in production — it never creates or alters tables. **The schema comes
+entirely from the database dump below** (or, on a fresh DB, run the API once with `DB_SYNC=1` to
+bootstrap it, then apply `deploy/migrate.sql` for later additive columns).
+
+> **Prefer containers?** `docker compose -f docker-compose.stack.yml up --build` runs this whole stack
+> (all four services + nginx + Postgres) from one image — see the README's "Run the whole platform with
+> Docker Compose". The steps below are the systemd single-host layout.
 
 ---
 
@@ -92,12 +99,41 @@ DATABASE_URL=postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis
 API_PORT=8091
 # Generate fresh: openssl rand -hex 32
 # (changing this just forces everyone to log in again — passwords/tokens still work)
+# SESSION_SECRET is also the AES key for connector/provider secrets at rest AND the HMAC key for the
+# tamper-evident audit chain — keep it strong and STABLE (rotating it re-keys those; see note below).
 SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
+
+# Shared secret between the API and the optional gateways (prove "I am the gateway" on /v1/routing,
+# /v1/mcp/oauth). Only needed if you run the LLM/MCP gateways. openssl rand -hex 24
+# CAGIS_GATEWAY_SECRET=PASTE-A-LONG-RANDOM-HEX
+
+# --- SSO (OIDC & SAML) — the redirect/landing bases are taken from config, NEVER the Host header ---
+# SSO_REDIRECT_BASE = the API's public base (OIDC redirect_uri = <base>/auth/sso/callback; SAML ACS =
+#   <base>/auth/saml/acs; SP entityID = <base>/auth/saml/metadata). SSO_WEB_BASE = where to land the
+#   browser after login. Per-org IdP config (issuer/clientId/secret, or SAML entityID/SSO-URL/cert +
+#   allowed domains) is set in the dashboard → Org governance, not here.
+# SSO_REDIRECT_BASE=https://cagis.example.com
+# SSO_WEB_BASE=https://cagis.example.com
+# SAML_SP_ENTITY_ID=   # optional override; defaults to <SSO_REDIRECT_BASE>/auth/saml/metadata
+
+# --- Audit chain ---
+# New audit rows are HMAC-keyed by default. Only set this if MIGRATING a pre-hardening DB that still
+# has legacy unkeyed-sha256 rows (opt-in, weaker); leave UNSET for HMAC-required (recommended).
+# AUDIT_ALLOW_LEGACY_SHA256=1
+
 # Optional: dir the /download endpoint serves bootstrap hooks from. Defaults to the repo's
 # plugin/hooks/ when unset — leave it out unless overriding. (If you previously set
 # HOOKS_DIR=/srv/CAGIS/hooks, remove it: that dir no longer exists.)
 # HOOKS_DIR=/srv/CAGIS/plugin/hooks
 ```
+
+After first boot, configure **SSO/SAML** and **SIEM connectors** from the dashboard (admin):
+- **Org governance** → Single sign-on (OIDC or SAML 2.0). For SAML, hand your IdP the ACS/entityID/
+  metadata URLs shown on that page; enabling requires the IdP details + ≥1 allowed email domain.
+- **Org governance → Event connectors** → stream governance events to Splunk HEC / Datadog / Microsoft
+  Sentinel / Elasticsearch / syslog / a generic signed webhook. Public collectors only unless
+  `CAGIS_WEBHOOK_ALLOW_PRIVATE=1` (on-prem internal collector).
+- **Policy** → the emergency **kill switch** (arm = deny all org-wide). **Audit** → chain-verify badge.
 
 Build:
 
