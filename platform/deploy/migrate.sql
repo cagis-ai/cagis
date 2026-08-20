@@ -437,3 +437,9 @@ CREATE TABLE IF NOT EXISTS chain_heads (
   head_hash  text NOT NULL,
   updated_at timestamptz DEFAULT now()
 );
+
+-- Turnkey SIEM connectors on the webhook infra: kind + per-kind non-secret config. Existing rows are
+-- 'generic' (the default HMAC-signed JSON webhook). secret_enc holds the HMAC secret (generic) OR the
+-- SIEM token/key (Splunk HEC token, Datadog API key).
+ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'generic';
+ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS config jsonb;

@@ -1,10 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { literal } from "sequelize";
 import { Webhook } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
-import { assertPublicHttps, ssrfSafeFetch } from "../common/ssrf";
+import { assertPublicHttps, assertPublicHost, ssrfSafeFetch } from "../common/ssrf";
+import { isKind, isSiemHttpKind, sanitizeConfig, buildHttpDelivery, buildSyslogMessage, sendSyslog } from "./siem";
 
 // The governance events a client can subscribe to. Kept small and stable — each maps to a real
 // emission point in the gate / DLP paths.
@@ -39,12 +40,19 @@ export class WebhooksService {
       if (u.protocol !== "http:" && u.protocol !== "https:") throw new BadRequestException("Webhook URL must be http(s)");
       return;
     }
-    await assertPublicHttps(url, "Webhook URL");
+    await assertPublicHttps(url, "Collector URL");
+  }
+
+  // Syslog target is a bare host (+port), not a URL. Public-host only by default; on-prem flag allows internal.
+  private async guardSyslogHost(host: string) {
+    if (this.allowPrivate()) { if (!host) throw new BadRequestException("syslog host is required"); return; }
+    await assertPublicHost(host, "syslog host");
   }
 
   private mask(h: Webhook) {
     return {
-      id: h.id, url: h.url, events: Array.isArray(h.events) ? h.events : [],
+      id: h.id, kind: h.kind || "generic", config: (h.config as any) || {}, url: h.url,
+      events: Array.isArray(h.events) ? h.events : [],
       enabled: !!h.enabled, description: h.description || "", hasSecret: !!h.secretEnc,
       lastStatus: h.lastStatus || null, lastDeliveryAt: h.lastDeliveryAt || null,
       failureCount: h.failureCount || 0, createdAt: h.createdAt,
@@ -64,27 +72,54 @@ export class WebhooksService {
   }
 
   async create(orgId: string, body: any) {
-    const url = String(body?.url || "").trim();
-    if (!url) throw new BadRequestException("a webhook URL is required");
-    await this.guardUrl(url);
     if ((await this.hooks.count({ where: { orgId } })) >= MAX_PER_ORG) throw new BadRequestException(`at most ${MAX_PER_ORG} webhooks per org`);
-    const secret = randomBytes(24).toString("base64url"); // the client stores this to verify signatures
+    const kind = isKind(body?.kind) ? body.kind : "generic";
+    const config = sanitizeConfig(kind, body?.config);
+    let url = "", secretEnc: string | null = null, signingSecret: string | undefined;
+    if (kind === "syslog") {
+      if (!config.host) throw new BadRequestException("syslog host is required");
+      await this.guardSyslogHost(config.host);
+      url = `${config.tls === false ? "tcp" : "tls"}://${config.host}:${config.port || (config.tls === false ? 514 : 6514)}`;
+    } else {
+      url = String(body?.url || "").trim();
+      if (!url) throw new BadRequestException("a collector URL is required");
+      await this.guardUrl(url);
+      if (isSiemHttpKind(kind)) {
+        const token = String(body?.token || "").trim(); // the vendor's own token/key (Splunk HEC / Datadog API key)
+        if (!token) throw new BadRequestException(kind === "splunk_hec" ? "a Splunk HEC token is required" : "a Datadog API key is required");
+        secretEnc = encryptSecret(token);
+      } else {
+        signingSecret = randomBytes(24).toString("base64url"); // generic: the client stores this to verify signatures
+        secretEnc = encryptSecret(signingSecret);
+      }
+    }
     const row = await this.hooks.create({
-      id: generateId(), orgId, url, secretEnc: encryptSecret(secret),
+      id: generateId(), orgId, kind, config, url, secretEnc,
       events: this.normEvents(body?.events), enabled: body?.enabled !== false,
       description: String(body?.description || "").trim().slice(0, 120),
       failureCount: 0, createdAt: new Date(),
     } as any);
     this.invalidateSubCache(orgId);
-    // The signing secret is returned exactly ONCE (never retrievable again).
-    return { webhook: this.mask(row), signingSecret: secret };
+    // The generic signing secret is returned exactly ONCE (never retrievable again). SIEM connectors
+    // use the vendor token the admin supplied, so nothing is returned to reveal.
+    return { webhook: this.mask(row), ...(signingSecret ? { signingSecret } : {}) };
   }
 
   async update(orgId: string, id: string, body: any) {
     const row = await this.hooks.findOne({ where: { id, orgId } });
     if (!row) throw new NotFoundException("webhook not found");
+    const kind = row.kind || "generic"; // kind is immutable after creation
     const patch: any = {};
-    if (typeof body?.url === "string" && body.url.trim() && body.url.trim() !== row.url) {
+    if (body?.config !== undefined) {
+      const merged = sanitizeConfig(kind, { ...((row.config as any) || {}), ...body.config });
+      if (kind === "syslog") {
+        if (!merged.host) throw new BadRequestException("syslog host is required");
+        await this.guardSyslogHost(merged.host);
+        patch.url = `${merged.tls === false ? "tcp" : "tls"}://${merged.host}:${merged.port || (merged.tls === false ? 514 : 6514)}`;
+      }
+      patch.config = merged;
+    }
+    if (kind !== "syslog" && typeof body?.url === "string" && body.url.trim() && body.url.trim() !== row.url) {
       await this.guardUrl(body.url.trim());
       patch.url = body.url.trim();
     }
@@ -92,7 +127,12 @@ export class WebhooksService {
     if (body?.enabled !== undefined) patch.enabled = !!body.enabled;
     if (body?.description !== undefined) patch.description = String(body.description || "").trim().slice(0, 120);
     let signingSecret: string | undefined;
-    if (body?.rotateSecret) { signingSecret = randomBytes(24).toString("base64url"); patch.secretEnc = encryptSecret(signingSecret); }
+    if (isSiemHttpKind(kind) && typeof body?.token === "string" && body.token.trim()) {
+      patch.secretEnc = encryptSecret(body.token.trim()); // rotate the vendor token/key
+    } else if (kind === "generic" && body?.rotateSecret) {
+      signingSecret = randomBytes(24).toString("base64url");
+      patch.secretEnc = encryptSecret(signingSecret);
+    }
     if (Object.keys(patch).length) await this.hooks.update(patch, { where: { id, orgId } });
     this.invalidateSubCache(orgId);
     const fresh = await this.hooks.findOne({ where: { id, orgId } });
@@ -146,28 +186,24 @@ export class WebhooksService {
   private async deliverOne(hook: Webhook, type: EventType, data: any, recordHealth = true): Promise<{ ok: boolean; status: string }> {
     const eventId = generateId();
     const payload = { id: eventId, type, orgId: hook.orgId, occurredAt: new Date().toISOString(), data };
-    const bodyStr = JSON.stringify(payload);
+    const kind = hook.kind || "generic";
     let status: string;
     let ok = false;
     try {
       const secret = hook.secretEnc ? decryptSecret(hook.secretEnc) : "";
-      const ts = Math.floor(Date.now() / 1000);
-      const sig = createHmac("sha256", secret).update(`${ts}.${bodyStr}`).digest("hex");
-      // ssrfSafeFetch validates the connected IP (rebind-proof), never follows redirects, https-only
-      // unless the on-prem flag is set.
-      const r = await ssrfSafeFetch(hook.url, {
-        method: "POST", timeoutMs: 5000, allowPrivate: this.allowPrivate(), label: "Webhook URL",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": "CAGIS-Webhooks/1",
-          "x-cagis-event": type,
-          "x-cagis-delivery": eventId,
-          "x-cagis-signature": `t=${ts},v1=${sig}`,
-        },
-        body: bodyStr,
-      });
-      ok = r.ok;
-      status = r.ok ? String(r.status) : `http ${r.status}`;
+      if (kind === "syslog") {
+        // RFC5424 over the SSRF-guarded TCP/TLS sender (validates the connected IP, rebind-proof).
+        const cfg = (hook.config as any) || {};
+        const r = await sendSyslog(cfg.host, cfg.port, { tls: cfg.tls !== false, message: buildSyslogMessage(cfg, { type, payload }), timeoutMs: 5000, allowPrivate: this.allowPrivate() });
+        ok = r.ok; status = r.status;
+      } else {
+        // generic (HMAC-signed JSON) / splunk_hec / datadog — vendor-native body + auth, delivered via
+        // ssrfSafeFetch (validates the connected IP, never follows redirects, https unless on-prem flag).
+        const { headers, body } = buildHttpDelivery(kind, { secret, config: (hook.config as any) || {}, type, eventId, payload });
+        const r = await ssrfSafeFetch(hook.url, { method: "POST", timeoutMs: 5000, allowPrivate: this.allowPrivate(), label: "Collector URL", headers, body });
+        ok = r.ok;
+        status = r.ok ? String(r.status) : `http ${r.status}`;
+      }
     } catch (e: any) {
       const msg = String(e?.message || "failed");
       status = /timeout|abort/i.test(msg) ? "timeout" : `blocked/error: ${msg.slice(0, 80)}`;

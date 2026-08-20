@@ -5,15 +5,15 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Webhook as WebhookIcon, Send, Trash2, Copy, Check } from "lucide-react";
 
 type Hook = {
-  id: string; url: string; events: string[]; enabled: boolean; description: string;
+  id: string; kind: string; config: any; url: string; events: string[]; enabled: boolean; description: string;
   hasSecret: boolean; lastStatus: string | null; lastDeliveryAt: string | null; failureCount: number;
 };
 
-// Human labels for the event types the API exposes (WEBHOOK_EVENTS).
 const EVENT_LABELS: Record<string, string> = {
   "request.blocked": "Blocked requests (deny)",
   "request.flagged": "Flagged for review (ask)",
@@ -22,10 +22,18 @@ const EVENT_LABELS: Record<string, string> = {
   "mcp.threat_detected": "MCP threats (typosquat / drift)",
   "decision.logged": "All decisions (full trail → SIEM)",
 };
+const KINDS = [
+  { id: "generic", label: "Generic (signed JSON)" },
+  { id: "splunk_hec", label: "Splunk HEC" },
+  { id: "datadog", label: "Datadog Logs" },
+  { id: "syslog", label: "Syslog (TCP/TLS)" },
+];
+const KIND_LABEL: Record<string, string> = { generic: "Generic", splunk_hec: "Splunk HEC", datadog: "Datadog", syslog: "Syslog" };
+const DATADOG_DEFAULT_URL = "https://http-intake.logs.datadoghq.com/api/v2/logs";
 
 function StatusBadge({ h }: { h: Hook }) {
   if (!h.lastStatus) return <Badge variant="muted">no deliveries yet</Badge>;
-  const ok = /^2\d\d$/.test(h.lastStatus);
+  const ok = /^2\d\d$/.test(h.lastStatus) || h.lastStatus === "sent";
   return <Badge variant={ok ? "success" : "destructive"}>{ok ? "delivering" : h.lastStatus}{!ok && h.failureCount ? ` ·${h.failureCount}` : ""}</Badge>;
 }
 
@@ -38,8 +46,11 @@ export function WebhookManager() {
   const [revealed, setRevealed] = useState<{ id: string; secret: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // new-webhook form
+  // new-connector form
+  const [kind, setKind] = useState("generic");
   const [url, setUrl] = useState("");
+  const [token, setToken] = useState("");
+  const [cfg, setCfg] = useState<any>({ tls: true, port: 6514 });
   const [desc, setDesc] = useState("");
   const [events, setEvents] = useState<string[]>([]);
 
@@ -50,16 +61,34 @@ export function WebhookManager() {
   }
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  function pickKind(k: string) {
+    setKind(k);
+    setUrl(k === "datadog" ? DATADOG_DEFAULT_URL : "");
+    setToken("");
+    setCfg(k === "syslog" ? { tls: true, port: 6514 } : {});
+  }
+  const setC = (patch: any) => setCfg((c: any) => ({ ...c, ...patch }));
   const toggleEvent = (e: string) => setEvents((cur) => cur.includes(e) ? cur.filter((x) => x !== e) : [...cur, e]);
+
+  const canAdd = events.length > 0 && (kind === "syslog"
+    ? !!String(cfg.host || "").trim()
+    : (!!url.trim() && (kind === "generic" || !!token.trim())));
 
   async function create() {
     setBusy(true); setErr(""); setRevealed(null);
     try {
-      const r = await apiJson<{ webhook: Hook; signingSecret: string }>("/integrations/webhooks", {
-        method: "POST", body: JSON.stringify({ url: url.trim(), description: desc.trim(), events }),
-      });
-      setRevealed({ id: r.webhook.id, secret: r.signingSecret });
-      setUrl(""); setDesc(""); setEvents(allEvents); load();
+      const body: any = { kind, description: desc.trim(), events };
+      if (kind === "syslog") {
+        body.config = { host: String(cfg.host || "").trim(), port: Number(cfg.port) || undefined, tls: cfg.tls !== false, appName: String(cfg.appName || "").trim() || undefined };
+      } else {
+        body.url = url.trim();
+        if (kind === "splunk_hec") body.config = { sourcetype: String(cfg.sourcetype || "").trim() || undefined, index: String(cfg.index || "").trim() || undefined };
+        if (kind === "datadog") body.config = { service: String(cfg.service || "").trim() || undefined, tags: String(cfg.tags || "").trim() || undefined };
+        if (kind !== "generic") body.token = token.trim();
+      }
+      const r = await apiJson<{ webhook: Hook; signingSecret?: string }>("/integrations/webhooks", { method: "POST", body: JSON.stringify(body) });
+      if (r.signingSecret) setRevealed({ id: r.webhook.id, secret: r.signingSecret });
+      pickKind("generic"); setDesc(""); setEvents(allEvents); load();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
 
@@ -83,12 +112,12 @@ export function WebhookManager() {
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><WebhookIcon className="h-4 w-4 text-primary" /> Event webhooks</CardTitle>
+          <CardTitle className="text-base flex items-center gap-2"><WebhookIcon className="h-4 w-4 text-primary" /> Event connectors</CardTitle>
           <CardDescription>
-            Stream governance events to your SIEM or automation. CAGIS <b>POST</b>s a JSON payload to your HTTPS endpoint for
-            each blocked / flagged request and PII detection. Every request is signed —
-            <span className="font-mono text-xs"> X-CAGIS-Signature: t=&lt;ts&gt;,v1=HMAC_SHA256(secret, "&lt;ts&gt;.&lt;body&gt;")</span> —
-            so you can verify it came from CAGIS. Detection payloads carry metadata only (detector + count), never the matched value.
+            Stream governance events — blocked / flagged requests, PII &amp; injection detections, the full decision trail — to your SIEM.
+            Turnkey <b>Splunk HEC</b>, <b>Datadog</b>, and <b>syslog</b> connectors need no custom collector; a <b>generic</b> HMAC-signed
+            JSON webhook is also available (<span className="font-mono text-xs">X-CAGIS-Signature: t=&lt;ts&gt;,v1=HMAC_SHA256(secret,"&lt;ts&gt;.&lt;body&gt;")</span>).
+            Payloads carry metadata only — never the matched value.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -104,10 +133,48 @@ export function WebhookManager() {
               </div>
             </div>
           )}
+
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5"><Label>Endpoint URL</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://siem.acme.com/hooks/cagis" className="font-mono text-xs" /></div>
-            <div className="space-y-1.5"><Label>Description (optional)</Label><Input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Splunk HEC — SecOps" /></div>
+            <div className="space-y-1.5"><Label>Connector type</Label>
+              <Select value={kind} onChange={(e) => pickKind(e.target.value)} className="h-9">{KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}</Select>
+            </div>
+            <div className="space-y-1.5"><Label>Description (optional)</Label><Input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="SecOps — Splunk" /></div>
           </div>
+
+          {/* Per-connector fields */}
+          {kind !== "syslog" && (
+            <div className="space-y-1.5">
+              <Label>{kind === "splunk_hec" ? "HEC collector URL" : kind === "datadog" ? "Logs intake URL" : "Endpoint URL"}</Label>
+              <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={kind === "splunk_hec" ? "https://splunk.acme.com:8088/services/collector" : "https://siem.acme.com/hooks/cagis"} className="font-mono text-xs" />
+            </div>
+          )}
+          {(kind === "splunk_hec" || kind === "datadog") && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5"><Label>{kind === "splunk_hec" ? "HEC token" : "Datadog API key"}</Label><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="stored encrypted, shown once" className="font-mono text-xs" /></div>
+              {kind === "splunk_hec" ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5"><Label>Sourcetype</Label><Input value={cfg.sourcetype || ""} onChange={(e) => setC({ sourcetype: e.target.value })} placeholder="cagis:governance" /></div>
+                  <div className="space-y-1.5"><Label>Index</Label><Input value={cfg.index || ""} onChange={(e) => setC({ index: e.target.value })} placeholder="(default)" /></div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5"><Label>Service</Label><Input value={cfg.service || ""} onChange={(e) => setC({ service: e.target.value })} placeholder="cagis-governance" /></div>
+                  <div className="space-y-1.5"><Label>Tags</Label><Input value={cfg.tags || ""} onChange={(e) => setC({ tags: e.target.value })} placeholder="env:prod,team:sec" /></div>
+                </div>
+              )}
+            </div>
+          )}
+          {kind === "syslog" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5"><Label>Host</Label><Input value={cfg.host || ""} onChange={(e) => setC({ host: e.target.value })} placeholder="syslog.acme.com" className="font-mono text-xs" /></div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1.5"><Label>Port</Label><Input type="number" value={cfg.port ?? ""} onChange={(e) => setC({ port: e.target.value })} placeholder="6514" /></div>
+                <div className="space-y-1.5"><Label>App name</Label><Input value={cfg.appName || ""} onChange={(e) => setC({ appName: e.target.value })} placeholder="cagis" /></div>
+                <label className="flex items-end gap-2 pb-2 text-sm"><input type="checkbox" checked={cfg.tls !== false} onChange={(e) => setC({ tls: e.target.checked })} /> TLS</label>
+              </div>
+            </div>
+          )}
+
           <div>
             <Label className="text-xs text-muted-foreground">Events</Label>
             <div className="mt-1.5 flex flex-wrap gap-3">
@@ -117,8 +184,8 @@ export function WebhookManager() {
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <Button onClick={create} disabled={busy || !url.trim() || !events.length}>{busy ? "Adding…" : "Add webhook"}</Button>
-            <span className="text-xs text-muted-foreground">HTTPS only. Private / internal hosts are rejected. Up to 10 per org.</span>
+            <Button onClick={create} disabled={busy || !canAdd}>{busy ? "Adding…" : "Add connector"}</Button>
+            <span className="text-xs text-muted-foreground">Public endpoints only (private / internal hosts rejected unless self-hosted). Up to 10 per org.</span>
           </div>
         </CardContent>
       </Card>
@@ -129,6 +196,7 @@ export function WebhookManager() {
             <div key={h.id} className="flex flex-wrap items-center gap-3 p-4">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
+                  <Badge variant="primary" className="text-[10px] shrink-0">{KIND_LABEL[h.kind] || h.kind}</Badge>
                   <code className="truncate font-mono text-sm">{h.url}</code>
                   {!h.enabled && <Badge variant="muted">disabled</Badge>}
                   <StatusBadge h={h} />
@@ -142,7 +210,7 @@ export function WebhookManager() {
               <div className="flex items-center gap-1.5">
                 <Button size="sm" variant="outline" onClick={() => test(h.id)} title="Send a test event"><Send className="h-4 w-4" /> Test</Button>
                 <Button size="sm" variant="outline" onClick={() => patch(h.id, { enabled: !h.enabled })}>{h.enabled ? "Disable" : "Enable"}</Button>
-                <Button size="sm" variant="outline" onClick={() => patch(h.id, { rotateSecret: true })} title="Generate a new signing secret">Rotate secret</Button>
+                {h.kind === "generic" && <Button size="sm" variant="outline" onClick={() => patch(h.id, { rotateSecret: true })} title="Generate a new signing secret">Rotate secret</Button>}
                 <Button size="sm" variant="ghost" onClick={() => remove(h.id)} title="Delete"><Trash2 className="h-4 w-4 text-destructive" /></Button>
               </div>
             </div>
