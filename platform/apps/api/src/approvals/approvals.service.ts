@@ -1,11 +1,26 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Approval, User, ChainHead } from "../models";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, createHmac } from "node:crypto";
 import { Op } from "sequelize";
+import { WebhooksService } from "../webhooks/webhooks.service";
 
 // --- Tamper-evident hash chain over the governance-decision log (per org) ---
 const GENESIS = "0".repeat(64);
+// New rows are KEYED with HMAC-SESSION_SECRET: a DB-only actor (no server secret) can't recompute
+// valid row hashes, so rewriting/forging history is caught — this raises the forgery bar from "DB
+// write access" to "full server-secret compromise". The head anchor stores the HMAC head, so an
+// attempted rewrite mismatches on verify. verify enforces HMAC by SERVER POLICY (it does NOT trust
+// the row's attacker-writable hashAlg column); genuine legacy sha256 rows require a re-key or the
+// opt-in AUDIT_ALLOW_LEGACY_SHA256=1 mode. Note: an in-DB DELETE/TRUNCATE of rows + the anchor is
+// only detectable via the out-of-band signed checkpoint below, not from in-DB state alone.
+export const CHAIN_ALG = "hmac-sha256";
+const hashSecret = () => process.env.SESSION_SECRET || "";
+// A signed checkpoint is emitted to client webhooks (SIEM) every CHECKPOINT_EVERY decisions, giving
+// an out-of-band record of the chain head that a later (even secret-holding) attacker can't
+// retroactively alter in the already-delivered external copy.
+const CHECKPOINT_EVERY = 50;
+
 // The immutable fields whose integrity the chain protects. createdAt is hashed as epoch-ms (round-trips
 // exactly through timestamptz, unlike ISO formatting edge cases).
 function contentString(a: any): string {
@@ -16,8 +31,15 @@ function contentString(a: any): string {
     createdAt: a.createdAt ? new Date(a.createdAt).getTime() : null,
   });
 }
-function computeRowHash(prevHash: string, seq: number, a: any): string {
-  return createHash("sha256").update(`${a.orgId}|${seq}|${prevHash}|${contentString(a)}`).digest("hex");
+export function computeRowHash(alg: string, prevHash: string, seq: number, a: any): string {
+  const payload = `${a.orgId}|${seq}|${prevHash}|${contentString(a)}`;
+  return alg === "hmac-sha256"
+    ? createHmac("sha256", hashSecret()).update(payload).digest("hex")
+    : createHash("sha256").update(payload).digest("hex");
+}
+// Signature over a checkpoint statement — proves CAGIS emitted this head record (authenticity).
+export function checkpointSig(orgId: string, throughSeq: number, headHash: string, ts: string): string {
+  return createHmac("sha256", hashSecret()).update(`${orgId}|${throughSeq}|${headHash}|${ts}`).digest("hex");
 }
 
 // Audit-only store for governance decisions. `logAuto` records each policy verdict and
@@ -29,6 +51,7 @@ export class ApprovalsService {
     @InjectModel(Approval) private readonly approvals: typeof Approval,
     @InjectModel(User) private readonly users: typeof User,
     @InjectModel(ChainHead) private readonly chainHeads: typeof ChainHead,
+    private readonly webhooks: WebhooksService,
   ) {}
 
   private rowView(a: Approval, ident?: { name: string | null; email: string | null }) {
@@ -150,6 +173,7 @@ export class ApprovalsService {
       resolvedAt: now,
     };
     const seqz = this.approvals.sequelize!;
+    let committedSeq = 0;
     try {
       await seqz.transaction(async (t) => {
         // Serialize per org so two concurrent decisions can't read the same head and fork the chain.
@@ -157,15 +181,33 @@ export class ApprovalsService {
         const head = await this.approvals.findOne({ where: { orgId: data.orgId, seq: { [Op.ne]: null } }, order: [["seq", "DESC"]], transaction: t });
         const seq = (head ? Number(head.seq) : 0) + 1;
         const prevHash = head?.rowHash || GENESIS;
-        const rowHash = computeRowHash(prevHash, seq, row);
-        await this.approvals.create({ ...row, seq, prevHash, rowHash }, { transaction: t });
+        const rowHash = computeRowHash(CHAIN_ALG, prevHash, seq, row);
+        await this.approvals.create({ ...row, seq, prevHash, rowHash, hashAlg: CHAIN_ALG }, { transaction: t });
         // Advance the per-org head anchor (monotonic under the advisory lock) so a later verify can
         // detect tail truncation — deleting the newest rows would leave head_seq ahead of the max row.
         await this.chainHeads.upsert({ orgId: data.orgId, headSeq: seq, headHash: rowHash, updatedAt: new Date() }, { transaction: t });
+        committedSeq = seq;
       });
     } catch {
       await this.approvals.create(row).catch(() => {}); // fallback: record unchained rather than lose the decision
     }
+    // Emit an out-of-band signed checkpoint to any subscribed webhook (SIEM) every N decisions.
+    // Fire-and-forget; never blocks or throws on the decision path.
+    if (committedSeq && committedSeq % CHECKPOINT_EVERY === 0) {
+      this.checkpoint(data.orgId).then((cp) => this.webhooks.deliver(data.orgId, "audit.checkpoint", cp)).catch(() => {});
+    }
+  }
+
+  // A SIGNED statement of the current chain head, for out-of-band archival (webhook/SIEM or the admin
+  // endpoint). Comparing the live chain against a previously-archived checkpoint reveals a rewrite of
+  // history up to that point — even one made by a server-secret holder — because the external copy
+  // was recorded before the compromise.
+  async checkpoint(orgId: string) {
+    const anchor = await this.chainHeads.findByPk(orgId);
+    const throughSeq = anchor ? Number(anchor.headSeq) : 0;
+    const headHash = anchor?.headHash || GENESIS;
+    const ts = new Date().toISOString();
+    return { orgId, throughSeq, headHash, alg: CHAIN_ALG, ts, sig: checkpointSig(orgId, throughSeq, headHash, ts) };
   }
 
   // Walk the ENTIRE per-org hash chain (streamed in ordered batches — no fixed cap) and report the
@@ -173,13 +215,25 @@ export class ApprovalsService {
   // Then compare the chain's tail to the persisted head anchor to catch TAIL TRUNCATION (deleting the
   // newest rows, which would otherwise leave a valid-looking prefix). Only chained rows (seq set)
   // participate — legacy pre-chain rows are counted as `unchained` but not verified.
-  async verifyChain(orgId: string) {
+  async verifyChain(orgId: string, opts: { sinceSeq?: number; sinceHash?: string } = {}) {
     const total = await this.approvals.count({ where: { orgId } });
     const chainedCount = await this.approvals.count({ where: { orgId, seq: { [Op.ne]: null } } });
-    if (!chainedCount) return { ok: true, chained: 0, total, unchained: total };
+    const wantCp = !!(opts.sinceSeq && opts.sinceHash);
+    if (!chainedCount) {
+      // Nothing to walk. If an archived out-of-band checkpoint expects a row, an EMPTY chain proves the
+      // history was erased/truncated (a DB actor can DELETE the rows AND the anchor, but not the copy a
+      // SIEM already received). This MUST precede the empty short-circuit, or a full erase reads clean.
+      if (wantCp) return { ok: false, chained: 0, total, brokenAtSeq: Number(opts.sinceSeq), reason: `chain is empty but an archived checkpoint expects seq ${opts.sinceSeq} — history was erased` };
+      return { ok: true, chained: 0, total, unchained: total };
+    }
     const anchor = await this.chainHeads.findByPk(orgId);
+    // The verification algorithm is fixed by SERVER POLICY (HMAC), NOT read from the row's
+    // attacker-writable hashAlg column — otherwise a DB-only actor could relabel EVERY row "sha256"
+    // and recompute unkeyed hashes (no SESSION_SECRET needed) to forge the whole chain. Genuine legacy
+    // (pre-hardening) sha256 rows need a re-key, or the opt-in weaker AUDIT_ALLOW_LEGACY_SHA256=1 mode.
+    const legacyMode = process.env.AUDIT_ALLOW_LEGACY_SHA256 === "1";
     const BATCH = 10000;
-    let expectPrev = GENESIS, processed = 0;
+    let expectPrev = GENESIS, processed = 0, atCheckpoint: string | null = null;
     let last: Approval | null = null;
     for (let offset = 0; ; offset += BATCH) {
       const rows = await this.approvals.findAll({ where: { orgId, seq: { [Op.ne]: null } }, order: [["seq", "ASC"]], limit: BATCH, offset });
@@ -189,7 +243,12 @@ export class ApprovalsService {
         const expectedSeq = processed + 1;
         if (seq !== expectedSeq) return { ok: false, chained: chainedCount, total, brokenAtSeq: expectedSeq, reason: `sequence gap near ${seq} — a chained row was deleted or inserted` };
         if ((r.prevHash || "") !== expectPrev) return { ok: false, chained: chainedCount, total, brokenAtSeq: seq, reason: "previous-hash link mismatch — a row was altered or reordered" };
-        if (computeRowHash(r.prevHash, seq, r) !== r.rowHash) return { ok: false, chained: chainedCount, total, brokenAtSeq: seq, reason: "row content no longer matches its hash — tampered" };
+        // Recompute with the SERVER-fixed algorithm (HMAC by default — see legacyMode). A DB actor
+        // without SESSION_SECRET can't produce a matching keyed hash, so any content edit OR a
+        // wholesale sha256 downgrade fails here regardless of what hashAlg the rows claim.
+        const alg = legacyMode ? ((r as any).hashAlg || "sha256") : "hmac-sha256";
+        if (computeRowHash(alg, r.prevHash, seq, r) !== r.rowHash) return { ok: false, chained: chainedCount, total, brokenAtSeq: seq, reason: legacyMode ? "row content no longer matches its hash — tampered" : "row is not a valid keyed (HMAC) hash — tampered or downgraded" };
+        if (opts.sinceSeq && seq === Number(opts.sinceSeq)) atCheckpoint = r.rowHash!;
         expectPrev = r.rowHash!; last = r; processed++;
       }
       if (rows.length < BATCH) break;
@@ -204,6 +263,13 @@ export class ApprovalsService {
       if (last && last.rowHash !== anchor.headHash) {
         return { ok: false, chained: chainedCount, total, brokenAtSeq: lastSeq, reason: "head-hash mismatch — the latest decision was altered" };
       }
+    }
+    // Out-of-band anchor: compare against a previously-archived checkpoint {sinceSeq, sinceHash}. A
+    // divergence means history at/before that point was rewritten (caught even if the attacker has the
+    // server secret, because the archived copy predates the compromise).
+    if (opts.sinceSeq && opts.sinceHash) {
+      if (atCheckpoint === null) return { ok: false, chained: chainedCount, total, brokenAtSeq: Number(opts.sinceSeq), reason: `archived checkpoint seq ${opts.sinceSeq} is missing from the chain — history was truncated or rewritten` };
+      if (atCheckpoint !== opts.sinceHash) return { ok: false, chained: chainedCount, total, brokenAtSeq: Number(opts.sinceSeq), reason: `chain diverges from the archived checkpoint at seq ${opts.sinceSeq} — history was rewritten` };
     }
     return { ok: true, chained: processed, total, unchained: total - processed, throughSeq: last ? Number(last.seq) : 0, head: last?.rowHash };
   }

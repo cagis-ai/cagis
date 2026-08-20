@@ -427,6 +427,7 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS kill_switch jsonb;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS seq bigint;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS prev_hash text;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS row_hash text;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS hash_alg text; -- "hmac-sha256" (keyed) | null → legacy sha256
 CREATE INDEX IF NOT EXISTS approvals_org_seq ON approvals(org_id, seq);
 
 -- Per-org head anchor for the approvals hash chain (highest issued seq + its rowHash), so a verify
