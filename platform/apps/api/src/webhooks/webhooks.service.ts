@@ -5,7 +5,7 @@ import { literal } from "sequelize";
 import { Webhook } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { assertPublicHttps, assertPublicHost, ssrfSafeFetch } from "../common/ssrf";
-import { isKind, isSiemHttpKind, sanitizeConfig, buildHttpDelivery, buildSyslogMessage, sendSyslog } from "./siem";
+import { isKind, isSiemHttpKind, sanitizeConfig, buildHttpDelivery, buildSyslogMessage, sendSyslog, sentinelUrl, isWorkspaceId, siemTokenLabel } from "./siem";
 
 // The governance events a client can subscribe to. Kept small and stable — each maps to a real
 // emission point in the gate / DLP paths.
@@ -81,12 +81,19 @@ export class WebhooksService {
       await this.guardSyslogHost(config.host);
       url = `${config.tls === false ? "tcp" : "tls"}://${config.host}:${config.port || (config.tls === false ? 514 : 6514)}`;
     } else {
-      url = String(body?.url || "").trim();
-      if (!url) throw new BadRequestException("a collector URL is required");
+      if (kind === "sentinel") {
+        // Sentinel derives its ingest URL from the workspace ID (+ optional sovereign cloud) — the admin
+        // never supplies a raw URL, so there's no arbitrary-host SSRF surface here.
+        if (!isWorkspaceId(config.workspaceId)) throw new BadRequestException("a valid Log Analytics workspace ID (GUID) is required");
+        url = sentinelUrl(config.workspaceId, config.cloud);
+      } else {
+        url = String(body?.url || "").trim();
+        if (!url) throw new BadRequestException("a collector URL is required");
+      }
       await this.guardUrl(url);
       if (isSiemHttpKind(kind)) {
-        const token = String(body?.token || "").trim(); // the vendor's own token/key (Splunk HEC / Datadog API key)
-        if (!token) throw new BadRequestException(kind === "splunk_hec" ? "a Splunk HEC token is required" : "a Datadog API key is required");
+        const token = String(body?.token || "").trim(); // the vendor credential (HEC token / DD key / Sentinel shared key / ES API key)
+        if (!token) throw new BadRequestException(siemTokenLabel(kind));
         secretEnc = encryptSecret(token);
       } else {
         signingSecret = randomBytes(24).toString("base64url"); // generic: the client stores this to verify signatures
@@ -116,10 +123,18 @@ export class WebhooksService {
         if (!merged.host) throw new BadRequestException("syslog host is required");
         await this.guardSyslogHost(merged.host);
         patch.url = `${merged.tls === false ? "tcp" : "tls"}://${merged.host}:${merged.port || (merged.tls === false ? 514 : 6514)}`;
+      } else if (kind === "sentinel") {
+        if (!isWorkspaceId(merged.workspaceId)) throw new BadRequestException("a valid Log Analytics workspace ID (GUID) is required");
+        const u = sentinelUrl(merged.workspaceId, merged.cloud);
+        await this.guardUrl(u);
+        patch.url = u;
       }
       patch.config = merged;
     }
-    if (kind !== "syslog" && typeof body?.url === "string" && body.url.trim() && body.url.trim() !== row.url) {
+    // Derived-URL kinds (syslog → host+port; sentinel → workspace GUID) NEVER take a raw URL — their
+    // url is computed above. Only kinds where the admin legitimately supplies a URL (generic/splunk_hec/
+    // datadog/elastic) may override it here; otherwise a PUT could repoint sentinel at an arbitrary host.
+    if (kind !== "syslog" && kind !== "sentinel" && typeof body?.url === "string" && body.url.trim() && body.url.trim() !== row.url) {
       await this.guardUrl(body.url.trim());
       patch.url = body.url.trim();
     }
@@ -197,10 +212,11 @@ export class WebhooksService {
         const r = await sendSyslog(cfg.host, cfg.port, { tls: cfg.tls !== false, message: buildSyslogMessage(cfg, { type, payload }), timeoutMs: 5000, allowPrivate: this.allowPrivate() });
         ok = r.ok; status = r.status;
       } else {
-        // generic (HMAC-signed JSON) / splunk_hec / datadog — vendor-native body + auth, delivered via
-        // ssrfSafeFetch (validates the connected IP, never follows redirects, https unless on-prem flag).
-        const { headers, body } = buildHttpDelivery(kind, { secret, config: (hook.config as any) || {}, type, eventId, payload });
-        const r = await ssrfSafeFetch(hook.url, { method: "POST", timeoutMs: 5000, allowPrivate: this.allowPrivate(), label: "Collector URL", headers, body });
+        // generic (HMAC-signed JSON) / splunk_hec / datadog / sentinel / elastic — vendor-native body +
+        // auth, delivered via ssrfSafeFetch (validates the connected IP, never follows redirects, https
+        // unless on-prem flag). elastic composes its own target (same origin as the guarded base url).
+        const built = buildHttpDelivery(kind, { secret, config: (hook.config as any) || {}, type, eventId, payload, url: hook.url });
+        const r = await ssrfSafeFetch(built.url || hook.url, { method: "POST", timeoutMs: 5000, allowPrivate: this.allowPrivate(), label: "Collector URL", headers: built.headers, body: built.body });
         ok = r.ok;
         status = r.ok ? String(r.status) : `http ${r.status}`;
       }

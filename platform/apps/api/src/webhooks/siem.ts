@@ -9,12 +9,36 @@ import { isIP } from "node:net";
 import { BadRequestException } from "@nestjs/common";
 import { guardedLookup, isPrivateAddr } from "../common/ssrf";
 
-export const SIEM_KINDS = ["generic", "splunk_hec", "datadog", "syslog"] as const;
+export const SIEM_KINDS = ["generic", "splunk_hec", "datadog", "syslog", "sentinel", "elastic"] as const;
 export type WebhookKind = (typeof SIEM_KINDS)[number];
 export const isKind = (k: any): k is WebhookKind => (SIEM_KINDS as readonly string[]).includes(k);
 // HTTP SIEM kinds authenticate with a user-supplied vendor token/key (not a CAGIS-generated secret).
-export const isSiemHttpKind = (k: any) => k === "splunk_hec" || k === "datadog";
+export const isSiemHttpKind = (k: any) => k === "splunk_hec" || k === "datadog" || k === "sentinel" || k === "elastic";
 export const DATADOG_DEFAULT_URL = "https://http-intake.logs.datadoghq.com/api/v2/logs";
+
+// Human label for the required credential per HTTP SIEM kind (used in "X is required" errors).
+export function siemTokenLabel(kind: string): string {
+  return kind === "splunk_hec" ? "a Splunk HEC token is required"
+    : kind === "datadog" ? "a Datadog API key is required"
+    : kind === "sentinel" ? "a Log Analytics primary/secondary key is required"
+    : kind === "elastic" ? "an Elasticsearch API key is required"
+    : "a vendor credential is required";
+}
+
+// Microsoft Sentinel = Azure Monitor "HTTP Data Collector" API. The ingest host is derived from the
+// workspace (customer) ID; the domain suffix varies by sovereign cloud, so we allowlist it (never take
+// an arbitrary host — that would be an SSRF lever). Commercial default.
+const SENTINEL_DOMAINS: Record<string, string> = {
+  commercial: "ods.opinsights.azure.com",
+  gov: "ods.opinsights.azure.us",
+  china: "ods.opinsights.azure.cn",
+};
+const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+export const isWorkspaceId = (v: any) => typeof v === "string" && GUID_RE.test(v.trim());
+export function sentinelUrl(workspaceId: string, cloud?: string): string {
+  const domain = SENTINEL_DOMAINS[String(cloud || "commercial")] || SENTINEL_DOMAINS.commercial;
+  return `https://${workspaceId.trim().toLowerCase()}.${domain}/api/logs?api-version=2016-04-01`;
+}
 
 const UA = "CAGIS-Webhooks/1";
 const clean = (o: Record<string, any>) => { const r: any = {}; for (const k of Object.keys(o)) if (o[k] !== undefined) r[k] = o[k]; return r; };
@@ -25,6 +49,19 @@ export function sanitizeConfig(kind: string, config: any): any {
   const s = (v: any, n = 120) => (v == null || v === "" ? undefined : String(v).slice(0, n));
   if (kind === "splunk_hec") return clean({ sourcetype: s(c.sourcetype), index: s(c.index), source: s(c.source) });
   if (kind === "datadog") return clean({ service: s(c.service), tags: s(c.tags, 200) });
+  if (kind === "sentinel") {
+    const logType = String(c.logType || "").replace(/[^A-Za-z0-9_]/g, "").slice(0, 100) || undefined; // Sentinel Log-Type charset; appends _CL
+    const cloud = SENTINEL_DOMAINS[String(c.cloud || "")] ? String(c.cloud) : undefined;
+    return clean({ workspaceId: s(c.workspaceId, 36), logType, cloud });
+  }
+  if (kind === "elastic") {
+    // ES index names: lowercase, no \/*?"<>| space , #, and must not start with -, _, +, or `.`.
+    // Stripping leading dots also kills a dot-only value like ".."/"..." (which the URL parser would
+    // otherwise normalize into a parent path segment, mis-indexing under a sibling path).
+    const index = String(c.index || "").toLowerCase().replace(/[\\/*?"<>|,#\s]/g, "").replace(/^[-_+.]+/, "").slice(0, 200) || undefined;
+    const pipeline = String(c.pipeline || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 100) || undefined;
+    return clean({ index, pipeline });
+  }
   if (kind === "syslog") {
     const port = Number(c.port);
     return clean({ host: s(c.host, 253), port: Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined, tls: c.tls === false ? false : true, appName: s(c.appName, 48) });
@@ -34,8 +71,8 @@ export function sanitizeConfig(kind: string, config: any): any {
 
 // Build the HTTP request (headers + body) for an HTTP connector. `secret` is the HMAC signing secret
 // (generic) or the vendor token/key (splunk HEC token / datadog API key).
-export function buildHttpDelivery(kind: string, args: { secret: string; config: any; type: string; eventId: string; payload: any }): { headers: Record<string, string>; body: string } {
-  const { secret, config, type, eventId, payload } = args;
+export function buildHttpDelivery(kind: string, args: { secret: string; config: any; type: string; eventId: string; payload: any; url?: string }): { headers: Record<string, string>; body: string; url?: string } {
+  const { secret, config, type, eventId, payload, url } = args;
   const bodyStr = JSON.stringify(payload);
   if (kind === "splunk_hec") {
     const cfg = config || {};
@@ -51,6 +88,46 @@ export function buildHttpDelivery(kind: string, args: { secret: string; config: 
     const message = [d.decision || type, d.tool, d.reason].filter(Boolean).join(" ").slice(0, 500) || type;
     const body = JSON.stringify([{ ddsource: "cagis", service: cfg.service || "cagis-governance", ...(cfg.tags ? { ddtags: cfg.tags } : {}), message, event: payload }]);
     return { headers: { "content-type": "application/json", "user-agent": UA, "dd-api-key": secret }, body };
+  }
+  if (kind === "sentinel") {
+    // Azure Monitor HTTP Data Collector API. Auth is a per-request SharedKey signature over the exact
+    // content length + a canonical string, keyed by the base64-decoded workspace key — see
+    // learn.microsoft.com/azure/azure-monitor/logs/data-collector-api. Body is a JSON array of records.
+    const cfg = config || {};
+    const body = JSON.stringify([payload]);
+    const date = new Date().toUTCString(); // RFC1123, echoed in x-ms-date
+    const contentLength = Buffer.byteLength(body, "utf8");
+    const stringToSign = `POST\n${contentLength}\napplication/json\nx-ms-date:${date}\n/api/logs`;
+    const sig = createHmac("sha256", Buffer.from(secret || "", "base64")).update(stringToSign, "utf8").digest("base64");
+    return {
+      headers: {
+        "content-type": "application/json", "user-agent": UA,
+        // Content-Length is part of the signed string-to-sign, so it MUST be transmitted (and equal the
+        // signed value) or Azure's SharedKey check fails. Our transport (node http, req.write+req.end)
+        // would otherwise send the body chunked with no Content-Length. Set it explicitly.
+        "content-length": String(contentLength),
+        authorization: `SharedKey ${cfg.workspaceId}:${sig}`,
+        "log-type": cfg.logType || "CAGISGovernance", // Sentinel appends _CL → CAGISGovernance_CL
+        "x-ms-date": date, "time-generated-field": "occurredAt",
+      },
+      body,
+    };
+  }
+  if (kind === "elastic") {
+    // Elasticsearch document index API: POST <base>/<index>/_doc with an API key. We compose the target
+    // by appending ONLY the path/query to the admin-guarded base URL (origin unchanged → no SSRF widening;
+    // ssrfSafeFetch still re-validates the connected IP). @timestamp added for time-based indices.
+    const cfg = config || {};
+    const index = cfg.index || "cagis-governance";
+    const body = JSON.stringify({ "@timestamp": payload?.occurredAt, ...payload });
+    let target = url || "";
+    try {
+      const u = new URL(url || "");
+      u.pathname = `${u.pathname.replace(/\/+$/, "")}/${encodeURIComponent(index)}/_doc`;
+      if (cfg.pipeline) u.searchParams.set("pipeline", cfg.pipeline);
+      target = u.toString();
+    } catch { /* fall back to the base url */ }
+    return { headers: { "content-type": "application/json", "user-agent": UA, authorization: `ApiKey ${secret}` }, body, url: target };
   }
   // generic: HMAC-signed JSON — unchanged contract (X-CAGIS-Signature: t=<ts>,v1=HMAC(secret,"<ts>.<body>")).
   const ts = Math.floor(Date.now() / 1000);
