@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
+import { getConnectionToken } from "@nestjs/sequelize";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 
@@ -23,8 +24,20 @@ async function bootstrap() {
   app.use("/auth/saml/acs", urlencoded({ extended: true, limit: "2mb" })); // mounted first → wins for ACS
   app.use(json({ limit: "100kb" }));                                        // global defaults (match Nest's)
   app.use(urlencoded({ extended: true, limit: "100kb" }));
+  // Fresh-DB bootstrap (local/compose): create the schema from the models before serving. Gated by
+  // DB_SYNC=1 — production leaves it unset and applies deploy/migrate.sql instead. Done here explicitly
+  // (not via the forRoot `synchronize` flag, which doesn't reliably trigger a sync on boot).
+  if (process.env.DB_SYNC === "1") {
+    const sequelize: any = app.get(getConnectionToken());
+    await sequelize.sync();
+    console.log("[api] DB_SYNC=1 → schema synchronized from models");
+  }
+
   const port = Number(process.env.API_PORT) || 4000;
-  await app.listen(port, "127.0.0.1");
+  // Bind loopback by default (single-host systemd deploy: nginx proxies from the same host). In
+  // containers set API_HOST=0.0.0.0 so sibling services (web, gateways, nginx) can reach it by DNS.
+  const host = process.env.API_HOST || "127.0.0.1";
+  await app.listen(port, host);
 
   // HTTP socket tuning for running behind nginx. (The long-poll approval / ask endpoints that
   // originally motivated these were removed with the remote-approval channels; the tuning stays
@@ -40,7 +53,7 @@ async function bootstrap() {
   server.keepAliveTimeout = 75_000;
   server.headersTimeout = 76_000;
 
-  console.log(`[api] listening on http://127.0.0.1:${port}`);
+  console.log(`[api] listening on http://${host}:${port}`);
 }
 
 bootstrap();
