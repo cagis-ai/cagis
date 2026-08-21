@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cagis
+
+# The long-running resources. `secret.yaml` (from secret.example.yaml) and `jobs.yaml` (the one-shot
+# seed) are applied separately — see README.md — so `kubectl apply -k .` stays re-runnable.
+resources:
+  - 00-namespace.yaml
+  - postgres.yaml           # delete this line if you use a managed database
+  - api.yaml
+  - web.yaml
+  - gateways.yaml           # delete this line to skip the optional MCP/LLM gateways
+  - ingress.yaml
+
+# Point every service at your published image. Build/push the ONE image from the repo Dockerfile
+# (`docker build -t <registry>/cagis:<tag> .`) and set it here — it runs api/web/mcp-gw/llm-gw by command.
+# `name` matches the ref used in the manifests (cagis:stack); override newName/newTag for your registry.
+# IMPORTANT: `stack` is a MOVING placeholder tag. In production use an IMMUTABLE tag (a version or git
+# SHA) — the manifests rely on the default IfNotPresent pull policy, so a reused tag would NOT re-pull
+# and a redeploy could run a stale image.
+images:
+  - name: cagis
+    newName: cagis          # e.g. registry.example.com/cagis
+    newTag: stack           # e.g. v1.0.0  (immutable — do NOT reuse a tag across builds)

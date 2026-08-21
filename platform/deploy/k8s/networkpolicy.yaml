@@ -1,0 +1,50 @@
+# Opt-in east-west isolation. NOT in kustomization.yaml by default because it (a) requires a CNI that
+# ENFORCES NetworkPolicy (Calico/Cilium; kind's default kindnet does NOT) and (b) needs the ingress
+# controller's namespace label. Apply explicitly once your CNI + ingress namespace are known:
+#   kubectl apply -f networkpolicy.yaml
+#
+# Effect: default-deny ingress for the namespace, then allow only the intended flows — the DB accepts
+# connections ONLY from CAGIS app pods, and the app tier accepts traffic only from siblings + the ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: cagis
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# Postgres: only from CAGIS app pods (api / gateways / jobs), on 5432.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: db-from-app
+  namespace: cagis
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/component: db } }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/part-of: cagis } }
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+# App tier (api/web/gateways): from CAGIS siblings AND the ingress controller's namespace.
+# Adjust the namespaceSelector label to match YOUR ingress controller's namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-from-ingress-and-siblings
+  namespace: cagis
+spec:
+  podSelector: { matchExpressions: [ { key: app.kubernetes.io/component, operator: In, values: [api, web, mcp-gateway, llm-gateway] } ] }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/part-of: cagis } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+      ports:
+        - { protocol: TCP, port: 8091 }
+        - { protocol: TCP, port: 8090 }
+        - { protocol: TCP, port: 8092 }
+        - { protocol: TCP, port: 8093 }

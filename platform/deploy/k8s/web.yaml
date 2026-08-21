@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: cagis-web
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: web }
+spec:
+  selector: { app.kubernetes.io/component: web }
+  ports:
+    - name: http
+      port: 8090
+      targetPort: 8090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cagis-web
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: web }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: web } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: web }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: cagis:stack
+          workingDir: /app/platform
+          command: ["npm", "run", "start", "-w", "@cagis/web"]     # next start -p 8090
+          ports: [{ name: http, containerPort: 8090 }]
+          env:
+            - { name: BASE_PATH, value: "/cagis" }   # must match the build-time basePath (image is built with /cagis)
+            - { name: NODE_ENV, value: "production" }
+          readinessProbe:
+            httpGet: { path: /cagis/login, port: 8090 }
+            initialDelaySeconds: 8
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet: { path: /cagis/login, port: 8090 }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true      # writable paths carved out as emptyDirs below
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits: { cpu: "1", memory: "1Gi" }
+          volumeMounts:
+            - { name: next-cache, mountPath: /app/platform/apps/web/.next/cache }   # writable (runs as non-root)
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: next-cache, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
