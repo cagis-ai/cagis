@@ -22,6 +22,49 @@ bootstrap it, then apply `deploy/migrate.sql` for later additive columns).
 > (all four services + nginx + Postgres) from one image — see the README's "Run the whole platform with
 > Docker Compose". The steps below are the systemd single-host layout.
 
+### Binding to a custom host / port
+
+By default the **API binds `127.0.0.1`** (loopback) — it assumes a reverse proxy on the same host
+(section 6). To expose it on a different interface/port, set two env vars in `apps/api/.env` (or as
+systemd `Environment=` lines) and restart:
+
+```ini
+API_HOST=0.0.0.0     # bind all interfaces (default 127.0.0.1). Or a specific NIC IP, e.g. 10.0.0.5
+API_PORT=9091        # any port (default falls back to 4000 if unset)
+```
+
+```bash
+sudo systemctl restart cagis-api
+curl http://<host-or-ip>:9091/healthz     # → {"ok":true,...}
+```
+
+The **web** (`next start`) already listens on **all interfaces (`0.0.0.0`)**; its port is the `-p` flag
+in `apps/web/package.json` (`next start -p 8090`). To change it, either edit that flag, or override the
+service command with a systemd drop-in:
+
+```bash
+sudo mkdir -p /etc/systemd/system/cagis-web.service.d
+sudo tee /etc/systemd/system/cagis-web.service.d/port.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/npm exec --workspace @cagis/web -- next start -H 0.0.0.0 -p 9090
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart cagis-web
+```
+
+**Two things to get right when you change the API host/port:**
+
+1. **Rebuild the web.** The browser calls the API directly at the URL baked into the build
+   (`NEXT_PUBLIC_API_URL`, section 4) — it is a *build-time* value. After changing where the API is
+   reachable, update `apps/web/.env.local` and rebuild the web (`npm --workspace @cagis/web run build`),
+   or the dashboard will keep calling the old address.
+2. **Firewall it.** `127.0.0.1` is the safe default *because* only a same-host proxy reaches it.
+   Binding `0.0.0.0` puts the API on the network directly — restrict the port with a firewall/security
+   group and terminate TLS in front of it (don't expose a raw `http://` API to the internet).
+
+(The optional gateways take a plain `PORT` env — e.g. `PORT=9092` for the MCP gateway, `PORT=9093` for
+the LLM gateway — and already bind all interfaces.)
+
 ---
 
 ## Shipping updates (after first-time setup)
