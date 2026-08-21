@@ -1,0 +1,54 @@
+# Front door (ingress-nginx). Serves everything under https://<host>/cagis. Two Ingress objects
+# because the API/gateway paths STRIP their prefix (rewrite) while the web keeps /cagis (basePath).
+# Set the host, TLS secret, and ingressClassName for your cluster. For a different controller
+# (Traefik, cloud LB) translate the rewrite/timeout annotations accordingly.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cagis-api
+  namespace: cagis
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2          # strip /cagis/<svc>, forward the remainder
+    # LLM streaming needs long timeouts + a bigger body; harmless for the api/mcp paths on this object.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: ["cagis.example.com"]
+      secretName: cagis-tls          # provide a TLS cert secret (cert-manager, or kubectl create secret tls)
+  rules:
+    - host: cagis.example.com
+      http:
+        paths:
+          - path: /cagis/api(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend: { service: { name: cagis-api, port: { number: 8091 } } }
+          - path: /cagis/mcp(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend: { service: { name: cagis-mcp-gateway, port: { number: 8092 } } }
+          - path: /cagis/llm(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend: { service: { name: cagis-llm-gateway, port: { number: 8093 } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cagis-web
+  namespace: cagis
+  # NO rewrite here — the dashboard is built with basePath=/cagis and needs the prefix preserved.
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: ["cagis.example.com"]
+      secretName: cagis-tls
+  rules:
+    - host: cagis.example.com
+      http:
+        paths:
+          - path: /cagis
+            pathType: Prefix
+            backend: { service: { name: cagis-web, port: { number: 8090 } } }

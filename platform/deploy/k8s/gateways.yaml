@@ -1,0 +1,106 @@
+# Optional gateways — omit both (drop from kustomization.yaml) if you only govern coding agents.
+# Same image as the API; selected by the container command. Both need CAGIS_GATEWAY_SECRET to match
+# the API's, and reach the API in-cluster at http://cagis-api:8091.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cagis-mcp-gateway
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: mcp-gateway }
+spec:
+  selector: { app.kubernetes.io/component: mcp-gateway }
+  ports: [{ name: http, port: 8092, targetPort: 8092 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cagis-mcp-gateway
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: mcp-gateway }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: mcp-gateway } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: mcp-gateway }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: mcp-gateway
+          image: cagis:stack
+          command: ["node", "platform/services/mcp-gateway/server.mjs"]
+          ports: [{ name: http, containerPort: 8092 }]
+          env:
+            - { name: PORT, value: "8092" }
+            - { name: CAGIS_API_BASE, value: "http://cagis-api:8091" }
+            - name: CAGIS_GATEWAY_SECRET
+              valueFrom: { secretKeyRef: { name: cagis-secrets, key: CAGIS_GATEWAY_SECRET } }
+            # Public connector URL employees add in claude.ai (for OAuth metadata) — set to your ingress host.
+            - { name: CAGIS_GATEWAY_PUBLIC_URL, value: "" }
+          readinessProbe: { httpGet: { path: /healthz, port: 8092 }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: 8092 }, initialDelaySeconds: 15, periodSeconds: 20 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cagis-llm-gateway
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: llm-gateway }
+spec:
+  selector: { app.kubernetes.io/component: llm-gateway }
+  ports: [{ name: http, port: 8093, targetPort: 8093 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cagis-llm-gateway
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: llm-gateway }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: llm-gateway } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: llm-gateway }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: llm-gateway
+          image: cagis:stack
+          command: ["node", "platform/services/llm-gateway/server.mjs"]
+          ports: [{ name: http, containerPort: 8093 }]
+          env:
+            - { name: PORT, value: "8093" }
+            - { name: CAGIS_API_BASE, value: "http://cagis-api:8091" }
+            - name: CAGIS_GATEWAY_SECRET
+              valueFrom: { secretKeyRef: { name: cagis-secrets, key: CAGIS_GATEWAY_SECRET } }
+          readinessProbe: { httpGet: { path: /healthz, port: 8093 }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: 8093 }, initialDelaySeconds: 15, periodSeconds: 20 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "1", memory: "512Mi" }
+      volumes:
+        - { name: tmp, emptyDir: {} }

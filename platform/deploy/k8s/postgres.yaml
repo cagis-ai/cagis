@@ -1,0 +1,63 @@
+# In-cluster Postgres for a self-contained deploy. For production prefer a MANAGED database (RDS /
+# Cloud SQL / Neon …): delete this file, drop it from kustomization.yaml, and point DATABASE_URL
+# (secret.yaml) at the managed instance.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cagis-db
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: db }
+spec:
+  clusterIP: None            # headless — stable DNS for the StatefulSet pod
+  selector: { app.kubernetes.io/component: db }
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cagis-db
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: db }
+spec:
+  serviceName: cagis-db
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: db } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: db }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999            # postgres uid in the official image
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports: [{ containerPort: 5432 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }   # NOT readOnlyRootFilesystem — Postgres writes PGDATA + runtime dirs
+          env:
+            - { name: POSTGRES_USER, value: cagis }
+            - { name: POSTGRES_DB, value: cagis }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: cagis-db, key: POSTGRES_PASSWORD } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          readinessProbe:
+            exec: { command: ["sh", "-c", "pg_isready -U cagis"] }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits: { cpu: "1", memory: "1Gi" }
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: 10Gi } }

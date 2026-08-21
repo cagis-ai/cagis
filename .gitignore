@@ -7,6 +7,9 @@
 **/.env.*.local
 *.pem
 *.key
+# Filled-in k8s Secret (copied from secret.example.yaml). Only the *.example.yaml template is tracked.
+**/k8s/secret.yaml
+platform/deploy/k8s/secret.yaml
 
 # Dependencies
 node_modules/
