@@ -20,7 +20,9 @@ bootstrap it, then apply `deploy/migrate.sql` for later additive columns).
 
 > **Prefer containers?** `docker compose -f docker-compose.stack.yml up --build` runs this whole stack
 > (all four services + nginx + Postgres) from one image — see the README's "Run the whole platform with
-> Docker Compose". The steps below are the systemd single-host layout.
+> Docker Compose". For **Kubernetes**, the manifests (one image, `migrate` init container + `seed` Job,
+> Services + ingress) are in [`platform/deploy/k8s/`](deploy/k8s/README.md). The steps below are the
+> systemd single-host layout.
 
 ### Binding to a custom host / port
 
