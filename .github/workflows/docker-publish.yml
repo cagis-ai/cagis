@@ -41,6 +41,7 @@ jobs:
           file: ./Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
           tags: |
+            rkamle369/hragents:sha-${{ github.sha }}
             rkamle369/hragents:gagis-${{ github.run_id }}
             rkamle369/hragents:gagis-latest
             rkamle369/hragents:latest

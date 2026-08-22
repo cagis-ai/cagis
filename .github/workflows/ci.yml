@@ -35,3 +35,22 @@ jobs:
       - name: API controller tests
         working-directory: platform/apps/api
         run: npm run test:api
+
+  # Validate the deploy artifacts so a broken compose file or k8s manifest is caught here, not at
+  # `kubectl apply` time. Structural (kustomize build) + schema (kubeconform) validation.
+  deploy-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate docker-compose stack
+        run: docker compose -f docker-compose.stack.yml config -q
+      - uses: azure/setup-kubectl@v4
+      - name: Build k8s kustomization
+        run: kubectl kustomize platform/deploy/k8s > /tmp/k8s.yaml
+      - name: Schema-validate k8s manifests (kubeconform)
+        run: |
+          docker run -i --rm ghcr.io/yannh/kubeconform:latest \
+            -strict -ignore-missing-schemas -summary - < /tmp/k8s.yaml
+          docker run -i --rm -v "$PWD:/w" ghcr.io/yannh/kubeconform:latest \
+            -strict -ignore-missing-schemas -summary \
+            /w/platform/deploy/k8s/jobs.yaml /w/platform/deploy/k8s/networkpolicy.yaml
