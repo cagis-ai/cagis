@@ -28,7 +28,9 @@ import { SecurityModule } from "./security/security.module";
       uri: process.env.DATABASE_URL,
       models: ALL_MODELS,
       synchronize: process.env.DB_SYNC === "1", // prod stays false (use migrate.sql); DB_SYNC=1 bootstraps a fresh/local DB
-      logging: false,
+      // SQL logging off by default; CAGIS_DEBUG=1 logs each statement (values are bound params, not
+      // inlined). Debug aid — leave off in prod so query text (table/column names) stays out of logs.
+      logging: process.env.CAGIS_DEBUG === "1" ? (sql: string) => console.debug("[sql]", sql) : false,
     }),
     SequelizeModule.forFeature(ALL_MODELS),
     AuthModule,

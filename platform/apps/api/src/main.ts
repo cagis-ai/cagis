@@ -3,6 +3,16 @@ import { NestFactory } from "@nestjs/core";
 import { getConnectionToken } from "@nestjs/sequelize";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
+import { ensureDevAdmin } from "./dev-admin";
+
+// Log verbosity. CAGIS_DEBUG=1 turns on Nest debug+verbose + request logging + SQL logging (see
+// app.module). LOG_LEVEL can also pick an explicit Nest level set. Default is the normal log/warn/error.
+const DEBUG = process.env.CAGIS_DEBUG === "1";
+const LOG_LEVELS: any = process.env.LOG_LEVEL
+  ? process.env.LOG_LEVEL.split(",").map((s) => s.trim()).filter(Boolean)
+  : DEBUG
+    ? ["error", "warn", "log", "debug", "verbose"]
+    : ["error", "warn", "log"];
 
 async function bootstrap() {
   // SESSION_SECRET is the AES key for connector keys, agent-token reveal, and routing provider
@@ -19,8 +29,17 @@ async function bootstrap() {
   // Register body parsers manually so the large limit is SCOPED to the SAML ACS route only (a signed
   // SAMLResponse with a big cert/attribute set can exceed 100kb) — the rest of the app keeps the small
   // default so no other (unauthenticated) route buffers oversized bodies.
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: true, bodyParser: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: true, bodyParser: false, logger: LOG_LEVELS });
   const { json, urlencoded } = require("express");
+  // Request logging (debug only): method, path, status, and duration — NEVER bodies/headers, so no
+  // secrets/PII leak into the log. Off unless CAGIS_DEBUG=1.
+  if (DEBUG) {
+    app.use((req: any, res: any, next: any) => {
+      const t = Date.now();
+      res.on("finish", () => console.debug(`[req] ${req.method} ${req.originalUrl || req.url} → ${res.statusCode} ${Date.now() - t}ms`));
+      next();
+    });
+  }
   app.use("/auth/saml/acs", urlencoded({ extended: true, limit: "2mb" })); // mounted first → wins for ACS
   app.use(json({ limit: "100kb" }));                                        // global defaults (match Nest's)
   app.use(urlencoded({ extended: true, limit: "100kb" }));
@@ -54,6 +73,17 @@ async function bootstrap() {
   server.headersTimeout = 76_000;
 
   console.log(`[api] listening on http://${host}:${port}`);
+  // Boot summary — always safe (no secrets): env, flags, and who can log in.
+  console.log(`[api] boot: env=${process.env.NODE_ENV || "development"} debug=${DEBUG} dbSync=${process.env.DB_SYNC === "1"} devAdmin=${process.env.CAGIS_DEV_PRINT_ADMIN === "1"}`);
+  try {
+    const seq: any = app.get(getConnectionToken());
+    const { QueryTypes } = require("sequelize");
+    const admins: any[] = await seq.query("SELECT username, role FROM users WHERE role IN ('super_admin','tenant_admin') ORDER BY role", { type: QueryTypes.SELECT });
+    if (admins.length) console.log(`[api] admin accounts: ${admins.map((a) => `${a.username} (${a.role})`).join(", ")}`);
+  } catch { /* DB not ready / no users yet — ignore */ }
+
+  // DEV-ONLY: print a usable admin username+password to the log (gated + prod-disabled). See dev-admin.ts.
+  await ensureDevAdmin(app);
 }
 
 bootstrap();
