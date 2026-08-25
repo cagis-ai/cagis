@@ -8,12 +8,17 @@ WORKDIR /app
 # Full source (host node_modules/dist/.next excluded via .dockerignore so we build fresh).
 COPY . .
 
+# Where the web app is served. DEFAULT = domain root (WEB_BASE_PATH empty), with the API at /api.
+# The values are BAKED into the web build (Next.js basePath + NEXT_PUBLIC_API_URL are build-time), so the
+# reverse proxy and the running container MUST use the same base path. Relative API URL → host-agnostic.
+# To serve under a sub-path instead: --build-arg WEB_BASE_PATH=/cagis --build-arg WEB_API_URL=/cagis/api
+ARG WEB_BASE_PATH=
+ARG WEB_API_URL=/api
+
 # Install every workspace (api + web) once, then build both.
 RUN cd platform && npm install --no-audit --no-fund
 RUN cd platform && npm run build -w @cagis/api
-# Web is served behind the reverse proxy under /cagis with a RELATIVE API base, so the image is
-# host-agnostic: the browser resolves /cagis/api against whatever origin nginx is published on.
-RUN cd platform && BASE_PATH=/cagis NEXT_PUBLIC_API_URL=/cagis/api npm run build -w @cagis/web
+RUN cd platform && BASE_PATH="$WEB_BASE_PATH" NEXT_PUBLIC_API_URL="$WEB_API_URL" npm run build -w @cagis/web
 
 # ---- Runtime image ----
 FROM node:22-alpine AS runner

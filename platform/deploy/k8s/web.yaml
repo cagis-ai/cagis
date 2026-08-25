@@ -38,15 +38,18 @@ spec:
           command: ["npm", "run", "start", "-w", "@cagis/web"]     # next start -p 8090
           ports: [{ name: http, containerPort: 8090 }]
           env:
-            - { name: BASE_PATH, value: "/cagis" }   # must match the build-time basePath (image is built with /cagis)
+            # BASE_PATH must MATCH the value the image's web was built with (Dockerfile WEB_BASE_PATH).
+            # Default image = root, so leave this unset/empty. If you built the image with a sub-path
+            # (--build-arg WEB_BASE_PATH=/cagis), set BASE_PATH=/cagis here AND adjust ingress.yaml.
+            - { name: BASE_PATH, value: "" }
             - { name: NODE_ENV, value: "production" }
           readinessProbe:
-            httpGet: { path: /cagis/login, port: 8090 }
+            httpGet: { path: /login, port: 8090 }
             initialDelaySeconds: 8
             periodSeconds: 10
             failureThreshold: 6
           livenessProbe:
-            httpGet: { path: /cagis/login, port: 8090 }
+            httpGet: { path: /login, port: 8090 }
             initialDelaySeconds: 30
             periodSeconds: 20
           securityContext:

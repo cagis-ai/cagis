@@ -16,7 +16,7 @@ so there's no `setup.sh` to run.
 | `web.yaml` | Dashboard Deployment + Service |
 | `gateways.yaml` | MCP + LLM gateway Deployments + Services (**optional**) |
 | `jobs.yaml` | Standalone `migrate` Job + one-shot `seed` Job (first admin) |
-| `ingress.yaml` | ingress-nginx front door → `https://<host>/cagis` |
+| `ingress.yaml` | ingress-nginx front door → `https://<host>/` (API at `/api`) |
 | `kustomization.yaml` | Ties it together + the image override point |
 
 ## How schema + seed work (the setup.sh replacement)
@@ -54,9 +54,14 @@ kubectl -n cagis get pods
 kubectl -n cagis port-forward svc/cagis-api 8091:8091 &   # then: curl localhost:8091/healthz
 ```
 
-Then browse **`https://<your-host>/cagis`** (set the host + TLS secret + `ingressClassName` in
-`ingress.yaml`, and `SSO_REDIRECT_BASE`/`SSO_WEB_BASE` in `api.yaml` + `CAGIS_GATEWAY_PUBLIC_URL` in
-`gateways.yaml` to that host).
+Then browse **`https://<your-host>/`** (the dashboard is served at the root; the API is at `/api`).
+Set the host + TLS secret + `ingressClassName` in `ingress.yaml`, and — if you use SSO or the gateways —
+`SSO_REDIRECT_BASE=https://<host>/api` / `SSO_WEB_BASE=https://<host>` in `api.yaml` and
+`CAGIS_GATEWAY_PUBLIC_URL=https://<host>/mcp` in `gateways.yaml`.
+
+> The image serves the dashboard at the ROOT by default (`WEB_BASE_PATH` empty). To host under a
+> sub-path instead, build the image with `--build-arg WEB_BASE_PATH=/cagis --build-arg
+> WEB_API_URL=/cagis/api`, set `BASE_PATH=/cagis` on the web Deployment, and prefix the ingress paths.
 
 ## Notes
 

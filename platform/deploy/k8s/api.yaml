@@ -63,10 +63,10 @@ spec:
               valueFrom: { secretKeyRef: { name: cagis-secrets, key: SESSION_SECRET } }
             - name: CAGIS_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: cagis-secrets, key: CAGIS_GATEWAY_SECRET } }
-            # SSO/SAML PUBLIC base URLs used to build redirect/ACS links — set BOTH to your ingress
-            # origin (e.g. https://cagis.example.com) if you use SSO. Leave them unset (delete these two
-            # lines) otherwise; SSO is actually enabled per-org in the dashboard, not by these vars.
-            # - { name: SSO_REDIRECT_BASE, value: "https://cagis.example.com" }
+            # SSO/SAML PUBLIC base URLs used to build redirect/ACS links (only if you use SSO; SSO is
+            # enabled per-org in the dashboard). SSO_REDIRECT_BASE = the API's public base = <host>/api
+            # (matches the ingress); SSO_WEB_BASE = the dashboard root = <host>.
+            # - { name: SSO_REDIRECT_BASE, value: "https://cagis.example.com/api" }
             # - { name: SSO_WEB_BASE, value: "https://cagis.example.com" }
           # readiness = DB-coupled /healthz (pull the pod from the Service if the DB is unreachable).
           readinessProbe:

@@ -143,7 +143,7 @@ endpoint, and prints a green **governed** line. Flags: `--url <api-base>`, `--co
 ```
 
 On enable, paste your **token** (`cagis_…`, from the dashboard → **My Agent**) and your **server URL**
-(e.g. `https://your-host/cagis/api`), then restart Claude Code. The token is stored in your OS keychain.
+(e.g. `https://your-host/api`), then restart Claude Code. The token is stored in your OS keychain.
 See [`plugin/README.md`](plugin/README.md) and [`plugin/ONBOARDING.md`](plugin/ONBOARDING.md).
 
 ---
@@ -226,17 +226,17 @@ same image, so there's only one image to build.
 docker compose -f docker-compose.stack.yml up --build
 ```
 
-Everything is then served under **http://localhost:8080/cagis**:
+Everything is then served under **http://localhost:8080/** (the dashboard at the root):
 
 | Path | Service |
 |------|---------|
-| `/cagis` | Web dashboard |
-| `/cagis/api` | Control-plane API |
-| `/cagis/mcp` | MCP gateway (claude.ai / Cowork connector) |
-| `/cagis/llm` | LLM gateway (model proxy + metering) |
+| `/` | Web dashboard |
+| `/api` | Control-plane API |
+| `/mcp` | MCP gateway (claude.ai / Cowork connector) |
+| `/llm` | LLM gateway (model proxy + metering) |
 
 The API bootstraps a fresh schema on first boot (`DB_SYNC=1`). The DB starts with **no org/user** —
-create the first admin, then sign in at `/cagis`:
+create the first admin, then sign in at the root URL:
 
 ```bash
 docker compose -f docker-compose.stack.yml exec \
@@ -248,6 +248,11 @@ Notes:
 - **Secrets:** `SESSION_SECRET` and `CAGIS_GATEWAY_SECRET` fall back to dev defaults so `up` works out
   of the box — **override them** for anything real (`SESSION_SECRET=… CAGIS_GATEWAY_SECRET=… docker compose -f docker-compose.stack.yml up --build`).
 - **Port:** set `CAGIS_HTTP_PORT` if `8080` is taken (e.g. `CAGIS_HTTP_PORT=8088`).
+- **Base path:** the image serves the dashboard at the **root** by default. To host it under a sub-path
+  instead (e.g. `https://host/cagis`), build with `--build-arg WEB_BASE_PATH=/cagis --build-arg
+  WEB_API_URL=/cagis/api`, set `BASE_PATH=/cagis` on the web service, and prefix the nginx/ingress
+  locations. (Next.js `basePath` is baked at build time — the build value and the runtime `BASE_PATH`
+  must match.)
 - **TLS:** the compose nginx serves plain HTTP — terminate TLS at your real edge/LB in front of it.
 - This stack is for local/self-host demo + integration. The production single-host layout (systemd
   units + host nginx from [`platform/deploy/nginx/cagis.conf`](platform/deploy/nginx/cagis.conf)) is

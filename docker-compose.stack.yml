@@ -2,7 +2,7 @@
 #
 # ONE image (built once by the `api` service, reused by the rest) runs all four services, each selected
 # by its `command:` — API, web dashboard, MCP gateway, LLM gateway — plus Postgres and an nginx front
-# door. Everything is reachable on http://localhost:8080/cagis .
+# door. Everything is reachable on http://localhost:8080/ (dashboard at /, API at /api).
 #
 # Secrets fall back to dev defaults so `up` works out of the box; OVERRIDE them for anything real:
 #   SESSION_SECRET=… CAGIS_GATEWAY_SECRET=… docker compose -f docker-compose.stack.yml up --build
@@ -49,14 +49,14 @@ services:
       timeout: 3s
       retries: 30
 
-  # Next.js dashboard (same image, `next start`). Built with basePath=/cagis + a relative API base.
+  # Next.js dashboard (same image, `next start`). Built at the root (empty basePath) + a relative API base (/api).
   web:
     image: cagis:stack
     restart: unless-stopped
     working_dir: /app/platform
     command: ["npm", "run", "start", "-w", "@cagis/web"]
     environment:
-      BASE_PATH: /cagis
+      BASE_PATH: ""          # root (matches the image's default web build); no /cagis prefix
       NODE_ENV: production
     depends_on:
       api: { condition: service_healthy }
@@ -70,7 +70,7 @@ services:
       <<: *secrets
       PORT: "8092"
       CAGIS_API_BASE: http://api:8091
-      CAGIS_GATEWAY_PUBLIC_URL: ${CAGIS_PUBLIC_URL:-http://localhost:8080}/cagis/mcp
+      CAGIS_GATEWAY_PUBLIC_URL: ${CAGIS_PUBLIC_URL:-http://localhost:8080}/mcp
     depends_on:
       api: { condition: service_healthy }
 
@@ -86,7 +86,7 @@ services:
     depends_on:
       api: { condition: service_healthy }
 
-  # Front door: one URL (:8080) routes /cagis, /cagis/api, /cagis/mcp, /cagis/llm to the services.
+  # Front door: one URL (:8080) routes / (web), /api, /mcp, /llm to the services.
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped

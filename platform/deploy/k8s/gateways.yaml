@@ -39,8 +39,8 @@ spec:
             - { name: CAGIS_API_BASE, value: "http://cagis-api:8091" }
             - name: CAGIS_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: cagis-secrets, key: CAGIS_GATEWAY_SECRET } }
-            # Public connector URL employees add in claude.ai (for OAuth metadata) — set to your ingress host.
-            - { name: CAGIS_GATEWAY_PUBLIC_URL, value: "" }
+            # Public connector URL employees add in claude.ai (for OAuth metadata) — set to <host>/mcp.
+            - { name: CAGIS_GATEWAY_PUBLIC_URL, value: "" }   # e.g. https://cagis.example.com/mcp
           readinessProbe: { httpGet: { path: /healthz, port: 8092 }, initialDelaySeconds: 5, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /healthz, port: 8092 }, initialDelaySeconds: 15, periodSeconds: 20 }
           securityContext:

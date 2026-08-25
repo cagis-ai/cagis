@@ -1,7 +1,7 @@
-# Front door (ingress-nginx). Serves everything under https://<host>/cagis. Two Ingress objects
-# because the API/gateway paths STRIP their prefix (rewrite) while the web keeps /cagis (basePath).
-# Set the host, TLS secret, and ingressClassName for your cluster. For a different controller
-# (Traefik, cloud LB) translate the rewrite/timeout annotations accordingly.
+# Front door (ingress-nginx). Serves the dashboard at the domain ROOT: https://<host>/ . Two Ingress
+# objects because the API/gateway paths STRIP their prefix (rewrite) while the web keeps the root.
+# Set the host, TLS secret, and ingressClassName for your cluster. (If you build the image with a
+# sub-path — WEB_BASE_PATH=/cagis — change the web path to /cagis and the API paths to /cagis/api etc.)
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -9,7 +9,7 @@ metadata:
   namespace: cagis
   annotations:
     nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /$2          # strip /cagis/<svc>, forward the remainder
+    nginx.ingress.kubernetes.io/rewrite-target: /$2          # strip /api|/mcp|/llm, forward the remainder
     # LLM streaming needs long timeouts + a bigger body; harmless for the api/mcp paths on this object.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
@@ -24,13 +24,13 @@ spec:
     - host: cagis.example.com
       http:
         paths:
-          - path: /cagis/api(/|$)(.*)
+          - path: /api(/|$)(.*)
             pathType: ImplementationSpecific
             backend: { service: { name: cagis-api, port: { number: 8091 } } }
-          - path: /cagis/mcp(/|$)(.*)
+          - path: /mcp(/|$)(.*)
             pathType: ImplementationSpecific
             backend: { service: { name: cagis-mcp-gateway, port: { number: 8092 } } }
-          - path: /cagis/llm(/|$)(.*)
+          - path: /llm(/|$)(.*)
             pathType: ImplementationSpecific
             backend: { service: { name: cagis-llm-gateway, port: { number: 8093 } } }
 ---
@@ -39,7 +39,7 @@ kind: Ingress
 metadata:
   name: cagis-web
   namespace: cagis
-  # NO rewrite here — the dashboard is built with basePath=/cagis and needs the prefix preserved.
+  # NO rewrite — the dashboard is served at the root (built with an empty basePath).
 spec:
   ingressClassName: nginx
   tls:
@@ -49,6 +49,6 @@ spec:
     - host: cagis.example.com
       http:
         paths:
-          - path: /cagis
+          - path: /
             pathType: Prefix
             backend: { service: { name: cagis-web, port: { number: 8090 } } }

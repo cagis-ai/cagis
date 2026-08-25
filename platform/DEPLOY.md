@@ -332,11 +332,16 @@ working — just repoint `apiBase`. Or rotate tokens from **My Agent** in the da
 
 ---
 
-## Hosting under a sub-path (e.g. `https://host/cagis`) instead of subdomains
+## Hosting under a sub-path (e.g. `https://host/cagis`) instead of at the root
 
-If you serve everything under one host + path — web at `https://host/cagis`, API at
+> **The default is the ROOT** — the image builds the web with an empty basePath, the committed
+> [`cagis.conf`](deploy/nginx/cagis.conf) serves `/` → web + `/api` → API, and most single-domain
+> deploys want that. This section is the OPTIONAL sub-path variant.
+
+If you instead serve everything under one host + path — web at `https://host/cagis`, API at
 `https://host/cagis/api` — **three layers must agree on the prefix.** Missing any one gives a
-blank page with `/_next/*` 404s, or a 404 on the path itself.
+blank page with `/_next/*` 404s, or a 404 on the path itself. Build the image with
+`--build-arg WEB_BASE_PATH=/cagis --build-arg WEB_API_URL=https://host/cagis/api`, then:
 
 **1. Next.js `basePath`** — `next.config.mjs` already reads it from `BASE_PATH`:
 
