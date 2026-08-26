@@ -20,6 +20,7 @@ import { scanText, setCustomDetectors } from "./detectors.mjs";
 import { readVault, readCustomDetectors } from "./vault.mjs";
 import { tagAction, scanChains, recordAction } from "./chains.mjs";
 import { scanThreats, worstThreatRisk } from "./threats.mjs";
+import { readKillSwitch, writeKillSwitch } from "./killswitch.mjs";
 import { log } from "./log.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -186,6 +187,9 @@ async function serverEvaluate(payload, toolName, subject, risk, dlp) {
     clearTimeout(t);
     if (!res.ok) { log("warn", "gate.evaluate_http", { status: res.status }); return { decision: null, reason: null }; }
     const data = await res.json();
+    // Cache the server's emergency-stop state so the offline path can still honor an armed stop
+    // (see killswitch.mjs). Refreshed on every online decision; best-effort.
+    if (data && data.killSwitch) writeKillSwitch(data.killSwitch, CFG_BASE);
     const decision = ["allow", "deny", "ask"].includes(data.decision) ? data.decision : null;
     return { decision, reason: data.reason || null };
   } catch (e) {
@@ -258,12 +262,23 @@ async function main() {
   // Policy: server first (authoritative + audited), offline fallback to local policy.json.
   const evald = await serverEvaluate(payload, toolName, subject, risk, dlpHits);
   let effect = evald.decision;
+  let reason = evald.reason;
   if (effect === null) {
     CTX.offline = true;
+    // Emergency stop must survive an egress cut: if the last state the control plane confirmed (cached,
+    // still fresh) is ARMED, deny — a network outage cannot silently lift an org-wide emergency stop.
+    const ks = readKillSwitch(CFG_BASE); // { armed } when fresh, else null (state unknown)
+    if (ks && ks.armed) emit("deny", "CAGIS emergency stop is active (last confirmed by your control plane) — blocked while it's unreachable.");
     effect = localEvaluate(toolName, subject);
     if (effect === "allow" && dlpSecrets.length) effect = "ask"; // offline: don't auto-allow a secret leak
+    // Fail-closed floor: with the control plane unreachable AND no fresh confirmation that the stop is
+    // OFF, never auto-ALLOW a high-risk action — require explicit approval. (Low/medium keep working so
+    // an outage doesn't freeze routine work.) A fresh cached "not armed" (ks && !ks.armed) skips this.
+    if (effect === "allow" && !ks && risk === "high") {
+      effect = "ask";
+      reason = "CAGIS: control plane unreachable and emergency-stop state unconfirmed — approve this higher-risk action explicitly.";
+    }
   }
-  let reason = evald.reason;
 
   // Local threat enforcement — TIGHTEN ONLY (never loosen a server/policy decision). Offline this is
   // the primary enforcement; online it's defense-in-depth against a stale/misconfigured server. The

@@ -12,6 +12,10 @@ import { scanWith, redactForStorage, DETECTORS } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+// How long (seconds) an endpoint may trust its cached emergency-stop state while the control plane is
+// unreachable. Short by default so a stop armed during an outage still takes effect quickly.
+const KS_TTL_SEC = Number(process.env.CAGIS_KILLSWITCH_TTL_SEC) || 300;
+
 // Latest plugin version the server knows about — env override, else the deployed repo's
 // plugin.json (auto-tracks on deploy), else a fallback. Cached after first resolve.
 let _latest: string | null = null;
@@ -99,10 +103,17 @@ export class GatewayController {
       subject: b?.subject || b?.summary,
       risk: b?.risk,
     });
+    // Emergency-stop state the endpoint caches so it can honor an ARMED stop even when the control
+    // plane is later unreachable (see plugin/hooks/killswitch.mjs). ttlSec bounds how long a cached
+    // state is trusted offline. armed is authoritative: evaluate() short-circuits to matchedRule
+    // kill_switch iff org.killSwitch.armed, so this is a reliable signal on every response.
+    const killSwitch = { armed: result.matchedRule?.id === "kill_switch", ttlSec: KS_TTL_SEC };
+
     // A per-user gate opt-out lets NORMAL decisions through — but the org-wide emergency stop overrides
-    // it (an emergency must apply to everyone, including users who disabled their own gating).
+    // it (an emergency must apply to everyone, including users who disabled their own gating). Still
+    // return killSwitch so a gate-disabled endpoint keeps a fresh cached state for the offline path.
     if (!req.agent.capabilities?.gate && result.matchedRule?.id !== "kill_switch") {
-      return { decision: "allow", reason: "CAGIS gating disabled for this user." };
+      return { decision: "allow", reason: "CAGIS gating disabled for this user.", killSwitch };
     }
     let decision = result.decision;
     let reason = result.matchedRule?.description || `default ${decision}`;
@@ -170,7 +181,7 @@ export class GatewayController {
     // so a SIEM can ingest the complete governance trail (allow included), not just blocks/flags. A
     // no-op when no webhook subscribes; fire-and-forget, so it never adds latency to the decision.
     this.webhooks.deliver(req.agent.orgId, "decision.logged", eventPayload).catch(() => {});
-    return { ...result, decision, reason, dlp: rawHits.length ? { hits: rawHits } : undefined };
+    return { ...result, decision, reason, killSwitch, dlp: rawHits.length ? { hits: rawHits } : undefined };
   }
 
   // DLP detection ingest for the prompt (UserPromptSubmit) and output (PostToolUse) hooks.
