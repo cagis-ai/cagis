@@ -27,9 +27,11 @@ TOKEN=""
 URL=""
 WANT_CODEX=1
 DRY_RUN=0
-# Release assets are published by .github/workflows/release-binary.yml to the GitHub Release; the
-# `latest/download` path always resolves to the newest release's assets. Override for a mirror/CDN
-# (e.g. a future get.cagis.ai) via CAGIS_RELEASE_BASE.
+# Where the `cagis` runtime is fetched from. Precedence (resolved below, after we know --url):
+#   1. CAGIS_RELEASE_BASE, if you set it (a mirror/CDN, e.g. a future get.cagis.ai) — always wins.
+#   2. else, when you pass --url, YOUR OWN server: <url>/downloads. It serves a version-matched Node
+#      bundle (cagis-cli.tar.gz), so the repo stays PRIVATE and only the runtime bundle is public.
+#   3. else the GitHub Release's latest/download — which only works if that release is public.
 RELEASE_BASE="${CAGIS_RELEASE_BASE:-https://github.com/dinesh2648/CAGIS-ai/releases/latest/download}"
 
 die() { printf 'cagis-install: %s\n' "$1" >&2; exit 1; }
@@ -81,18 +83,37 @@ done
 # isn't enough. If there's no usable tty, we skip prompting and fall through to the token check.
 TTY=""
 if [ "$DRY_RUN" != "1" ] && { : >/dev/tty; } 2>/dev/null; then TTY=/dev/tty; fi
+# Read one value from the tty into the named var, trimming stray whitespace (pasted URLs/tokens often
+# carry a leading space or trailing newline). Breaks on EOF so a closed tty can't spin forever.
+prompt_tty() { # $1=varname  $2=promptline
+  eval "$1=''"
+  while :; do
+    printf '%s' "$2" > "$TTY"
+    IFS= read -r _v < "$TTY" || break
+    _v=$(printf '%s' "$_v" | tr -d '[:space:]')
+    [ -n "$_v" ] && { eval "$1=\$_v"; break; }
+  done
+}
 if [ -n "$TTY" ]; then
-  if [ -z "$URL" ]; then
-    printf 'CAGIS server URL (e.g. https://cagis.example.com/api) [server default]: ' > "$TTY"
-    IFS= read -r URL < "$TTY" || true
-  fi
-  if [ -z "$TOKEN" ]; then
-    printf 'CAGIS agent token (Dashboard → My Agent → Generate token): ' > "$TTY"
-    IFS= read -r TOKEN < "$TTY" || true
-  fi
+  # URL is REQUIRED: install.sh fetches the runtime from <url>/downloads, so a self-hosted server has
+  # no usable "default" — keep asking until we get one.
+  [ -z "$URL" ] && prompt_tty URL 'Your CAGIS server URL, including /api (e.g. https://cagis.example.com/api): '
+  [ -z "$TOKEN" ] && prompt_tty TOKEN 'CAGIS agent token (Dashboard → My Agent → Generate token): '
 fi
 # A token is required to configure + verify the endpoint. Fail clearly rather than proceed half-set-up.
 [ -n "$TOKEN" ] || die "no agent token — re-run in a terminal to be prompted, or pass --token cagis_… (Dashboard → My Agent)."
+
+# Resolve the runtime source (see RELEASE_BASE note above). If you didn't set CAGIS_RELEASE_BASE, fetch
+# the `cagis` runtime from YOUR server — the same host as --url, which serves a version-matched bundle
+# at /downloads — so the private repo is never touched. Strip any ?query/#fragment and a trailing slash.
+if [ -z "${CAGIS_RELEASE_BASE:-}" ] && [ -n "$URL" ]; then
+  case "$URL" in
+    http://*|https://*)
+      _b="${URL%%[?#]*}"
+      RELEASE_BASE="${_b%/}/downloads"
+      ;;
+  esac
+fi
 
 BIN=""       # set to a self-contained binary path, OR
 NODE=""      # node + ENTRY (cagis-bin.mjs) when running from source/bundle

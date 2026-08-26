@@ -330,6 +330,37 @@ On each developer machine, edit `~/.cagis/config.json`:
 Agent tokens survive the dump (`users.api_token_hash` is included), so existing tokens keep
 working — just repoint `apiBase`. Or rotate tokens from **My Agent** in the dashboard.
 
+### One-command endpoint install (private repo, public runtime)
+
+Developers don't hand-edit anything — the web app serves `install.sh` at your host root, and it
+does the whole setup in one run (prompts for URL + token, wires Claude Code + Codex, verifies):
+
+```bash
+curl -fsSL https://your-domain.com/install.sh | sh
+```
+
+Non-interactive (MDM / paste): `… | sh -s -- --url https://your-domain.com/api --token cagis_…`.
+
+**The repo stays private — only the runtime is public.** `install.sh` fetches the `cagis` runtime
+from **your own server**, not GitHub: it derives the download base from `--url` as
+`<url>/downloads`, and the API serves a **version-matched** Node bundle (`cagis-cli.tar.gz`) there,
+prebuilt by the Dockerfile from the shipped `plugin/` (identical recipe to the release's `bundle`
+job). So a bare `curl … | sh` works with the GitHub repo — and its Releases — fully private.
+
+- The `--url` you pass **must include `/api`** (that's how the installer locates `/downloads`). The
+  interactive prompt now **requires** a URL — there's no server default when the repo is private.
+- The bundle is built with the same recipe as the release's `bundle` job. It isn't byte-identical to a
+  GitHub-released one (different tar/gzip embed different mtimes), but that's fine — `install.sh` only
+  ever checks a tarball against the `.sha256` served from the **same** source.
+- To also serve the compiled, no-Node binaries (`cagis-<os>-<arch>`, ~60–90 MB each — not baked by
+  default), drop them plus their `.sha256` files into the API's `CAGIS_DOWNLOADS_DIR`. Note these are
+  served **verbatim** (not version-matched like the bundle), and `install.sh` **prefers** a compiled
+  binary over the bundle — so replace them on every upgrade or endpoints keep installing the old CLI.
+- **Multi-replica:** rely on the Dockerfile-baked `/app/downloads` (all replicas run one image digest,
+  so the bytes + `.sha256` are identical everywhere). Don't run >1 replica that builds the bundle
+  on the fly — a tarball and its `.sha256` could then come from different replicas and fail to verify.
+- To point at a CDN/mirror instead, set `CAGIS_RELEASE_BASE` (it overrides the `--url` derivation).
+
 ---
 
 ## Hosting under a sub-path (e.g. `https://host/cagis`) instead of at the root

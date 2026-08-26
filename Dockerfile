@@ -34,6 +34,16 @@ COPY --from=builder /app/plugin ./plugin
 COPY --from=builder /app/schema ./schema
 COPY --from=builder /app/scripts ./scripts
 
+# Prebuild the Node runtime bundle the endpoint installer downloads, so the API serves a
+# VERSION-MATCHED `cagis-cli.tar.gz` at /downloads (install.sh fetches the runtime from your own
+# host — the repo stays private; only this bundle is public). Byte-compatible with the `bundle` job in
+# .github/workflows/release-binary.yml. Compiled no-Node binaries are intentionally NOT baked (they'd
+# add ~300 MB and every Claude Code endpoint already has Node); drop them into /app/downloads to serve
+# them too. (busybox tar + sha256sum ship in node:22-alpine.)
+RUN mkdir -p /app/downloads \
+ && tar -czf /app/downloads/cagis-cli.tar.gz -C /app/plugin hooks .claude-plugin \
+ && (cd /app/downloads && sha256sum cagis-cli.tar.gz > cagis-cli.tar.gz.sha256)
+
 # API 8091 · web 8090 · MCP gateway 8092 · LLM gateway 8093 (compose maps what it needs).
 EXPOSE 8091 8090 8092 8093
 # DATABASE_URL / SESSION_SECRET / CAGIS_GATEWAY_SECRET are supplied at runtime (-e or compose env).

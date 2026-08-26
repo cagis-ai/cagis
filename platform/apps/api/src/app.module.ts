@@ -2,7 +2,7 @@ import { Module } from "@nestjs/common";
 import { SequelizeModule } from "@nestjs/sequelize";
 import { ALL_MODELS } from "./models";
 import { HealthController } from "./health.controller";
-import { DownloadController } from "./download.controller";
+import { DownloadController, ReleaseAssetsController } from "./download.controller";
 import { ContactController } from "./contact.controller";
 import { AuthModule } from "./auth/auth.module";
 import { OrgsModule } from "./orgs/orgs.module";
@@ -50,6 +50,6 @@ import { SecurityModule } from "./security/security.module";
     WebhooksModule,
     SecurityModule,
   ],
-  controllers: [HealthController, DownloadController, ContactController],
+  controllers: [HealthController, DownloadController, ReleaseAssetsController, ContactController],
 })
 export class AppModule {}
