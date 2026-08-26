@@ -1,8 +1,10 @@
 #!/bin/sh
-# CAGIS — one-command endpoint installer (the script served at https://get.cagis.ai).
+# CAGIS — one-command endpoint installer (served at https://<your-cagis-host>/install.sh).
 #
-#   curl -fsSL https://get.cagis.ai | sh -s -- --token cagis_xxxxxxxx
-#   curl -fsSL https://get.cagis.ai | sh -s -- --token cagis_xxx --url https://acme/cagis/api
+#   # interactive — asks for your server URL + agent token:
+#   curl -fsSL https://<your-cagis-host>/install.sh | sh
+#   # or non-interactive (paste / MDM):
+#   curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<host>/api --token cagis_xxx
 #
 # What it does: puts the `cagis` CLI on this machine, wires CAGIS into Claude Code (CLI + desktop)
 # and — unless --no-codex — OpenAI Codex, sets your agent token, verifies it against the server, and
@@ -38,13 +40,14 @@ usage() {
   cat <<'EOF'
 CAGIS one-command installer
 
-  curl -fsSL https://get.cagis.ai | sh -s -- --token cagis_xxxxxxxx [--url https://acme/cagis/api]
+  curl -fsSL https://<your-cagis-host>/install.sh | sh                       # interactive (prompts)
+  curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<host>/api --token cagis_xxx
 
 Wires Claude Code (CLI + desktop) and OpenAI Codex through CAGIS, sets + verifies your token,
-and registers this endpoint. Idempotent.
+and registers this endpoint. Idempotent. With no --token/--url it PROMPTS for them (needs a terminal).
 
   --token <t>          your CAGIS agent token (Dashboard → My Agent → Generate token)
-  --url <u>            your org's server URL (default: the pilot server)
+  --url <u>            your org's server URL, e.g. https://<host>/api (default: the pilot server)
   --no-codex           don't wire OpenAI Codex
   --dry-run            print the plan; download nothing, change nothing
   -h, --help           this help
@@ -69,6 +72,27 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1 (try --help)" ;;
   esac
 done
+
+# ---- interactive prompts ----
+# If --token / --url weren't passed and we have a usable controlling terminal, ASK for them — so a bare
+# `curl -fsSL https://<host>/install.sh | sh` is fully interactive. We read from /dev/tty (not stdin,
+# which under `curl … | sh` is the script itself). The probe below opens /dev/tty for writing: a device
+# node can exist yet be unusable with no controlling terminal (MDM, CI, some `sh -c`), so `[ -r /dev/tty ]`
+# isn't enough. If there's no usable tty, we skip prompting and fall through to the token check.
+TTY=""
+if [ "$DRY_RUN" != "1" ] && { : >/dev/tty; } 2>/dev/null; then TTY=/dev/tty; fi
+if [ -n "$TTY" ]; then
+  if [ -z "$URL" ]; then
+    printf 'CAGIS server URL (e.g. https://cagis.example.com/api) [server default]: ' > "$TTY"
+    IFS= read -r URL < "$TTY" || true
+  fi
+  if [ -z "$TOKEN" ]; then
+    printf 'CAGIS agent token (Dashboard → My Agent → Generate token): ' > "$TTY"
+    IFS= read -r TOKEN < "$TTY" || true
+  fi
+fi
+# A token is required to configure + verify the endpoint. Fail clearly rather than proceed half-set-up.
+[ -n "$TOKEN" ] || die "no agent token — re-run in a terminal to be prompted, or pass --token cagis_… (Dashboard → My Agent)."
 
 BIN=""       # set to a self-contained binary path, OR
 NODE=""      # node + ENTRY (cagis-bin.mjs) when running from source/bundle

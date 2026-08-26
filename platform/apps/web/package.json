@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 8090",
+    "copy-installer": "node -e \"const fs=require('fs');fs.mkdirSync('public',{recursive:true});fs.copyFileSync('../../../plugin/install.sh','public/install.sh')\"",
+    "dev": "npm run copy-installer && next dev -p 8090",
+    "prebuild": "npm run copy-installer",
     "build": "next build",
     "start": "next start -p 8090"
   },

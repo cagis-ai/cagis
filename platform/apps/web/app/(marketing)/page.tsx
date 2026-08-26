@@ -176,23 +176,21 @@ export default function Home() {
             <div>
               <CommandBlock
                 lines={[
-                  "# 1 · add + install the CAGIS gate (run in Claude Code)",
-                  "/plugin marketplace add dinesh2648/CAGIS-ai",
-                  "/plugin install cagis@cagis",
-                  "",
-                  "# 2 · connect to your CAGIS server (run in your terminal)",
-                  "#     — prompts for your server URL + agent token",
-                  "cagis install",
-                  "",
-                  "# 3 · restart Claude Code — done. Risky actions now governed.",
+                  "# one command — installs the gate, wires Claude Code + Codex,",
+                  "# then asks for your server URL + agent token, and verifies.",
+                  "curl -fsSL https://cagisai.aiatscale.dev/install.sh | sh",
                 ]}
-                copyText={"/plugin marketplace add dinesh2648/CAGIS-ai\n/plugin install cagis@cagis\ncagis install"}
+                copyText={"curl -fsSL https://cagisai.aiatscale.dev/install.sh | sh"}
               />
               <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-                <span className="font-medium text-foreground">Point it at your CAGIS server in step 2:</span> <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code> asks for your
-                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://cagisai.aiatscale.dev/api</code>) and your agent token — both are on your
-                dashboard&apos;s <b className="text-foreground">My Agent</b> page. You can also set them directly in <code className="rounded bg-secondary px-1 py-0.5 font-mono">~/.cagis/config.json</code>
-                {" "}(<code className="rounded bg-secondary px-1 py-0.5 font-mono">{"{ \"apiBase\": \"https://…/api\", \"token\": \"cagis_…\" }"}</code>).
+                <span className="font-medium text-foreground">Where the URL + token go:</span> the installer <b className="text-foreground">prompts</b> for your CAGIS
+                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://cagisai.aiatscale.dev/api</code>) and your agent token
+                (Dashboard → <b className="text-foreground">My Agent</b>). To skip the prompts (paste / MDM), pass them:{" "}
+                <code className="rounded bg-secondary px-1 py-0.5 font-mono">…/install.sh | sh -s -- --url https://…/api --token cagis_…</code>.
+                Then restart Claude Code — risky actions are now governed.
+              </p>
+              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add dinesh2648/CAGIS-ai</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.
               </p>
               <div className="mt-3 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed — Node-free, offline-capable</div>
             </div>

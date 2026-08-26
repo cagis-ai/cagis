@@ -43,3 +43,6 @@ coverage/
 
 # Scratch: third-party UI scrapes (Lindy.ai) kept locally for reference — NEVER serve/commit these.
 platform/apps/web/public/lindy/
+
+# Generated at web build (prebuild copies plugin/install.sh); source of truth is plugin/install.sh
+platform/apps/web/public/install.sh
