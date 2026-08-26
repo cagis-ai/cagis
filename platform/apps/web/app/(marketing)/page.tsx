@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } from "@/components/marketing/sections";
 import { DemoVideo } from "@/components/marketing/demo-video";
+import { CommandBlock } from "@/components/marketing/command-block";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
   Terminal, Boxes, Network, Lock, AlertTriangle,
@@ -172,10 +173,28 @@ export default function Home() {
                 <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dep binary</Pill>
               </div>
             </div>
-            <div className="rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
-              <div className="text-xs text-sidebar-muted"># one command — Node-free, offline-capable</div>
-              <div className="mt-2 break-all">curl -fsSL https://get.cagis.ai/install.sh | sh</div>
-              <div className="mt-4 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed</div>
+            <div>
+              <CommandBlock
+                lines={[
+                  "# 1 · add + install the CAGIS gate (run in Claude Code)",
+                  "/plugin marketplace add dinesh2648/CAGIS-ai",
+                  "/plugin install cagis@cagis",
+                  "",
+                  "# 2 · connect to your CAGIS server (run in your terminal)",
+                  "#     — prompts for your server URL + agent token",
+                  "cagis install",
+                  "",
+                  "# 3 · restart Claude Code — done. Risky actions now governed.",
+                ]}
+                copyText={"/plugin marketplace add dinesh2648/CAGIS-ai\n/plugin install cagis@cagis\ncagis install"}
+              />
+              <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+                <span className="font-medium text-foreground">Point it at your CAGIS server in step 2:</span> <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code> asks for your
+                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://cagisai.aiatscale.dev/api</code>) and your agent token — both are on your
+                dashboard&apos;s <b className="text-foreground">My Agent</b> page. You can also set them directly in <code className="rounded bg-secondary px-1 py-0.5 font-mono">~/.cagis/config.json</code>
+                {" "}(<code className="rounded bg-secondary px-1 py-0.5 font-mono">{"{ \"apiBase\": \"https://…/api\", \"token\": \"cagis_…\" }"}</code>).
+              </p>
+              <div className="mt-3 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed — Node-free, offline-capable</div>
             </div>
           </div>
         </div>
