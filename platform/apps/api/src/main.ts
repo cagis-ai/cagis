@@ -20,11 +20,18 @@ async function bootstrap() {
   // warn loudly otherwise. (One leak compromises every secret class, so this must be strong.)
   const sec = process.env.SESSION_SECRET || "";
   const weak = !sec || sec === "cagis-dev-secret" || sec.length < 16;
-  if (process.env.NODE_ENV === "production" && weak) {
-    console.error("FATAL: SESSION_SECRET is unset/weak in production — set a strong random value (it encrypts secrets at rest + signs sessions).");
-    process.exit(1);
+  // Fail CLOSED on a weak/default secret UNLESS this is an explicit dev/test run (CAGIS_DEV=1 or
+  // NODE_ENV=test). Do NOT gate this on NODE_ENV===production: a deploy that simply forgets to set
+  // NODE_ENV would otherwise boot silently on the dev key, making every JWT AND the tamper-evident
+  // audit chain forgeable. Local dev opts in with CAGIS_DEV=1.
+  if (weak) {
+    const devOptIn = process.env.CAGIS_DEV === "1" || process.env.NODE_ENV === "test";
+    if (!devOptIn) {
+      console.error("FATAL: SESSION_SECRET is unset/weak — set a strong random value (>=16 chars; it encrypts secrets at rest, signs sessions, and keys the audit chain). Local dev only: set CAGIS_DEV=1 to allow a weak secret.");
+      process.exit(1);
+    }
+    console.warn("[cagis] WARNING: weak SESSION_SECRET permitted because CAGIS_DEV=1/test — never do this outside local dev.");
   }
-  if (weak) console.warn("[cagis] WARNING: SESSION_SECRET is the dev default/weak — set a strong secret before production.");
 
   // Register body parsers manually so the large limit is SCOPED to the SAML ACS route only (a signed
   // SAMLResponse with a big cert/attribute set can exceed 100kb) — the rest of the app keeps the small

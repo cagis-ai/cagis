@@ -243,7 +243,15 @@ const sha256 = (s) => createHash("sha256").update(s).digest();
 // token never leaves CAGIS, the token is verifiable, and it's stateless (survives restart). Key from
 // CAGIS_GATEWAY_SECRET (fall back to SESSION_SECRET). Rotating the agent token still revokes access
 // (gate() calls CAGIS, which 401s the underlying token).
-const GW_KEY = createHash("sha256").update(process.env.CAGIS_GATEWAY_SECRET || process.env.SESSION_SECRET || "cagis-dev-secret").digest();
+// The sealing key protects the OAuth access tokens claude.ai stores (AES-256-GCM of the agent token).
+// A hardcoded fallback would make every sealed token forgeable/decryptable across deployments — fail
+// CLOSED on a weak/absent secret unless this is an explicit local dev run (CAGIS_DEV=1).
+const SEAL_SECRET = GW_SECRET || process.env.SESSION_SECRET || "";
+if ((!SEAL_SECRET || SEAL_SECRET === "cagis-dev-secret" || SEAL_SECRET.length < 16) && process.env.CAGIS_DEV !== "1") {
+  console.error("FATAL: CAGIS_GATEWAY_SECRET/SESSION_SECRET is unset/weak — it seals the OAuth access tokens claude.ai stores. Set a strong value (>=16 chars); local dev only: CAGIS_DEV=1.");
+  process.exit(1);
+}
+const GW_KEY = createHash("sha256").update(SEAL_SECRET || "cagis-dev-secret").digest();
 function seal(s) { const iv = randomBytes(12); const c = createCipheriv("aes-256-gcm", GW_KEY, iv); const ct = Buffer.concat([c.update(String(s), "utf8"), c.final()]); return b64url(Buffer.concat([iv, c.getAuthTag(), ct])); }
 function unseal(blob) { try { const raw = Buffer.from(String(blob || "").replace(/-/g, "+").replace(/_/g, "/"), "base64"); if (raw.length < 29) return null; const d = createDecipheriv("aes-256-gcm", GW_KEY, raw.subarray(0, 12)); d.setAuthTag(raw.subarray(12, 28)); return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString("utf8"); } catch { return null; } }
 

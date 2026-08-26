@@ -8,7 +8,7 @@ import { UsersService } from "../users/users.service";
 import { UsageService } from "../usage/usage.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
-import { scanWith } from "../dlp/detectors";
+import { scanWith, redactForStorage, DETECTORS } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -131,6 +131,13 @@ export class GatewayController {
       if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged").catch(() => {});
     }
 
+    // Redact the subject BEFORE it enters the tamper-evident audit chain or leaves to a SIEM webhook.
+    // The raw subject was already used for threat/DLP evaluation above; persisting or emitting it live
+    // would immortalize secrets/PII in the immutable log — the opposite of the DLP promise. Built-in
+    // detectors only (synchronous — no per-decision DB read on the hot path); custom detectors still
+    // drove the gate via the DLP hits above.
+    const storedSubject = redactForStorage(String(b?.subject || b?.summary || ""), DETECTORS);
+
     // Log every policy decision (allow/deny/ask) to the audit trail — governance requires
     // auditing explicit-approval too. Fire-and-forget, so no added latency.
     this.approvals
@@ -138,7 +145,7 @@ export class GatewayController {
         orgId: req.agent.orgId,
         userId: req.agent.id,
         toolName: b?.toolName,
-        subject: b?.subject || b?.summary,
+        subject: storedSubject,
         risk: b?.risk,
         decision,
         reason,
@@ -149,7 +156,7 @@ export class GatewayController {
     // self-contained (never throws), so a client's endpoint can't add latency to the decision.
     const eventPayload = {
       tool: b?.toolName || null,
-      subject: String(b?.subject || b?.summary || "").slice(0, 500),
+      subject: storedSubject.slice(0, 500), // redacted (see storedSubject above) — never live secrets to SIEM
       risk: b?.risk || null,
       decision,
       reason,

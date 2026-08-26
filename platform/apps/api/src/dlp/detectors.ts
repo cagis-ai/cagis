@@ -1,11 +1,26 @@
 import { createHash } from "node:crypto";
+import { compileSafe } from "./threats";
 
 // PII/secret detectors (ported from AIControlPanel). Scaffold = regex match + count; the
 // gateway-grade masking/vault tokenization comes with the gateway phase. Luhn/IBAN checksum
 // validation is a TODO — current credit-card detector is regex-only (may over-match).
 export type Detector = { id: string; name: string; category: "pii" | "secret"; rx: RegExp };
 
+// A detector as consumed by scanWith/redactForStorage: EITHER a native `rx` (built-ins — audited,
+// non-catastrophic) OR a linear-time `re2` matcher (admin-authored custom patterns, so a catastrophic
+// regex can't ReDoS the governance path — see dlp.service.compile()).
+export type CompiledDetector = { id: string; category: string; rx?: RegExp; re2?: any };
+
 export const DETECTORS: Detector[] = [
+  // Credentials embedded in a URL (scheme://user:PASSWORD@host) — a whole class regex-only detectors
+  // otherwise miss, so they'd survive into a "redacted" stored body. MUST run BEFORE `email`: for a
+  // dotted-domain host the email regex would otherwise match `PASSWORD@host.tld` first (consuming the
+  // `@`) and only partially mask it, leaving the username + password prefix in cleartext. Redact the
+  // whole userinfo here first.
+  { id: "url_credentials", name: "URL-embedded credentials", category: "secret", rx: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi },
+  // Authorization header values (Bearer/Basic <token>). Case-sensitive scheme + a min-length token so
+  // prose ("bearer of bad news") isn't flagged. Before `email` for the same ordering reason.
+  { id: "auth_header", name: "Authorization header token", category: "secret", rx: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{16,}={0,2}/g },
   { id: "email", name: "Email address", category: "pii", rx: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g },
   // credit_card & ssn run BEFORE phone (order matters — detectors replace sequentially). The phone
   // matcher must not swallow card/SSN/IP shapes; keeping the specific ones first also lets them
@@ -31,14 +46,33 @@ export const DETECTORS: Detector[] = [
   { id: "secret_assignment", name: "Assigned secret/password", category: "secret", rx: /(?<=(?:secret_access_key|password|passwd|pwd|client_secret|api_secret|api[_-]?key|apikey|secret|access_token|auth_token|private_token)["']?\s*[:=]\s*["']?)[^\s"']{6,}/gi },
 ];
 
-export function scanWith(text: string, detectors: { id: string; category: string; rx: RegExp }[]): { detector: string; category: string; count: number }[] {
-  const s = String(text || "");
+// Zero-width / BiDi control characters used to split a secret so a naive detector misses it
+// (e.g. sk-<U+200B>ABC…). Stripping them makes an obfuscated secret contiguous so it is BOTH detected
+// and redacted — mirrors the anti-evasion normalization in injection.ts / threats.ts. Only invisible
+// controls are removed, so newlines/formatting of a stored body are preserved.
+const INVISIBLE = /[​‌‍⁠⁡⁢⁣⁤﻿‪‫‬‭‮]/g;
+export function stripInvisible(s: string): string {
+  return String(s || "").replace(INVISIBLE, "");
+}
+
+// Count matches of one detector in one view (native rx or linear-time RE2). Never throws.
+function detectorCount(d: CompiledDetector, s: string): number {
+  try {
+    if (d.rx) { const m = s.match(d.rx); return m ? m.length : 0; }
+    if (d.re2) { const m = d.re2.matcher(s); let n = 0; while (m.find()) { if (++n > 10000) break; } return n; }
+  } catch { /* a bad custom rule must never crash the scan */ }
+  return 0;
+}
+
+export function scanWith(text: string, detectors: CompiledDetector[]): { detector: string; category: string; count: number }[] {
+  const raw = String(text || "");
+  const stripped = stripInvisible(raw);
+  const views = stripped !== raw ? [raw, stripped] : [raw]; // scan both so zero-width splits can't hide
   const out: { detector: string; category: string; count: number }[] = [];
   for (const d of detectors) {
-    try {
-      const m = s.match(d.rx);
-      if (m && m.length) out.push({ detector: d.id, category: d.category, count: m.length });
-    } catch { /* skip a bad custom regex */ }
+    let count = 0;
+    for (const v of views) count = Math.max(count, detectorCount(d, v));
+    if (count) out.push({ detector: d.id, category: d.category, count });
   }
   return out;
 }
@@ -58,12 +92,36 @@ function maskValue(s: string): string {
   return s.length <= 6 ? "***" : s.slice(0, 4) + "***" + s.slice(-2);
 }
 
+// Replace every linear-time RE2 match, transforming each matched value (spans from find()/start()/end()).
+function re2ReplaceAll(re: any, s: string, repl: (match: string) => string): string {
+  try {
+    const m = re.matcher(s);
+    let out = "";
+    let last = 0;
+    let guard = 0;
+    while (m.find()) {
+      const st = m.start();
+      const en = m.end();
+      if (en <= last) { if (++guard > 100000) break; continue; } // skip overlapping/zero-width matches
+      out += s.slice(last, st) + repl(m.group());
+      last = en;
+      if (++guard > 100000) break;
+    }
+    return out + s.slice(last);
+  } catch { return s; }
+}
+
 // Redact a body for at-rest storage (forensic tier): secrets → stable CGS_ token, PII → masked.
-// The result is reviewable but carries no live secrets.
-export function redactForStorage(text: string, detectors: { id: string; category: string; rx: RegExp }[]): string {
-  let s = String(text || "");
+// Strips invisible controls first so a zero-width-split secret is redacted, not left live. The result
+// is reviewable and carries no live secrets FOR THE CONFIGURED DETECTOR SET — coverage is detector-
+// bound, not a guarantee against every possible secret shape.
+export function redactForStorage(text: string, detectors: CompiledDetector[]): string {
+  let s = stripInvisible(String(text || ""));
   for (const d of detectors) {
-    try { s = s.replace(d.rx, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m))); } catch { /* skip bad regex */ }
+    try {
+      if (d.rx) s = s.replace(d.rx, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m)));
+      else if (d.re2) s = re2ReplaceAll(d.re2, s, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m)));
+    } catch { /* skip a bad rule */ }
   }
   return s;
 }

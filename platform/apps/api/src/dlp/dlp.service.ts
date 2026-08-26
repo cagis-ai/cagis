@@ -3,6 +3,7 @@ import { InjectModel } from "@nestjs/sequelize";
 import { Detection, Org, AuditBody } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { DETECTORS, scanText, scanWith, redactForStorage } from "./detectors";
+import { compileSafe } from "./threats";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { Op } from "sequelize";
 
@@ -99,12 +100,15 @@ export class DlpService {
     return Array.isArray(org?.customDetectors) ? (org!.customDetectors as any) : [];
   }
 
-  private compile(custom: any[]): { id: string; name: string; category: string; rx: RegExp }[] {
+  // Admin custom detectors run against agent-controlled content on the governance path, so they must
+  // NOT be able to ReDoS it. Compile them with the linear-time RE2 engine (re2js) — never a native
+  // backtracking RegExp — mirroring the custom-threat path (threats.ts). A pattern RE2 can't represent
+  // (lookaround/backreferences) is rejected at add time, so a null here only means legacy data; skip it.
+  private compile(custom: any[]): { id: string; name: string; category: string; re2: any }[] {
     const out: any[] = [];
     for (const c of custom || []) {
-      let flags = String(c.flags || "g");
-      if (!flags.includes("g")) flags += "g";
-      try { out.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", rx: new RegExp(c.pattern, flags) }); } catch { /* skip bad regex */ }
+      const re2 = compileSafe(String(c.pattern || ""), String(c.flags || ""));
+      if (re2) out.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", re2 });
     }
     return out;
   }
@@ -114,7 +118,11 @@ export class DlpService {
     const pattern = String(d?.pattern || "");
     if (!name || !pattern) throw new BadRequestException("name and pattern required");
     if (pattern.length > 200) throw new BadRequestException("pattern too long (max 200 characters)");
-    try { new RegExp(pattern, d?.flags || "g"); } catch { throw new BadRequestException("invalid regex pattern"); }
+    try { new RegExp(pattern); } catch { throw new BadRequestException("invalid regex pattern"); }
+    // Must compile under the linear-time RE2 engine we run detectors with (so it can't ReDoS the
+    // scan path). RE2 can't represent lookahead/lookbehind/backreferences — reject those up front
+    // rather than silently storing a detector that never matches.
+    if (!compileSafe(pattern, String(d?.flags || ""))) throw new BadRequestException("pattern uses features unsupported by the safe (linear-time) engine — avoid lookahead/lookbehind and backreferences");
     const org = await this.orgs.findByPk(orgId);
     const list = Array.isArray(org?.customDetectors) ? [...(org!.customDetectors as any[])] : [];
     if (list.length >= 100) throw new BadRequestException("too many custom detectors (max 100) — every detector runs on each scan");

@@ -4,20 +4,17 @@ import { SamlService } from "./saml.service";
 import { AuditService } from "../audit/audit.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 import { RateLimiter } from "../common/rate-limit";
+import { clientIp } from "../common/client-ip";
 
 @Controller()
 export class SamlController {
   constructor(private readonly saml: SamlService, private readonly audit: AuditService) {}
 
   // Per-IP rate limits on the PUBLIC, unauthenticated SAML routes. The ACS does synchronous XML parse +
-  // signature crypto, so this caps the rate of that expensive work an attacker can force. Best-effort IP
-  // keying (nginx should forward X-Forwarded-For); if absent the shared bucket still bounds total load.
+  // signature crypto, so this caps the rate of that expensive work an attacker can force. Keyed off the
+  // spoof-resistant clientIp() (rightmost X-Forwarded-For) so a client can't shift buckets per request.
   private static acsLimiter = new RateLimiter(60, 60_000);   // 60 ACS POSTs / min / IP
   private static loginLimiter = new RateLimiter(60, 60_000); // 60 login starts / min / IP
-  private clientIp(req: any): string {
-    const xff = String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
-    return xff || req.socket?.remoteAddress || req.ip || "unknown";
-  }
 
   private webBase() { return (process.env.SSO_WEB_BASE || "http://localhost:8090").replace(/\/+$/, ""); }
   private toLogin(res: any, q: string) { res.redirect(302, `${this.webBase()}/login${q}`); }
@@ -50,7 +47,7 @@ export class SamlController {
   // SP-initiated start: redirect the browser to the IdP with a signed AuthnRequest.
   @Get("auth/saml/:slug/login")
   async login(@Param("slug") slug: string, @Req() req: any, @Res() res: any) {
-    if (!SamlController.loginLimiter.allow(this.clientIp(req))) return this.toLogin(res, "?sso_error=rate_limited");
+    if (!SamlController.loginLimiter.allow(clientIp(req))) return this.toLogin(res, "?sso_error=rate_limited");
     try {
       const { location } = await this.saml.login(slug);
       res.redirect(302, location);
@@ -70,7 +67,7 @@ export class SamlController {
   // Assertion Consumer Service — the IdP POSTs the signed SAMLResponse here (form-encoded, cross-site).
   @Post("auth/saml/acs")
   async acs(@Body() b: any, @Req() req: any, @Res() res: any) {
-    if (!SamlController.acsLimiter.allow(this.clientIp(req))) return this.toLogin(res, "?sso_error=rate_limited");
+    if (!SamlController.acsLimiter.allow(clientIp(req))) return this.toLogin(res, "?sso_error=rate_limited");
     try {
       const { token } = await this.saml.acs(String(b?.SAMLResponse || ""), String(b?.RelayState || ""));
       // Hand the session token to the SPA via the URL fragment (not sent to servers / in referrers).

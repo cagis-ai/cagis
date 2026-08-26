@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from "@nestjs/comm
 import { InjectModel } from "@nestjs/sequelize";
 import { Connector, UsageEvent, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, Org, User } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
+import { assertPublicHttps } from "../common/ssrf";
 import { syncAnthropic, syncWindow } from "./anthropic.poller";
 import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity, listOrgs, fetchOrgGovernance } from "./compliance.poller";
 import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
@@ -59,9 +60,17 @@ export class ConnectorsService {
     }
     const apiKey = String(body?.apiKey || "").trim();
     if (!apiKey) throw new BadRequestException("apiKey required");
+    // A custom baseUrl is a server-side fetch target (the pollers call it). Defense in depth against
+    // SSRF: (1) config-time — reject a non-public/non-https host here (assertPublicHttps, the same
+    // guard webhooks use); (2) request-time — the pollers fetch with redirect:"error", so a public
+    // host can't 302 the server onward to an internal/metadata endpoint. Undefined baseUrl → the
+    // provider's real API base (fine). TODO: route poller fetches through a connect-time IP-validating
+    // client (guardedLookup) to also close DNS-rebind, matching ssrfSafeFetch's rebind protection.
+    const baseUrl = body?.baseUrl ? String(body.baseUrl).trim() : undefined;
+    if (baseUrl) await assertPublicHttps(baseUrl, "Connector base URL");
     const c = await this.connectors.create({
       id: generateId(), orgId, type, name: String(body?.name || TYPES[type].label),
-      configEncrypted: encryptSecret(JSON.stringify({ apiKey, baseUrl: body?.baseUrl || undefined })),
+      configEncrypted: encryptSecret(JSON.stringify({ apiKey, baseUrl })),
       status: "configured", createdAt: new Date(),
     } as any);
     return this.view(c);

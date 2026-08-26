@@ -4,6 +4,11 @@
 import { createHash } from "node:crypto";
 
 export const DETECTORS = [
+  // URL-embedded credentials + Authorization tokens — MUST precede `email` (a dotted-domain host would
+  // otherwise let the email detector partially consume `PASSWORD@host.tld` and leak the userinfo).
+  // Keep identical to platform/apps/api/src/dlp/detectors.ts (detectors-parity.test.mjs enforces it).
+  { id: "url_credentials", category: "secret", rx: /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi },
+  { id: "auth_header", category: "secret", rx: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{16,}={0,2}/g },
   { id: "email", category: "pii", rx: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g },
   // credit_card & ssn run BEFORE phone (order matters — detectors replace sequentially). The phone
   // matcher must not swallow card/SSN/IP shapes; keeping the specific ones first also lets them
