@@ -247,10 +247,10 @@ const sha256 = (s) => createHash("sha256").update(s).digest();
 // A hardcoded fallback would make every sealed token forgeable/decryptable across deployments — fail
 // CLOSED on a weak/absent secret unless this is an explicit local dev run (CAGIS_DEV=1).
 const SEAL_SECRET = GW_SECRET || process.env.SESSION_SECRET || "";
-if ((!SEAL_SECRET || SEAL_SECRET === "cagis-dev-secret" || SEAL_SECRET.length < 16) && process.env.CAGIS_DEV !== "1") {
-  console.error("FATAL: CAGIS_GATEWAY_SECRET/SESSION_SECRET is unset/weak — it seals the OAuth access tokens claude.ai stores. Set a strong value (>=16 chars); local dev only: CAGIS_DEV=1.");
-  process.exit(1);
-}
+// A hardcoded fallback would make every sealed token forgeable/decryptable across deployments. We fail
+// CLOSED on a weak/absent secret — but only at SERVER START (see the isMain guard below), not at import,
+// so unit tests can exercise seal/unseal with the dev fallback key without tripping the exit.
+const SEAL_WEAK = !SEAL_SECRET || SEAL_SECRET === "cagis-dev-secret" || SEAL_SECRET.length < 16;
 const GW_KEY = createHash("sha256").update(SEAL_SECRET || "cagis-dev-secret").digest();
 function seal(s) { const iv = randomBytes(12); const c = createCipheriv("aes-256-gcm", GW_KEY, iv); const ct = Buffer.concat([c.update(String(s), "utf8"), c.final()]); return b64url(Buffer.concat([iv, c.getAuthTag(), ct])); }
 function unseal(blob) { try { const raw = Buffer.from(String(blob || "").replace(/-/g, "+").replace(/_/g, "/"), "base64"); if (raw.length < 29) return null; const d = createDecipheriv("aes-256-gcm", GW_KEY, raw.subarray(0, 12)); d.setAuthTag(raw.subarray(12, 28)); return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString("utf8"); } catch { return null; } }
@@ -345,7 +345,15 @@ server.keepAliveTimeout = 75_000;
 server.headersTimeout = 76_000;
 // Only listen when run directly; importing for tests does not start a server.
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) server.listen(PORT, () => console.log(`[cagis-mcp-gateway] :${PORT} → CAGIS ${CAGIS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
+if (isMain) {
+  // Fail CLOSED on a weak/absent sealing secret (see SEAL_WEAK) — enforced at start, not import, so a
+  // real server never seals OAuth tokens with a hardcoded key. Local dev opts in with CAGIS_DEV=1.
+  if (SEAL_WEAK && process.env.CAGIS_DEV !== "1") {
+    console.error("FATAL: CAGIS_GATEWAY_SECRET/SESSION_SECRET is unset/weak — it seals the OAuth access tokens claude.ai stores. Set a strong value (>=16 chars); local dev only: CAGIS_DEV=1.");
+    process.exit(1);
+  }
+  server.listen(PORT, () => console.log(`[cagis-mcp-gateway] :${PORT} → CAGIS ${CAGIS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
+}
 
 export { seal, unseal, allowedRedirect }; // exported for unit tests
 if (upstream) upstream.listTools().catch((e) => console.warn(`[gateway] upstream warm-up failed (will retry on first call): ${e?.message}`));
