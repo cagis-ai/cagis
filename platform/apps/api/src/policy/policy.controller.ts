@@ -22,6 +22,17 @@ export class PolicyController {
     return this.policy.get(this.orgId(req, org));
   }
 
+  // Deterministic replay (#2): fetch the exact effective-policy snapshot a decision resolved against,
+  // by the policy_hash recorded on that decision — so "why was this allowed on date X" is answerable
+  // from the log even after the live policy has since been edited.
+  @Get("snapshot/:hash")
+  async snapshot(@Req() req: any, @Param("hash") hash: string, @Query("org") org?: string) {
+    const orgId = this.orgId(req, org);
+    const snap = await this.policy.getSnapshot(orgId, String(hash || ""));
+    if (!snap) throw new BadRequestException("no policy snapshot for that hash");
+    return snap;
+  }
+
   @Post("rules")
   async add(@Req() req: any, @Body() b: any) {
     const orgId = this.orgId(req, b?.org);

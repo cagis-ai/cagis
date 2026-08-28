@@ -446,3 +446,34 @@ CREATE TABLE IF NOT EXISTS chain_heads (
 -- SIEM token/key (Splunk HEC token, Datadog API key).
 ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'generic';
 ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS config jsonb;
+
+-- ── Evidence-plane hardening (#1 admin-audit chain · #2 deterministic replay) ────────────────────
+-- #1: extend the tamper-evident hash chain to the ADMIN/config-change trail (audit_logs). The
+-- highest-value records — kill-switch arm/disarm, capability toggles, policy edits, token reveals —
+-- were previously plain, freely UPDATE/DELETE-able rows. Same scheme as `approvals`.
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS seq bigint;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS prev_hash text;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS row_hash text;
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS hash_alg text; -- "hmac-sha256" (keyed) | null → unchained fallback
+CREATE INDEX IF NOT EXISTS audit_logs_org_seq ON audit_logs(org_id, seq);
+CREATE TABLE IF NOT EXISTS audit_chain_heads (
+  org_id     uuid PRIMARY KEY,
+  head_seq   bigint NOT NULL,
+  head_hash  text NOT NULL,
+  updated_at timestamptz DEFAULT now()
+);
+
+-- #2: bind each governance decision to the rule that fired + a content hash of the effective policy
+-- snapshot in force at decision time, and store snapshots content-addressed so a past decision can be
+-- deterministically re-derived after the live policy has changed. content_ver=2 pulls matched_rule_id
+-- + policy_hash into the row hash (legacy rows stay content_ver null / v1 formula).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS matched_rule_id text;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS policy_hash text;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS content_ver integer;
+CREATE TABLE IF NOT EXISTS policy_snapshots (
+  org_id     uuid NOT NULL,
+  hash       text NOT NULL,
+  snapshot   jsonb NOT NULL,
+  created_at timestamptz DEFAULT now(),
+  PRIMARY KEY (org_id, hash)
+);

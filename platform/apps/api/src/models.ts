@@ -78,6 +78,12 @@ export class Approval extends Model {
   @Column(DataType.TEXT) prevHash: string;
   @Column(DataType.TEXT) rowHash: string;
   @Column(DataType.TEXT) hashAlg: string; // "hmac-sha256" (keyed, current) | null → legacy "sha256"
+  // Deterministic replay (#2): the rule that fired + a content hash of the effective policy snapshot in
+  // force at decision time (full snapshot stored in policy_snapshots). content_ver=2 binds both into
+  // rowHash; null (legacy rows) uses the v1 content formula.
+  @Column(DataType.TEXT) matchedRuleId: string;
+  @Column(DataType.TEXT) policyHash: string;
+  @Column(DataType.INTEGER) contentVer: number;
   @Column(DataType.DATE) createdAt: Date;
   @Column(DataType.DATE) resolvedAt: Date;
 }
@@ -323,6 +329,14 @@ export class AuditLog extends Model {
   @Column(DataType.TEXT) resource: string; // optional target (rule id, target user id, provider name…)
   @Column(DataType.JSONB) detail: any; // redacted change summary — NEVER secret values
   @Column(DataType.DATE) ts: Date;
+  // Tamper-evident hash chain over the admin/config-change trail (#1) — same scheme as `approvals`
+  // (per-org monotonic seq, prev_hash → row_hash HMAC linkage), so a privileged actor can't quietly
+  // alter/delete a config-change record to cover their tracks. Anchored in audit_chain_heads. Null on
+  // rows that failed to chain (recorded unchained rather than lost — a dropped-write alert fires).
+  @Column(DataType.BIGINT) seq: number;
+  @Column(DataType.TEXT) prevHash: string;
+  @Column(DataType.TEXT) rowHash: string;
+  @Column(DataType.TEXT) hashAlg: string;
 }
 
 // MCP gateway OAuth authorization codes (short-lived, one-time). Persisted so the OAuth flow
@@ -401,4 +415,26 @@ export class ChainHead extends Model {
   @Column(DataType.DATE) updatedAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead];
+// Head anchor for the admin/config-change audit chain (#1) — separate table from the approvals chain's
+// chain_heads so the two chains never contend, each with its own monotonic per-org head.
+@Table({ tableName: "audit_chain_heads", timestamps: false, underscored: true })
+export class AuditChainHead extends Model {
+  @PrimaryKey @Column(DataType.UUID) orgId: string;
+  @Column(DataType.BIGINT) headSeq: number;
+  @Column(DataType.TEXT) headHash: string;
+  @Column(DataType.DATE) updatedAt: Date;
+}
+
+// Content-addressed snapshot of the effective policy at decision time (#2). Keyed by (org_id, hash);
+// a decision row's policy_hash points here, so the exact rules/risk/threat/kill-switch state that
+// produced a verdict can be re-materialized and the decision deterministically replayed — even after
+// the live policy has since been edited.
+@Table({ tableName: "policy_snapshots", timestamps: false, underscored: true })
+export class PolicySnapshot extends Model {
+  @PrimaryKey @Column(DataType.UUID) orgId: string;
+  @PrimaryKey @Column(DataType.TEXT) hash: string;
+  @Column(DataType.JSONB) snapshot: any;
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot];

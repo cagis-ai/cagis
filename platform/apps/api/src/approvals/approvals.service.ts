@@ -1,45 +1,43 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Approval, User, ChainHead } from "../models";
-import { randomBytes, createHash, createHmac } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { Op } from "sequelize";
 import { WebhooksService } from "../webhooks/webhooks.service";
+import { GENESIS, CHAIN_ALG as SHARED_CHAIN_ALG, hashRow, signCheckpoint } from "../common/chain";
 
 // --- Tamper-evident hash chain over the governance-decision log (per org) ---
-const GENESIS = "0".repeat(64);
-// New rows are KEYED with HMAC-SESSION_SECRET: a DB-only actor (no server secret) can't recompute
-// valid row hashes, so rewriting/forging history is caught — this raises the forgery bar from "DB
-// write access" to "full server-secret compromise". The head anchor stores the HMAC head, so an
-// attempted rewrite mismatches on verify. verify enforces HMAC by SERVER POLICY (it does NOT trust
-// the row's attacker-writable hashAlg column); genuine legacy sha256 rows require a re-key or the
-// opt-in AUDIT_ALLOW_LEGACY_SHA256=1 mode. Note: an in-DB DELETE/TRUNCATE of rows + the anchor is
-// only detectable via the out-of-band signed checkpoint below, not from in-DB state alone.
-export const CHAIN_ALG = "hmac-sha256";
-const hashSecret = () => process.env.SESSION_SECRET || "";
-// A signed checkpoint is emitted to client webhooks (SIEM) every CHECKPOINT_EVERY decisions, giving
-// an out-of-band record of the chain head that a later (even secret-holding) attacker can't
-// retroactively alter in the already-delivered external copy.
-const CHECKPOINT_EVERY = 50;
+// Rows are KEYED (HMAC, see common/chain.ts chainKey): a DB-only actor without the signing secret can't
+// recompute valid row hashes, so rewriting/forging history is caught. verify enforces HMAC by SERVER
+// POLICY (it does NOT trust the row's attacker-writable hashAlg column); genuine legacy sha256 rows
+// require a re-key or the opt-in AUDIT_ALLOW_LEGACY_SHA256=1 mode. An in-DB DELETE/TRUNCATE of rows +
+// the anchor is only detectable via the out-of-band signed checkpoint (now emitted per decision).
+export const CHAIN_ALG = SHARED_CHAIN_ALG;
 
 // The immutable fields whose integrity the chain protects. createdAt is hashed as epoch-ms (round-trips
-// exactly through timestamptz, unlike ISO formatting edge cases).
+// exactly through timestamptz). v2 (content_ver=2) ADDITIONALLY binds the matched rule id + the
+// effective-policy snapshot hash (#2), so "why was this allowed" is itself tamper-evident and the
+// decision is deterministically replayable. v1 (content_ver null — legacy rows) stays byte-identical to
+// the original formula so pre-existing chained rows still verify. content_ver rides INSIDE the hashed
+// payload (the `v` key), so downgrading a v2 row to v1 to strip those fields changes the hash → caught.
 function contentString(a: any): string {
-  return JSON.stringify({
+  const base = {
     id: a.id, orgId: a.orgId, userId: a.userId ?? null, source: a.source ?? null,
     toolName: a.toolName ?? null, subject: a.subject ?? null, risk: a.risk ?? null,
     status: a.status ?? null, decidedBy: a.decidedBy ?? null, reason: a.reason ?? null,
     createdAt: a.createdAt ? new Date(a.createdAt).getTime() : null,
-  });
+  };
+  if (Number(a.contentVer) >= 2) {
+    return JSON.stringify({ v: 2, ...base, matchedRuleId: a.matchedRuleId ?? null, policyHash: a.policyHash ?? null });
+  }
+  return JSON.stringify(base);
 }
 export function computeRowHash(alg: string, prevHash: string, seq: number, a: any): string {
-  const payload = `${a.orgId}|${seq}|${prevHash}|${contentString(a)}`;
-  return alg === "hmac-sha256"
-    ? createHmac("sha256", hashSecret()).update(payload).digest("hex")
-    : createHash("sha256").update(payload).digest("hex");
+  return hashRow(alg, a.orgId, seq, prevHash, contentString(a));
 }
 // Signature over a checkpoint statement — proves CAGIS emitted this head record (authenticity).
 export function checkpointSig(orgId: string, throughSeq: number, headHash: string, ts: string): string {
-  return createHmac("sha256", hashSecret()).update(`${orgId}|${throughSeq}|${headHash}|${ts}`).digest("hex");
+  return signCheckpoint(orgId, throughSeq, headHash, ts);
 }
 
 // Audit-only store for governance decisions. `logAuto` records each policy verdict and
@@ -153,7 +151,7 @@ export class ApprovalsService {
   // per-org tamper-evident hash chain. Serialized per org with a Postgres advisory lock inside a txn
   // so concurrent decisions can't fork the chain. Never throws (fire-and-forget caller); on a chain
   // error the row is still recorded UNCHAINED so no decision is lost.
-  async logAuto(data: { orgId: string; userId: string; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string }) {
+  async logAuto(data: { orgId: string; userId: string; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string; matchedRuleId?: string | null; policyHash?: string | null }) {
     const now = new Date();
     const row: any = {
       id: "ap_" + randomBytes(12).toString("hex"),
@@ -169,11 +167,18 @@ export class ApprovalsService {
       status: data.decision,
       decidedBy: "policy",
       reason: data.reason || null,
+      // #2 — bind the decision to the rule that fired + a content hash of the effective policy in force
+      // at evaluate() time, so a past decision can be deterministically re-derived (the snapshot itself
+      // is stored content-addressed in policy_snapshots). content_ver=2 pulls these into the row hash.
+      matchedRuleId: data.matchedRuleId || null,
+      policyHash: data.policyHash || null,
+      contentVer: 2,
       createdAt: now,
       resolvedAt: now,
     };
     const seqz = this.approvals.sequelize!;
     let committedSeq = 0;
+    let committedHash = "";
     try {
       await seqz.transaction(async (t) => {
         // Serialize per org so two concurrent decisions can't read the same head and fork the chain.
@@ -187,14 +192,20 @@ export class ApprovalsService {
         // detect tail truncation — deleting the newest rows would leave head_seq ahead of the max row.
         await this.chainHeads.upsert({ orgId: data.orgId, headSeq: seq, headHash: rowHash, updatedAt: new Date() }, { transaction: t });
         committedSeq = seq;
+        committedHash = rowHash;
       });
     } catch {
       await this.approvals.create(row).catch(() => {}); // fallback: record unchained rather than lose the decision
     }
-    // Emit an out-of-band signed checkpoint to any subscribed webhook (SIEM) every N decisions.
-    // Fire-and-forget; never blocks or throws on the decision path.
-    if (committedSeq && committedSeq % CHECKPOINT_EVERY === 0) {
-      this.checkpoint(data.orgId).then((cp) => this.webhooks.deliver(data.orgId, "audit.checkpoint", cp)).catch(() => {});
+    // #10 — CONTINUOUS out-of-band anchoring: emit a signed checkpoint on EVERY committed decision (not
+    // every Nth), so a subscribed SIEM holds an append-only record of the head after each row. A later
+    // rewrite is then detectable even by a server-secret holder, against the copy delivered before the
+    // compromise. Built from the in-hand head (no extra DB read); fire-and-forget; no-op with no
+    // subscriber. deliver() is internally rate/health-managed, so a busy chain can't stampede a SIEM.
+    if (committedSeq) {
+      const ts = new Date().toISOString();
+      const cp = { orgId: data.orgId, throughSeq: committedSeq, headHash: committedHash, alg: CHAIN_ALG, ts, sig: checkpointSig(data.orgId, committedSeq, committedHash, ts) };
+      this.webhooks.deliver(data.orgId, "audit.checkpoint", cp).catch(() => {});
     }
   }
 

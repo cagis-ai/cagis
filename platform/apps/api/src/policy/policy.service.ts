@@ -1,15 +1,54 @@
 import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Org, PolicyRule } from "../models";
+import { Org, PolicyRule, PolicySnapshot } from "../models";
 import { generateId } from "../common/crypto";
+import { createHash } from "node:crypto";
 import { scanThreats, worstThreatRisk, topThreat, enforcedThreats, compileCustomThreats, scanCustomThreats, compileSafe, safeTest } from "../dlp/threats";
+
+// Recursively key-sort an object so a snapshot's hash is stable regardless of JSONB key order.
+export function canonical(v: any): any {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object") return Object.keys(v).sort().reduce((o: any, k) => ((o[k] = canonical(v[k])), o), {});
+  return v;
+}
 
 @Injectable()
 export class PolicyService {
   constructor(
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(PolicyRule) private readonly rules: typeof PolicyRule,
+    @InjectModel(PolicySnapshot) private readonly snapshots: typeof PolicySnapshot,
   ) {}
+
+  // The effective policy that governed a decision — everything evaluate() reads. Content-addressed by a
+  // sha256 of its canonical form, so a decision row can pin the EXACT policy in force at that instant and
+  // be deterministically re-derived later, even after the live policy is edited (#2).
+  private snapshotOf(org: any, rules: PolicyRule[]) {
+    const snapshot = canonical({
+      defaultEffect: org?.defaultEffect || "ask",
+      riskPolicy: (org?.riskPolicy as any) || {},
+      threatPolicy: (org?.threatPolicy as any) || {},
+      customThreats: (org?.customThreats as any) || [],
+      killSwitch: org?.killSwitch?.armed ? { armed: true } : { armed: false },
+      rules: rules.map((r) => ({
+        id: r.id, position: r.position, toolPattern: r.toolPattern, subjectPattern: r.subjectPattern,
+        maxRisk: r.maxRisk, effect: r.effect, riskEffects: r.riskEffects || null, enabled: r.enabled,
+      })),
+    });
+    const hash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+    return { hash, snapshot };
+  }
+
+  // Persist a snapshot content-addressed (idempotent — same policy state → same hash → one row).
+  async saveSnapshot(orgId: string, hash: string, snapshot: any) {
+    if (!hash) return;
+    await this.snapshots.findOrCreate({ where: { orgId, hash }, defaults: { orgId, hash, snapshot, createdAt: new Date() } as any }).catch(() => {});
+  }
+
+  async getSnapshot(orgId: string, hash: string) {
+    const s = await this.snapshots.findOne({ where: { orgId, hash } });
+    return s ? { orgId: s.orgId, hash: s.hash, snapshot: s.snapshot, createdAt: s.createdAt } : null;
+  }
 
   // --- custom (admin-authored) behavioral threat rules, per org ---
   async customThreats(orgId: string) {
@@ -139,6 +178,9 @@ export class PolicyService {
   // A rule's maxRisk means "applies only when the request's risk is at or below it".
   async evaluate(orgId: string, input: { toolName?: string; subject?: string; risk?: string }) {
     const org = await this.orgs.findByPk(orgId);
+    const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
+    // #2 — snapshot the exact effective policy this decision resolves against, so it can be replayed.
+    const { hash: policyHash, snapshot: policySnapshot } = this.snapshotOf(org, rules);
     // Emergency stop: when armed, EVERY agent action is denied org-wide, ahead of any rule. Immediate
     // (the hook re-evaluates per call), authoritative, and named in the audit reason.
     const ks = org?.killSwitch as any;
@@ -147,9 +189,9 @@ export class PolicyService {
         decision: "deny",
         matchedRule: { id: "kill_switch", description: ks.reason ? `Emergency stop: ${ks.reason}` : "Emergency stop active — all agent actions are blocked" },
         threats: [] as any[], threat: null as any, effectiveRisk: input.risk || null,
+        policyHash, policySnapshot,
       };
     }
-    const rules = await this.rules.findAll({ where: { orgId }, order: [["position", "ASC"]] });
     const tool = input.toolName || "";
     const subject = input.subject || "";
     // Behavioral threat catalog. A matched threat RAISES the effective risk (never lowers it), so a
@@ -167,7 +209,7 @@ export class PolicyService {
     const effectiveRisk = this.higherRisk(input.risk, worstThreatRisk(enforced));
     const threat = topThreat(threats);
 
-    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, threats, threat, effectiveRisk });
+    const mk = (decision: string, matchedRule: any) => ({ decision, matchedRule, threats, threat, effectiveRisk, policyHash, policySnapshot });
 
     // Resolve the decision at a given risk level: first matching rule (by position) wins, else the
     // org's risk-based auto-decision, else the default.

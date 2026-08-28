@@ -149,6 +149,13 @@ export class GatewayController {
     // drove the gate via the DLP hits above.
     const storedSubject = redactForStorage(String(b?.subject || b?.summary || ""), DETECTORS);
 
+    // #2 — persist the effective-policy snapshot this decision resolved against (content-addressed, so
+    // identical policy state stores once), and bind the decision to the matched rule + snapshot hash in
+    // the chained row below. Together these make the verdict deterministically replayable after the live
+    // policy is edited. Fire-and-forget; no added latency.
+    const policyHash: string | null = (result as any).policyHash || null;
+    if (policyHash) this.policy.saveSnapshot(req.agent.orgId, policyHash, (result as any).policySnapshot).catch(() => {});
+
     // Log every policy decision (allow/deny/ask) to the audit trail — governance requires
     // auditing explicit-approval too. Fire-and-forget, so no added latency.
     this.approvals
@@ -160,6 +167,8 @@ export class GatewayController {
         risk: b?.risk,
         decision,
         reason,
+        matchedRuleId: result.matchedRule?.id || null,
+        policyHash,
       })
       .catch(() => {});
 
@@ -181,7 +190,10 @@ export class GatewayController {
     // so a SIEM can ingest the complete governance trail (allow included), not just blocks/flags. A
     // no-op when no webhook subscribes; fire-and-forget, so it never adds latency to the decision.
     this.webhooks.deliver(req.agent.orgId, "decision.logged", eventPayload).catch(() => {});
-    return { ...result, decision, reason, killSwitch, dlp: rawHits.length ? { hits: rawHits } : undefined };
+    // Don't ship the full policy snapshot back to the endpoint hook — it's stored server-side for replay
+    // and would only bloat the hot-path response (the hook needs the decision, not the whole policy).
+    const { policySnapshot: _snap, ...resultOut } = result as any;
+    return { ...resultOut, decision, reason, killSwitch, dlp: rawHits.length ? { hits: rawHits } : undefined };
   }
 
   // DLP detection ingest for the prompt (UserPromptSubmit) and output (PostToolUse) hooks.
