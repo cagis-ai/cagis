@@ -15,7 +15,7 @@ const AUDIT_ROW = {
 
 // #1 — the admin/config-change audit chain is keyed (HMAC) and tamper-evident, like the approvals chain.
 test("#1 audit rowHash is a keyed HMAC and detects any tampering", () => {
-  process.env.SESSION_SECRET = "test-secret-abcdefghij";
+  process.env.SESSION_SECRET = "test-secret-abcdefghij"; // gitleaks:allow (test fixture, not a real secret)
   delete process.env.CAGIS_CHAIN_KEY;
   const base = computeAuditRowHash("hmac-sha256", "prev", 5, AUDIT_ROW);
   assert.notEqual(base, computeAuditRowHash("sha256", "prev", 5, AUDIT_ROW), "keyed ≠ unkeyed");
@@ -27,21 +27,21 @@ test("#1 audit rowHash is a keyed HMAC and detects any tampering", () => {
 });
 
 test("#1 a DB actor without the signing secret cannot reproduce the audit hash", () => {
-  process.env.SESSION_SECRET = "the-real-secret-0123456789";
+  process.env.SESSION_SECRET = "the-real-secret-0123456789"; // gitleaks:allow (test fixture, not a real secret)
   delete process.env.CAGIS_CHAIN_KEY;
   const authentic = computeAuditRowHash("hmac-sha256", "prev", 7, AUDIT_ROW);
-  process.env.SESSION_SECRET = "attacker-guess-0000000000";
+  process.env.SESSION_SECRET = "attacker-guess-0000000000"; // gitleaks:allow (test fixture, not a real secret)
   assert.notEqual(computeAuditRowHash("hmac-sha256", "prev", 7, AUDIT_ROW), authentic);
 });
 
 // #10 — the chain SIGNING key is CAGIS_CHAIN_KEY, separate from SESSION_SECRET (the at-rest key), and
 // the SAME seam drives both the audit and approvals chains.
 test("#10 chain signing key is separable from SESSION_SECRET (both chains)", () => {
-  process.env.SESSION_SECRET = "session-key-1234567890";
+  process.env.SESSION_SECRET = "session-key-1234567890"; // gitleaks:allow (test fixture, not a real secret)
   delete process.env.CAGIS_CHAIN_KEY;
   const auditWithSession = computeAuditRowHash("hmac-sha256", "p", 1, AUDIT_ROW);
   const apWithSession = computeRowHash("hmac-sha256", "p", 1, { orgId: "o1", id: "d1" });
-  process.env.CAGIS_CHAIN_KEY = "distinct-chain-key-9876543";
+  process.env.CAGIS_CHAIN_KEY = "distinct-chain-key-9876543"; // gitleaks:allow (test fixture, not a real secret)
   assert.notEqual(computeAuditRowHash("hmac-sha256", "p", 1, AUDIT_ROW), auditWithSession, "audit chain uses CAGIS_CHAIN_KEY when set");
   assert.notEqual(computeRowHash("hmac-sha256", "p", 1, { orgId: "o1", id: "d1" }), apWithSession, "approvals chain uses CAGIS_CHAIN_KEY when set");
   delete process.env.CAGIS_CHAIN_KEY;
@@ -51,7 +51,7 @@ test("#10 chain signing key is separable from SESSION_SECRET (both chains)", () 
 // decision's "why" is tamper-evident; legacy v1 rows are byte-identical to the original formula and do
 // NOT include those fields (so pre-existing chains still verify).
 test("#2 content_ver=2 binds matchedRuleId + policyHash into the row hash; v1 unaffected", () => {
-  process.env.SESSION_SECRET = "test-secret-abcdefghij";
+  process.env.SESSION_SECRET = "test-secret-abcdefghij"; // gitleaks:allow (test fixture, not a real secret)
   delete process.env.CAGIS_CHAIN_KEY;
   const v1 = { orgId: "o1", id: "d1", status: "allow", matchedRuleId: "r1", policyHash: "h1" }; // no contentVer → v1
   const v1hash = computeRowHash("hmac-sha256", "p", 1, v1);
