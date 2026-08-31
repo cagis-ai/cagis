@@ -4,7 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge } from "lucide-react";
 
 type NavItem = {
   href: string; label: string; icon: any;
@@ -21,6 +21,7 @@ const GROUPS: NavGroup[] = [
     { href: "/dashboard/my-usage", label: "My usage", icon: LineChart, min: "member" },
   ] },
   { label: "Security", items: [
+    { href: "/dashboard/security-overview", label: "Overview", icon: Gauge },
     { href: "/dashboard/threats", label: "Threats", icon: ShieldAlert },
     { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] },
     { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck, enterprise: true },

@@ -3,6 +3,7 @@ import { AgentTokenGuard } from "../common/agent-token.guard";
 import { JwtGuard } from "../auth/jwt.guard";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 import { SecurityService } from "./security.service";
+import { SecurityAnalyticsService } from "./security-analytics.service";
 
 const SEVERITIES = ["low", "medium", "high", "critical"];
 
@@ -36,7 +37,10 @@ export class SecurityIngestController {
 @Controller("security")
 @UseGuards(JwtGuard)
 export class SecurityController {
-  constructor(private readonly security: SecurityService) {}
+  constructor(
+    private readonly security: SecurityService,
+    private readonly analytics: SecurityAnalyticsService,
+  ) {}
 
   private orgId(req: any, requested?: string): string {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
@@ -51,5 +55,11 @@ export class SecurityController {
       page: q?.page, pageSize: q?.pageSize, kind: q?.kind, severity: q?.severity,
       surface: q?.surface, employee: q?.employee, from: q?.from, to: q?.to,
     });
+  }
+
+  // Consolidated security & compliance posture for the CISO overview page.
+  @Get("analytics")
+  posture(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+    return this.analytics.posture(this.orgId(req, org), Number(days) || 30);
   }
 }
