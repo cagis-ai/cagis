@@ -12,6 +12,10 @@
 x-secrets: &secrets
   SESSION_SECRET: ${SESSION_SECRET:-local-dev-session-secret-0123456789abcdef}
   CAGIS_GATEWAY_SECRET: ${CAGIS_GATEWAY_SECRET:-local-dev-gateway-secret-0123456789}
+  # Keys the tamper-evident audit chain, SEPARATE from SESSION_SECRET (#10). Left unset it falls back
+  # to SESSION_SECRET (still tamper-evident vs a DB-only actor). For real deploys set a distinct value
+  # in a root .env (compose reads it automatically) and keep it STABLE once rows are chained.
+  CAGIS_CHAIN_KEY: ${CAGIS_CHAIN_KEY:-}
 
 services:
   db:

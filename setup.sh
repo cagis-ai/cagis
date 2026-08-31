@@ -45,11 +45,14 @@ if [ -f "$API_ENV" ]; then
   ok "Keeping existing $API_ENV"
 else
   [ -f "$API_ENV_EXAMPLE" ] || die "$API_ENV_EXAMPLE missing — cannot template the API .env"
-  say "Writing $API_ENV (generating SESSION_SECRET + CAGIS_GATEWAY_SECRET)"
+  say "Writing $API_ENV (generating SESSION_SECRET + CAGIS_GATEWAY_SECRET + CAGIS_CHAIN_KEY)"
   tmp="$(mktemp)"
-  # Copy the example but replace the two placeholder secrets with real random values.
+  # Copy the example but replace the placeholder secrets with real random values. CAGIS_CHAIN_KEY is
+  # generated DISTINCT from SESSION_SECRET (it keys the tamper-evident audit chain) and — because this
+  # .env is never overwritten on a re-run — stays STABLE, which the chain requires. One-time by design.
   sed -e "s|^SESSION_SECRET=.*|SESSION_SECRET=$(gen_secret)|" \
       -e "s|^CAGIS_GATEWAY_SECRET=.*|CAGIS_GATEWAY_SECRET=$(gen_secret)|" \
+      -e "s|^CAGIS_CHAIN_KEY=.*|CAGIS_CHAIN_KEY=$(gen_secret)|" \
       "$API_ENV_EXAMPLE" > "$tmp"
   mv "$tmp" "$API_ENV"
   ok "wrote $API_ENV  (DATABASE_URL + API_PORT come from the example; edit if your DB differs)"

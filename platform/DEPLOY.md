@@ -144,13 +144,23 @@ DATABASE_URL=postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis
 API_PORT=8091
 # Generate fresh: openssl rand -hex 32
 # (changing this just forces everyone to log in again — passwords/tokens still work)
-# SESSION_SECRET is also the AES key for connector/provider secrets at rest AND the HMAC key for the
-# tamper-evident audit chain — keep it strong and STABLE (rotating it re-keys those; see note below).
+# SESSION_SECRET signs sessions + is the AES key for connector/provider secrets at rest.
 SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
 
 # Shared secret between the API and the optional gateways (prove "I am the gateway" on /v1/routing,
 # /v1/mcp/oauth). Only needed if you run the LLM/MCP gateways. openssl rand -hex 24
 # CAGIS_GATEWAY_SECRET=PASTE-A-LONG-RANDOM-HEX
+
+# HMAC key for the tamper-evident audit + decision chains, kept SEPARATE from SESSION_SECRET so leaking
+# the at-rest key alone can't forge history. Set once and keep STABLE: rotating it after rows are chained
+# makes them fail verify — re-key (below) or run with AUDIT_ALLOW_LEGACY_SHA256=1 during a transition.
+# Falls back to SESSION_SECRET if unset. openssl rand -hex 32
+CAGIS_CHAIN_KEY=PASTE-A-LONG-RANDOM-HEX
+
+# You don't have to fill these three by hand: `./setup.sh` (local/VM) generates them into the API .env,
+# and `platform/deploy/k8s/gen-secret.sh` writes a fully-filled k8s Secret — both ONE-TIME (they never
+# overwrite, so the keys stay stable). Migrations are always automatic (setup.sh/start.sh apply
+# migrate.sql; on k8s a migrate initContainer runs on every rollout) — no manual DB step.
 
 # --- SSO (OIDC & SAML) — the redirect/landing bases are taken from config, NEVER the Host header ---
 # SSO_REDIRECT_BASE = the API's public base (OIDC redirect_uri = <base>/auth/sso/callback; SAML ACS =

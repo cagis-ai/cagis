@@ -63,6 +63,11 @@ spec:
               valueFrom: { secretKeyRef: { name: cagis-secrets, key: SESSION_SECRET } }
             - name: CAGIS_GATEWAY_SECRET
               valueFrom: { secretKeyRef: { name: cagis-secrets, key: CAGIS_GATEWAY_SECRET } }
+            # Keys the tamper-evident audit/decision chains, separate from SESSION_SECRET (#10).
+            # optional: an existing Secret without this key won't block the pod — the chain falls back
+            # to SESSION_SECRET. Set it (gen-secret.sh does) and keep it STABLE once rows are chained.
+            - name: CAGIS_CHAIN_KEY
+              valueFrom: { secretKeyRef: { name: cagis-secrets, key: CAGIS_CHAIN_KEY, optional: true } }
             # SSO/SAML PUBLIC base URLs used to build redirect/ACS links (only if you use SSO; SSO is
             # enabled per-org in the dashboard). SSO_REDIRECT_BASE = the API's public base = <host>/api
             # (matches the ingress); SSO_WEB_BASE = the dashboard root = <host>.
