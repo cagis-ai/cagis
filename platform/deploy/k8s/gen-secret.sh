@@ -44,6 +44,16 @@ stringData:
   DATABASE_URL: "postgres://cagis:${DB_PW}@cagis-db:5432/cagis"
   SESSION_SECRET: "$(gen)"
   CAGIS_GATEWAY_SECRET: "$(gen)"
+---
+# Audit-chain signing key (#10) in its own Secret. On ArgoCD/GitOps you'd normally let
+# chain-key-bootstrap.yaml auto-generate this instead; here we fill it for a plain `kubectl apply`.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cagis-chain-key
+  namespace: ${NS}
+type: Opaque
+stringData:
   CAGIS_CHAIN_KEY: "$(gen)"
 ---
 apiVersion: v1

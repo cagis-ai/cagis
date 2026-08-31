@@ -157,10 +157,15 @@ SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
 # Falls back to SESSION_SECRET if unset. openssl rand -hex 32
 CAGIS_CHAIN_KEY=PASTE-A-LONG-RANDOM-HEX
 
-# You don't have to fill these three by hand: `./setup.sh` (local/VM) generates them into the API .env,
-# and `platform/deploy/k8s/gen-secret.sh` writes a fully-filled k8s Secret — both ONE-TIME (they never
-# overwrite, so the keys stay stable). Migrations are always automatic (setup.sh/start.sh apply
-# migrate.sql; on k8s a migrate initContainer runs on every rollout) — no manual DB step.
+# You never fill these by hand:
+#   • Local / VM:  `./setup.sh` generates SESSION_SECRET + CAGIS_GATEWAY_SECRET + CAGIS_CHAIN_KEY into
+#     the API .env (one-time — it never overwrites, so they stay stable).
+#   • Kubernetes / ArgoCD:  CAGIS_CHAIN_KEY is auto-generated IN-CLUSTER by chain-key-bootstrap.yaml
+#     (a Job that creates the `cagis-chain-key` Secret once, in an earlier sync-wave than the API, and
+#     never overwrites it — fully declarative, no script). Provide SESSION_SECRET + CAGIS_GATEWAY_SECRET
+#     via your usual Secret flow; `gen-secret.sh` can fill a plain-kubectl secret if you're not on GitOps.
+# Migrations are always automatic (setup.sh/start.sh apply migrate.sql; on k8s a migrate initContainer
+# runs on every rollout) — no manual DB step, ever.
 
 # --- SSO (OIDC & SAML) — the redirect/landing bases are taken from config, NEVER the Host header ---
 # SSO_REDIRECT_BASE = the API's public base (OIDC redirect_uri = <base>/auth/sso/callback; SAML ACS =

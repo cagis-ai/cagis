@@ -41,7 +41,10 @@ kubectl apply -f 00-namespace.yaml
 cp secret.example.yaml secret.yaml && $EDITOR secret.yaml
 kubectl apply -f secret.yaml
 
-# 3. Everything else (Postgres, API, web, gateways, ingress). The API initContainer migrates first.
+# 3. Everything else (Postgres, API, web, gateways, ingress). The API initContainer migrates first, and
+#    chain-key-bootstrap (an earlier sync-wave) auto-generates the audit-chain key (cagis-chain-key
+#    Secret) once — so CAGIS_CHAIN_KEY is NOT something you set. On ArgoCD this all happens on sync;
+#    nothing here is a manual step. (Opt out by deleting chain-key-bootstrap.yaml from kustomization.yaml.)
 kubectl apply -k .
 
 # 4. Create the first admin (run once).

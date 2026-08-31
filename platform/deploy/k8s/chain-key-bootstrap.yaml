@@ -1,0 +1,89 @@
+# Auto-provisions the audit-chain signing key (#10) with ZERO manual steps, GitOps-native — no shell
+# script, no external image. A Job (using the cagis image + the ServiceAccount below) creates a dedicated
+# `cagis-chain-key` Secret ONCE and never overwrites it, so CAGIS_CHAIN_KEY stays stable across ArgoCD
+# syncs. Sync-waves order it BEFORE the API (api.yaml reads the key), which is essential: the API must
+# see the distinct key from the very first chained row, otherwise early rows keyed with SESSION_SECRET
+# and later rows keyed with the new key would fail chain verify.
+#
+# Remove this file from kustomization.yaml if your policy forbids a Secret-creating Job — then either add
+# CAGIS_CHAIN_KEY to your out-of-band cagis-secrets, or omit it (the chain falls back to SESSION_SECRET).
+#
+# NOTE for an EXISTING cluster that already chained rows under SESSION_SECRET: introducing a distinct key
+# makes those older rows fail verify. Deploy this on a FRESH cluster, or re-key first / run the API with
+# AUDIT_ALLOW_LEGACY_SHA256=1 during the transition (see DEPLOY.md).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cagis-chain-key-bootstrap
+  namespace: cagis
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"   # RBAC exists before the Job (wave -1) runs
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cagis-chain-key-bootstrap
+  namespace: cagis
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+rules:
+  # Read ONLY the one secret it manages (to decide create-if-absent)…
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+    resourceNames: ["cagis-chain-key"]
+  # …and create secrets in this namespace (k8s can't scope `create` to a resourceName). Namespace-scoped;
+  # this ServiceAccount can do nothing else.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cagis-chain-key-bootstrap
+  namespace: cagis
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cagis-chain-key-bootstrap
+subjects:
+  - kind: ServiceAccount
+    name: cagis-chain-key-bootstrap
+    namespace: cagis
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cagis-chain-key-bootstrap
+  namespace: cagis
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"                       # runs after RBAC (-2), before the API (0)
+    argocd.argoproj.io/sync-options: Replace=true            # a spec change re-applies cleanly (Jobs are immutable); the run is idempotent
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: chain-key-bootstrap }
+    spec:
+      serviceAccountName: cagis-chain-key-bootstrap
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: bootstrap
+          image: cagis:stack                                 # same image as the API (kustomize rewrites the tag)
+          command: ["node", "scripts/ensure-chain-key.mjs"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: "10m", memory: "32Mi" }
+            limits: { cpu: "250m", memory: "128Mi" }
