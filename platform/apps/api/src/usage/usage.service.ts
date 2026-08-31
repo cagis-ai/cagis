@@ -86,6 +86,14 @@ export class UsageService {
           outcome: String(rec?.outcome || "ok").slice(0, 20), status: int(rec?.status), attempts: int(rec?.attempts) || 1,
           baselineModel: rec?.baseline_model ? String(rec.baseline_model).slice(0, 200) : null,
           error: rec?.error ? String(rec.error).slice(0, 300) : null,
+          // #24 — content-governance summary for this LLM call (injection/DLP counts on prompt + response,
+          // whether it was blocked/redacted): turns the metered call into a governed, auditable trajectory.
+          governance: rec?.governance && typeof rec.governance === "object" ? {
+            promptInjection: int(rec.governance.promptInjection), outputInjection: int(rec.governance.outputInjection),
+            promptSecrets: int(rec.governance.promptSecrets), outputSecrets: int(rec.governance.outputSecrets),
+            promptPii: int(rec.governance.promptPii), outputPii: int(rec.governance.outputPii),
+            blocked: !!rec.governance.blocked, redactedPrompt: !!rec.governance.redactedPrompt,
+          } : null,
         },
       } as any);
     } catch (e: any) {

@@ -21,12 +21,21 @@ import { costFor, isConcreteModel } from "./pricing.mjs";
 import { parseJsonUsage, makeSseScanner, parseOpenAiUsage, makeOpenAiSseScanner } from "./usage-extract.mjs";
 import { CircuitBreaker, applyAlias, withinRate } from "./controls.mjs";
 import { createSpool } from "./spool.mjs";
+// Content governance (#24) — the SAME dependency-free detectors the endpoint hooks + MCP gateway use
+// (kept in parity with the server). Scans the outbound PROMPT and the model RESPONSE so LLM calls are
+// governed + captured as a trajectory, not just metered. Node-built-ins-only → the gateway stays zero-dep.
+import { scanInjection } from "../../../plugin/hooks/injection.mjs";
+import { scanText, redact } from "../../../plugin/hooks/detectors.mjs";
 
 const PORT = Number(process.env.PORT || process.env.CAGIS_LLM_PORT || 8093);
 const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://test-hrms.setupinsaudi.com/cagis/api").replace(/\/+$/, "");
 const GW_SECRET = process.env.CAGIS_GATEWAY_SECRET || ""; // shared with the API; proves "I am the gateway" on /v1/routing
 const CONNECT_TIMEOUT_MS = Number(process.env.CAGIS_LLM_CONNECT_TIMEOUT_MS || 30_000); // first-byte timeout (stream may run long after)
 const MAX_BODY = Number(process.env.CAGIS_LLM_MAX_BODY || 10 * 1024 * 1024); // 10 MB request cap
+const CONTENT_SCAN = process.env.CAGIS_LLM_CONTENT_SCAN !== "0"; // scan prompt + response for injection/DLP (default on)
+const ENFORCE_INJECTION = process.env.CAGIS_LLM_ENFORCE === "1"; // BLOCK a prompt on high/critical injection (default: observe+record)
+const REDACT_PROMPT_SECRETS = process.env.CAGIS_LLM_REDACT_PROMPT_SECRETS === "1"; // strip secrets from the outbound prompt (default: flag only)
+const RESP_SCAN_CAP = Number(process.env.CAGIS_LLM_RESP_SCAN_CAP || 200000); // cap the response text accumulated for scanning
 const POLICY_TTL_MS = 30_000;
 const policyCache = new Map(); // sha256(agentToken) -> { policy, exp }
 // Fast-fail the control-plane fetch when CAGIS is down (else every request eats the 6s timeout).
@@ -153,7 +162,7 @@ const usageSpool = createSpool(sendUsage);
 // error (provider failure / all-failed). Price only when the response carried a model+usage; an
 // error/partial row still records the call (tokens 0) so error rate and retry cost are visible.
 // Durable: a failed POST is spooled and retried, deduped server-side by dedupe_key. Never throws.
-function reportCall(token, provider, { usage, latencyMs, outcome, status, attempts, error, dedupeKey, aliasedFrom }) {
+function reportCall(token, provider, { usage, latencyMs, outcome, status, attempts, error, dedupeKey, aliasedFrom, governance }) {
   const priced = usage && usage.model ? costFor(usage.model, usage) : { costUsd: 0, matched: false };
   // Cost-optimization savings: credit (baseline − actual) only when routing downgraded a REAL model
   // to a cheaper one. The requested name must be a CONCRETE vendor model id (a friendly alias like
@@ -176,6 +185,7 @@ function reportCall(token, provider, { usage, latencyMs, outcome, status, attemp
     cost_usd: priced.costUsd, cost_matched: priced.matched, saved_usd: savedUsd, baseline_model: baselineModel,
     latency_ms: latencyMs || 0, channel: "cli",
     outcome: outcome || "ok", status: status || 0, attempts: attempts || 1, error: error ? String(error).slice(0, 300) : null,
+    governance: governance || null, // #24 — per-call content-governance summary (stored in the trajectory meta)
   };
   usageSpool.report({ token, body }); // fire-and-forget; durably retried on failure
 }
@@ -198,6 +208,77 @@ function readBody(req) {
     req.on("end", () => resolve(Buffer.concat(c)));
     req.on("error", reject);
   });
+}
+
+// ---------- Content governance (#24) ----------
+// Human-authored text from an Anthropic/OpenAI request body (system + message content), for scanning.
+// Recursively collects EVERY string within message content (so injection smuggled into nested blocks —
+// tool_result content, document text, array parts — is seen, not just top-level {text}). Skips the
+// structural `type`/`role` keys. Bounded. Never throws.
+function collectStrings(v, out, skipKeys) {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) collectStrings(x, out, skipKeys);
+  else if (v && typeof v === "object") for (const k of Object.keys(v)) if (!skipKeys || !skipKeys.has(k)) collectStrings(v[k], out, skipKeys);
+}
+const PROMPT_SKIP = new Set(["type", "role"]);
+function extractPromptText(bodyObj) {
+  try {
+    const out = [];
+    if (bodyObj?.system) collectStrings(bodyObj.system, out, PROMPT_SKIP);
+    for (const m of Array.isArray(bodyObj?.messages) ? bodyObj.messages : []) collectStrings(m?.content, out, PROMPT_SKIP);
+    return out.join("\n").slice(0, RESP_SCAN_CAP);
+  } catch { return ""; }
+}
+// The model's OUTPUT text, reconstructed from the raw response so the detectors see the actual words
+// (not the SSE/JSON envelope, which fragments phrases across delta frames and defeats line-bounded
+// injection patterns). Streaming → concat the text deltas; non-streaming → the content/message text.
+function extractResponseText(raw, api, streaming) {
+  try {
+    if (streaming) {
+      const out = [];
+      for (const line of String(raw).split("\n")) {
+        const s = line.trim();
+        if (!s.startsWith("data:")) continue;
+        const payload = s.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        let j; try { j = JSON.parse(payload); } catch { continue; }
+        const t = api === "openai" ? j?.choices?.[0]?.delta?.content : j?.delta?.text;
+        if (typeof t === "string") out.push(t);
+      }
+      return out.join("").slice(0, RESP_SCAN_CAP);
+    }
+    const j = JSON.parse(raw);
+    const parts = api === "openai"
+      ? (j?.choices || []).map((c) => c?.message?.content).filter((x) => typeof x === "string")
+      : (j?.content || []).filter((b) => b?.type === "text" && typeof b.text === "string").map((b) => b.text);
+    return parts.join("\n").slice(0, RESP_SCAN_CAP);
+  } catch { return ""; }
+}
+// Deep-redact secrets in EVERY string value of a parsed request body, preserving JSON structure (redact
+// per-field, never over the serialized JSON — a url-credentials match over compact JSON could otherwise
+// span structural chars and drop/merge fields). redact() returns { text, hits }; we take .text.
+function redactStringsDeep(v) {
+  if (typeof v === "string") { const r = redact(v, ["secret"]); return r && typeof r.text === "string" ? r.text : v; }
+  if (Array.isArray(v)) return v.map(redactStringsDeep);
+  if (v && typeof v === "object") { const o = {}; for (const k of Object.keys(v)) o[k] = redactStringsDeep(v[k]); return o; }
+  return v;
+}
+function dlpCounts(hits) {
+  let secret = 0, pii = 0;
+  for (const h of hits || []) { if (h.category === "secret") secret += h.count || 1; else pii += h.count || 1; }
+  return { secret, pii };
+}
+// Report injection findings to CAGIS (security trail + CISO dashboard). Fire-and-forget, metadata only.
+function reportInjection(token, surface, hits) {
+  if (!token || !hits?.length) return;
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 5000);
+  fetch(CAGIS_BASE + "/v1/security/injection", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-cagis-token": token },
+    body: JSON.stringify({ surface, findings: hits.map((h) => ({ id: h.id, severity: h.severity, count: 1 })) }),
+    signal: ctrl.signal,
+  }).catch(() => {}).finally(() => clearTimeout(t));
 }
 
 const server = createServer(async (req, res) => {
@@ -230,13 +311,39 @@ const server = createServer(async (req, res) => {
   const clientHeaders = { "anthropic-version": req.headers["anthropic-version"], "anthropic-beta": req.headers["anthropic-beta"] };
   // P3b model alias: rewrite a friendly model name (e.g. cagis-fast) per the org's policy.aliases.
   const aliasResult = applyAlias(bodyBuf, policy.aliases);
-  const aliasBody = aliasResult.body;
+  let aliasBody = aliasResult.body;
   const aliasedFrom = aliasResult.aliased?.from || null; // the client's requested (baseline) model when substituted
+  const callId = randomUUID(); // stable idempotency key for this call's usage report(s)
+
+  // #24 — govern the PROMPT before it leaves for the provider: scan the human-authored text for prompt-
+  // injection + secrets, record the finding, and (opt-in) BLOCK a high-risk injection or STRIP secrets.
+  // `gov` is the per-call content-governance trajectory, carried on the usage record below. Fails OPEN.
+  const gov = { promptInjection: 0, promptSecrets: 0, promptPii: 0, outputInjection: 0, outputSecrets: 0, outputPii: 0, blocked: false, redactedPrompt: false };
+  if (CONTENT_SCAN) {
+    try {
+      const promptObj = JSON.parse(aliasBody.toString("utf8"));
+      const ptext = extractPromptText(promptObj);
+      if (ptext) {
+        const inj = scanInjection(ptext) || [];
+        const dc = dlpCounts(scanText(ptext) || []);
+        gov.promptInjection = inj.length; gov.promptSecrets = dc.secret; gov.promptPii = dc.pii;
+        if (inj.length) reportInjection(token, "llm:prompt", inj);
+        if (ENFORCE_INJECTION && inj.some((h) => h.severity === "high" || h.severity === "critical")) {
+          gov.blocked = true;
+          reportCall(token, null, { outcome: "blocked", status: 403, attempts: 0, error: "prompt injection (enforced)", dedupeKey: callId, governance: gov });
+          emitErr(403, "cagis_content_blocked", "CAGIS: this prompt was blocked — it contains prompt-injection indicators.");
+          return;
+        }
+        if (REDACT_PROMPT_SECRETS && dc.secret) {
+          try { aliasBody = Buffer.from(JSON.stringify(redactStringsDeep(promptObj))); gov.redactedPrompt = true; } catch { /* keep original */ }
+        }
+      }
+    } catch { /* not JSON / scan error → forward as-is (fail open) */ }
+  }
   const outBody = api === "openai" ? forceOpenAiStreamUsage(aliasBody) : aliasBody; // + force usage in OpenAI streams
   const defaultOrigin = api === "openai" ? "https://api.openai.com" : "https://api.anthropic.com";
 
   let last = "", attempt = 0;
-  const callId = randomUUID(); // stable idempotency key for this call's usage report(s)
   for (let i = 0; i < chain.length; i++) {
     const provider = chain[i];
     attempt = i + 1;
@@ -256,8 +363,24 @@ const server = createServer(async (req, res) => {
     // Prefer the provider's request-id as the idempotency key (stable across gateway restarts);
     // fall back to our per-call id. Meter exactly once via the `reported` guard.
     const dedupeKey = up.headers.get("request-id") || up.headers.get("x-request-id") || callId;
-    let reported = false;
-    const report = (usage, outcome) => { if (reported) return; reported = true; reportCall(token, provider, { usage, latencyMs: Date.now() - started, outcome, status: up.status, attempts: attempt, error: outcome === "error" ? `HTTP ${up.status}` : null, dedupeKey, aliasedFrom }); };
+    let reported = false, respText = "", respScanned = false;
+    const streaming = ct.includes("text/event-stream");
+    // #24 — scan the model RESPONSE for injection + secrets, record the finding, and carry the counts on
+    // the trajectory. The response is reconstructed to the model's actual OUTPUT TEXT first (SSE deltas /
+    // content text) so the detectors see words, not the JSON/SSE envelope. Detection/telemetry — mid-
+    // stream redaction of the live response is a documented follow-up. Fails OPEN.
+    const scanResponse = () => {
+      if (respScanned || !CONTENT_SCAN || !respText) return; respScanned = true;
+      try {
+        const otext = extractResponseText(respText, api, streaming);
+        if (!otext) return;
+        const inj = scanInjection(otext) || [];
+        const dc = dlpCounts(scanText(otext) || []);
+        gov.outputInjection = inj.length; gov.outputSecrets = dc.secret; gov.outputPii = dc.pii;
+        if (inj.length) reportInjection(token, "llm:output", inj);
+      } catch { /* fail open */ }
+    };
+    const report = (usage, outcome) => { if (reported) return; reported = true; scanResponse(); reportCall(token, provider, { usage, latencyMs: Date.now() - started, outcome, status: up.status, attempts: attempt, error: outcome === "error" ? `HTTP ${up.status}` : null, dedupeKey, aliasedFrom, governance: gov }); };
 
     if (up.status >= 400) {
       // Terminal provider error returned to the client — record it (reliability signal), no tokens.
@@ -267,10 +390,10 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (ct.includes("text/event-stream") && up.body) {
-      // Stream through untouched; observe chunks in parallel to extract usage (no buffering).
+      // Stream through untouched; observe chunks in parallel to extract usage + accumulate for scanning.
       const scanner = api === "openai" ? makeOpenAiSseScanner() : makeSseScanner();
       const s = Readable.fromWeb(up.body);
-      s.on("data", (c) => { try { scanner.push(c.toString("utf8")); } catch { /* ignore scan errors */ } });
+      s.on("data", (c) => { const str = c.toString("utf8"); try { scanner.push(str); } catch { /* ignore scan errors */ } if (CONTENT_SCAN && respText.length < RESP_SCAN_CAP) respText += str; });
       s.on("end", () => report(scanner.result(), "ok"));
       // Upstream errored, or the client disconnected mid-stream: the provider still generated (and
       // billed) whatever streamed so far — record the partial usage rather than dropping it.
@@ -278,9 +401,10 @@ const server = createServer(async (req, res) => {
       res.on("close", () => { if (!reported) report(scanner.result(), "partial"); try { s.destroy(); } catch { /* noop */ } });
       s.pipe(res);
     } else {
-      // Non-streaming JSON (small): read once, forward, then meter from the parsed body.
+      // Non-streaming JSON (small): read once, forward, then meter + scan from the body.
       const text = up.body ? await up.text() : "";
       res.end(text);
+      if (CONTENT_SCAN) respText = text.slice(0, RESP_SCAN_CAP);
       report(api === "openai" ? parseOpenAiUsage(text) : parseJsonUsage(text), "ok");
     }
     return;
@@ -298,4 +422,4 @@ server.headersTimeout = 76_000;
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) server.listen(PORT, () => console.log(`[cagis-llm-gateway] :${PORT} → CAGIS ${CAGIS_BASE}  service-secret=${GW_SECRET ? "set" : "MISSING"}  (Anthropic Messages proxy; fallback on 5xx/429/timeout)`));
 
-export { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage, budgetError }; // exported for unit tests
+export { safeBaseUrl, resolveChain, isRetryable, forceOpenAiStreamUsage, budgetError, extractPromptText, dlpCounts, extractResponseText, redactStringsDeep }; // exported for unit tests
