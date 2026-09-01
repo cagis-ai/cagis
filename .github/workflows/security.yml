@@ -14,6 +14,8 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read # gitleaks-action@v3 lists the PR's commits (GET /pulls/:n/commits) to scope its
+                      # scan; without this the API call 403s and the whole secret gate crashes on every PR.
 
 jobs:
   gitleaks:
