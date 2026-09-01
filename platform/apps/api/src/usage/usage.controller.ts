@@ -92,8 +92,10 @@ export class UsageController {
     return this.usage.selfUsage(req.user.orgId, req.user.sub, u?.email || null, Number(days) || 30);
   }
 
-  // Seat / license utilization (admin all/team, or team lead): provisioned agents vs. those active
-  // in the window → idle-license count. Derived from the roster + usage activity (no seats poller).
+  // Seat / license right-sizing (admin all/team, or team lead): grade each provisioned agent by how
+  // much it's actually used in the window — idle (never), light (a handful of days), active — so
+  // underutilized seats surface as concrete cost-reduction candidates. Derived from the roster + usage
+  // activity (no seats poller). The $ savings is computed client-side from a per-seat license price.
   @Get("usage/seats")
   @UseGuards(JwtGuard)
   async seats(@Req() req: any, @Query("activeDays") activeDays?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
@@ -104,13 +106,33 @@ export class UsageController {
     const provisioned = (roster || [])
       .filter((u: any) => u.hasToken && u.email && (!teamSet || teamSet.has(String(u.email))))
       .map((u: any) => String(u.email));
-    const activeSet = new Set(await this.usage.activeEmails(sc.orgId, days));
-    const idleList = provisioned.filter((e) => !activeSet.has(e));
-    const active = provisioned.length - idleList.length;
+    const activity = await this.usage.usageByEmail(sc.orgId, days, sc.emails);
+    // "Light" = active on very few days: at most ~10% of the window, capped at 7 (min 1). On a 30d
+    // window a dev active on ≤3 days is barely using their agent — a right-size/downgrade candidate,
+    // distinct from a fully-idle seat (reclaim now). Idle + light together = "not using much".
+    const lightMaxDays = Math.min(Math.max(1, Math.round(days * 0.1)), 7);
+    const graded = provisioned.map((email) => {
+      const a = activity.get(email);
+      const activeDays = a?.activeDays || 0;
+      const tier = activeDays === 0 ? "idle" : activeDays <= lightMaxDays ? "light" : "active";
+      return { email, tier, activeDays, events: a?.events || 0, costUsd: a?.costUsd || 0, lastSeen: a?.lastSeen || null };
+    });
+    const idle = graded.filter((g) => g.tier === "idle");
+    const light = graded.filter((g) => g.tier === "light");
+    const active = graded.length - idle.length - light.length;
+    // Reclaim/review list: idle first (safe reclaim), then light (review), each ordered by how little
+    // they use it. Names are only exposed to admins / team leads (the scope() gate above), matching the
+    // existing idleDevelopers treatment.
+    const rank = (t: string) => (t === "idle" ? 0 : 1);
+    const underutilized = [...idle, ...light]
+      .sort((a, b) => rank(a.tier) - rank(b.tier) || a.activeDays - b.activeDays || a.costUsd - b.costUsd)
+      .slice(0, 50);
     return {
-      assigned: provisioned.length, active, idle: idleList.length,
+      assigned: provisioned.length, active, idle: idle.length, light: light.length,
       utilizationPct: provisioned.length ? Math.round((active / provisioned.length) * 100) : 0,
-      activeDays: days, idleDevelopers: idleList.slice(0, 20),
+      activeDays: days, lightMaxDays,
+      idleDevelopers: idle.map((g) => g.email).slice(0, 20), // kept for back-compat
+      underutilized,
     };
   }
 

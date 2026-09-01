@@ -262,6 +262,38 @@ export class UsageService {
     return rows.map((r) => r.userEmail).filter(Boolean);
   }
 
+  // Per-developer activity over the window, keyed by email: event count, spend, distinct ACTIVE DAYS
+  // (calendar days with ≥1 usage row), and last-seen. Active days — not raw event count — is the honest
+  // "how much are they actually using it" signal, since one busy session emits many token rows. Powers
+  // seat right-sizing: idle (0 days) vs light (a handful of days) vs active.
+  async usageByEmail(orgId: string, days = 30, emails: string[] | null = null) {
+    const since = new Date(Date.now() - days * 86400000);
+    const where: any = { orgId, ts: { [Op.gte]: since }, userEmail: { [Op.ne]: null } };
+    if (emails) where.userEmail = { [Op.in]: emails };
+    const dayBucket = fn("date_trunc", "day", col("ts"));
+    const rows: any[] = await this.events.findAll({
+      where,
+      attributes: [
+        "userEmail",
+        [fn("COUNT", literal("*")), "events"],
+        [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"],
+        [fn("COUNT", fn("DISTINCT", dayBucket)), "activeDays"],
+        [fn("MAX", col("ts")), "lastSeen"],
+      ],
+      group: ["userEmail"], raw: true,
+    });
+    const map = new Map<string, { events: number; costUsd: number; activeDays: number; lastSeen: string | null }>();
+    for (const r of rows) {
+      map.set(String(r.userEmail), {
+        events: Number(r.events) || 0,
+        costUsd: Number(Number(r.costUsd || 0).toFixed(6)),
+        activeDays: Number(r.activeDays) || 0,
+        lastSeen: r.lastSeen || null,
+      });
+    }
+    return map;
+  }
+
   // Per-developer rollup ranked by spend — the "who's heavy / who's light" leaderboard.
   // Team-level default lives in the UI; this is the drill-down data. Grouped by user_email
   // (the key shared with the productivity analytics tables).
