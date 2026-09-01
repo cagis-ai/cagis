@@ -151,7 +151,7 @@ export class ApprovalsService {
   // per-org tamper-evident hash chain. Serialized per org with a Postgres advisory lock inside a txn
   // so concurrent decisions can't fork the chain. Never throws (fire-and-forget caller); on a chain
   // error the row is still recorded UNCHAINED so no decision is lost.
-  async logAuto(data: { orgId: string; userId: string; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string; matchedRuleId?: string | null; policyHash?: string | null }) {
+  async logAuto(data: { orgId: string; userId: string; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string; matchedRuleId?: string | null; policyHash?: string | null; sessionId?: string | null; cwd?: string | null }) {
     const now = new Date();
     const row: any = {
       id: "ap_" + randomBytes(12).toString("hex"),
@@ -162,8 +162,8 @@ export class ApprovalsService {
       summary: null,
       subject: data.subject || null,
       risk: data.risk || null,
-      cwd: null,
-      sessionId: null,
+      cwd: data.cwd ? String(data.cwd).slice(0, 500) : null,
+      sessionId: data.sessionId ? String(data.sessionId).slice(0, 200) : null, // #15 — correlate the decision to its session (powers coverage attestation)
       status: data.decision,
       decidedBy: "policy",
       reason: data.reason || null,

@@ -7,6 +7,7 @@ import { DlpService } from "../dlp/dlp.service";
 import { UsersService } from "../users/users.service";
 import { UsageService } from "../usage/usage.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
+import { SessionAttestationService } from "../security/session-attestation.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
 import { scanWith, redactForStorage, DETECTORS } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
@@ -44,6 +45,7 @@ export class GatewayController {
     private readonly users: UsersService,
     private readonly usage: UsageService,
     private readonly webhooks: WebhooksService,
+    private readonly attestation: SessionAttestationService,
   ) {}
 
   // The LLM gateway fetches the org's routing policy here (provider keys DECRYPTED). Because that
@@ -94,6 +96,16 @@ export class GatewayController {
   @Post("permissions")
   permissions(@Req() req: any) {
     return this.users.getPermissions(req.agent.orgId);
+  }
+
+  // #3 — session enrollment/heartbeat beacon from the endpoint hook (SessionStart, SessionEnd). Records
+  // that a governed hook IS running for this session, so a later "activity but no gate decisions" state
+  // is detectable as a coverage gap. Best-effort; the hook fires-and-forgets.
+  @Post("session/beacon")
+  async sessionBeacon(@Req() req: any, @Body() b: any) {
+    return this.attestation.beacon(req.agent.orgId, req.agent.id || null, {
+      sessionId: b?.sessionId, source: req.agent.source || b?.source, cwd: b?.cwd, hookVersion: b?.hookVersion, ended: !!b?.ended,
+    });
   }
 
   @Post("policy/evaluate")
@@ -169,8 +181,12 @@ export class GatewayController {
         reason,
         matchedRuleId: result.matchedRule?.id || null,
         policyHash,
+        sessionId: b?.sessionId || null, // #15 — correlate the decision to its session
+        cwd: b?.cwd || null,
       })
       .catch(() => {});
+    // #3 — bump the session's gate-coverage attestation (proves the hook is alive + gating this session).
+    this.attestation.recordDecision(req.agent.orgId, req.agent.id || null, b?.sessionId, req.agent.source, b?.cwd).catch(() => {});
 
     // Emit a governance event to any registered client webhook (Integrations). Fire-and-forget and
     // self-contained (never throws), so a client's endpoint can't add latency to the decision.

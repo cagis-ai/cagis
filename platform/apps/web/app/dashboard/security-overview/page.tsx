@@ -35,6 +35,12 @@ type Posture = {
 };
 type Coverage = { frameworks: { id: string; name: string; full: string; mappedClauses: number; clausesWithEvidence: number }[] };
 type Verify = { ok: boolean; chained?: number; dropped?: number; reason?: string } | null;
+type GateCoverage = {
+  coveragePct: number;
+  sessions: { enrolled: number; gated: number; active: number; ended: number; silent: number };
+  users: { active: number; governed: number; ungoverned: number };
+  gaps: { kind: string; user: string; llmCalls?: number; sessionId?: string; lastActivity?: string; startedAt?: string }[];
+} | null;
 
 const C = { success: "hsl(var(--success))", warning: "hsl(var(--warning))", destructive: "hsl(var(--destructive))", muted: "hsl(var(--muted-foreground))" };
 
@@ -42,6 +48,7 @@ export default function SecurityOverviewPage() {
   const [days, setDays] = useState(30);
   const [d, setD] = useState<Posture | null>(null);
   const [cov, setCov] = useState<Coverage | null>(null);
+  const [gate, setGate] = useState<GateCoverage>(null);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [decChain, setDecChain] = useState<Verify>(null);
@@ -51,11 +58,12 @@ export default function SecurityOverviewPage() {
   const load = useCallback(async () => {
     setLoading(true); setErr("");
     try {
-      const [p, c] = await Promise.all([
+      const [p, c, g] = await Promise.all([
         apiJson<Posture>(`/security/analytics?days=${days}`),
         apiJson<Coverage>(`/compliance/coverage`).catch(() => null),
+        apiJson<GateCoverage>(`/security/coverage?days=${days}`).catch(() => null),
       ]);
-      setD(p); setCov(c);
+      setD(p); setCov(c); setGate(g);
     } catch (e: any) { setErr(e.message || "Failed to load"); }
     finally { setLoading(false); }
   }, [days]);
@@ -144,6 +152,47 @@ export default function SecurityOverviewPage() {
         </CardContent>
       </Card>
 
+      {/* Gate coverage (#3 — bypass detection) */}
+      {gate ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base"><ShieldAlert className="h-4 w-4" /> Gate coverage</CardTitle>
+            <CardDescription>Are agents actually running through CAGIS? A user active on the LLM gateway (or a session that ran) with no gate decisions is a possible bypass.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <MiniStat label="Coverage" value={`${gate.coveragePct}%`} tone={gate.coveragePct >= 90 ? "good" : gate.coveragePct >= 60 ? "warn" : "bad"} />
+              <MiniStat label="Active users" value={fmt(gate.users.active)} sub={`${fmt(gate.users.governed)} governed`} />
+              <MiniStat label="Ungoverned users" value={fmt(gate.users.ungoverned)} tone={gate.users.ungoverned > 0 ? "bad" : "good"} />
+              <MiniStat label="Sessions" value={fmt(gate.sessions.enrolled)} sub={`${fmt(gate.sessions.gated)} gated · ${fmt(gate.sessions.active)} active`} />
+            </div>
+            {gate.gaps.length ? (
+              <div className="rounded-lg border border-destructive/25 bg-destructive/5">
+                <div className="border-b border-destructive/15 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-destructive">Coverage gaps</div>
+                <div className="divide-y divide-border">
+                  {gate.gaps.slice(0, 8).map((g, i) => (
+                    <div key={i} className="flex items-center justify-between px-3 py-2 text-sm">
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="h-3.5 w-3.5 text-destructive" />
+                        <span className="font-medium">{g.user}</span>
+                        <span className="text-muted-foreground">
+                          {g.kind === "ungoverned_user" ? `${fmt(g.llmCalls || 0)} LLM calls, no gate decisions` : "session ran but gated nothing"}
+                        </span>
+                      </span>
+                      <Badge variant={g.kind === "ungoverned_user" ? "destructive" : "warning"}>{g.kind === "ungoverned_user" ? "ungoverned" : "silent session"}</Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-lg border border-success/25 bg-success/5 px-3 py-2 text-sm text-success">
+                <CheckCircle2 className="h-4 w-4" /> No coverage gaps — every active agent is running through the gate.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
       {/* Trends */}
       <Card>
         <CardHeader><CardTitle className="text-base">Decisions over time</CardTitle>
@@ -227,6 +276,17 @@ export default function SecurityOverviewPage() {
           </CardContent>
         </Card>
       ) : null}
+    </div>
+  );
+}
+
+function MiniStat({ label, value, sub, tone = "default" }: { label: string; value: React.ReactNode; sub?: string; tone?: "default" | "good" | "warn" | "bad" }) {
+  const vc = tone === "good" ? "text-success" : tone === "warn" ? "text-warning" : tone === "bad" ? "text-destructive" : "";
+  return (
+    <div className="rounded-lg border border-border px-3 py-2.5">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`mt-0.5 text-xl font-bold tabular-nums ${vc}`}>{value}</div>
+      {sub && <div className="text-[11px] text-muted-foreground">{sub}</div>}
     </div>
   );
 }
