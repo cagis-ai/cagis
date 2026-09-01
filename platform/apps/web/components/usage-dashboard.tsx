@@ -1,7 +1,9 @@
 "use client";
+import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
@@ -14,7 +16,11 @@ export type UsageData = {
   timeseries: { day: string; costUsd: number; inputTokens: number; outputTokens: number; events: number }[];
   leaderboard: { userEmail: string | null; costUsd: number; events: number; inputTokens: number; outputTokens: number }[];
   budget: { enabled?: boolean; over?: boolean; orgSpendUsd?: number; orgLimitUsd?: number | null } | null;
-  seats: { assigned: number; active: number; idle: number; utilizationPct: number; activeDays: number; idleDevelopers: string[] } | null;
+  seats: {
+    assigned: number; active: number; idle: number; light: number; utilizationPct: number;
+    activeDays: number; lightMaxDays: number; idleDevelopers: string[];
+    underutilized: { email: string; tier: "idle" | "light"; activeDays: number; events: number; costUsd: number; lastSeen: string | null }[];
+  } | null;
   value: { hasData: boolean; acceptanceRate: number | null; costPerPr: number | null; costPerCommit: number | null; tokensPerSession: number | null; commits: number; pullRequests: number; developers: number } | null;
   roi: {
     suppressed?: boolean; developers?: number; kMin?: number;
@@ -43,6 +49,15 @@ export function UsageDashboard({
   teams?: { id: string; name: string }[]; teamId?: string; onTeam?: (id: string) => void;
 }) {
   const { summary, timeseries, leaderboard, budget, seats, value, roi } = data;
+  // License $/seat/mo for the reclaim-savings estimate. Client-only (no schema): each org types its own
+  // per-seat price; persisted in localStorage so it survives reloads.
+  const [seatPrice, setSeatPrice] = useState<string>("");
+  useEffect(() => { try { const v = localStorage.getItem("cagis.seatPrice"); if (v != null) setSeatPrice(v); } catch { /* SSR / privacy mode */ } }, []);
+  useEffect(() => { try { localStorage.setItem("cagis.seatPrice", seatPrice); } catch { /* ignore */ } }, [seatPrice]);
+  // Number.isFinite guards both NaN ("abc") and ±Infinity ("1e999", which a type=number input accepts
+  // in exponential form) — otherwise the savings line would render "$∞/mo".
+  const priceRaw = Number(seatPrice);
+  const price = Number.isFinite(priceRaw) && priceRaw > 0 ? priceRaw : 0;
   const models = Object.entries(summary.byModel || {}).sort((a, b) => b[1] - a[1]);
   const maxTok = models.length ? Math.max(...models.map((m) => m[1])) : 0;
   const maxSpend = leaderboard.length ? Math.max(...leaderboard.map((l) => l.costUsd)) : 0;
@@ -246,22 +261,71 @@ export function UsageDashboard({
       {seats && seats.assigned > 0 && (
         <Card>
           <CardContent className="py-5">
-            <div className="mb-4 text-sm font-semibold">Seat utilization <span className="font-normal text-muted-foreground">· provisioned agents active in last {seats.activeDays}d</span></div>
-            <div className="grid grid-cols-3 gap-4">
+            <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-sm font-semibold">Seat right-sizing <span className="font-normal text-muted-foreground">· provisioned agents by activity in last {seats.activeDays}d</span></div>
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                License&nbsp;$/seat/mo
+                <input type="number" min={0} step={1} inputMode="decimal" value={seatPrice} placeholder="e.g. 30"
+                  onChange={(e) => setSeatPrice(e.target.value)}
+                  className="w-24 rounded-md border bg-background px-2 py-1 text-right text-sm text-foreground tabular-nums" />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div><div className="text-2xl font-bold tabular-nums">{fmt(seats.assigned)}</div><div className="text-xs text-muted-foreground">Provisioned</div></div>
               <div><div className="text-2xl font-bold tabular-nums text-success">{fmt(seats.active)}</div><div className="text-xs text-muted-foreground">Active</div></div>
+              <div><div className="text-2xl font-bold tabular-nums text-amber-600">{fmt(seats.light)}</div><div className="text-xs text-muted-foreground">Light · ≤{seats.lightMaxDays}d</div></div>
               <div><div className="text-2xl font-bold tabular-nums text-destructive">{fmt(seats.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
             </div>
+
             <div className="mt-4">
               <div className="mb-1 text-xs text-muted-foreground">{seats.utilizationPct}% utilization</div>
               <div className="h-2 rounded-full bg-secondary"><div className="h-2 rounded-full bg-primary" style={{ width: `${seats.utilizationPct}%` }} /></div>
             </div>
-            {seats.idle > 0 && (
-              <p className="mt-3 text-xs text-muted-foreground">
-                {seats.idle} provisioned agent{seats.idle === 1 ? "" : "s"} with no usage in {seats.activeDays}d — candidates to reclaim.
-                {seats.idleDevelopers.length > 0 && <span className="text-foreground"> {seats.idleDevelopers.slice(0, 8).join(", ")}{seats.idle > 8 ? ` +${seats.idle - 8} more` : ""}.</span>}
-              </p>
+
+            {(seats.idle > 0 || seats.light > 0) && (
+              <div className="mt-4 rounded-lg border bg-secondary/40 p-3">
+                <div className="flex items-start gap-2 text-sm">
+                  <TrendingDown className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                  <div>
+                    {price > 0 ? (
+                      <>
+                        <span className="font-semibold text-foreground">{usd(seats.idle * price)}/mo reclaimable now</span>
+                        <span className="text-muted-foreground"> — {seats.idle} idle seat{seats.idle === 1 ? "" : "s"} with zero usage in {seats.activeDays}d.</span>
+                        {seats.light > 0 && <span className="text-muted-foreground"> Up to <span className="font-medium text-foreground">{usd((seats.idle + seats.light) * price)}/mo</span> if you also cut {seats.light} light seat{seats.light === 1 ? "" : "s"}.</span>}
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">{seats.idle + seats.light} seat{seats.idle + seats.light === 1 ? "" : "s"} ({seats.idle} idle, {seats.light} light) barely using their agent — enter your license $/seat above to estimate monthly savings.</span>
+                    )}
+                  </div>
+                </div>
+              </div>
             )}
+
+            {(seats.underutilized ?? []).length > 0 && (
+              <div className="mt-4 overflow-x-auto">
+                <Table>
+                  <THead><TR className="border-b"><TH>Developer</TH><TH>Status</TH><TH className="text-right">Active days</TH><TH className="text-right">Spend</TH><TH>Last seen</TH><TH>Recommendation</TH></TR></THead>
+                  <TBody>
+                    {(seats.underutilized ?? []).slice(0, 12).map((r) => (
+                      <TR key={r.email}>
+                        <TD className="max-w-[200px] truncate font-medium" title={r.email}>{r.email}</TD>
+                        <TD><Badge variant={r.tier === "idle" ? "destructive" : "warning"}>{r.tier === "idle" ? "Idle" : "Light"}</Badge></TD>
+                        <TD className="text-right tabular-nums">{fmt(r.activeDays)}</TD>
+                        <TD className="text-right tabular-nums">{usd(r.costUsd)}</TD>
+                        <TD className="whitespace-nowrap text-xs text-muted-foreground">{r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : "—"}</TD>
+                        <TD className="text-xs text-muted-foreground">{r.tier === "idle" ? "Reclaim seat" : "Review · downgrade or reclaim"}</TD>
+                      </TR>
+                    ))}
+                  </TBody>
+                </Table>
+                {(seats.underutilized ?? []).length > 12 && <p className="mt-2 text-xs text-muted-foreground">+{(seats.underutilized ?? []).length - 12} more underutilized seat{(seats.underutilized ?? []).length - 12 === 1 ? "" : "s"}.</p>}
+              </div>
+            )}
+
+            <p className="mt-3 text-xs text-muted-foreground">
+              &ldquo;Not using much&rdquo; = active on ≤{seats.lightMaxDays} day{seats.lightMaxDays === 1 ? "" : "s"} of the last {seats.activeDays} (light) or zero (idle). Reclaiming a seat stops its license cost; the estimate assumes your per-seat price. Review light seats before cutting — a quiet month can be PTO or ramp-up.
+            </p>
           </CardContent>
         </Card>
       )}
