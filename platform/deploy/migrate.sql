@@ -477,3 +477,26 @@ CREATE TABLE IF NOT EXISTS policy_snapshots (
   created_at timestamptz DEFAULT now(),
   PRIMARY KEY (org_id, hash)
 );
+
+-- ── Gate-coverage attestation (#3 — detect a stripped/bypassed hook) ─────────────────────────────
+-- Each agent session the endpoint hook enrolls (SessionStart beacon); gate decisions bump the counter.
+-- An enrolled (or clearly-active) session with zero gate decisions is a coverage GAP.
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id               text PRIMARY KEY,          -- orgId:userId:sessionId
+  org_id           uuid NOT NULL,
+  user_id          uuid,
+  session_id       text NOT NULL,
+  source           text,
+  cwd              text,
+  hook_version     text,
+  started_at       timestamptz,
+  last_seen_at     timestamptz,
+  last_decision_at timestamptz,
+  decision_count   bigint NOT NULL DEFAULT 0,
+  ended_at         timestamptz
+);
+CREATE INDEX IF NOT EXISTS agent_sessions_org_seen ON agent_sessions(org_id, last_seen_at);
+
+-- #15 — correlate each governance decision to its session (already sent by the hook; was dropped).
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS session_id text;
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS cwd text;

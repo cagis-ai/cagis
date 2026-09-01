@@ -4,6 +4,7 @@ import { JwtGuard } from "../auth/jwt.guard";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 import { SecurityService } from "./security.service";
 import { SecurityAnalyticsService } from "./security-analytics.service";
+import { SessionAttestationService } from "./session-attestation.service";
 
 const SEVERITIES = ["low", "medium", "high", "critical"];
 
@@ -40,6 +41,7 @@ export class SecurityController {
   constructor(
     private readonly security: SecurityService,
     private readonly analytics: SecurityAnalyticsService,
+    private readonly attestation: SessionAttestationService,
   ) {}
 
   private orgId(req: any, requested?: string): string {
@@ -61,5 +63,12 @@ export class SecurityController {
   @Get("analytics")
   posture(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
     return this.analytics.posture(this.orgId(req, org), Number(days) || 30);
+  }
+
+  // Gate-coverage attestation (#3): enrolled/gated sessions + concrete bypass gaps (ungoverned LLM
+  // users, enrolled-but-silent sessions) — turns a stripped hook into a visible, auditable anomaly.
+  @Get("coverage")
+  coverage(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+    return this.attestation.coverage(this.orgId(req, org), Number(days) || 14);
   }
 }

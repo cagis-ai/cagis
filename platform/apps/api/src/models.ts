@@ -437,4 +437,24 @@ export class PolicySnapshot extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot];
+// Gate-coverage attestation (#3 — detect a stripped/bypassed hook). Each agent session the endpoint hook
+// ENROLLS (a SessionStart beacon) is one row; gate decisions bump decisionCount + lastDecisionAt. A
+// session that enrolled (or whose user is clearly active via the LLM gateway) yet produced no gate
+// decisions is a coverage GAP — a silent bypass turned into a visible, auditable anomaly.
+@Table({ tableName: "agent_sessions", timestamps: false, underscored: true })
+export class AgentSession extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string; // `${orgId}:${userId}:${sessionId}`
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.UUID) userId: string;
+  @Column(DataType.TEXT) sessionId: string;
+  @Column(DataType.TEXT) source: string;      // claude-code | codex | …
+  @Column(DataType.TEXT) cwd: string;
+  @Column(DataType.TEXT) hookVersion: string; // the enrolled hook/plugin build (attestation of what's running)
+  @Column(DataType.DATE) startedAt: Date;
+  @Column(DataType.DATE) lastSeenAt: Date;
+  @Column(DataType.DATE) lastDecisionAt: Date;
+  @Column(DataType.BIGINT) decisionCount: number;
+  @Column(DataType.DATE) endedAt: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession];

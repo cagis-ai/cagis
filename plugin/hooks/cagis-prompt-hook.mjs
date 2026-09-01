@@ -23,6 +23,7 @@ const CFG = loadCfg();
 const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
 const DLP_URL = process.env.CAGIS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
 const SECURITY_URL = process.env.CAGIS_SECURITY_URL || (BASE && `${BASE}/v1/security/injection`) || "http://127.0.0.1:8091/v1/security/injection";
+const BEACON_URL = process.env.CAGIS_BEACON_URL || (BASE && `${BASE}/v1/session/beacon`) || "http://127.0.0.1:8091/v1/session/beacon";
 const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
 const INJECTION_BLOCK = process.env.CAGIS_INJECTION_BLOCK === "1"; // opt-in: hard-block high-severity prompt injection
 
@@ -57,6 +58,9 @@ async function main() {
   const dlpOn = capEnabled(caps, "dlp");
   const gateOn = capEnabled(caps, "gate");
   if (!dlpOn && !gateOn) process.exit(0); // nothing enabled → work as normal
+  // #3 — enroll/heartbeat this session for gate-coverage attestation (so a session that runs but never
+  // gates a tool — a stripped hook — is detectable). Fire-and-forget; gated on the gate capability.
+  if (gateOn && payload.session_id) postJson(BEACON_URL, { sessionId: payload.session_id, cwd: payload.cwd });
   const prompt = payload.prompt || "";
 
   // --- DLP ---
