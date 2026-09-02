@@ -1,18 +1,16 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: cagis
-
 # The long-running resources. `secret.yaml` (from secret.example.yaml) and `jobs.yaml` (the one-shot
 # seed) are applied separately — see README.md — so `kubectl apply -k .` stays re-runnable.
 resources:
   - 00-namespace.yaml
-  - postgres.yaml           # delete this line if you use a managed database
-  - chain-key-bootstrap.yaml  # auto-generates CAGIS_CHAIN_KEY once (delete to opt out — see the file)
+  - postgres.yaml # delete this line if you use a managed database
+  - chain-key-bootstrap.yaml # auto-generates CAGIS_CHAIN_KEY once (delete to opt out — see the file)
   - api.yaml
   - web.yaml
-  - gateways.yaml           # delete this line to skip the optional MCP/LLM gateways
+  - gateways.yaml # delete this line to skip the optional MCP/LLM gateways
   - ingress.yaml
-
 # Every service runs the ONE image (built from the repo Dockerfile) by command override; `name: cagis`
 # matches the `cagis:stack` ref in the manifests, and newName/newTag below rewrite it to the published
 # image. newTag is an IMMUTABLE per-commit tag (sha-<git-sha>) — NOT a moving tag: with the default
@@ -23,4 +21,4 @@ resources:
 images:
   - name: cagis
     newName: rkamle369/hragents
-    newTag: sha-2b5eb3d81b59c40dadff2e01f1018258c2ae8e6c
+    newTag: sha-c79b2388e41f8fcbb844364ad7e90651274d13ee
