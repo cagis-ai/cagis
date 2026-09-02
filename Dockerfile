@@ -44,6 +44,15 @@ RUN mkdir -p /app/downloads \
  && tar -czf /app/downloads/cagis-cli.tar.gz -C /app/plugin hooks .claude-plugin \
  && (cd /app/downloads && sha256sum cagis-cli.tar.gz > cagis-cli.tar.gz.sha256)
 
+# Build provenance baked into the image so GET /healthz reports exactly what's running — turns
+# "did the new build actually roll out?" into one curl. Passed by docker-publish.yml
+# (GIT_SHA=${{ github.sha }}); defaults keep local `docker build` working. Placed last so a new
+# commit only rebuilds this tiny final layer, not the whole runtime image.
+ARG GIT_SHA=dev
+ARG BUILD_TIME=""
+ENV GIT_SHA=$GIT_SHA
+ENV BUILD_TIME=$BUILD_TIME
+
 # API 8091 · web 8090 · MCP gateway 8092 · LLM gateway 8093 (compose maps what it needs).
 EXPOSE 8091 8090 8092 8093
 # DATABASE_URL / SESSION_SECRET / CAGIS_GATEWAY_SECRET are supplied at runtime (-e or compose env).
