@@ -13,13 +13,14 @@ resources:
   - gateways.yaml           # delete this line to skip the optional MCP/LLM gateways
   - ingress.yaml
 
-# Point every service at your published image. Build/push the ONE image from the repo Dockerfile
-# (`docker build -t <registry>/cagis:<tag> .`) and set it here — it runs api/web/mcp-gw/llm-gw by command.
-# `name` matches the ref used in the manifests (cagis:stack); override newName/newTag for your registry.
-# IMPORTANT: `stack` is a MOVING placeholder tag. In production use an IMMUTABLE tag (a version or git
-# SHA) — the manifests rely on the default IfNotPresent pull policy, so a reused tag would NOT re-pull
-# and a redeploy could run a stale image.
+# Every service runs the ONE image (built from the repo Dockerfile) by command override; `name: cagis`
+# matches the `cagis:stack` ref in the manifests, and newName/newTag below rewrite it to the published
+# image. newTag is an IMMUTABLE per-commit tag (sha-<git-sha>) — NOT a moving tag: with the default
+# IfNotPresent pull policy a reused tag would not re-pull, and (the real trap) a moving tag leaves this
+# manifest byte-identical across builds so ArgoCD sees no diff and never rolls. The `pin-and-deploy` job
+# in .github/workflows/docker-publish.yml advances newTag to each merge's sha automatically; the value
+# committed here is just the current known-good build for a manual `kubectl apply -k` / first sync.
 images:
   - name: cagis
-    newName: cagis          # e.g. registry.example.com/cagis
-    newTag: stack           # e.g. v1.0.0  (immutable — do NOT reuse a tag across builds)
+    newName: rkamle369/hragents
+    newTag: sha-2b5eb3d81b59c40dadff2e01f1018258c2ae8e6c

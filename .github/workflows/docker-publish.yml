@@ -45,5 +45,104 @@ jobs:
             rkamle369/hragents:gagis-${{ github.run_id }}
             rkamle369/hragents:gagis-latest
             rkamle369/hragents:latest
+          # Baked into the image → surfaced by GET /healthz (.commit) so a deploy is verifiable.
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            BUILD_TIME=${{ github.event.head_commit.timestamp }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ── Continuous deployment (GitOps) ───────────────────────────────────────────────────────────────
+  # Publishing the image is NOT a deploy: ArgoCD reconciles the git manifest, and pinning a MOVING tag
+  # (cagis:stack / :latest) leaves that manifest byte-identical, so Argo sees no diff and never rolls —
+  # which is exactly how prod drifted days behind main. This job closes the loop: after the image is
+  # pushed, it pins the kustomize image to the IMMUTABLE per-commit tag and commits that back to main.
+  # THAT commit is a real manifest change → ArgoCD auto-sync rolls it out, and the immutable tag forces
+  # a re-pull despite imagePullPolicy: IfNotPresent.
+  #
+  # ASSUMES the ArgoCD Application tracks THIS repo, `main`, path platform/deploy/k8s, with auto-sync on.
+  # If Argo watches a different repo/branch/path, change the checkout/target below. If `main` is
+  # protection-locked against direct pushes, the push step fails loudly — point Argo at an unprotected
+  # env branch instead (ask and I'll wire it). PROD_HEALTHZ_URL (repo variable) overrides the verify URL.
+  pin-and-deploy:
+    name: Pin prod image → ArgoCD
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the one-line image-tag bump back to main
+    # Serialize pins so two closely-spaced merges can't race the push-to-main. This does NOT order runs by
+    # commit topology (build finish order ≠ merge order) — the monotonic guard in the pin step is what
+    # actually prevents an out-of-order older pin from rolling prod backward.
+    concurrency:
+      group: pin-and-deploy-main
+      cancel-in-progress: false
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0 # full history — the monotonic guard needs both the pinned + new commit reachable
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pin the immutable image tag + push (triggers ArgoCD auto-sync)
+        run: |
+          set -euo pipefail
+          NEW="${GITHUB_SHA}"
+          KZ=platform/deploy/k8s/kustomization.yaml
+          CUR="$(yq '.images[] | select(.name == "cagis") | .newTag' "$KZ" | sed 's/^sha-//')"
+          echo "currently pinned: ${CUR:-<none>} · this run: ${NEW:0:12}"
+
+          # Monotonic guard (fixes the silent-rollback defect): only skip when we can PROVE this run's
+          # commit is OLDER than what is already pinned. Build-finish order ≠ merge order, so without this
+          # a slow older build could pin its own sha LAST and roll prod backward with a green pipeline.
+          if [ "$CUR" = "$NEW" ]; then
+            echo "already pinned to this commit — nothing to deploy"; echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
+          fi
+          if git cat-file -e "${CUR}^{commit}" 2>/dev/null && git cat-file -e "${NEW}^{commit}" 2>/dev/null \
+             && git merge-base --is-ancestor "$NEW" "$CUR"; then
+            echo "::notice::${NEW:0:12} is an ancestor of pinned ${CUR:0:12} — refusing to regress prod, skipping"
+            echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
+          fi
+
+          echo "advancing pin ${CUR:0:12} → ${NEW:0:12}"
+          yq -i '(.images[] | select(.name == "cagis")).newName = "rkamle369/hragents"
+                 | (.images[] | select(.name == "cagis")).newTag = "sha-'"$NEW"'"' "$KZ"
+          # Assert the edit actually landed — yq silently no-ops (exit 0) if no image is named 'cagis'
+          # (e.g. after a manifest rename), which would otherwise "succeed" while deploying nothing.
+          GOT="$(yq '.images[] | select(.name == "cagis") | .newTag' "$KZ")"
+          [ "$GOT" = "sha-$NEW" ] || { echo "::error::pin did not apply — no kustomize image named 'cagis' (got '${GOT:-<none>}')"; exit 1; }
+
+          git config user.name  "cagis-ci[bot]"
+          git config user.email "cagis-ci[bot]@users.noreply.github.com"
+          git add "$KZ"
+          git diff --cached --quiet && { echo "no manifest change — nothing to deploy"; echo "SKIP=1" >> "$GITHUB_ENV"; exit 0; }
+          # [skip ci] guards against re-triggering the pipeline (belt-and-suspenders: a GITHUB_TOKEN push
+          # already does not spawn workflow runs; the marker keeps that true if the token is ever swapped).
+          git commit -m "chore(deploy): pin prod to ${NEW:0:12} [skip ci]"
+          # Rebase-retry in case main advanced between checkout and push (e.g. a human hotfix). A rebase
+          # re-runs the guard's intent implicitly: the pin content is this run's sha regardless, and the
+          # guard already refused if this run were older, so replay can only re-assert a not-older pin.
+          for i in 1 2 3; do
+            git push origin main && exit 0
+            echo "push rejected (main advanced) — rebasing (attempt $i/3)"
+            git pull --rebase origin main
+          done
+          echo "::error::failed to push image pin after 3 rebase attempts" >&2
+          exit 1
+      - name: Verify ArgoCD actually rolled the new image
+        if: env.SKIP != '1'
+        env:
+          # Public /healthz reports the running commit (baked into the image). Override host via repo var.
+          URL: ${{ vars.PROD_HEALTHZ_URL || 'https://cagisai.aiatscale.dev/api/healthz' }}
+        run: |
+          set -uo pipefail
+          WANT="${GITHUB_SHA:0:12}"
+          echo "waiting for prod to report commit ${WANT} at ${URL} (ArgoCD sync + rollout)…"
+          for i in $(seq 1 40); do   # 40 × 15s = up to 10 min
+            GOT="$(curl -fsS --max-time 10 "$URL" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null || true)"
+            echo "  [$i/40] healthz.commit=${GOT:-<unreachable>}"
+            [ "$GOT" = "$WANT" ] && { echo "::notice::prod rolled to ${WANT} ✓"; exit 0; }
+            sleep 15
+          done
+          echo "::error::prod did not report commit ${WANT} within 10 min — image published + manifest pinned, but ArgoCD did not roll it. Check the cagis Application: is auto-sync + self-heal on, and does it track main / platform/deploy/k8s?"
+          exit 1
