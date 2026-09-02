@@ -17,6 +17,7 @@ so there's no `setup.sh` to run.
 | `gateways.yaml` | MCP + LLM gateway Deployments + Services (**optional**) |
 | `jobs.yaml` | Standalone `migrate` Job + one-shot `seed` Job (first admin) |
 | `ingress.yaml` | ingress-nginx front door → `https://<host>/` (API at `/api`) |
+| `seed-demo.yaml` | Optional demo-tenant seed Job (sync-wave 2). **Inert unless `DEMO_SEED=1` is in the `cagis-seed` Secret** — see below |
 | `kustomization.yaml` | Ties it together + the image override point |
 
 ## How schema + seed work (the setup.sh replacement)
@@ -28,6 +29,14 @@ so there's no `setup.sh` to run.
   Do **not** set `DB_SYNC` on the API — migration is this step.
 - **Seed**: the `cagis-seed` Job runs `seed-admin.mjs` once to create the first org + admin from the
   `cagis-seed` Secret. Idempotent (won't overwrite an existing admin).
+- **Demo tenant (optional)**: `seed-demo.yaml` runs `seed-demo.mjs` at sync-wave 2 to populate ONE
+  fully-featured demo org ("Demo Corp") with realistic dummy data across every dashboard (for
+  walkthroughs). It is **off by default and fail-safe** — it only runs where the `cagis-seed` Secret
+  carries `DEMO_SEED=1`, so the shared base never seeds a demo tenant onto a real cluster by accident.
+  Its approvals/audit rows are hash-chained with the real `cagis-chain-key`, so the tamper-evident
+  verify badges show "verified". Idempotent (no-op once "demo" exists); `DEMO_RESEED=1` rebuilds it. To
+  enable on a demo cluster, add `DEMO_SEED=1` (and optionally `DEMO_ADMIN_PASSWORD`) to the `cagis-seed`
+  Secret; to remove it entirely, drop `seed-demo.yaml` from `kustomization.yaml`.
 
 ## Deploy
 

@@ -11,6 +11,7 @@ resources:
   - web.yaml
   - gateways.yaml # delete this line to skip the optional MCP/LLM gateways
   - ingress.yaml
+  - seed-demo.yaml # one-time, idempotent demo-tenant seed (sync-wave 2); delete to skip on a real cluster
 # Every service runs the ONE image (built from the repo Dockerfile) by command override; `name: cagis`
 # matches the `cagis:stack` ref in the manifests, and newName/newTag below rewrite it to the published
 # image. newTag is an IMMUTABLE per-commit tag (sha-<git-sha>) — NOT a moving tag: with the default
