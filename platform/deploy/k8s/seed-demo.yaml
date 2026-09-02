@@ -1,0 +1,92 @@
+# One-time demo-tenant seed, run by ArgoCD. Populates ONE fully-featured demo org ("Demo Corp", slug
+# "demo") with realistic dummy data across EVERY dashboard — approvals, threats, DLP, usage/cost, seat
+# right-sizing, gate-coverage, adoption, cc-analytics, inventory, teams, audit — so the product can be
+# demoed without wiring real agents.
+#
+# SAFE BY DEFAULT: this Job is inert unless the cluster opts in — the seed script only runs when
+# DEMO_SEED=1, and DEMO_SEED is read from the OPTIONAL cagis-seed Secret (absent → the script skips).
+# So the shared base never seeds a demo tenant onto a real cluster by accident. ENABLE on a demo cluster:
+#   kubectl -n cagis create secret generic cagis-seed \
+#     --from-literal=DEMO_SEED=1 --from-literal=DEMO_ADMIN_PASSWORD='pick-a-demo-password'
+# then let ArgoCD sync (or `kubectl -n cagis delete job cagis-seed-demo` to force a re-run).
+#
+# ONE-TIME / IDEMPOTENT: scripts/seed-demo.mjs no-ops when the "demo" org already exists, so re-running
+# it on every sync is harmless (Replace=true re-applies the immutable Job cleanly). DEMO_RESEED=1 rebuilds
+# the demo data; setting DEMO_ADMIN_PASSWORD (re)applies the demo login even on a re-run.
+#
+# CHAIN-CORRECT: approvals + audit rows are seeded with valid tamper-evident hashes using the SAME
+# cagis-chain-key the API mounts (identical secretKeyRef below), so /approvals/verify + /audit-log/verify
+# show "verified" — not a false tamper alert. Runs at sync-wave 2, i.e. AFTER the DB + migrate + API
+# (wave 0) and the chain-key bootstrap (wave -1).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cagis-seed-demo
+  namespace: cagis
+  labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: seed-demo }
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"               # after DB/migrate/API (wave 0) and chain-key (-1)
+    argocd.argoproj.io/sync-options: Replace=true   # Jobs are immutable; re-apply cleanly on spec change (run is idempotent)
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: cagis, app.kubernetes.io/component: seed-demo }
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false           # never calls the k8s API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: tmp
+          emptyDir: {}                              # writable /tmp so readOnlyRootFilesystem can stay true
+      # Ensure the schema exists (idempotent + advisory-locked) before seeding — safe alongside the API's
+      # own migrate init.
+      initContainers:
+        - name: wait-migrate
+          image: cagis:stack
+          command: ["node", "platform/apps/api/dist/migrate.js"]
+          env:
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: cagis-secrets, key: DATABASE_URL } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          resources:
+            requests: { cpu: "50m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+      containers:
+        - name: seed-demo
+          image: cagis:stack                         # same image as the API (kustomize rewrites the tag)
+          command: ["node", "scripts/seed-demo.mjs"]
+          env:
+            # OFF unless the cluster opts in — optional secret, absent on a base/customer cluster → skip.
+            - name: DEMO_SEED
+              valueFrom: { secretKeyRef: { name: cagis-seed, key: DEMO_SEED, optional: true } }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: cagis-secrets, key: DATABASE_URL } }
+            # MUST match the API's chain key so seeded approval/audit rows verify — identical ref to api.yaml.
+            - name: CAGIS_CHAIN_KEY
+              valueFrom: { secretKeyRef: { name: cagis-chain-key, key: CAGIS_CHAIN_KEY, optional: true } }
+            # Fallback the chain-key resolver also honors (if the chain is keyed off SESSION_SECRET instead).
+            - name: SESSION_SECRET
+              valueFrom: { secretKeyRef: { name: cagis-secrets, key: SESSION_SECRET, optional: true } }
+            # Optional stable demo login; if absent a random password is generated + printed in the Job log.
+            - name: DEMO_ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: cagis-seed, key: DEMO_ADMIN_PASSWORD, optional: true } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          resources:
+            requests: { cpu: "50m", memory: "128Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
