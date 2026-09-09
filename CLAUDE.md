@@ -151,6 +151,7 @@ The scripted lifecycle (all idempotent; details in each script's `--help`):
 | Run (dev) | `./start.sh` | **always** re-applies migrations, then API + web; `--seed`/`--demo`/`--gateways` opt-in |
 | Run (server) | `sudo platform/deploy/systemd/install-systemd.sh` | render+enable `cagis-api`, `cagis-web` units (`--gateways` for the rest) |
 | Front door + TLS | `sudo ./setup-nginx.sh <domain> --email=…` | single-origin nginx vhost + Let's Encrypt cert + sets `NEXT_PUBLIC_API_URL`/`SSO_*` (rebuild web after) |
+| **Deploy updates** | `sudo ./deploy.sh` | pull → migrate → build api+web → chown → restart systemd units → health-check (`--api-only`/`--web-only`/`--deps`) |
 | Bound log disk | `sudo ./setup-logs.sh` | cap the systemd journal + rotate `.run/*.log` + reclaim space (small disks) |
 | Stop | `./stop.sh` (`--db` also stops docker PG) | stop api, web, gateways |
 
