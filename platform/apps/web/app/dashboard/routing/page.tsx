@@ -9,32 +9,58 @@ import { PageHeader } from "@/components/ui/page-header";
 import { X, Plus, Route } from "lucide-react";
 
 type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
-type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider>; aliases: Record<string, string> };
+type Policy = { enabled: boolean; primary: string; fallback: string[]; providers: Record<string, Provider>; aliases: Record<string, string>; inherits?: boolean };
 const EMPTY: Policy = { enabled: false, primary: "", fallback: [], providers: {}, aliases: {} };
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 const LLM = API.replace(/\/api\/?$/, "/llm"); // CAGIS LLM gateway base (sibling of the API path)
 const defaultBase = (type: string) => (type === "openai" ? "https://api.openai.com" : "https://api.anthropic.com");
+
+// Scope of the policy being edited. The gateway resolves the effective policy per user as
+// user → team → org (most-specific level wins wholesale); this picks WHICH level you're editing.
+type Scope = { kind: "org" } | { kind: "team"; id: string } | { kind: "user"; id: string };
+const routingPath = (s: Scope) => (s.kind === "org" ? "/org/routing" : s.kind === "team" ? `/teams/${s.id}/routing` : `/users/${s.id}/routing`);
+const scopeLabel = (s: Scope) => (s.kind === "org" ? "org" : s.kind === "team" ? "team" : "user");
+const inheritsFrom = (s: Scope) => (s.kind === "user" ? "their team or the org" : "the org"); // what a cleared level falls back to
 
 export default function RoutingPage() {
   const [p, setP] = useState<Policy>(EMPTY);
   const [keys, setKeys] = useState<Record<string, string>>({}); // new/changed provider keys (blank = keep existing)
   const [np, setNp] = useState({ name: "", type: "anthropic", baseUrl: "https://api.anthropic.com", key: "" });
   const [na, setNa] = useState({ from: "", to: "" }); // new model alias (cost optimization)
+  const [scope, setScope] = useState<Scope>({ kind: "org" });
+  const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
+  const [members, setMembers] = useState<{ id: string; username: string; email: string | null }[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
 
-  function load() { apiJson<Policy>("/org/routing").then((d) => setP({ ...EMPTY, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false)); }
-  useEffect(() => { load(); }, []);
+  // Teams + members feed the scope pickers (both admin-scoped). Best-effort — a fetch failure just
+  // leaves that picker empty; the org-level editor still works.
+  useEffect(() => {
+    apiJson<{ id: string; name: string }[]>("/teams").then(setTeams).catch(() => {});
+    apiJson<{ id: string; username: string; email: string | null }[]>("/users").then(setMembers).catch(() => {});
+  }, []);
+
+  function load() { setLoading(true); apiJson<Policy>(routingPath(scope)).then((d) => setP({ ...EMPTY, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false)); }
+  useEffect(() => { setErr(""); setMsg(""); setKeys({}); load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [scope]);
 
   async function save() {
     setSaving(true); setErr(""); setMsg("");
     const providers: any = {};
     for (const [n, pr] of Object.entries(p.providers)) providers[n] = { type: pr.type || "anthropic", baseUrl: pr.baseUrl || "", ...(keys[n]?.trim() ? { key: keys[n].trim() } : {}) };
     try {
-      const r = await apiJson<Policy>("/org/routing", { method: "PUT", body: JSON.stringify({ enabled: p.enabled, primary: p.primary, fallback: p.fallback, providers, aliases: p.aliases }) });
+      const r = await apiJson<Policy>(routingPath(scope), { method: "PUT", body: JSON.stringify({ enabled: p.enabled, primary: p.primary, fallback: p.fallback, providers, aliases: p.aliases }) });
       setP({ ...EMPTY, ...r }); setKeys({}); setMsg("Saved — the gateway picks it up within ~30s.");
+    } catch (e: any) { setErr(e.message); } finally { setSaving(false); }
+  }
+
+  // Clear a team/user override so it falls back to the level above (whole policy inherited).
+  async function resetInherit() {
+    setSaving(true); setErr(""); setMsg("");
+    try {
+      const r = await apiJson<Policy>(routingPath(scope), { method: "PUT", body: JSON.stringify({ inherit: true }) });
+      setP({ ...EMPTY, ...r }); setKeys({}); setMsg(`Cleared — this ${scopeLabel(scope)} now inherits ${inheritsFrom(scope)}.`);
     } catch (e: any) { setErr(e.message); } finally { setSaving(false); }
   }
 
@@ -63,10 +89,37 @@ export default function RoutingPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader icon={Route} title="LLM routing" description="Opt-in model routing for your org: passthrough to your primary provider, with automatic fallback when it's down or rate-limited." />
+      <PageHeader icon={Route} title="LLM routing" description="Opt-in model routing: passthrough to your primary provider, with automatic fallback when it's down or rate-limited. Set a policy for the whole org, a single team (its own key + budget = a cost center), or one developer — the gateway resolves the most-specific one per user (user → team → org)." />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Editing policy for</CardTitle>
+          <CardDescription>Pick the level to configure. A team or developer inherits the level above until you save an override here; the gateway always applies the <b>most-specific</b> configured level for each developer.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2">
+          <select className="h-9 rounded-md border bg-background px-2 text-sm" value={scope.kind}
+            onChange={(e) => { const k = e.target.value as Scope["kind"]; setScope(k === "org" ? { kind: "org" } : k === "team" ? { kind: "team", id: teams[0]?.id || "" } : { kind: "user", id: members[0]?.id || "" }); }}>
+            <option value="org">Whole org (default)</option>
+            <option value="team" disabled={!teams.length}>A team{teams.length ? "" : " — none yet"}</option>
+            <option value="user" disabled={!members.length}>A developer</option>
+          </select>
+          {scope.kind === "team" && (
+            <select className="h-9 rounded-md border bg-background px-2 text-sm max-w-[16rem]" value={scope.id} onChange={(e) => setScope({ kind: "team", id: e.target.value })}>
+              {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          )}
+          {scope.kind === "user" && (
+            <select className="h-9 rounded-md border bg-background px-2 text-sm max-w-[20rem]" value={scope.id} onChange={(e) => setScope({ kind: "user", id: e.target.value })}>
+              {members.map((m) => <option key={m.id} value={m.id}>{m.username}{m.email ? ` (${m.email})` : ""}</option>)}
+            </select>
+          )}
+          {scope.kind !== "org" && <Badge variant={p.inherits ? "muted" : "primary"}>{p.inherits ? `inheriting ${inheritsFrom(scope)}` : `override active`}</Badge>}
+          {scope.kind !== "org" && !p.inherits && <Button size="sm" variant="outline" disabled={saving} onClick={resetInherit}>Reset to inherit</Button>}
+        </CardContent>
+      </Card>
 
       {loading ? <div className="text-sm text-muted-foreground">Loading…</div> : (
         <>

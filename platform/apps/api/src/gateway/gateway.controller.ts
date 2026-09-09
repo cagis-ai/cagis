@@ -55,12 +55,22 @@ export class GatewayController {
   @Post("routing")
   async routing(@Req() req: any) {
     assertGatewayService(req);
-    const routing = await this.users.getRoutingForGateway(req.agent.orgId);
-    // Attach the current budget verdict so the gateway can block/flag before proxying. Computed off
-    // usage_events (this-calendar-month); the gateway caches the whole policy ~30s, so it's ~30s stale.
-    const budgetPolicy = await this.users.getBudgetPolicy(req.agent.orgId);
-    const { orgUsd, userUsd } = await this.usage.spend(req.agent.orgId, req.agent.email || req.agent.username || null);
-    return { ...routing, budget: this.usage.budgetVerdict(budgetPolicy, orgUsd, userUsd) };
+    const { orgId, id: userId, teamId } = req.agent;
+    // Effective ROUTING for this user: user → team → org, most-specific non-null wins WHOLESALE.
+    const routing = await this.users.getRoutingForGateway(orgId, userId || null, teamId || null);
+    // BUDGETS STACK: the org cap is always enforced, and a team/user override adds a TIGHTER sub-cap
+    // (never a looser one) — so the org ceiling can't be defeated. Each level's `monthlyUsdLimit` is
+    // measured against that level's this-calendar-month spend; the tightest breach wins. The gateway
+    // caches the whole policy ~30s, so budget state is ~30s stale.
+    const orgBudget = await this.users.getBudgetPolicy(orgId);
+    const { team: teamBudget, user: userBudget } = await this.users.overrideBudgets(orgId, userId || null, teamId || null);
+    const { orgUsd, userUsd, teamUsd } = await this.usage.spend(orgId, req.agent.email || req.agent.username || null, teamId || null);
+    const budget = this.usage.combineBudgets([
+      userBudget ? this.usage.budgetVerdict(userBudget, userUsd, userUsd, "user") : null,
+      teamBudget ? this.usage.budgetVerdict(teamBudget, teamUsd, userUsd, "team") : null,
+      this.usage.budgetVerdict(orgBudget, orgUsd, userUsd, "org"),
+    ]);
+    return { ...routing, budget };
   }
 
   // The LLM gateway reports one usage record per proxied model call → a usage_events row
@@ -70,7 +80,7 @@ export class GatewayController {
   @Post("llm/usage")
   async llmUsage(@Req() req: any, @Body() b: any) {
     assertGatewayService(req);
-    await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.email || req.agent.username || null, b || {}, req.agent.id || null);
+    await this.usage.recordGatewayUsage(req.agent.orgId, req.agent.email || req.agent.username || null, b || {}, req.agent.id || null, req.agent.teamId || null);
     return { ok: true };
   }
 

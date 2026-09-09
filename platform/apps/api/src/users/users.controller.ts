@@ -198,6 +198,97 @@ export class UsersController {
     return { ok: true, ...res };
   }
 
+  // ── Per-team + per-user LLM routing/budget overrides (hierarchy: user > team > org, most-specific
+  // wins). Same masked-on-read / encrypted-on-write contract as the org endpoints. A PUT body of
+  // `{ inherit: true }` (or an empty override) clears the level so it falls back to the level above. ──
+  private routingAudit = (r: any) => ({ enabled: r?.enabled, primary: r?.primary, providers: Object.keys(r?.providers || {}), inherits: r?.inherits });
+
+  @Get("teams/:id/routing")
+  async getTeamRouting(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getTeamRoutingPolicy(orgId, id);
+  }
+  @Put("teams/:id/routing")
+  async setTeamRouting(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.setTeamRoutingPolicy(orgId, id, b || {});
+    await this.audit.record(orgId, this.actor(req), "team.routing", id, this.routingAudit(res));
+    return { ok: true, ...res };
+  }
+  @Get("teams/:id/budget")
+  async getTeamBudget(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getTeamBudgetPolicy(orgId, id);
+  }
+  @Put("teams/:id/budget")
+  async setTeamBudget(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.setTeamBudgetPolicy(orgId, id, b || {});
+    await this.audit.record(orgId, this.actor(req), "team.budget", id, res);
+    return { ok: true, ...res };
+  }
+
+  // Admin sets/reads any org member's own routing/budget (BYOK on their behalf).
+  @Get("users/:id/routing")
+  async getUserRouting(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getUserRoutingPolicy(orgId, id);
+  }
+  @Put("users/:id/routing")
+  async setUserRouting(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.setUserRoutingPolicy(orgId, id, b || {});
+    await this.audit.record(orgId, this.actor(req), "user.routing", id, this.routingAudit(res));
+    return { ok: true, ...res };
+  }
+  @Get("users/:id/budget")
+  async getUserBudget(@Req() req: any, @Param("id") id: string, @Query("org") org?: string) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, org);
+    if (!orgId) throw new BadRequestException("org required");
+    return this.users.getUserBudgetPolicy(orgId, id);
+  }
+  @Put("users/:id/budget")
+  async setUserBudget(@Req() req: any, @Param("id") id: string, @Body() b: any) {
+    if (!isOrgAdmin(req.user)) throw new ForbiddenException();
+    const orgId = resolveOrg(req.user, b?.org);
+    if (!orgId) throw new BadRequestException("org required");
+    const res = await this.users.setUserBudgetPolicy(orgId, id, b || {});
+    await this.audit.record(orgId, this.actor(req), "user.budget", id, res);
+    return { ok: true, ...res };
+  }
+
+  // Self-service BYOK: a developer configures their OWN provider key + personal budget (My Agent).
+  // Scoped to req.user — a member can only ever touch their own row, never another user's or the org's.
+  @Get("me/routing")
+  getMyRouting(@Req() req: any) { return this.users.getUserRoutingPolicy(req.user.orgId, req.user.sub); }
+  @Put("me/routing")
+  async setMyRouting(@Req() req: any, @Body() b: any) {
+    const res = await this.users.setUserRoutingPolicy(req.user.orgId, req.user.sub, b || {});
+    await this.audit.record(req.user.orgId, this.actor(req), "me.routing", req.user.sub, this.routingAudit(res));
+    return { ok: true, ...res };
+  }
+  @Get("me/budget")
+  getMyBudget(@Req() req: any) { return this.users.getUserBudgetPolicy(req.user.orgId, req.user.sub); }
+  @Put("me/budget")
+  async setMyBudget(@Req() req: any, @Body() b: any) {
+    const res = await this.users.setUserBudgetPolicy(req.user.orgId, req.user.sub, b || {});
+    await this.audit.record(req.user.orgId, this.actor(req), "me.budget", req.user.sub, res);
+    return { ok: true, ...res };
+  }
+
   @Put("org/capabilities")
   async setOrgCaps(@Req() req: any, @Body() b: any) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();

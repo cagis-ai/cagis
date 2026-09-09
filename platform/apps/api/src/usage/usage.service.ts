@@ -66,7 +66,7 @@ export class UsageService {
   // One LLM call proxied by the CAGIS LLM gateway → one usage_events row (source="gateway").
   // Cost is computed gateway-side (pricing table) and passed in; we clamp/validate here. This is
   // the metering feed for the Usage dashboard (and, later, per-org budgets).
-  async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any, userId: string | null = null): Promise<void> {
+  async recordGatewayUsage(orgId: string, userEmail: string | null, rec: any, userId: string | null = null, teamId: string | null = null): Promise<void> {
     const int = (v: any) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; };
     const money = (v: any) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Number(n.toFixed(6)) : 0; };
     const dedupeKey = rec?.dedupe_key ? String(rec.dedupe_key).slice(0, 200) : null;
@@ -76,6 +76,7 @@ export class UsageService {
         provider: String(rec?.providerType || "anthropic").slice(0, 40),
         source: "gateway",
         userId: userId || null,
+        teamId: teamId || null, // denormalized cost-center dimension → powers team-scoped budgets/rollups
         userEmail: userEmail || null,
         model: rec?.model ? String(rec.model).slice(0, 200) : null,
         inputTokens: int(rec?.input_tokens), outputTokens: int(rec?.output_tokens),
@@ -104,36 +105,66 @@ export class UsageService {
     }
   }
 
-  // Spend (USD) this calendar month for the org, and for one user within it. Powers budget checks.
-  async spend(orgId: string, userEmail: string | null): Promise<{ orgUsd: number; userUsd: number; since: Date }> {
+  // Spend (USD) this calendar month for the org, for one user within it, and — when `teamId` is given —
+  // for that whole team (by the denormalized team_id on gateway rows). Powers the org→team→user budgets.
+  async spend(orgId: string, userEmail: string | null, teamId: string | null = null): Promise<{ orgUsd: number; userUsd: number; teamUsd: number; since: Date }> {
     const now = new Date();
     const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     // Budget-authoritative sources only — never self-reported OTLP (forgeable → DoS / double-count).
-    const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since }, source: { [Op.in]: AUTHORITATIVE_COST_SOURCES } }, attributes: ["userEmail", "costUsd"] });
-    let orgUsd = 0, userUsd = 0;
+    const rows = await this.events.findAll({ where: { orgId, ts: { [Op.gte]: since }, source: { [Op.in]: AUTHORITATIVE_COST_SOURCES } }, attributes: ["userEmail", "teamId", "costUsd"] });
+    let orgUsd = 0, userUsd = 0, teamUsd = 0;
     for (const r of rows) {
       const c = Number(r.costUsd || 0);
       orgUsd += c;
       if (userEmail && r.userEmail === userEmail) userUsd += c;
+      if (teamId && String((r as any).teamId) === String(teamId)) teamUsd += c;
     }
-    return { orgUsd, userUsd, since };
+    return { orgUsd, userUsd, teamUsd, since };
   }
 
   // Pure budget decision. `blocked` only when over AND policy.onExceed !== "warn". Returned to the
   // gateway (via /v1/routing) so it can refuse a call before proxying, or just flag it (warn mode).
-  budgetVerdict(policy: any, orgUsd: number, userUsd: number) {
-    if (!policy?.enabled) return { enabled: false, blocked: false, over: false };
-    const orgLimit = Number.isFinite(policy.monthlyUsdLimit) ? policy.monthlyUsdLimit : null;
+  // `scopeUsd` is the spend the top-level `monthlyUsdLimit` is measured against — org / team / user
+  // spend depending on which level the effective budget resolved from (see `scope`); `perUser…` always
+  // measures the calling user. Legacy fields `orgSpendUsd`/`orgLimitUsd` are kept (the org Budgets page
+  // reads them; it only ever calls this at org scope) alongside the scope-neutral `scopeSpendUsd`/`…`.
+  budgetVerdict(policy: any, scopeUsd: number, userUsd: number, scope: "org" | "team" | "user" = "org") {
+    if (!policy?.enabled) return { enabled: false, blocked: false, over: false, scope };
+    const scopeLimit = Number.isFinite(policy.monthlyUsdLimit) ? policy.monthlyUsdLimit : null;
     const userLimit = Number.isFinite(policy.perUserMonthlyUsdLimit) ? policy.perUserMonthlyUsdLimit : null;
-    const orgOver = orgLimit != null && orgUsd >= orgLimit;
+    const scopeOver = scopeLimit != null && scopeUsd >= scopeLimit;
     const userOver = userLimit != null && userUsd >= userLimit;
-    const over = orgOver || userOver;
+    const over = scopeOver || userOver;
     const hardBlock = policy.onExceed !== "warn";
     const round2 = (n: number) => Math.round(n * 100) / 100;
+    const word = scope === "team" ? "Team" : scope === "user" ? "Your" : "Org";
+    const scopeReason = `${word} monthly LLM budget of $${scopeLimit} reached (spent ~$${round2(scopeUsd)}).`;
     return {
-      enabled: true, over, blocked: over && hardBlock, onExceed: hardBlock ? "block" : "warn",
-      reason: over ? (orgOver ? `Org monthly LLM budget of $${orgLimit} reached (spent ~$${round2(orgUsd)}).` : `Your monthly LLM budget of $${userLimit} reached (spent ~$${round2(userUsd)}).`) : null,
-      orgSpendUsd: round2(orgUsd), orgLimitUsd: orgLimit, userSpendUsd: round2(userUsd), userLimitUsd: userLimit,
+      enabled: true, over, blocked: over && hardBlock, onExceed: hardBlock ? "block" : "warn", scope,
+      reason: over ? (scopeOver ? scopeReason : `Your monthly LLM budget of $${userLimit} reached (spent ~$${round2(userUsd)}).`) : null,
+      scopeSpendUsd: round2(scopeUsd), scopeLimitUsd: scopeLimit,
+      orgSpendUsd: round2(scopeUsd), orgLimitUsd: scopeLimit, userSpendUsd: round2(userUsd), userLimitUsd: userLimit,
+    };
+  }
+
+  // Combine per-level budget verdicts into one. Budgets STACK — every configured level (org always,
+  // plus any team/user override) is enforced, so the org ceiling can never be defeated by a looser
+  // team/user cap; the TIGHTEST breach wins. Pass verdicts MOST-SPECIFIC FIRST (user, team, org) so a
+  // breach reports at the most-specific level. `blocked`/`over` are true if ANY level is; a non-breach
+  // result carries the most-specific enabled level's fields (for display).
+  combineBudgets(verdicts: any[]) {
+    const enabled = (verdicts || []).filter((v) => v && v.enabled);
+    if (!enabled.length) return { enabled: false, blocked: false, over: false, scope: "org" as const };
+    const primary = enabled.find((v) => v.blocked) || enabled.find((v) => v.over) || enabled[0];
+    return {
+      enabled: true,
+      over: enabled.some((v) => v.over),
+      blocked: enabled.some((v) => v.blocked),
+      onExceed: primary.onExceed,
+      scope: primary.scope,
+      reason: primary.blocked || primary.over ? primary.reason : null,
+      scopeSpendUsd: primary.scopeSpendUsd, scopeLimitUsd: primary.scopeLimitUsd,
+      orgSpendUsd: primary.orgSpendUsd, orgLimitUsd: primary.orgLimitUsd, userSpendUsd: primary.userSpendUsd, userLimitUsd: primary.userLimitUsd,
     };
   }
 
