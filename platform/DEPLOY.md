@@ -27,7 +27,11 @@ sudo ./setup-nginx.sh cagis.ai --email=you@cagis.ai   # add --www / --gateways a
 # rebuild the web from platform/ (that's where the npm workspaces live), then restart:
 (cd platform && npm run build --workspace @cagis/web) && sudo systemctl restart cagis-web cagis-api
 
-curl -s https://cagis.ai/api/healthz    # {"ok":true,...}
+sudo ./setup-logs.sh                     # cap the systemd journal + rotate logs (recommended on a small disk)
+curl -s https://cagis.ai/api/healthz     # {"ok":true,...}
+
+# Super-admin login (CAGIS_SUPERADMIN=1, on by default) is created once and PRINTED on every restart:
+journalctl -u cagis-api | grep -A6 'SUPER ADMIN' | tail -8    # or read apps/api/.superadmin.json (chmod 600)
 ```
 (You run `provision.sh` and `install-systemd.sh` with `sudo` — they need root — but `setup.sh` as your
 normal user so the build writes into the tree you just took ownership of; `install-systemd.sh` then

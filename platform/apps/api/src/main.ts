@@ -4,6 +4,7 @@ import { getConnectionToken } from "@nestjs/sequelize";
 import { ExpressAdapter, type NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { ensureDevAdmin } from "./dev-admin";
+import { ensureSuperAdmin } from "./ensure-superadmin";
 
 // Log verbosity. CAGIS_DEBUG=1 turns on Nest debug+verbose + request logging + SQL logging (see
 // app.module). LOG_LEVEL can also pick an explicit Nest level set. Default is the normal log/warn/error.
@@ -103,6 +104,8 @@ async function bootstrap() {
 
   // DEV-ONLY: print a usable admin username+password to the log (gated + prod-disabled). See dev-admin.ts.
   await ensureDevAdmin(app);
+  // Platform super-admin: create ONCE, print its stable login on every boot (gated by CAGIS_SUPERADMIN=1).
+  await ensureSuperAdmin(app);
 }
 
 // Only auto-boot when run as the entrypoint (`node dist/main.js`). Importing this module (e.g. the

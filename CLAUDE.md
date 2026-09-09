@@ -151,7 +151,13 @@ The scripted lifecycle (all idempotent; details in each script's `--help`):
 | Run (dev) | `./start.sh` | **always** re-applies migrations, then API + web; `--seed`/`--demo`/`--gateways` opt-in |
 | Run (server) | `sudo platform/deploy/systemd/install-systemd.sh` | render+enable `cagis-api`, `cagis-web` units (`--gateways` for the rest) |
 | Front door + TLS | `sudo ./setup-nginx.sh <domain> --email=…` | single-origin nginx vhost + Let's Encrypt cert + sets `NEXT_PUBLIC_API_URL`/`SSO_*` (rebuild web after) |
+| Bound log disk | `sudo ./setup-logs.sh` | cap the systemd journal + rotate `.run/*.log` + reclaim space (small disks) |
 | Stop | `./stop.sh` (`--db` also stops docker PG) | stop api, web, gateways |
+
+**Super-admin login:** with `CAGIS_SUPERADMIN=1` (default in `.env.example`) the API creates a platform
+`super_admin` **once** and prints its login to the journal on **every** restart (`journalctl -u cagis-api`);
+the password is generated once, saved to `apps/api/.superadmin.json` (chmod 600, gitignored), and **not**
+rotated on restart (`CAGIS_SUPERADMIN_RESET=1` to change it). See `src/ensure-superadmin.ts`.
 
 Secrets (`SESSION_SECRET`, `CAGIS_GATEWAY_SECRET`, `CAGIS_CHAIN_KEY`) are generated **once** into
 `apps/api/.env` by `setup.sh` and must stay **stable** (`CAGIS_CHAIN_KEY` keys the audit chain — rotating it
