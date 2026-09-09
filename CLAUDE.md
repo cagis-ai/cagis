@@ -150,11 +150,13 @@ The scripted lifecycle (all idempotent; details in each script's `--help`):
 | Seed | `./seed.sh` · `./seed.sh --demo` | first org+admin (idempotent) · full "Demo Corp" tenant (needs the API built) |
 | Run (dev) | `./start.sh` | **always** re-applies migrations, then API + web; `--seed`/`--demo`/`--gateways` opt-in |
 | Run (server) | `sudo platform/deploy/systemd/install-systemd.sh` | render+enable `cagis-api`, `cagis-web` units (`--gateways` for the rest) |
+| Front door + TLS | `sudo ./setup-nginx.sh <domain> --email=…` | single-origin nginx vhost + Let's Encrypt cert + sets `NEXT_PUBLIC_API_URL`/`SSO_*` (rebuild web after) |
 | Stop | `./stop.sh` (`--db` also stops docker PG) | stop api, web, gateways |
 
 Secrets (`SESSION_SECRET`, `CAGIS_GATEWAY_SECRET`, `CAGIS_CHAIN_KEY`) are generated **once** into
 `apps/api/.env` by `setup.sh` and must stay **stable** (`CAGIS_CHAIN_KEY` keys the audit chain — rotating it
-after rows are chained fails verify). Reverse proxy + TLS: `platform/deploy/nginx/` + DEPLOY.md §6.
+after rows are chained fails verify). Reverse proxy + TLS is scripted by `setup-nginx.sh` (single origin:
+web `/`, API `/api`; canonical config `platform/deploy/nginx/cagis.conf`, details DEPLOY.md §6).
 Running as **root** works (drop the `sudo` prefixes); `db-init` reaches the local `postgres` superuser via
 `sudo`/`runuser`/`su`, and the systemd services still run as the unprivileged `cagis` user.
 
@@ -193,4 +195,6 @@ tag into `platform/deploy/k8s/kustomization.yaml`; ArgoCD reconciles that. **A d
 | `CAGIS_CHAIN_KEY` | recommended | — | keys the tamper-evident audit chain; falls back to `SESSION_SECRET`; keep **stable** |
 | `API_PORT` / `API_HOST` | opt | — | default `8091` / `127.0.0.1` (set `0.0.0.0` in containers, firewall it) |
 | `PORT` / `CAGIS_API_BASE` | — | ✓ | gateway port + where it reaches the API |
+| `NEXT_PUBLIC_API_URL` | web build | — | public API URL **baked into the web at build time** — rebuild web after changing (`setup-nginx.sh` sets it) |
+| `SSO_REDIRECT_BASE` / `SSO_WEB_BASE` | if SSO | — | public API + web base for OIDC/SAML redirects (`setup-nginx.sh` sets them) |
 | `DB_SYNC=1` | opt | — | fresh-DB/compose schema bootstrap only; prod uses `migrate.sql` |
