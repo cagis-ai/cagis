@@ -159,6 +159,31 @@ else
   ok "Skipping TLS (--no-tls) — terminate HTTPS at your load balancer/CDN"
 fi
 
+# --- gateways: point the MCP gateway at this domain (its OAuth issuer) and start them ------------------
+# install-systemd.sh --gateways installs them DISABLED for review. Passing --gateways here commits to the
+# domain: it sets the MCP gateway's public URL (what claude.ai registers its connector against) and starts
+# both. Without this the OAuth issuer stays at its localhost default and claude.ai's DCR fails.
+if [ "$GATEWAYS" = 1 ]; then
+  if [ -f /etc/systemd/system/cagis-mcp-gateway.service ]; then
+    say "Configuring + starting the gateways for ${DOMAIN}"
+    dropd=/etc/systemd/system/cagis-mcp-gateway.service.d
+    run "$SUDO mkdir -p '$dropd'"
+    write_file "$dropd/public-url.conf" <<EOF
+# Set by setup-nginx.sh — the public connector URL claude.ai/Cowork reach this gateway at (OAuth metadata).
+[Service]
+Environment=CAGIS_GATEWAY_PUBLIC_URL=${SCHEME}://${DOMAIN}/mcp
+EOF
+    run "$SUDO systemctl daemon-reload"
+    run "$SUDO systemctl enable --now cagis-mcp-gateway"
+    ok "cagis-mcp-gateway → ${SCHEME}://${DOMAIN}/mcp (started)"
+    if [ -f /etc/systemd/system/cagis-llm-gateway.service ]; then
+      run "$SUDO systemctl enable --now cagis-llm-gateway"; ok "cagis-llm-gateway started"
+    fi
+  else
+    warn "gateway units not installed — run  ${SUDO:+sudo }platform/deploy/systemd/install-systemd.sh --gateways  first, then re-run this with --gateways."
+  fi
+fi
+
 # --- env changes: the app must know its PUBLIC URL -----------------------------------------------------
 # NEXT_PUBLIC_API_URL is BUILD-TIME for the web; SSO_* are the API's public bases (only used if you enable
 # SSO/SAML, but correct to set now). set_env_var replaces an existing (even commented) line or appends.
@@ -180,22 +205,33 @@ set_env_var "$API_ENV" SSO_WEB_BASE "$WEB_PUBLIC"
 WEB_CHANGED=0; [ "$web_before" != "$API_PUBLIC" ] && WEB_CHANGED=1
 
 printf '\n%s✓ nginx + TLS + env done%s\n\n' "$c_g" "$c_0"
-SU="$([ "$(id -u)" -eq 0 ] || printf 'sudo ')"
+SU=""; [ "$(id -u)" -eq 0 ] || SU="sudo "
+# Precompute the conditional summary lines — a heredoc mishandles nested $()/heredocs, so keep the
+# `cat <<EOF` below to simple ${var} interpolation only.
+GW_ENDPOINTS=""; GW_NEXT=""
+if [ "$GATEWAYS" = 1 ]; then
+  GW_ENDPOINTS="
+  MCP        ${WEB_PUBLIC}/mcp
+  LLM        ${WEB_PUBLIC}/llm"
+  GW_NEXT="  Gateways started. Add the MCP connector in claude.ai → Settings → Connectors → Add custom connector → ${WEB_PUBLIC}/mcp
+  Check:     curl -s ${WEB_PUBLIC}/mcp/.well-known/oauth-authorization-server
+"
+fi
+REBUILD_MSG=""
+if [ "$WEB_CHANGED" = 1 ]; then
+  REBUILD_MSG="⚠  NEXT_PUBLIC_API_URL changed — it is baked into the web at BUILD time, so REBUILD + restart the web
+   (run from platform/ — that's where the npm workspaces live):
+     (cd platform && npm run build --workspace @cagis/web)     (needs ~1-2 GB RAM — add swap first if OOM-killed)
+"
+fi
 cat <<EOF
 Public URLs:
   Dashboard  ${WEB_PUBLIC}
-  API        ${API_PUBLIC}/healthz$([ "$GATEWAYS" = 1 ] && printf '\n  MCP        %s/mcp\n  LLM        %s/llm' "$WEB_PUBLIC" "$WEB_PUBLIC")
+  API        ${API_PUBLIC}/healthz${GW_ENDPOINTS}
 
-$([ "$WEB_CHANGED" = 1 ] && cat <<'REBUILD'
-⚠  NEXT_PUBLIC_API_URL changed — it is baked into the web at BUILD time, so REBUILD + restart the web
-   (run from platform/ — that's where the npm workspaces live):
-     (cd platform && npm run build --workspace @cagis/web)     (needs ~1-2 GB RAM — add swap first if OOM-killed)
-REBUILD
-)
-Apply everything:
+${REBUILD_MSG}Apply everything:
   ${c_b}${SU}systemctl restart cagis-api cagis-web${c_0}     (or: ./stop.sh && ./start.sh --prod)
-$([ "$GATEWAYS" = 1 ] && printf '  For the gateways, set CAGIS_GATEWAY_PUBLIC_URL=%s/mcp in the MCP unit, then enable it.\n' "$WEB_PUBLIC")
-Verify:
+${GW_NEXT}Verify:
   ${c_b}curl -s ${API_PUBLIC}/healthz${c_0}     → {"ok":true,...}
 
 Point developer agents at: ${c_b}${API_PUBLIC}${c_0}  (~/.cagis/config.json "apiBase")

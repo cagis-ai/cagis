@@ -34,7 +34,11 @@ const GATE_MODE = (process.env.CAGIS_GATE_MODE || "fast").toLowerCase();
 const GATE_WINDOW_SEC = Math.min(Math.max(Number(process.env.CAGIS_GATE_WINDOW_SEC || 45), 5), 55);
 const UPSTREAM_CMD = process.env.CAGIS_UPSTREAM_CMD || ""; // e.g. "npx -y @modelcontextprotocol/server-filesystem /data"
 const UPSTREAM_ARGS = process.env.CAGIS_UPSTREAM_ARGS || ""; // optional JSON array overriding arg-splitting
-const PUBLIC_URL = String(process.env.CAGIS_GATEWAY_PUBLIC_URL || "https://test-hrms.setupinsaudi.com/cagis/mcp").replace(/\/+$/, ""); // public connector URL (for OAuth metadata)
+// Public connector URL — the OAuth issuer/endpoints advertised to claude.ai (DCR + authorize + token).
+// MUST be the externally-reachable URL of THIS gateway (e.g. https://cagis.ai/mcp). setup-nginx.sh sets
+// it. The default is an obvious localhost value so a missing config fails visibly rather than pointing a
+// customer's connector registration at some other host.
+const PUBLIC_URL = String(process.env.CAGIS_GATEWAY_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
 const REQUIRE_AUTH = process.env.CAGIS_REQUIRE_AUTH !== "0"; // require OAuth/bearer (default on); "0" = open (testing only)
 const GW_SECRET = process.env.CAGIS_GATEWAY_SECRET || ""; // service secret → API-persisted OAuth codes (survive restart / multi-replica)
 const PROTOCOL_VERSION = "2024-11-05";
