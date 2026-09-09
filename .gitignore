@@ -54,3 +54,7 @@ platform/apps/web/public/lindy/
 
 # Generated at web build (prebuild copies plugin/install.sh); source of truth is plugin/install.sh
 platform/apps/web/public/install.sh
+
+# Super-admin credentials (plaintext password) — NEVER commit
+.superadmin.json
+**/.superadmin.json
