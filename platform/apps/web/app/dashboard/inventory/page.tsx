@@ -24,6 +24,7 @@ export default function InventoryPage() {
   const [err, setErr] = useState("");
   const [type, setType] = useState("all");
   const [owner, setOwner] = useState(""); // "" = all employees; otherwise an ownerEmail
+  const [showRemoved, setShowRemoved] = useState(false); // include reconciled-removed (uninstalled/disabled) assets
   const [tick, setTick] = useState(0);    // Refresh bumps this to re-fetch both inventory + usage
 
   // Inventory (devices + assets) — independent of the usage window, so toggling the window never
@@ -47,22 +48,27 @@ export default function InventoryPage() {
   const refresh = () => setTick((t) => t + 1);
 
   const hostById = useMemo(() => Object.fromEntries(devices.map((d) => [d.id, d.hostname])), [devices]);
+  // Split installed (active) from reconciled-removed (removed_at set — a full snapshot no longer listed
+  // it, i.e. uninstalled/disabled). All the primary views work off `active` so counts reflect what's
+  // actually installed; removed assets are shown only via the "Show removed" toggle.
+  const active = useMemo(() => assets.filter((a) => !a.removedAt), [assets]);
+  const removed = useMemo(() => assets.filter((a) => a.removedAt), [assets]);
   // Distinct asset owners, labelled with the resolved name — populates the filter. Keyed on the
   // LOWER-CASED email (option value + `owner` state are lowercased): stored emails aren't normalized
   // to a single case, so the same person can appear with different casing across machines/over time.
   // Matching the backend's case-insensitive name resolution keeps one person as one dropdown entry.
   const owners = useMemo(() => {
     const m = new Map<string, string>(); // lowercased email → display label
-    for (const a of assets) {
+    for (const a of active) {
       if (!a.ownerEmail) continue;
       const key = a.ownerEmail.toLowerCase();
       if (!m.has(key)) m.set(key, a.ownerName ? `${a.ownerName} (${a.ownerEmail})` : a.ownerEmail);
     }
     return [...m.entries()].sort((x, y) => x[1].localeCompare(y[1]));
-  }, [assets]);
+  }, [active]);
   // Narrow to the selected employee first; the type tabs + table then work off that subset so their
   // counts stay consistent with the active employee filter. Compare case-insensitively (see above).
-  const byOwner = useMemo(() => (owner ? assets.filter((a) => a.ownerEmail?.toLowerCase() === owner) : assets), [assets, owner]);
+  const byOwner = useMemo(() => (owner ? active.filter((a) => a.ownerEmail?.toLowerCase() === owner) : active), [active, owner]);
   // If the selected employee disappears after a refresh (e.g. their assets aged out of the fetched
   // window, or the last one was removed), reset the filter so the dropdown, counts, and table don't
   // silently desync. Self-terminating: once owner is cleared the guard is false.
@@ -74,13 +80,16 @@ export default function InventoryPage() {
     for (const a of byOwner) c[a.type] = (c[a.type] || 0) + 1;
     return c;
   }, [byOwner]);
-  const attention = assets.filter((a) => a.riskLevel === "medium" || a.riskLevel === "high").length;
-  const shown = type === "all" ? byOwner : byOwner.filter((a) => a.type === type);
+  const attention = active.filter((a) => a.riskLevel === "medium" || a.riskLevel === "high").length;
+  const base = type === "all" ? byOwner : byOwner.filter((a) => a.type === type);
+  // Removed rows matching the current owner + type filter, appended only when "Show removed" is on.
+  const removedShown = useMemo(() => (showRemoved ? removed.filter((a) => (!owner || a.ownerEmail?.toLowerCase() === owner) && (type === "all" || a.type === type)) : []), [showRemoved, removed, owner, type]);
+  const shown = [...base, ...removedShown];
   const shownDevices = owner ? devices.filter((d) => d.userEmail?.toLowerCase() === owner) : devices;
 
   const STATS = [
     { label: "Devices", value: devices.length, icon: HardDrive },
-    { label: "AI assets", value: assets.length, icon: Boxes },
+    { label: "AI assets", value: active.length, icon: Boxes },
     { label: "Need attention", value: attention, icon: ShieldAlert, accent: attention > 0 },
   ];
 
@@ -129,6 +138,14 @@ export default function InventoryPage() {
             </button>
           ))}
         </div>
+        {removed.length > 0 && (
+          <button
+            onClick={() => setShowRemoved((v) => !v)}
+            className={cn("rounded-md border px-3 py-1.5 text-sm font-medium transition-colors", showRemoved ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary")}
+          >
+            {showRemoved ? "Hide" : "Show"} removed <span className="opacity-60">{removed.length}</span>
+          </button>
+        )}
         {owners.length > 0 && (
           <div className="flex items-end gap-2">
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
@@ -151,9 +168,9 @@ export default function InventoryPage() {
               <THead><TR className="border-b"><TH>Type</TH><TH>Name</TH><TH>Owner</TH><TH>Risk</TH><TH>Source</TH><TH>Device</TH><TH>Last seen</TH></TR></THead>
               <TBody>
                 {shown.map((a) => (
-                  <TR key={a.id}>
+                  <TR key={a.id} className={cn(a.removedAt && "opacity-55")}>
                     <TD><Badge variant="muted">{TYPE_LABEL[a.type] || a.type}</Badge></TD>
-                    <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs text-muted-foreground">via {a.meta.plugin}</span>}</TD>
+                    <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs text-muted-foreground">via {a.meta.plugin}</span>}{a.removedAt && <Badge variant="muted" className="ml-1.5 align-middle">Removed</Badge>}</TD>
                     <TD className="max-w-[180px] truncate text-muted-foreground" title={a.ownerEmail || a.ownerName || ""}>{a.ownerName || a.ownerEmail || "—"}</TD>
                     <TD><Badge variant={riskVariant(a.riskLevel)}>{a.riskLevel || "low"}</Badge></TD>
                     <TD className="text-muted-foreground">{a.source || "—"}</TD>

@@ -66,7 +66,7 @@ export class AssetUsageService {
       // single reclaim candidate — otherwise the count + name list double-count across devices.
       q(`SELECT a.type, a.name, min(a.owner_email) owner_email, count(DISTINCT a.device_id)::int devices
          FROM assets a
-         WHERE a.org_id=:org AND a.type IN ('skill','mcp_server','agent')
+         WHERE a.org_id=:org AND a.type IN ('skill','mcp_server','agent') AND a.removed_at IS NULL
            AND NOT EXISTS (
              SELECT 1 FROM asset_usage_events u
              WHERE u.org_id=a.org_id AND u.ts>=:since AND lower(u.name)=lower(a.name)

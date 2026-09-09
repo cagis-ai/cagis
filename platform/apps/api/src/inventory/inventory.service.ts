@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
+import { Op } from "sequelize";
 import { Device, Asset, User } from "../models";
 import { generateId } from "../common/crypto";
 import { SecurityService } from "../security/security.service";
@@ -95,13 +96,33 @@ export class InventoryService {
         const mergedMeta = a.meta
           ? { ...a.meta, ...(a.meta.sha == null && (existing.meta as any)?.sha ? { sha: (existing.meta as any).sha } : {}) }
           : existing.meta;
-        await this.assets.update({ lastSeenAt: now, riskLevel: risk, meta: mergedMeta }, { where: { id: existing.id } });
+        // removedAt: null — a sighting means it's present again (clears a prior staleness-removal). userId
+        // backfills the reporting user so the sweep below can scope to just this user on a shared host.
+        await this.assets.update({ lastSeenAt: now, riskLevel: risk, meta: mergedMeta, removedAt: null, userId }, { where: { id: existing.id } });
       } else {
-        await this.assets.create({ id: generateId(), orgId, deviceId: device.id, type: a.type, name: a.name, ownerEmail: d.userEmail || null, source: "plugin", riskLevel: risk, firstSeenAt: now, lastSeenAt: now, meta: a.meta || null, createdAt: now } as any);
+        await this.assets.create({ id: generateId(), orgId, deviceId: device.id, userId, type: a.type, name: a.name, ownerEmail: d.userEmail || null, source: "plugin", riskLevel: risk, firstSeenAt: now, lastSeenAt: now, meta: a.meta || null, createdAt: now } as any);
       }
       count++;
     }
-    return { deviceId: device.id, assets: count };
+
+    // Refresh on disable/uninstall — STALENESS-based, not single-snapshot diffing. The inventory hook
+    // re-scans and re-sights EVERY present asset on every session, so an asset whose last_seen has fallen
+    // > STALE_MS behind this fresh device sighting simply hasn't appeared in recent snapshots → it was
+    // uninstalled/disabled. Mark those removed (soft: history + risk survive; a re-sighting above clears
+    // removed_at). Requiring SUSTAINED absence is what makes this safe where snapshot-diffing was not:
+    //  • a single partial/failed category scan only misses an asset ONCE — it re-sights next session and
+    //    never crosses the window, so a bad snapshot can never wrongly wipe inventory;
+    //  • scoped to THIS reporting user (userId) so on a shared host (two users, one hostname → one device
+    //    row) one user's session never sweeps the other's assets — no cross-owner false-removal, no flap.
+    // Residual limit (accepted): if a SINGLE source for a type kept failing for the whole >3d window, that
+    // user's still-installed assets from that source would go stale — the fundamental limit of last_seen
+    // detection; it self-heals on the next clean re-sighting.
+    const STALE_MS = 3 * 86400000; // unseen while the device kept reporting for > 3 days ⇒ removed/disabled
+    const [removed] = await this.assets.update(
+      { removedAt: now },
+      { where: { orgId, deviceId: device.id, userId, removedAt: null as any, lastSeenAt: { [Op.lt]: new Date(now.getTime() - STALE_MS) } } },
+    );
+    return { deviceId: device.id, assets: count, removed: removed || 0 };
   }
 
   async listDevices(orgId: string) {
