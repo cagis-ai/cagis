@@ -33,6 +33,8 @@ test("buildHooksConfig node mode → `node <cagis-bin> hook <name>` commands, no
   assert.equal(hooks.SessionStart[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook inventory');
   assert.equal(hooks.UserPromptSubmit[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook prompt');
   assert.equal(hooks.PostToolUse[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook output');
+  assert.equal(hooks.PostToolUse[1].hooks[0].command, 'node "/c/cagis-bin.mjs" hook usage');
+  assert.equal(hooks.PostToolUse[1].matcher, "Task|Skill|mcp__.*");
   assert.equal(hooks.SessionEnd[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook session-end');
   assert.equal(mcpServers, undefined, "ask_human MCP removed");
   assert.equal(hooks.Notification, undefined, "Slack notify hook removed");

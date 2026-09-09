@@ -2,11 +2,12 @@ import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Q
 import { JwtGuard } from "../auth/jwt.guard";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { InventoryService } from "./inventory.service";
+import { AssetUsageService } from "./asset-usage.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
 
 @Controller()
 export class InventoryController {
-  constructor(private readonly inventory: InventoryService) {}
+  constructor(private readonly inventory: InventoryService, private readonly assetUsage: AssetUsageService) {}
 
   // Ingest from the CAGIS plugin (agent token → org + user).
   @Post("v1/inventory")
@@ -14,6 +15,17 @@ export class InventoryController {
   ingest(@Req() req: any, @Body() b: any) {
     if (!req.agent.capabilities?.inventory) return { deviceId: null, assets: 0 };
     return this.inventory.ingest(req.agent.orgId, req.agent.id, b || {});
+  }
+
+  // Skill/plugin/subagent usage beacon from the CAGIS PostToolUse hook (agent token → org + user).
+  // Gated by the same `inventory` capability as the asset inventory; best-effort, never blocks the hook.
+  @Post("v1/asset-usage")
+  @UseGuards(AgentTokenGuard)
+  usageBeacon(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.inventory) return { ok: false };
+    return this.assetUsage.record(req.agent.orgId, req.agent.id || null, req.agent.email || req.agent.username || null, {
+      kind: b?.kind, name: b?.name, toolName: b?.toolName, source: req.agent.source || b?.source, sessionId: b?.sessionId, cwd: b?.cwd,
+    });
   }
 
   // Dashboard reads (org admin, scoped).
@@ -29,6 +41,14 @@ export class InventoryController {
   assets(@Req() req: any, @Query("type") type?: string, @Query("org") org?: string) {
     const orgId = this.orgId(req, org);
     return this.inventory.listAssets(orgId, type);
+  }
+
+  // Per-user × per-skill/plugin usage rollups + inventory gap analysis (org admin, scoped).
+  @Get("inventory/usage")
+  @UseGuards(JwtGuard)
+  usage(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+    const orgId = this.orgId(req, org);
+    return this.assetUsage.usage(orgId, Number(days) || 30);
   }
 
   private orgId(req: any, requested?: string): string {

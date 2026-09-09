@@ -457,4 +457,20 @@ export class AgentSession extends Model {
   @Column(DataType.DATE) endedAt: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession];
+// First-party skill/plugin/subagent usage event (captured by the CAGIS PostToolUse hook, any plan).
+@Table({ tableName: "asset_usage_events", timestamps: false, underscored: true })
+export class AssetUsageEvent extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.UUID) userId: string;
+  @Column(DataType.TEXT) userEmail: string;
+  @Column(DataType.TEXT) kind: string;      // skill | mcp | subagent
+  @Column(DataType.TEXT) name: string;      // skill name | mcp server | subagent type
+  @Column(DataType.TEXT) toolName: string;  // raw tool name for provenance
+  @Column(DataType.TEXT) source: string;    // claude-code | codex
+  @Column(DataType.TEXT) sessionId: string;
+  @Column(DataType.TEXT) cwd: string;
+  @Column(DataType.DATE) ts: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent];

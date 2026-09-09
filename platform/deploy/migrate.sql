@@ -500,3 +500,24 @@ CREATE INDEX IF NOT EXISTS agent_sessions_org_seen ON agent_sessions(org_id, las
 -- #15 — correlate each governance decision to its session (already sent by the hook; was dropped).
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS session_id text;
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS cwd text;
+
+-- First-party per-user × per-skill/plugin/subagent USAGE events. Captured by the CAGIS PostToolUse hook
+-- (cagis-usage.mjs) on ANY plan — no dependency on the claude.ai Enterprise Analytics connector, and it
+-- covers Claude Code (and Codex) directly. Names are metadata only (never tool args/content). One row
+-- per invocation; the dashboard rolls them up per user and org and joins them to the `assets` inventory
+-- (installed-but-unused / used-but-not-inventoried).
+CREATE TABLE IF NOT EXISTS asset_usage_events (
+  id          text PRIMARY KEY,
+  org_id      uuid NOT NULL,
+  user_id     uuid,
+  user_email  text,
+  kind        text,                     -- skill | mcp | subagent
+  name        text,                     -- skill name | mcp server | subagent type (metadata only)
+  tool_name   text,                     -- raw tool name (e.g. mcp__github__create_pr) for provenance
+  source      text,                     -- claude-code | codex
+  session_id  text,
+  cwd         text,
+  ts          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS asset_usage_org_ts   ON asset_usage_events(org_id, ts);
+CREATE INDEX IF NOT EXISTS asset_usage_org_name ON asset_usage_events(org_id, kind, name);
