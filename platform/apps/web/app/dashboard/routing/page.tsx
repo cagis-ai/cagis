@@ -83,7 +83,7 @@ export default function RoutingPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Providers</CardTitle>
-              <CardDescription>Anthropic- or OpenAI-compatible endpoints (pick the type + base URL + key). Keys are stored AES-encrypted; leave a key blank to keep the saved one. <span className="text-muted-foreground">Bedrock/Vertex signing is coming (P2b).</span></CardDescription>
+              <CardDescription>Anthropic- or OpenAI-compatible endpoints (pick the type + base URL + key). Keys are stored AES-encrypted; leave a key blank to keep the saved one. <span className="text-muted-foreground">Bedrock/Vertex signing is coming (P2b).</span> <b>This is the only place a real provider key is entered</b> — developers point <code>ANTHROPIC_BASE_URL</code> at the gateway using their <b>CAGIS agent token</b> (never a real key), and the gateway swaps in the key you save here. Applies only to <b>API-key</b> sign-in; email/OAuth (Pro/Max) sessions don&apos;t route through the gateway.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               {names.length === 0 && <div className="text-sm text-muted-foreground">No providers yet — add your primary below.</div>}

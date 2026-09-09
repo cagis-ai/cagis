@@ -161,12 +161,17 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the cagis_… from the Agent t
           </div>
 
           <div className="space-y-2 border-t pt-4">
-            <p className="font-semibold">Per-user cost attribution <Badge variant="muted">needs the LLM gateway</Badge></p>
-            <p className="text-muted-foreground text-xs">Usage is already metered by the step above. To also attribute <b className="text-foreground">cost</b> to each person (plus provider failover + budgets), route Claude Code through the CAGIS LLM gateway — only if your org enabled it (otherwise it returns <code>cagis_routing_disabled</code>):</p>
+            <p className="font-semibold">Route through the LLM gateway <Badge variant="muted">API-key sign-in only</Badge></p>
+            <p className="text-muted-foreground text-xs">
+              Only if your Claude Code signs in with an <b className="text-foreground">API key</b> (<code>ANTHROPIC_API_KEY</code>) — <b className="text-foreground">not</b> email / Pro / Max <b className="text-foreground">OAuth</b>. Routing adds provider <b className="text-foreground">failover, cost-optimized routing, and budgets</b>. <b className="text-foreground">Signed in with your email? Skip this</b> — setting a base URL would switch you off your subscription. Either way your usage &amp; cost are already captured via telemetry (<a href="/dashboard/my-usage" className="text-primary font-medium">My usage</a>), whichever way you sign in.
+            </p>
             <div className="relative">
               <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{gatewaySteps}</pre>
               <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(gatewaySteps)}><Copy className="h-4 w-4" /></Button>
             </div>
+            <p className="rounded-md border bg-secondary/40 px-3 py-2 text-muted-foreground text-xs">
+              <b className="text-foreground">You never paste a real Anthropic key here.</b> <code>ANTHROPIC_API_KEY</code> is your <b className="text-foreground">CAGIS agent token</b> (the <code>cagis_…</code> above). The real provider key is configured in <a href="/dashboard/routing" className="text-primary font-medium">LLM&nbsp;routing</a> — stored AES-encrypted — and the gateway swaps it in server-side, so the raw key never leaves CAGIS. If routing is off the gateway returns <code>cagis_routing_disabled</code>.
+            </p>
           </div>
         </CardContent>
       </Card>
