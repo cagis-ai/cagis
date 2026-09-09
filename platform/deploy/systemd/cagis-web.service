@@ -1,0 +1,19 @@
+[Unit]
+# CAGIS web dashboard — installed by platform/deploy/systemd/install-systemd.sh (substitutes the
+# __PLACEHOLDERS__). Runs `next start` from the monorepo root so npm resolves the hoisted `next`.
+# NEXT_PUBLIC_API_URL is baked in at BUILD time (apps/web/.env.local) — rebuild the web after changing it.
+Description=CAGIS web dashboard
+After=network.target cagis-api.service
+Wants=cagis-api.service
+
+[Service]
+WorkingDirectory=__CAGIS_ROOT__/platform
+ExecStart=__NPM_BIN__ run start --workspace @cagis/web
+Restart=always
+RestartSec=3
+User=__CAGIS_USER__
+Environment=NODE_ENV=production
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

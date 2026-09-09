@@ -1,0 +1,21 @@
+[Unit]
+# CAGIS API — installed by platform/deploy/systemd/install-systemd.sh, which substitutes the
+# __PLACEHOLDERS__ below for this server's real values. To install by hand: replace them and copy
+# to /etc/systemd/system/cagis-api.service, then `systemctl daemon-reload && systemctl enable --now cagis-api`.
+Description=CAGIS API
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+WorkingDirectory=__CAGIS_ROOT__/platform/apps/api
+# Load DATABASE_URL / SESSION_SECRET / CAGIS_* from the API .env (works on any Node version, no cwd dep).
+EnvironmentFile=__CAGIS_ROOT__/platform/apps/api/.env
+ExecStart=__NODE_BIN__ dist/main.js
+Restart=always
+RestartSec=3
+User=__CAGIS_USER__
+Environment=NODE_ENV=production
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

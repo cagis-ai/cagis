@@ -31,11 +31,11 @@ done
 say "CAGIS.ai first-time setup"
 
 # 1) prerequisites -----------------------------------------------------------
-need node || die "Node.js is required (>= 22.6). Install it, then re-run ./setup.sh"
-need npm  || die "npm is required. Install Node.js (bundles npm), then re-run ./setup.sh"
+need node || die "Node.js is required (>= 22.6). On a fresh server run  sudo ./provision.sh  first (installs Node, PostgreSQL, nginx); or install Node yourself, then re-run ./setup.sh"
+need npm  || die "npm is required. Install Node.js (bundles npm) — e.g.  sudo ./provision.sh  — then re-run ./setup.sh"
 NODE_OK="$(node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.stdout.write((a>22||(a===22&&b>=6))?"1":"0")')"
 [ "$NODE_OK" = 1 ] || warn "Node $(node -v) detected; CAGIS targets >= 22.6. Continuing, but upgrade if the API refuses to boot."
-need docker || warn "docker not found — that's fine if you already run Postgres on the DATABASE_URL host; otherwise install Docker."
+need psql || need docker || warn "no 'psql' and no docker found — the DB step needs one. Run  sudo ./provision.sh  (installs PostgreSQL + client), or install the postgres client, or run the DB via docker compose."
 gen_secret() { node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))'; }
 
 mkdir -p "$RUN_DIR"
@@ -77,9 +77,10 @@ else
 fi
 ok "dependencies installed"
 
-# 5) database + migrations ---------------------------------------------------
-ensure_db
-apply_migrations
+# 5) database: ensure server + role + database, then migrate --------------------
+# db_init creates the role/database if they don't exist yet (bare native Postgres needs a superuser
+# connection — sudo -u postgres, or PSQL_SUPERUSER_URL); on docker/an existing DB it just migrates.
+db_init
 
 # 6) build -------------------------------------------------------------------
 say "Building API (tsc)"
@@ -101,13 +102,15 @@ fi
 printf '\n%s✓ setup complete%s\n\n' "$c_g" "$c_0"
 cat <<EOF
 Next steps:
-  ${c_b}./start.sh${c_0}          start the stack (re-applies migrations, then API + web)
-  ${c_b}./stop.sh${c_0}           stop the stack
+  ${c_b}./start.sh${c_0}              start the stack (re-applies migrations, then API + web)
+  ${c_b}./start.sh --prod --gateways${c_0}   production-style, incl. the MCP + LLM gateways
+  ${c_b}./stop.sh${c_0}               stop the stack
 
 Endpoints once started:
   Web   http://localhost:${WEB_PORT}   (log in with the admin seeded above)
   API   http://127.0.0.1:${API_PORT}/healthz
 
-Re-seed or customise the admin any time:
-  SEED_ORG="Acme" SEED_USERNAME="you" SEED_PASSWORD="…" node scripts/seed-admin.mjs
+Other lifecycle scripts:
+  ${c_b}./db-init.sh${c_0}    (re-)create the role/db + apply migrations     ${c_b}./seed.sh --demo${c_0}    seed the demo tenant
+Run as a service (server): ${c_b}sudo platform/deploy/systemd/install-systemd.sh${c_0}  — see platform/DEPLOY.md.
 EOF
