@@ -26,6 +26,12 @@ curl -s http://127.0.0.1:8091/healthz    # {"ok":true,...}
 normal user so the build writes into the tree you just took ownership of; `install-systemd.sh` then
 re-owns it to the `cagis` service account for runtime.)
 
+> **Logged in as root?** Drop the `sudo` prefixes and the `chown` line — run `git clone`, `./provision.sh`,
+> `./setup.sh`, `./platform/deploy/systemd/install-systemd.sh` directly. `db-init` reaches the local
+> `postgres` superuser via `runuser`/`su` (no `sudo` needed), and the services still run as the unprivileged
+> `cagis` account that `install-systemd.sh` creates. (`provision.sh` and `setup.sh` print the exact next
+> command without `sudo` when you're root.)
+
 Then add the reverse proxy + TLS (§6) and point agents at the host (§8). Other lifecycle commands:
 `./db-init.sh` (re-create role/db + migrate), `./seed.sh --demo` (demo tenant), `./stop.sh`, and
 `./start.sh --gateways` (also run the MCP/LLM gateways). Prefer **containers** or **Kubernetes**? See the

@@ -159,6 +159,7 @@ install_service_user
 
 printf '\n%s✓ provisioning complete%s\n\n' "$c_g" "$c_0"
 EXTRAS=""; [ "$POSTGRES" = 1 ] && EXTRAS="$EXTRAS, PostgreSQL $PG_MAJOR"; [ "$NGINX" = 1 ] && EXTRAS="$EXTRAS, nginx"
+SUDO_HINT="sudo "; [ "$(id -u)" -eq 0 ] && SUDO_HINT=""   # you're already root → drop the sudo prefix
 cat <<EOF
 Installed: Node $NODE_MAJOR$EXTRAS. Next:
 
@@ -166,7 +167,7 @@ Installed: Node $NODE_MAJOR$EXTRAS. Next:
   ${c_b}./start.sh --prod${c_0}   run the stack (or install the systemd units — see below)
 
 Run as a service (systemd, survives reboot/crash):
-  ${c_b}sudo platform/deploy/systemd/install-systemd.sh${c_0}     install + enable cagis-api, cagis-web (+ gateways)
+  ${c_b}${SUDO_HINT}platform/deploy/systemd/install-systemd.sh${c_0}     install + enable cagis-api, cagis-web (+ gateways)
 
 Reverse proxy + TLS:  see ${c_b}platform/DEPLOY.md${c_0} §6 and platform/deploy/nginx/.
 EOF

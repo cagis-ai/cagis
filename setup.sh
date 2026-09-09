@@ -45,6 +45,15 @@ if [ -f "$API_ENV" ]; then
   ok "Keeping existing $API_ENV"
 else
   [ -f "$API_ENV_EXAMPLE" ] || die "$API_ENV_EXAMPLE missing — cannot template the API .env"
+  # DATABASE_URL: the .env.example default is the docker compose DB on :55432. A NATIVE Postgres (from
+  # ./provision.sh) listens on :5432 — if one is up, point DATABASE_URL there with a freshly generated role
+  # password (db-init creates the role with it), so a fresh server doesn't accidentally start a second
+  # docker Postgres. No native server → keep the compose default so local/docker dev still works.
+  DB_URL_LINE=""
+  if command -v pg_isready >/dev/null 2>&1 && pg_isready -h 127.0.0.1 -p 5432 -q 2>/dev/null; then
+    DB_URL_LINE="postgres://cagis:$(gen_secret)@127.0.0.1:5432/cagis"
+    say "Native PostgreSQL detected on :5432 — DATABASE_URL will point there (generated role password)"
+  fi
   say "Writing $API_ENV (generating SESSION_SECRET + CAGIS_GATEWAY_SECRET + CAGIS_CHAIN_KEY)"
   tmp="$(mktemp)"
   # Copy the example but replace the placeholder secrets with real random values. CAGIS_CHAIN_KEY is
@@ -54,8 +63,10 @@ else
       -e "s|^CAGIS_GATEWAY_SECRET=.*|CAGIS_GATEWAY_SECRET=$(gen_secret)|" \
       -e "s|^CAGIS_CHAIN_KEY=.*|CAGIS_CHAIN_KEY=$(gen_secret)|" \
       "$API_ENV_EXAMPLE" > "$tmp"
+  [ -n "$DB_URL_LINE" ] && { sed -i.bak "s|^DATABASE_URL=.*|DATABASE_URL=$DB_URL_LINE|" "$tmp" && rm -f "$tmp.bak"; }
   mv "$tmp" "$API_ENV"
-  ok "wrote $API_ENV  (DATABASE_URL + API_PORT come from the example; edit if your DB differs)"
+  chmod 600 "$API_ENV"   # contains secrets + the DB password — owner-only
+  ok "wrote $API_ENV (chmod 600)${DB_URL_LINE:+ — DATABASE_URL → native Postgres on :5432}"
 fi
 
 # 3) web .env.local ----------------------------------------------------------
@@ -112,5 +123,5 @@ Endpoints once started:
 
 Other lifecycle scripts:
   ${c_b}./db-init.sh${c_0}    (re-)create the role/db + apply migrations     ${c_b}./seed.sh --demo${c_0}    seed the demo tenant
-Run as a service (server): ${c_b}sudo platform/deploy/systemd/install-systemd.sh${c_0}  — see platform/DEPLOY.md.
+Run as a service (server): ${c_b}$([ "$(id -u)" -eq 0 ] || printf 'sudo ')platform/deploy/systemd/install-systemd.sh${c_0}  — see platform/DEPLOY.md.
 EOF

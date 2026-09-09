@@ -138,24 +138,39 @@ app_db_ready() {
   else return 1; fi
 }
 
+# Run psql AS THE postgres OS user (peer-auth superuser). Works for a sudo user AND when you are already
+# root without sudo installed (root uses runuser/su — no password needed). SQL comes on stdin; -v args pass
+# through. This is the path a fresh NATIVE Postgres needs to create the app role/db the first time.
+_psql_as_postgres() {
+  if need sudo; then sudo -u postgres psql -v ON_ERROR_STOP=1 -q "$@"
+  elif [ "$(id -u)" -eq 0 ] && need runuser; then runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"
+  elif [ "$(id -u)" -eq 0 ] && need su; then
+    local cmd="psql -v ON_ERROR_STOP=1 -q" a; for a in "$@"; do cmd="$cmd $(printf '%q' "$a")"; done
+    su -s /bin/sh postgres -c "$cmd"          # stdin (the SQL heredoc) is passed through to psql
+  else return 1; fi
+}
+# True when we can obtain a peer-auth superuser: the postgres OS user exists AND we have a way in
+# (sudo, or root+runuser/su). Decided BEFORE running so a psql SQL error never mis-routes to the fallback.
+can_be_postgres() { id postgres >/dev/null 2>&1 && { need sudo || { [ "$(id -u)" -eq 0 ] && { need runuser || need su; }; }; }; }
+
 # A Postgres SUPERUSER connection, needed ONLY to create the role/database on a bare native server.
-# Order: explicit PSQL_SUPERUSER_URL → local `sudo -u postgres` (peer auth, Debian/Ubuntu default) →
-# the docker db container's superuser. Reads SQL from stdin; extra args (e.g. -v k=v) pass through.
+# Order: explicit PSQL_SUPERUSER_URL → the local `postgres` OS user (sudo / root via runuser|su) → the
+# docker db container's superuser. Reads SQL from stdin; extra args (e.g. -v k=v) pass through.
 superuser_psql() {
   if [ -n "${PSQL_SUPERUSER_URL:-}" ]; then
     psql_conn "$PSQL_SUPERUSER_URL" -v ON_ERROR_STOP=1 -q "$@"
-  elif need sudo && id postgres >/dev/null 2>&1; then
-    sudo -u postgres psql -v ON_ERROR_STOP=1 -q "$@"
+  elif can_be_postgres; then
+    _psql_as_postgres "$@"
   elif docker_db; then
     docker compose -f "$COMPOSE" exec -T db psql -U cagis -v ON_ERROR_STOP=1 -q "$@"
   else
     local u d; u="$(db_user "$(database_url)")"; d="$(db_name "$(database_url)")"
     die "no Postgres SUPERUSER connection available to create role '$u' / database '$d'. Provide one:
     • PSQL_SUPERUSER_URL=postgres://postgres:…@host:port/postgres ./db-init.sh   (a superuser conn), or
-    • run on the DB host where 'sudo -u postgres psql' works, or
+    • run on the DB host where the 'postgres' OS user exists (root, or a sudo user), or
     • run the DB via docker compose (auto-creates the role+db).
   Or create them by hand (see DEPLOY.md §1), then re-run:
-    sudo -u postgres psql -c \"CREATE ROLE $u LOGIN PASSWORD '…'\" -c \"CREATE DATABASE $d OWNER $u\""
+    psql -U postgres -c \"CREATE ROLE $u LOGIN PASSWORD '…'\" -c \"CREATE DATABASE $d OWNER $u\""
   fi
 }
 
