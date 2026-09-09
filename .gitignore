@@ -32,6 +32,14 @@ logs/
 # Runtime / local state
 .cagis/hook-debug.log
 coverage/
+
+# Playwright (web e2e) — reports, traces, and downloaded browser binaries are never committed
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+**/test-results/
+**/playwright-report/
 .DS_Store
 *.swp
 .idea/

@@ -56,4 +56,5 @@ async function main() {
 }
 
 // Export only — cagis-bin.mjs is the sole entrypoint (runs this as `cagis hook usage`).
-export { main };
+// beacon is exported for tests (assert the fire-and-forget POST shape + the no-token no-op).
+export { main, beacon };

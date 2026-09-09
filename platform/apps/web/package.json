@@ -7,7 +7,8 @@
     "dev": "npm run copy-installer && next dev -p 8090",
     "prebuild": "npm run copy-installer",
     "build": "next build",
-    "start": "next start -p 8090"
+    "start": "next start -p 8090",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.0",
@@ -19,6 +20,7 @@
     "tailwind-merge": "^3.6.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.48.0",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^26.4.0",
     "@types/react": "^19.2.18",
