@@ -155,6 +155,8 @@ The scripted lifecycle (all idempotent; details in each script's `--help`):
 Secrets (`SESSION_SECRET`, `CAGIS_GATEWAY_SECRET`, `CAGIS_CHAIN_KEY`) are generated **once** into
 `apps/api/.env` by `setup.sh` and must stay **stable** (`CAGIS_CHAIN_KEY` keys the audit chain — rotating it
 after rows are chained fails verify). Reverse proxy + TLS: `platform/deploy/nginx/` + DEPLOY.md §6.
+Running as **root** works (drop the `sudo` prefixes); `db-init` reaches the local `postgres` superuser via
+`sudo`/`runuser`/`su`, and the systemd services still run as the unprivileged `cagis` user.
 
 ### Mode B — Docker Compose (whole stack, one command)
 
