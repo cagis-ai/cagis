@@ -20,7 +20,13 @@ sudo ./provision.sh          # install Node 22 + PostgreSQL 16 + nginx + a 'cagi
 sudo platform/deploy/systemd/install-systemd.sh   # run api+web as systemd services (chowns to 'cagis')
 #   … or just:  ./start.sh --prod        (background nohup, good for a quick trial)
 
-curl -s http://127.0.0.1:8091/healthz    # {"ok":true,...}
+# Front door: nginx + Let's Encrypt TLS for your domain, and set the public-URL env. Point the domain's
+# DNS at this server FIRST (certbot validates over HTTP). Then rebuild the web (NEXT_PUBLIC_API_URL is
+# baked in at build time) and restart:
+sudo ./setup-nginx.sh cagis.ai --email=you@cagis.ai   # add --www / --gateways as needed; --help for all
+npm --workspace @cagis/web run build && sudo systemctl restart cagis-web cagis-api
+
+curl -s https://cagis.ai/api/healthz    # {"ok":true,...}
 ```
 (You run `provision.sh` and `install-systemd.sh` with `sudo` — they need root — but `setup.sh` as your
 normal user so the build writes into the tree you just took ownership of; `install-systemd.sh` then
@@ -32,7 +38,8 @@ re-owns it to the `cagis` service account for runtime.)
 > `cagis` account that `install-systemd.sh` creates. (`provision.sh` and `setup.sh` print the exact next
 > command without `sudo` when you're root.)
 
-Then add the reverse proxy + TLS (§6) and point agents at the host (§8). Other lifecycle commands:
+`setup-nginx.sh` (above) writes the vhost, obtains the cert, and sets the public-URL env — §6 documents the
+config it generates + a fully manual alternative. Point agents at the host (§8). Other lifecycle commands:
 `./db-init.sh` (re-create role/db + migrate), `./seed.sh --demo` (demo tenant), `./stop.sh`, and
 `./start.sh --gateways` (also run the MCP/LLM gateways). Prefer **containers** or **Kubernetes**? See the
 callout under *What runs where* and `platform/deploy/k8s/`. Migrating an **existing** database instead of a
@@ -322,6 +329,13 @@ sudo systemctl status cagis-api cagis-web
 ---
 
 ## 6. Reverse proxy + TLS (nginx)
+
+> **Scripted:** `sudo ./setup-nginx.sh <domain> --email=you@<domain>` generates the single-origin vhost
+> below (dashboard at `/`, API at `/api`, `--gateways` adds `/mcp` + `/llm`), installs it, runs
+> `certbot --nginx` for the cert + HTTP→HTTPS redirect, and sets `NEXT_PUBLIC_API_URL` / `SSO_*` in the env.
+> Point the domain's DNS at the box first. Rebuild the web afterward (`NEXT_PUBLIC_API_URL` is build-time).
+> The rest of this section is the config it produces + a fully manual alternative. Canonical file:
+> [`platform/deploy/nginx/cagis.conf`](deploy/nginx/cagis.conf).
 
 The API binds to `127.0.0.1`, so nginx must run on the **same host** (or change the bind in
 `apps/api/src/main.ts` to `0.0.0.0` and firewall the port). Two server blocks:
