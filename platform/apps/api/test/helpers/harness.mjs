@@ -1,0 +1,81 @@
+// Integration-test harness: boots the REAL Nest app (exact prod wiring via createApp) against a test
+// Postgres, mints session JWTs with the app's own JwtService, and seeds via the app's Sequelize
+// connection. Dependency-free (no @nestjs/testing / supertest) — uses fetch against a random port.
+//
+//   TEST_DATABASE_URL=postgres://cagis:cagis@127.0.0.1:55432/cagis node --test test/integration/*.int.test.mjs
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { randomUUID, randomBytes } from "node:crypto";
+
+const require = createRequire(import.meta.url);
+const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", ".."); // platform/apps/api
+// Resolve Nest packages by NAME (not a hardcoded platform/node_modules path) — npm may hoist them to the
+// workspace root or nest them under apps/api; normal resolution from this file handles both.
+const { JwtService } = require("@nestjs/jwt");
+const { getConnectionToken } = require("@nestjs/sequelize");
+
+// Boot the app once per test file, on a random loopback port, against the test DB (schema synced from
+// the models via DB_SYNC=1). Returns { app, url, jwt, seq, close }.
+export async function startTestApp() {
+  process.env.NODE_ENV = "test";                 // permits the weak test secret + skips prod-only gates
+  process.env.LOG_LEVEL = process.env.LOG_LEVEL || "error,warn"; // quiet Nest route-mapping noise; keep warnings
+  process.env.SESSION_SECRET = process.env.SESSION_SECRET || "test-session-secret-0123456789abcdef";
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || "postgres://cagis:cagis@127.0.0.1:55432/cagis";
+  process.env.DB_SYNC = "1";
+  const { createApp } = require(join(API_DIR, "dist", "main.js"));
+  const app = await createApp();
+  await app.listen(0, "127.0.0.1");
+  const url = await app.getUrl();
+  const jwt = app.get(JwtService, { strict: false });
+  const seq = app.get(getConnectionToken());
+  return { app, url, jwt, seq, close: () => app.close() };
+}
+
+// Mint a valid SESSION JWT (what JwtGuard accepts): UUID sub, role, orgId — no `k` claim.
+export function token(ctx, { userId, orgId, role = "tenant_admin", username = "admin" }) {
+  return ctx.jwt.sign({ sub: userId, username, role, orgId });
+}
+
+// Seed an org + a tenant-admin user; returns ids + a ready-to-use admin JWT.
+export async function seedOrgAdmin(ctx, { plan = "enterprise" } = {}) {
+  const orgId = randomUUID();
+  const adminId = randomUUID();
+  await ctx.seq.query("INSERT INTO orgs (id,name,slug,default_effect,plan,created_at) VALUES (:id,:n,:s,'ask',:p,now())",
+    { replacements: { id: orgId, n: "IntTest", s: "int-" + randomBytes(4).toString("hex"), p: plan } });
+  // Admin has NO agent token — it's an operator account, not a provisioned agent seat, so it must not
+  // show up in seat/engagement rollups. The session JWT is minted directly by the harness (JwtService).
+  await ctx.seq.query("INSERT INTO users (id,username,email,role,org_id,api_token_hash,created_at) VALUES (:id,'admin',:e,'tenant_admin',:o,NULL,now())",
+    { replacements: { id: adminId, e: `admin-${randomBytes(3).toString("hex")}@int.test`, o: orgId } });
+  return { orgId, adminId, adminToken: token(ctx, { userId: adminId, orgId }) };
+}
+
+// Add a provisioned (has-token) member; optionally with usage_events over the window. Pass `email` to
+// pin an exact address (e.g. the SAME email in two orgs, to prove usage attribution is org-scoped —
+// user_email is unique only WITHIN an org); otherwise a random per-user address is generated.
+export async function seedUser(ctx, orgId, { key, email: fixedEmail, tokened = true, events = [] } = {}) {
+  const id = randomUUID();
+  const email = fixedEmail || `${key}-${randomBytes(3).toString("hex")}@int.test`;
+  await ctx.seq.query("INSERT INTO users (id,username,email,role,org_id,api_token_hash,created_at) VALUES (:id,:u,:e,'member',:o,:t,now())",
+    { replacements: { id, u: key, e: email, o: orgId, t: tokened ? randomBytes(8).toString("hex") : null } });
+  for (const ev of events) {
+    // Compute ts in JS (a bound Date) rather than `now() - (:d||' days')::interval` — Postgres's `::`
+    // cast operator collides with Sequelize's `:name` replacement parser and breaks the statement.
+    const ts = new Date(Date.now() - (ev.daysAgo || 0) * 86400000);
+    await ctx.seq.query("INSERT INTO usage_events (id,org_id,user_email,source,input_tokens,output_tokens,cost_usd,ts) VALUES (:id,:o,:e,'otel',:it,:ot,0,:ts)",
+      { replacements: { id: "ue_" + randomBytes(8).toString("hex"), o: orgId, e: email, it: ev.inputTokens || 0, ot: ev.outputTokens || 0, ts } });
+  }
+  return { id, email };
+}
+
+// fetch wrapper: GET/POST JSON with an optional bearer token → { status, body }.
+export async function api(ctx, path, { token = null, method = "GET", body } = {}) {
+  const res = await fetch(ctx.url + path, {
+    method,
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let parsed = null;
+  try { parsed = await res.json(); } catch { /* non-JSON */ }
+  return { status: res.status, body: parsed };
+}

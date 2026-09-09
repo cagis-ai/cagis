@@ -36,11 +36,19 @@ chase the number by testing getters; cover the branches that carry risk.
 
 | Suite | Command | Framework |
 |-------|---------|-----------|
-| **API** (`platform/apps/api`) | `npm run test:api` · coverage: `npm run coverage` | `node --test` + `--experimental-test-coverage` |
-| **Plugin** (`plugin/hooks`) | `node --test plugin/hooks/*.test.mjs` | `node --test` |
-| **Web / UI** (`platform/apps/web`) | `npm test` · coverage: `npm run coverage` | Vitest + React Testing Library + jsdom |
+| **API — unit** (`platform/apps/api`) | `npm run test:api` · coverage: `npm run coverage` | `node --test` + `--experimental-test-coverage` (services mocked) |
+| **API — integration** (`platform/apps/api`) | `npm run test:int` | `node --test` boots the REAL app (`createApp`) against a Postgres via the harness in `test/helpers` |
+| **Plugin** (`plugin/hooks`) | `npm run test:plugin` · coverage: `npm run coverage:plugin` (repo root) | `node --test` + `--experimental-test-coverage` |
+| **Web / UI** (`platform/apps/web`) | `npm run test:e2e` | Playwright end-to-end (real browser drives the real Next.js app; specs in `e2e/`) |
 
-Before opening a PR: all three suites green, and coverage ≥ 90% for any area you touched (never let the
+**Integration tests need a Postgres.** Bring one up and point the suite at it:
+```
+docker run -d --name cagis-db-test -e POSTGRES_USER=cagis -e POSTGRES_PASSWORD=cagis -e POSTGRES_DB=cagis -p 55432:5432 postgres:16
+TEST_DATABASE_URL=postgres://cagis:cagis@127.0.0.1:55432/cagis CAGIS_DEV=1 npm run test:int
+```
+The harness sets `DB_SYNC=1` so the schema is created from the models — the test DB needs no migration. **First-time web setup:** `npx playwright install chromium` (downloads the browser once).
+
+Before opening a PR: all suites green, and coverage ≥ 90% for any area you touched (never let the
 number regress). CI runs the suites; a red suite blocks merge.
 
 ---

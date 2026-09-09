@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc",
     "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs test/siem.test.mjs test/audit-chain.test.mjs test/evidence-plane.test.mjs test/saml.test.mjs",
+    "test:int": "npm run build && node --test test/integration/*.int.test.mjs",
     "start": "node --env-file=.env dist/main.js",
     "start:dev": "tsc && node --env-file=.env dist/main.js",
     "coverage": "node --test --experimental-test-coverage test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs test/siem.test.mjs test/audit-chain.test.mjs test/evidence-plane.test.mjs test/saml.test.mjs"
@@ -12,8 +13,8 @@
   "dependencies": {
     "@nestjs/common": "^11.2.1",
     "@nestjs/core": "^11.2.1",
-    "@nestjs/jwt": "^12.0.1",
-    "@nestjs/platform-express": "^12.0.1",
+    "@nestjs/jwt": "^11.0.0",
+    "@nestjs/platform-express": "11.2.1",
     "@nestjs/sequelize": "^11.0.1",
     "@node-saml/node-saml": "^5.1.0",
     "jose": "^6.2.10",

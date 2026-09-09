@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { getConnectionToken } from "@nestjs/sequelize";
-import type { NestExpressApplication } from "@nestjs/platform-express";
+import { ExpressAdapter, type NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
 import { ensureDevAdmin } from "./dev-admin";
 
@@ -14,7 +14,10 @@ const LOG_LEVELS: any = process.env.LOG_LEVEL
     ? ["error", "warn", "log", "debug", "verbose"]
     : ["error", "warn", "log"];
 
-async function bootstrap() {
+// Build the fully-configured Nest app WITHOUT listening — the shared setup (secret gate, body parsers,
+// optional DB_SYNC). bootstrap() (prod) and the integration-test harness both call this, so tests
+// exercise the exact prod wiring. Exported for tests; kept side-effect-free beyond app construction.
+export async function createApp(): Promise<NestExpressApplication> {
   // SESSION_SECRET is the AES key for connector keys, agent-token reveal, and routing provider
   // keys — and it signs sessions. Refuse to boot in production on the dev default / a weak value;
   // warn loudly otherwise. (One leak compromises every secret class, so this must be strong.)
@@ -36,7 +39,12 @@ async function bootstrap() {
   // Register body parsers manually so the large limit is SCOPED to the SAML ACS route only (a signed
   // SAMLResponse with a big cert/attribute set can exceed 100kb) — the rest of the app keeps the small
   // default so no other (unauthenticated) route buffers oversized bodies.
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { cors: true, bodyParser: false, logger: LOG_LEVELS });
+  // Pass the ExpressAdapter EXPLICITLY (rather than letting Nest self-resolve the default HTTP driver).
+  // In an npm-workspace layout @nestjs/core can get hoisted to the workspace root while platform-express
+  // stays nested under this app, and core's own `require('@nestjs/platform-express')` then fails with
+  // "No driver (HTTP) has been selected". Resolving the adapter here (from THIS package) is hoist-proof
+  // and identical to the default in behaviour.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, new ExpressAdapter(), { cors: true, bodyParser: false, logger: LOG_LEVELS });
   const { json, urlencoded } = require("express");
   // Request logging (debug only): method, path, status, and duration — NEVER bodies/headers, so no
   // secrets/PII leak into the log. Off unless CAGIS_DEBUG=1.
@@ -58,7 +66,11 @@ async function bootstrap() {
     await sequelize.sync();
     console.log("[api] DB_SYNC=1 → schema synchronized from models");
   }
+  return app;
+}
 
+async function bootstrap() {
+  const app = await createApp();
   const port = Number(process.env.API_PORT) || 4000;
   // Bind loopback by default (single-host systemd deploy: nginx proxies from the same host). In
   // containers set API_HOST=0.0.0.0 so sibling services (web, gateways, nginx) can reach it by DNS.
@@ -93,4 +105,6 @@ async function bootstrap() {
   await ensureDevAdmin(app);
 }
 
-bootstrap();
+// Only auto-boot when run as the entrypoint (`node dist/main.js`). Importing this module (e.g. the
+// integration-test harness importing createApp) must NOT start a listener.
+if (require.main === module) bootstrap();
