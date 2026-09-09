@@ -124,9 +124,71 @@ Instrument so a failure can be diagnosed from logs alone, without a repro.
 4. Adversarial self-review: authz/tenancy, injection, edge cases, regression risk, no scope creep.
 5. Conventional-commit message; PR describes what + why + how it was validated.
 
-## 7. Deploy (GitOps) — publishing ≠ deploying
+## 7. Deploy — three supported modes
 
-Merging to `main` builds + pushes the image and auto-pins the immutable `sha-<commit>` tag into
-`platform/deploy/k8s/kustomization.yaml`; ArgoCD reconciles that. A deploy is only real once
-`curl -s https://cagisai.aiatscale.dev/api/healthz | jq .commit` returns the merged short SHA. Never claim
+CAGIS ships **one image / one codebase** deployable three ways. Keep all three working; a change to how a
+service boots, its env, ports, migrations, or seeding must be reflected in **all three** (and in the env
+matrix below). Full runbook: [`platform/DEPLOY.md`](platform/DEPLOY.md).
+
+**Services & ports** (same everywhere): API `8091` · web `8090` · MCP gateway `8092` (optional) ·
+LLM gateway `8093` (optional) · Postgres `5432` (docker-compose maps `55432`). The gateways are stateless
+proxies that only call the API — optional add-ons, not required for core function.
+
+**Schema comes from `platform/deploy/migrate.sql`** (idempotent `CREATE … IF NOT EXISTS` / `ADD COLUMN IF
+NOT EXISTS`) — never from `synchronize` in prod. Every mode applies it on the way up. `DB_SYNC=1` (Sequelize
+sync from models) is a fresh-DB/compose convenience only.
+
+### Mode A — shell / systemd (single host, no ArgoCD)
+
+The scripted lifecycle (all idempotent; details in each script's `--help`):
+
+| Step | Command | Does |
+|------|---------|------|
+| Provision a **bare** server | `sudo ./provision.sh` | installs Node 22, PostgreSQL 16, nginx, a `cagis` service user (apt/dnf/brew) |
+| Install the app | `./setup.sh` | writes `apps/api/.env` (generates secrets **once**), `npm ci`, **db-init** (create role/db + migrate), builds api+web, seeds admin |
+| Initialize the DB only | `./db-init.sh` | ensure server → create role/db if missing (superuser: `sudo -u postgres`, or `PSQL_SUPERUSER_URL`) → apply migrations |
+| Seed | `./seed.sh` · `./seed.sh --demo` | first org+admin (idempotent) · full "Demo Corp" tenant (needs the API built) |
+| Run (dev) | `./start.sh` | **always** re-applies migrations, then API + web; `--seed`/`--demo`/`--gateways` opt-in |
+| Run (server) | `sudo platform/deploy/systemd/install-systemd.sh` | render+enable `cagis-api`, `cagis-web` units (`--gateways` for the rest) |
+| Stop | `./stop.sh` (`--db` also stops docker PG) | stop api, web, gateways |
+
+Secrets (`SESSION_SECRET`, `CAGIS_GATEWAY_SECRET`, `CAGIS_CHAIN_KEY`) are generated **once** into
+`apps/api/.env` by `setup.sh` and must stay **stable** (`CAGIS_CHAIN_KEY` keys the audit chain — rotating it
+after rows are chained fails verify). Reverse proxy + TLS: `platform/deploy/nginx/` + DEPLOY.md §6.
+
+### Mode B — Docker Compose (whole stack, one command)
+
+```
+SESSION_SECRET=$(openssl rand -hex 32) CAGIS_GATEWAY_SECRET=$(openssl rand -hex 32) \
+  docker compose -f docker-compose.stack.yml up --build
+```
+One image runs all four services + nginx + Postgres, reachable at `http://localhost:8080` (dashboard `/`,
+API `/api`). A fresh DB is bootstrapped by the API (`DB_SYNC=1`) and starts with **no org/user**. The
+compose Postgres publishes **no host port**, so seed from *inside* the api container (it has `scripts/`,
+`pg`, and `DATABASE_URL` set):
+```
+docker compose -f docker-compose.stack.yml exec api node scripts/seed-admin.mjs
+```
+`docker-compose.yml` (no `.stack`) is the **DB-only** local-dev Postgres (mapped to host `55432`, so the
+host-side `./setup.sh` / `./seed.sh` target that one).
+
+### Mode C — Kubernetes / GitOps (ArgoCD) — publishing ≠ deploying
+
+Manifests in [`platform/deploy/k8s/`](platform/deploy/k8s/): one image, a **migrate** initContainer + admin-seed
+Job (+ optional `DEMO_SEED=1` demo Job), `chain-key-bootstrap` (creates `CAGIS_CHAIN_KEY` once, in-cluster),
+Services + ingress. Merging to `main` builds + pushes the image and auto-pins the immutable `sha-<commit>`
+tag into `platform/deploy/k8s/kustomization.yaml`; ArgoCD reconciles that. **A deploy is only real once**
+`curl -s https://cagisai.aiatscale.dev/api/healthz | jq .commit` returns the merged short SHA — never claim
 "deployed" without that check.
+
+### Env matrix (mandatory unless noted)
+
+| Var | API | Gateways | Notes |
+|-----|-----|----------|-------|
+| `DATABASE_URL` | ✓ | — | postgres conn; role/db created by `db-init.sh` on a bare server |
+| `SESSION_SECRET` | ✓ (fail-closed) | — | signs sessions + AES-encrypts secrets at rest; API refuses to boot weak in prod |
+| `CAGIS_GATEWAY_SECRET` | if gateways | ✓ | shared secret the gateways present to the API |
+| `CAGIS_CHAIN_KEY` | recommended | — | keys the tamper-evident audit chain; falls back to `SESSION_SECRET`; keep **stable** |
+| `API_PORT` / `API_HOST` | opt | — | default `8091` / `127.0.0.1` (set `0.0.0.0` in containers, firewall it) |
+| `PORT` / `CAGIS_API_BASE` | — | ✓ | gateway port + where it reaches the API |
+| `DB_SYNC=1` | opt | — | fresh-DB/compose schema bootstrap only; prod uses `migrate.sql` |

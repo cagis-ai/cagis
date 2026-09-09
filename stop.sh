@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CAGIS.ai — stop the local stack.
 #
-#   ./stop.sh            stop the API and web (leaves Postgres running so data/warm cache persist)
+#   ./stop.sh            stop the API, web, and gateways (leaves Postgres running so data persists)
 #   ./stop.sh --db       also stop the docker Postgres (container stops; the named volume is kept)
 #   ./stop.sh --all      alias for --db
 #
@@ -41,6 +41,9 @@ stop_proc() { # name port
 }
 
 say "CAGIS.ai stack — stopping"
+# Gateways first (reverse of start order); no-ops if they were never started.
+stop_proc llm-gateway "$LLM_PORT"
+stop_proc mcp-gateway "$MCP_PORT"
 stop_proc web "$WEB_PORT"
 stop_proc api "$API_PORT"
 

@@ -1,8 +1,39 @@
 # Deploying CAGIS to a server
 
 This deploys the **CAGIS** platform — the NestJS **API** and the Next.js **web dashboard** —
-onto a Linux server. It assumes **PostgreSQL 16 is already installed and running** on (or
-reachable from) that server.
+onto a Linux server.
+
+## Quick start — fresh server, scripted (no ArgoCD)
+
+For a **brand-new box with nothing on it** (no Node, Postgres, or nginx), the shell lifecycle installs and
+runs everything. All scripts are idempotent; each has `--help`.
+
+```bash
+sudo git clone https://github.com/dinesh2648/CAGIS-ai.git /srv/CAGIS
+sudo chown -R "$(id -un)":"$(id -gn)" /srv/CAGIS   # own the tree so the build (npm ci) can write to it
+cd /srv/CAGIS
+
+sudo ./provision.sh          # install Node 22 + PostgreSQL 16 + nginx + a 'cagis' service user
+                             #   --no-postgres if you use an external DB · --dry-run to preview
+./setup.sh                   # write apps/api/.env (generates secrets ONCE), npm ci, create+migrate the
+                             #   DB, build api+web, seed the first admin (prints the password once)
+sudo platform/deploy/systemd/install-systemd.sh   # run api+web as systemd services (chowns to 'cagis')
+#   … or just:  ./start.sh --prod        (background nohup, good for a quick trial)
+
+curl -s http://127.0.0.1:8091/healthz    # {"ok":true,...}
+```
+(You run `provision.sh` and `install-systemd.sh` with `sudo` — they need root — but `setup.sh` as your
+normal user so the build writes into the tree you just took ownership of; `install-systemd.sh` then
+re-owns it to the `cagis` service account for runtime.)
+
+Then add the reverse proxy + TLS (§6) and point agents at the host (§8). Other lifecycle commands:
+`./db-init.sh` (re-create role/db + migrate), `./seed.sh --demo` (demo tenant), `./stop.sh`, and
+`./start.sh --gateways` (also run the MCP/LLM gateways). Prefer **containers** or **Kubernetes**? See the
+callout under *What runs where* and `platform/deploy/k8s/`. Migrating an **existing** database instead of a
+fresh one? Skip provisioning the DB and follow *§1 Restore the database* below.
+
+> **Note:** the manual steps (§1–§8) remain the reference for a **dump-restore** migration and for
+> understanding exactly what the scripts automate — they assume **PostgreSQL 16 is already installed**.
 
 ## What runs where
 
