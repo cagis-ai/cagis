@@ -27,14 +27,29 @@ export type UsageData = {
     beforeAfter?: { adoptionDate: string; windowDays: number; before: RoiRatios; after: RoiRatios } | null;
     cohort?: { heavy: CohortSide; light: CohortSide } | null;
   } | null;
+  engagement: {
+    window: { days: number; lightMaxDays: number }; provisioned: number; suppressed?: boolean;
+    counts: { idle: number; light: number; moderate: number; heavy: number };
+    totals: { inputTokens: number; outputTokens: number; costUsd: number };
+    users: { user: string; tier: "idle" | "light" | "moderate" | "heavy"; activeDays: number; events: number; inputTokens: number; outputTokens: number; cacheTokens: number; costUsd: number; lastActive: string | null }[];
+  } | null;
 };
 type RoiRatios = { pullRequests: number; commits: number; acceptanceRate: number | null; costPerPr: number | null; costUsd: number; developers: number };
 type CohortSide = { developers: number; prPerDev: number; commitPerDev: number; sessionsPerDev: number };
 
 export const EMPTY_USAGE: UsageData = {
   summary: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, savedUsd: 0, byModel: {} },
-  timeseries: [], leaderboard: [], budget: null, seats: null, value: null, roi: null,
+  timeseries: [], leaderboard: [], budget: null, seats: null, value: null, roi: null, engagement: null,
 };
+
+const TIER = {
+  heavy: { label: "Heavy", variant: "success" as const },
+  moderate: { label: "Moderate", variant: "muted" as const },
+  light: { label: "Light", variant: "warning" as const },
+  idle: { label: "Idle", variant: "destructive" as const },
+};
+const compactTok = (n: number) => { const v = n || 0; return v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : String(v); };
+const ago = (s: string | null) => { if (!s) return "never"; const days = Math.floor((Date.now() - new Date(s).getTime()) / 86400000); return days <= 0 ? "today" : days === 1 ? "1d ago" : `${days}d ago`; };
 
 const RANGES = [7, 30, 90];
 const fmt = (n: number) => (n || 0).toLocaleString();
@@ -48,7 +63,7 @@ export function UsageDashboard({
   adoptionDate?: string; onAdoptionDate?: (d: string) => void;
   teams?: { id: string; name: string }[]; teamId?: string; onTeam?: (id: string) => void;
 }) {
-  const { summary, timeseries, leaderboard, budget, seats, value, roi } = data;
+  const { summary, timeseries, leaderboard, budget, seats, value, roi, engagement } = data;
   // License $/seat/mo for the reclaim-savings estimate. Client-only (no schema): each org types its own
   // per-seat price; persisted in localStorage so it survives reloads.
   const [seatPrice, setSeatPrice] = useState<string>("");
@@ -326,6 +341,46 @@ export function UsageDashboard({
             <p className="mt-3 text-xs text-muted-foreground">
               &ldquo;Not using much&rdquo; = active on ≤{seats.lightMaxDays} day{seats.lightMaxDays === 1 ? "" : "s"} of the last {seats.activeDays} (light) or zero (idle). Reclaiming a seat stops its license cost; the estimate assumes your per-seat price. Review light seats before cutting — a quiet month can be PTO or ramp-up.
             </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* User engagement — idle / light / moderate / heavy classification with per-user token + cost
+          metrics. First-party (usage_events from OTLP + gateway), so it works on any plan. */}
+      {engagement && engagement.provisioned > 0 && (
+        <Card>
+          <CardContent className="py-5 space-y-4">
+            <div className="text-sm font-semibold">User engagement <span className="font-normal text-muted-foreground">· how much each person uses their agent, last {engagement.window.days}d</span></div>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <div><div className="text-2xl font-bold tabular-nums text-success">{fmt(engagement.counts.heavy)}</div><div className="text-xs text-muted-foreground">Heavy</div></div>
+              <div><div className="text-2xl font-bold tabular-nums">{fmt(engagement.counts.moderate)}</div><div className="text-xs text-muted-foreground">Moderate</div></div>
+              <div><div className="text-2xl font-bold tabular-nums text-amber-600">{fmt(engagement.counts.light)}</div><div className="text-xs text-muted-foreground">Light · ≤{engagement.window.lightMaxDays}d</div></div>
+              <div><div className="text-2xl font-bold tabular-nums text-destructive">{fmt(engagement.counts.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
+            </div>
+            {engagement.suppressed ? (
+              <p className="text-sm text-muted-foreground">Per-person breakdown is hidden for this team (below the k-anonymity minimum). Tier counts above still apply.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <THead><TR className="border-b"><TH>User</TH><TH>Tier</TH><TH className="text-right">Active days</TH><TH className="text-right">In tokens</TH><TH className="text-right">Out tokens</TH><TH className="text-right">Cost</TH><TH>Last active</TH></TR></THead>
+                  <TBody>
+                    {engagement.users.slice(0, 20).map((u, i) => (
+                      <TR key={i}>
+                        <TD className="max-w-[200px] truncate font-medium" title={u.user}>{u.user}</TD>
+                        <TD><Badge variant={TIER[u.tier].variant}>{TIER[u.tier].label}</Badge></TD>
+                        <TD className="text-right tabular-nums">{fmt(u.activeDays)}</TD>
+                        <TD className="text-right tabular-nums">{compactTok(u.inputTokens)}</TD>
+                        <TD className="text-right tabular-nums">{compactTok(u.outputTokens)}</TD>
+                        <TD className="text-right tabular-nums">{usd(u.costUsd)}</TD>
+                        <TD className="whitespace-nowrap text-xs text-muted-foreground">{ago(u.lastActive)}</TD>
+                      </TR>
+                    ))}
+                  </TBody>
+                </Table>
+                {engagement.users.length > 20 && <p className="mt-2 text-xs text-muted-foreground">+{engagement.users.length - 20} more.</p>}
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">Heavy = top quartile of active users by token volume. Per-user tokens come from first-party telemetry (any plan); cost from priced gateway + CLI calls. For enablement, not performance ranking.</p>
           </CardContent>
         </Card>
       )}

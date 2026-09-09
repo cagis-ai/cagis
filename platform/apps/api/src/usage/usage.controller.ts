@@ -136,6 +136,57 @@ export class UsageController {
     };
   }
 
+  // Per-user engagement: classify every provisioned seat idle / light / moderate / heavy by how much
+  // they actually use their agent, with token + cost metrics on each row. First-party (usage_events from
+  // OTLP + gateway) — works on any plan. Heavy = top quartile of active users by token volume (falls back
+  // to event volume when there's no token telemetry). Names are admin/lead-scoped via scope(); a team view
+  // below the k-anonymity floor returns tier COUNTS only (no per-person rows).
+  @Get("usage/engagement")
+  @UseGuards(JwtGuard)
+  async engagement(@Req() req: any, @Query("days") days?: string, @Query("team") teamId?: string, @Query("org") org?: string) {
+    const sc = await this.scope(req, org, teamId);
+    const win = Math.min(Math.max(Number(days) || 30, 1), 90);
+    const roster = await this.users.listByOrg(sc.orgId);
+    const teamSet = sc.emails ? new Set(sc.emails) : null;
+    const provisioned = (roster || []).filter((u: any) => u.hasToken && u.email && (!teamSet || teamSet.has(String(u.email))));
+    const activity = await this.usage.usageByEmail(sc.orgId, win, sc.emails);
+    const lightMaxDays = Math.min(Math.max(1, Math.round(win * 0.1)), 7); // same "barely used" bound as seats
+
+    const rows = provisioned.map((u: any) => {
+      const email = String(u.email);
+      const a = activity.get(email);
+      const activeDays = a?.activeDays || 0;
+      const inputTokens = a?.inputTokens || 0, outputTokens = a?.outputTokens || 0, cacheTokens = a?.cacheTokens || 0;
+      const volume = inputTokens + outputTokens;
+      const tier = activeDays === 0 ? "idle" : activeDays <= lightMaxDays ? "light" : "active";
+      return { user: u.username || email, tier, activeDays, events: a?.events || 0, inputTokens, outputTokens, cacheTokens, costUsd: a?.costUsd || 0, lastActive: a?.lastSeen || null, volume } as any;
+    });
+    // Split the "active" cohort into heavy (top quartile by token volume) vs moderate. When no token
+    // telemetry exists, rank by event volume so the split still means "uses it most".
+    const activeRows = rows.filter((r) => r.tier === "active");
+    const byEvents = activeRows.every((r) => r.volume === 0);
+    activeRows.forEach((r) => (r._v = byEvents ? r.events : r.volume));
+    activeRows.sort((a, b) => b._v - a._v);
+    const heavyCount = activeRows.length ? Math.max(1, Math.round(activeRows.length * 0.25)) : 0;
+    activeRows.forEach((r, i) => (r.tier = i < heavyCount && r._v > 0 ? "heavy" : "moderate"));
+
+    const counts: Record<string, number> = { idle: 0, light: 0, moderate: 0, heavy: 0 };
+    let inTok = 0, outTok = 0, cost = 0;
+    for (const r of rows) { counts[r.tier] = (counts[r.tier] || 0) + 1; inTok += r.inputTokens; outTok += r.outputTokens; cost += r.costUsd; }
+    const rank: Record<string, number> = { heavy: 0, moderate: 1, light: 2, idle: 3 };
+    rows.sort((a, b) => rank[a.tier] - rank[b.tier] || b.volume - a.volume || b.events - a.events);
+    rows.forEach((r) => { delete r.volume; delete r._v; });
+
+    const base = { window: { days: win, lightMaxDays }, provisioned: provisioned.length, counts, totals: { inputTokens: inTok, outputTokens: outTok, costUsd: Number(cost.toFixed(2)) } };
+    // k-anonymity: count users with ACTUAL usage (not provisioned seats) — same basis as /usage/leaderboard.
+    // Gating on provisioned seats would be strictly weaker (idle seats pad k), so a team with ≥KMIN seats
+    // but <KMIN active people would expose a lone active user's per-person tokens/cost that the leaderboard
+    // suppresses on the very same page. Return counts/totals only (aggregate) below the floor, not named rows.
+    const withUsage = rows.filter((r) => r.events > 0).length;
+    if (sc.team && withUsage < KMIN) return { ...base, users: [], suppressed: true };
+    return { ...base, users: rows };
+  }
+
   // Budget config + this-calendar-month org spend vs limit (org admin). Powers the Budgets page.
   @Get("usage/budget-status")
   @UseGuards(JwtGuard)
