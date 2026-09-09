@@ -277,18 +277,25 @@ export class UsageService {
         "userEmail",
         [fn("COUNT", literal("*")), "events"],
         [fn("COALESCE", fn("SUM", col("cost_usd")), 0), "costUsd"],
+        [fn("COALESCE", fn("SUM", col("input_tokens")), 0), "inputTokens"],
+        [fn("COALESCE", fn("SUM", col("output_tokens")), 0), "outputTokens"],
+        [fn("COALESCE", fn("SUM", col("cache_read_tokens")), 0), "cacheReadTokens"],
+        [fn("COALESCE", fn("SUM", col("cache_write_tokens")), 0), "cacheWriteTokens"],
         [fn("COUNT", fn("DISTINCT", dayBucket)), "activeDays"],
         [fn("MAX", col("ts")), "lastSeen"],
       ],
       group: ["userEmail"], raw: true,
     });
-    const map = new Map<string, { events: number; costUsd: number; activeDays: number; lastSeen: string | null }>();
+    const map = new Map<string, { events: number; costUsd: number; activeDays: number; lastSeen: string | null; inputTokens: number; outputTokens: number; cacheTokens: number }>();
     for (const r of rows) {
       map.set(String(r.userEmail), {
         events: Number(r.events) || 0,
         costUsd: Number(Number(r.costUsd || 0).toFixed(6)),
         activeDays: Number(r.activeDays) || 0,
         lastSeen: r.lastSeen || null,
+        inputTokens: Number(r.inputTokens) || 0,
+        outputTokens: Number(r.outputTokens) || 0,
+        cacheTokens: (Number(r.cacheReadTokens) || 0) + (Number(r.cacheWriteTokens) || 0),
       });
     }
     return map;
