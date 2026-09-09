@@ -44,8 +44,9 @@ run() { if [ "$DRY_RUN" = 1 ]; then printf '  %s$ %s%s\n' "$c_d" "$*" "$c_0"; el
 # Public scheme the browser/agents use to reach the app. Default https (certbot here, or TLS at your edge).
 SCHEME="https"; [ "$PUBLIC_HTTP" = 1 ] && SCHEME="http"
 SERVER_NAMES="$DOMAIN"; [ "$WWW" = 1 ] && SERVER_NAMES="$DOMAIN www.$DOMAIN"
+DRYLABEL=""; [ "$DRY_RUN" = 1 ] && DRYLABEL="  ·  DRY-RUN"   # ${x:+} treats "0" as set — use an explicit label
 
-say "CAGIS nginx setup for ${DOMAIN}$([ "$WWW" = 1 ] && echo ' (+www)')  ·  API :$API_PORT · web :$WEB_PORT$([ "$GATEWAYS" = 1 ] && echo " · MCP :$MCP_PORT · LLM :$LLM_PORT")${DRY_RUN:+  ·  DRY-RUN}"
+say "CAGIS nginx setup for ${DOMAIN}$([ "$WWW" = 1 ] && echo ' (+www)')  ·  API :$API_PORT · web :$WEB_PORT$([ "$GATEWAYS" = 1 ] && echo " · MCP :$MCP_PORT · LLM :$LLM_PORT")$DRYLABEL"
 
 # --- build the gateway location blocks (only when --gateways) ------------------------------------------
 GATEWAY_BLOCKS=""
@@ -149,7 +150,9 @@ if [ "$TLS" = 1 ]; then
     EMAIL_ARG="--register-unsafely-without-email"; [ -n "$EMAIL" ] && EMAIL_ARG="-m $EMAIL"
     [ -n "$EMAIL" ] || warn "no --email given — registering without one (you won't get expiry reminders). Recommended: --email=you@$DOMAIN"
     say "Obtaining + installing the TLS certificate (certbot --nginx)"
-    run "$SUDO certbot --nginx $D_ARGS --non-interactive --agree-tos $EMAIL_ARG --redirect"
+    # --expand: on a re-run that adds a name (e.g. --www) certbot must expand the existing cert non-
+    # interactively; without it certbot stops at a prompt and leaves the vhost without its :443 block.
+    run "$SUDO certbot --nginx $D_ARGS --expand --non-interactive --agree-tos $EMAIL_ARG --redirect"
     ok "TLS enabled — https://${DOMAIN} (auto-renews via the certbot systemd timer)"
   fi
 else
@@ -184,8 +187,9 @@ Public URLs:
   API        ${API_PUBLIC}/healthz$([ "$GATEWAYS" = 1 ] && printf '\n  MCP        %s/mcp\n  LLM        %s/llm' "$WEB_PUBLIC" "$WEB_PUBLIC")
 
 $([ "$WEB_CHANGED" = 1 ] && cat <<'REBUILD'
-⚠  NEXT_PUBLIC_API_URL changed — it is baked into the web at BUILD time, so REBUILD + restart the web:
-     npm --workspace @cagis/web run build      (needs ~1-2 GB RAM — add swap first if it was OOM-killed)
+⚠  NEXT_PUBLIC_API_URL changed — it is baked into the web at BUILD time, so REBUILD + restart the web
+   (run from platform/ — that's where the npm workspaces live):
+     (cd platform && npm run build --workspace @cagis/web)     (needs ~1-2 GB RAM — add swap first if OOM-killed)
 REBUILD
 )
 Apply everything:
