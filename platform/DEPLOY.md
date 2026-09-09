@@ -120,7 +120,15 @@ the LLM gateway — and already bind all interfaces.)
 
 ## Shipping updates (after first-time setup)
 
-Once the box is set up (sections below), deploy subsequent changes with the bundled script:
+For the **root single-origin** deploy (the scripted quick-start above), ship subsequent changes with:
+
+```bash
+cd /srv/CAGIS && sudo ./deploy.sh          # git pull → migrate → build api+web → restart systemd → health-check
+#   --api-only / --web-only to build just one · --deps if a change bumped dependencies · --dry-run to preview
+```
+
+For the older **sub-path staging** layout (web at `/cagis`), use the staging script instead — it rebuilds
+the web with `BASE_PATH=/cagis`, so do **not** run it against the root layout:
 
 ```bash
 sudo /srv/CAGIS/platform/deploy/deploy-staging.sh
