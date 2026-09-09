@@ -6,7 +6,8 @@
     "build": "tsc",
     "test:api": "node --test test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs test/siem.test.mjs test/audit-chain.test.mjs test/evidence-plane.test.mjs test/saml.test.mjs",
     "start": "node --env-file=.env dist/main.js",
-    "start:dev": "tsc && node --env-file=.env dist/main.js"
+    "start:dev": "tsc && node --env-file=.env dist/main.js",
+    "coverage": "node --test --experimental-test-coverage test/controllers.test.mjs test/custom-threats.test.mjs test/security.test.mjs test/compliance.test.mjs test/siem.test.mjs test/audit-chain.test.mjs test/evidence-plane.test.mjs test/saml.test.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.1",
