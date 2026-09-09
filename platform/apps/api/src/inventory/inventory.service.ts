@@ -25,14 +25,23 @@ export class InventoryService {
   // Lower-cased email → display name (username) for everyone in the org. Assets/devices store an
   // owner *email* (from the plugin); this lets the dashboard show a human name. Case-insensitive
   // because stored emails aren't normalized to lower-case. Org count is small — one query is fine.
-  private async orgNameByEmail(orgId: string): Promise<Map<string, string | null>> {
-    const rows = await this.users.findAll({ where: { orgId }, attributes: ["username", "email"] });
-    const m = new Map<string, string | null>();
-    for (const r of rows) if (r.email) m.set(String(r.email).trim().toLowerCase(), r.username || null);
-    return m;
+  // Build userId → username AND lower-cased email → username for the whole org, in one query. Devices/
+  // assets carry the authenticated USER ID (always set from the agent token) and, sometimes, an owner
+  // EMAIL; we resolve a display name from the id first and fall back to the email. Org count is small.
+  private async orgUserMaps(orgId: string): Promise<{ byId: Map<string, string | null>; byEmail: Map<string, string | null> }> {
+    const rows = await this.users.findAll({ where: { orgId }, attributes: ["id", "username", "email"] });
+    const byId = new Map<string, string | null>();
+    const byEmail = new Map<string, string | null>();
+    for (const r of rows) {
+      if (r.id) byId.set(String(r.id), r.username || null);
+      if (r.email) byEmail.set(String(r.email).trim().toLowerCase(), r.username || null);
+    }
+    return { byId, byEmail };
   }
-  private nameFor(map: Map<string, string | null>, email?: string | null): string | null {
-    return (email && map.get(String(email).trim().toLowerCase())) || null;
+  // Prefer the authenticated userId (the agent token's user — always present on rows the hook ingests);
+  // fall back to the reported owner email. Null only when neither maps to a known org user.
+  private displayName(maps: { byId: Map<string, string | null>; byEmail: Map<string, string | null> }, userId?: string | null, email?: string | null): string | null {
+    return (userId && maps.byId.get(String(userId))) || (email && maps.byEmail.get(String(email).trim().toLowerCase())) || null;
   }
 
   private riskFor(type: string, meta: any): string {
@@ -126,20 +135,20 @@ export class InventoryService {
   }
 
   async listDevices(orgId: string) {
-    const [rows, nameByEmail] = await Promise.all([
+    const [rows, maps] = await Promise.all([
       this.devices.findAll({ where: { orgId }, order: [["last_seen_at", "DESC"]] }),
-      this.orgNameByEmail(orgId),
+      this.orgUserMaps(orgId),
     ]);
-    return rows.map((d) => ({ ...d.toJSON(), userName: this.nameFor(nameByEmail, d.userEmail) }));
+    return rows.map((d) => ({ ...d.toJSON(), userName: this.displayName(maps, (d as any).userId, d.userEmail) }));
   }
 
   async listAssets(orgId: string, type?: string) {
     const where: any = { orgId };
     if (type) where.type = type;
-    const [rows, nameByEmail] = await Promise.all([
+    const [rows, maps] = await Promise.all([
       this.assets.findAll({ where, order: [["last_seen_at", "DESC"]], limit: 2000 }),
-      this.orgNameByEmail(orgId),
+      this.orgUserMaps(orgId),
     ]);
-    return rows.map((a) => ({ ...a.toJSON(), ownerName: this.nameFor(nameByEmail, a.ownerEmail) }));
+    return rows.map((a) => ({ ...a.toJSON(), ownerName: this.displayName(maps, (a as any).userId, a.ownerEmail) }));
   }
 }
