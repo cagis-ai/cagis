@@ -108,6 +108,7 @@ export class Asset extends Model {
   @PrimaryKey @Column(DataType.TEXT) id: string;
   @Column(DataType.UUID) orgId: string;
   @Column(DataType.TEXT) deviceId: string;
+  @Column(DataType.UUID) userId: string; // reporting user (one HOME = one user) — scopes staleness removal on shared hosts
   @Column(DataType.TEXT) type: string; // skill|agent|mcp_server|hook|ai_app|ide_extension|automation
   @Column(DataType.TEXT) name: string;
   @Column(DataType.TEXT) ownerEmail: string;
@@ -117,6 +118,7 @@ export class Asset extends Model {
   @Column(DataType.DATE) lastSeenAt: Date;
   @Column(DataType.JSONB) meta: any;
   @Column(DataType.DATE) createdAt: Date;
+  @Column(DataType.DATE) removedAt: Date; // set when a full snapshot no longer lists it (removed/disabled); cleared on re-sighting
 }
 
 @Table({ tableName: "usage_events", timestamps: false, underscored: true })

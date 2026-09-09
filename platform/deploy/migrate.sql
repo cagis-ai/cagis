@@ -521,3 +521,11 @@ CREATE TABLE IF NOT EXISTS asset_usage_events (
 );
 CREATE INDEX IF NOT EXISTS asset_usage_org_ts   ON asset_usage_events(org_id, ts);
 CREATE INDEX IF NOT EXISTS asset_usage_org_name ON asset_usage_events(org_id, kind, name);
+
+-- Inventory reconciliation (#refresh): mark an asset removed/disabled when a COMPLETE session snapshot no
+-- longer lists it, instead of leaving it forever with a stale last_seen_at. Soft (nullable) so history +
+-- risk elevation survive and it un-removes on re-sighting.
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS removed_at timestamptz;
+-- Reporting user per asset (one OS HOME = one user), so staleness removal scopes to the reporting
+-- user on a shared host and never sweeps a co-tenant's still-installed assets.
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS user_id uuid;
