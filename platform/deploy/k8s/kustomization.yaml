@@ -22,4 +22,4 @@ resources:
 images:
   - name: cagis
     newName: rkamle369/hragents
-    newTag: sha-194b87ef6f562ad3578e17f76e5816f5cc7a771b
+    newTag: sha-4176b73496543f7c687090a77e02d6b6af8016c6
