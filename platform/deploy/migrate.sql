@@ -522,6 +522,14 @@ CREATE TABLE IF NOT EXISTS asset_usage_events (
 CREATE INDEX IF NOT EXISTS asset_usage_org_ts   ON asset_usage_events(org_id, ts);
 CREATE INDEX IF NOT EXISTS asset_usage_org_name ON asset_usage_events(org_id, kind, name);
 
+-- Per-team + per-user LLM routing/budget overrides (hierarchy: user > team > org, most-specific level
+-- wins WHOLESALE). Same JSONB shape as the org columns; null = inherit from the level above. Provider
+-- keys inside routing_policy are AES-encrypted at rest, exactly like orgs.routing_policy.
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS routing_policy jsonb;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS budget_policy  jsonb;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS routing_policy jsonb;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS budget_policy  jsonb;
+
 -- Inventory reconciliation (#refresh): mark an asset removed/disabled when a COMPLETE session snapshot no
 -- longer lists it, instead of leaving it forever with a stale last_seen_at. Soft (nullable) so history +
 -- risk elevation survive and it un-removes on re-sighting.

@@ -21,7 +21,7 @@ export class AgentTokenGuard implements CanActivate {
     const user = await this.users.findByTokenHash(hashToken(raw));
     if (!user) throw new UnauthorizedException("Invalid agent token");
 
-    req.agent = { id: user.id, orgId: user.orgId, username: user.username, email: user.email || null, capabilities: await this.users.effectiveCapabilities(user) };
+    req.agent = { id: user.id, orgId: user.orgId, teamId: user.teamId || null, username: user.username, email: user.email || null, capabilities: await this.users.effectiveCapabilities(user) };
     return true;
   }
 }

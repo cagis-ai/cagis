@@ -197,19 +197,38 @@ export class UsersService {
     return next;
   }
 
-  // LLM gateway routing policy. Provider keys are AES-encrypted at rest (keyEnc). Three views:
-  // admin-masked (no keys), gateway-decrypted (real keys, agent-token only), and the setter.
-  async getRoutingPolicy(orgId: string) {
-    const org = await this.orgs.findByPk(orgId);
-    const p = (org?.routingPolicy as any) || {};
+  // ─── LLM routing + spend budgets — org → team → user hierarchy (most-specific level wins WHOLESALE) ──
+  // Each of orgs/teams/users may carry a `routingPolicy` (provider keys AES-encrypted in `keyEnc`) and a
+  // `budgetPolicy`. null at a level = inherit the level above. The gateway resolves the effective policy
+  // off the agent token's user → team → org. Three views per policy: admin/self-MASKED (no raw keys),
+  // gateway-DECRYPTED (real keys — agent-token + service-secret only), and the setter.
+
+  // Pure: masked routing view (hasKey, never the raw/enc key).
+  private maskRouting(p: any) {
+    p = p || {};
     const providers: Record<string, any> = {};
     for (const [n, pr] of Object.entries((p.providers as any) || {})) providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", hasKey: !!(pr as any).keyEnc };
     return { enabled: !!p.enabled, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers, aliases: sanitizeAliases(p.aliases), rateLimitPerMin: intOrZero(p.rateLimitPerMin) };
   }
-
-  async setRoutingPolicy(orgId: string, body: any) {
-    const org = await this.orgs.findByPk(orgId);
-    const cur = ((org?.routingPolicy as any) || {}).providers || {};
+  // Pure: gateway view (decrypt keys). {enabled:false} when the resolved policy is off/absent.
+  private gwRouting(p: any) {
+    p = p || {};
+    if (!p.enabled) return { enabled: false };
+    const providers: Record<string, any> = {};
+    for (const [n, pr] of Object.entries((p.providers as any) || {})) {
+      let key = "";
+      try { if ((pr as any).keyEnc) key = decryptSecret((pr as any).keyEnc); } catch { /* leave empty */ }
+      providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", key };
+    }
+    return { enabled: true, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers, aliases: sanitizeAliases(p.aliases), rateLimitPerMin: intOrZero(p.rateLimitPerMin) };
+  }
+  // Pure: compute the next stored routing object from a request body, preserving existing encrypted keys
+  // when a masked (••••) key is re-submitted. `base` (org) always stores an object; a non-base (team/user)
+  // level collapses an explicit `inherit`, or an empty override (no providers, not enabled), to null so it
+  // re-inherits instead of accidentally disabling routing for that scope.
+  private nextRouting(curStored: any, body: any, base: boolean): any {
+    if (!base && body?.inherit) return null;
+    const cur = ((curStored as any) || {}).providers || {};
     const providers: Record<string, any> = {};
     for (const [n, pr] of Object.entries((body?.providers as any) || {})) {
       const name = String(n).trim();
@@ -230,14 +249,12 @@ export class UsersService {
       aliases: sanitizeAliases(body?.aliases),
       rateLimitPerMin: intOrZero(body?.rateLimitPerMin),
     };
-    await this.orgs.update({ routingPolicy: next }, { where: { id: orgId } });
-    return this.getRoutingPolicy(orgId);
+    if (!base && !next.enabled && !next.primary && Object.keys(next.providers).length === 0) return null; // empty override → inherit
+    return next;
   }
-
-  // LLM spend budgets (per-org + per-user monthly USD caps). Enforced by the gateway off usage_events.
-  async getBudgetPolicy(orgId: string) {
-    const org = await this.orgs.findByPk(orgId);
-    const p = (org?.budgetPolicy as any) || {};
+  // Pure: normalized budget view (no secrets in a budget policy).
+  private normBudget(p: any) {
+    p = p || {};
     return {
       enabled: !!p.enabled,
       monthlyUsdLimit: numOrNull(p.monthlyUsdLimit),
@@ -245,30 +262,116 @@ export class UsersService {
       onExceed: p.onExceed === "warn" ? "warn" : "block",
     };
   }
+  // Pure: next stored budget; team/user collapse inherit/empty to null (see nextRouting).
+  private nextBudget(body: any, base: boolean): any {
+    if (!base && body?.inherit) return null;
+    const next = this.normBudget(body);
+    if (!base && !next.enabled && next.monthlyUsdLimit == null && next.perUserMonthlyUsdLimit == null) return null; // empty override → inherit
+    return next;
+  }
 
+  // Load the level rows (org always; team/user only when an id is given, org-scoped so cross-org can't leak).
+  private async orgRow(orgId: string) { return this.orgs.findByPk(orgId); }
+  private async teamRow(orgId: string, teamId: string) {
+    const t = await this.teams.findOne({ where: { id: teamId, orgId } });
+    if (!t) throw new NotFoundException("team not found");
+    return t;
+  }
+  private async userRow(orgId: string, userId: string) {
+    const u = await this.users.findOne({ where: { id: userId, orgId } });
+    if (!u || u.role === "super_admin") throw new NotFoundException("user not found");
+    return u;
+  }
+
+  // Resolve the effective stored policy (routingPolicy | budgetPolicy) for a caller: the most-specific
+  // level (user → team → org) whose column is non-null wins wholesale. Returns the level it came from.
+  private async resolvePolicy(field: "routingPolicy" | "budgetPolicy", orgId: string, userId: string | null, teamId: string | null): Promise<{ stored: any; level: "org" | "team" | "user" }> {
+    if (userId) {
+      const u = await this.users.findOne({ where: { id: userId, orgId }, attributes: ["id", field] as any });
+      if (u && (u as any)[field] != null) return { stored: (u as any)[field], level: "user" };
+    }
+    if (teamId) {
+      const t = await this.teams.findOne({ where: { id: teamId, orgId }, attributes: ["id", field] as any });
+      if (t && (t as any)[field] != null) return { stored: (t as any)[field], level: "team" };
+    }
+    const org = await this.orgs.findByPk(orgId);
+    return { stored: (org as any)?.[field] ?? null, level: "org" };
+  }
+
+  // ── Org level (admin) ──
+  async getRoutingPolicy(orgId: string) { return this.maskRouting((await this.orgRow(orgId))?.routingPolicy); }
+  async setRoutingPolicy(orgId: string, body: any) {
+    const org = await this.orgRow(orgId);
+    await this.orgs.update({ routingPolicy: this.nextRouting(org?.routingPolicy, body, true) }, { where: { id: orgId } });
+    return this.getRoutingPolicy(orgId);
+  }
+  async getBudgetPolicy(orgId: string) { return this.normBudget((await this.orgRow(orgId))?.budgetPolicy); }
   async setBudgetPolicy(orgId: string, body: any) {
-    const next = {
-      enabled: !!body?.enabled,
-      monthlyUsdLimit: numOrNull(body?.monthlyUsdLimit),
-      perUserMonthlyUsdLimit: numOrNull(body?.perUserMonthlyUsdLimit),
-      onExceed: body?.onExceed === "warn" ? "warn" : "block",
-    };
-    await this.orgs.update({ budgetPolicy: next }, { where: { id: orgId } });
+    await this.orgs.update({ budgetPolicy: this.nextBudget(body, true) }, { where: { id: orgId } });
     return this.getBudgetPolicy(orgId);
   }
 
-  // Gateway-facing: decrypt provider keys so the LLM gateway can call upstream. Agent-token only.
-  async getRoutingForGateway(orgId: string) {
-    const org = await this.orgs.findByPk(orgId);
-    const p = (org?.routingPolicy as any) || {};
-    if (!p.enabled) return { enabled: false };
-    const providers: Record<string, any> = {};
-    for (const [n, pr] of Object.entries((p.providers as any) || {})) {
-      let key = "";
-      try { if ((pr as any).keyEnc) key = decryptSecret((pr as any).keyEnc); } catch { /* leave empty */ }
-      providers[n] = { type: (pr as any).type || "anthropic", baseUrl: (pr as any).baseUrl || "", key };
+  // ── Team level (admin) — `inherits:true` means the team currently falls back to the org. ──
+  async getTeamRoutingPolicy(orgId: string, teamId: string) {
+    const t = await this.teamRow(orgId, teamId);
+    return { ...this.maskRouting(t.routingPolicy), inherits: t.routingPolicy == null };
+  }
+  async setTeamRoutingPolicy(orgId: string, teamId: string, body: any) {
+    const t = await this.teamRow(orgId, teamId);
+    await this.teams.update({ routingPolicy: this.nextRouting(t.routingPolicy, body, false) }, { where: { id: teamId, orgId } });
+    return this.getTeamRoutingPolicy(orgId, teamId);
+  }
+  async getTeamBudgetPolicy(orgId: string, teamId: string) {
+    const t = await this.teamRow(orgId, teamId);
+    return { ...this.normBudget(t.budgetPolicy), inherits: t.budgetPolicy == null };
+  }
+  async setTeamBudgetPolicy(orgId: string, teamId: string, body: any) {
+    await this.teamRow(orgId, teamId);
+    await this.teams.update({ budgetPolicy: this.nextBudget(body, false) }, { where: { id: teamId, orgId } });
+    return this.getTeamBudgetPolicy(orgId, teamId);
+  }
+
+  // ── User level — admin (any user in the org) OR self-service BYOK (`/me/*`). Same masked view. ──
+  async getUserRoutingPolicy(orgId: string, userId: string) {
+    const u = await this.userRow(orgId, userId);
+    return { ...this.maskRouting(u.routingPolicy), inherits: u.routingPolicy == null };
+  }
+  async setUserRoutingPolicy(orgId: string, userId: string, body: any) {
+    const u = await this.userRow(orgId, userId);
+    await this.users.update({ routingPolicy: this.nextRouting(u.routingPolicy, body, false) }, { where: { id: userId, orgId } });
+    return this.getUserRoutingPolicy(orgId, userId);
+  }
+  async getUserBudgetPolicy(orgId: string, userId: string) {
+    const u = await this.userRow(orgId, userId);
+    return { ...this.normBudget(u.budgetPolicy), inherits: u.budgetPolicy == null };
+  }
+  async setUserBudgetPolicy(orgId: string, userId: string, body: any) {
+    await this.userRow(orgId, userId);
+    await this.users.update({ budgetPolicy: this.nextBudget(body, false) }, { where: { id: userId, orgId } });
+    return this.getUserBudgetPolicy(orgId, userId);
+  }
+
+  // ── Gateway-facing resolution (agent-token + service-secret only) ──
+  // Decrypt the EFFECTIVE routing policy for this user (user → team → org, most-specific non-null wins).
+  async getRoutingForGateway(orgId: string, userId: string | null = null, teamId: string | null = null) {
+    const { stored } = await this.resolvePolicy("routingPolicy", orgId, userId, teamId);
+    return this.gwRouting(stored);
+  }
+  // The team + user budget OVERRIDES that apply to this user (null when that level didn't set one).
+  // Budgets STACK rather than replace: the gateway also always applies the org budget, so a team/user
+  // cap can only ADD restriction (a tighter sub-cap) — it can never loosen the org's ceiling on org
+  // spend. The org budget is fetched separately via getBudgetPolicy.
+  async overrideBudgets(orgId: string, userId: string | null = null, teamId: string | null = null): Promise<{ team: ReturnType<UsersService["normBudget"]> | null; user: ReturnType<UsersService["normBudget"]> | null }> {
+    let team: any = null, user: any = null;
+    if (userId) {
+      const u = await this.users.findOne({ where: { id: userId, orgId }, attributes: ["id", "budgetPolicy"] as any });
+      if (u && (u as any).budgetPolicy != null) user = this.normBudget((u as any).budgetPolicy);
     }
-    return { enabled: true, primary: p.primary || "", fallback: Array.isArray(p.fallback) ? p.fallback : [], providers, aliases: sanitizeAliases(p.aliases), rateLimitPerMin: intOrZero(p.rateLimitPerMin) };
+    if (teamId) {
+      const t = await this.teams.findOne({ where: { id: teamId, orgId }, attributes: ["id", "budgetPolicy"] as any });
+      if (t && (t as any).budgetPolicy != null) team = this.normBudget((t as any).budgetPolicy);
+    }
+    return { team, user };
   }
 
   // What the agent actually gets: a capability is on only if BOTH org and user allow it.

@@ -37,6 +37,8 @@ export class User extends Model {
   @Column(DataType.TEXT) apiTokenEnc: string; // AES-256-GCM of the raw agent token, so admins/self can reveal it later (opt-in convenience; weaker than hash-only)
   @Column(DataType.JSONB) capabilities: any; // per-user feature toggles { gate|dlp|audit|ask|inventory: false } — absent = enabled
   @Column(DataType.UUID) teamId: string; // team / cost-center for per-team analytics (nullable)
+  @Column(DataType.JSONB) routingPolicy: any; // per-user LLM routing override (same shape as Org.routingPolicy) — null = inherit team/org; most-specific wins
+  @Column(DataType.JSONB) budgetPolicy: any; // per-user LLM spend budget override (same shape as Org.budgetPolicy) — null = inherit team/org
   @Column(DataType.TEXT) ssoSub: string; // IdP subject this account is bound to (set on first SSO login); prevents email-reassignment takeover
   @Column(DataType.DATE) createdAt: Date;
 }
@@ -150,6 +152,8 @@ export class Team extends Model {
   @Column(DataType.TEXT) name: string;
   @Column(DataType.TEXT) slug: string;
   @Column(DataType.UUID) leadUserId: string; // team lead → gets team-scoped (manager) analytics access
+  @Column(DataType.JSONB) routingPolicy: any; // per-team LLM routing override (same shape as Org.routingPolicy) — null = inherit org; a user override still wins over this
+  @Column(DataType.JSONB) budgetPolicy: any; // per-team LLM spend budget override (same shape as Org.budgetPolicy) — null = inherit org
   @Column(DataType.DATE) createdAt: Date;
 }
 
