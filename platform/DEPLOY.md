@@ -24,7 +24,8 @@ sudo platform/deploy/systemd/install-systemd.sh   # run api+web as systemd servi
 # DNS at this server FIRST (certbot validates over HTTP). Then rebuild the web (NEXT_PUBLIC_API_URL is
 # baked in at build time) and restart:
 sudo ./setup-nginx.sh cagis.ai --email=you@cagis.ai   # add --www / --gateways as needed; --help for all
-npm --workspace @cagis/web run build && sudo systemctl restart cagis-web cagis-api
+# rebuild the web from platform/ (that's where the npm workspaces live), then restart:
+(cd platform && npm run build --workspace @cagis/web) && sudo systemctl restart cagis-web cagis-api
 
 curl -s https://cagis.ai/api/healthz    # {"ok":true,...}
 ```
@@ -102,8 +103,8 @@ sudo systemctl daemon-reload && sudo systemctl restart cagis-web
 
 1. **Rebuild the web.** The browser calls the API directly at the URL baked into the build
    (`NEXT_PUBLIC_API_URL`, section 4) — it is a *build-time* value. After changing where the API is
-   reachable, update `apps/web/.env.local` and rebuild the web (`npm --workspace @cagis/web run build`),
-   or the dashboard will keep calling the old address.
+   reachable, update `apps/web/.env.local` and rebuild the web (from `platform/`:
+   `npm run build --workspace @cagis/web`), or the dashboard will keep calling the old address.
 2. **Firewall it.** `127.0.0.1` is the safe default *because* only a same-host proxy reaches it.
    Binding `0.0.0.0` puts the API on the network directly — restrict the port with a firewall/security
    group and terminate TLS in front of it (don't expose a raw `http://` API to the internet).
