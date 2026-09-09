@@ -12,15 +12,22 @@ import { RefreshCw, HardDrive, Boxes, ShieldAlert } from "lucide-react";
 
 const riskVariant = (r: string) => (r === "high" ? "destructive" : r === "medium" ? "warning" : "muted");
 const TYPE_LABEL: Record<string, string> = { skill: "Skill", agent: "Agent", hook: "Hook", mcp_server: "MCP server", plugin: "Plugin", ai_app: "AI app" };
+const KIND_LABEL: Record<string, string> = { skill: "Skill", mcp: "Plugin/MCP", subagent: "Subagent" };
+const nf = (n: any) => Number(n || 0).toLocaleString();
 
 export default function InventoryPage() {
   const [devices, setDevices] = useState<any[]>([]);
   const [assets, setAssets] = useState<any[]>([]);
+  const [usage, setUsage] = useState<any>(null);
+  const [usageDays, setUsageDays] = useState(30);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [type, setType] = useState("all");
   const [owner, setOwner] = useState(""); // "" = all employees; otherwise an ownerEmail
+  const [tick, setTick] = useState(0);    // Refresh bumps this to re-fetch both inventory + usage
 
+  // Inventory (devices + assets) — independent of the usage window, so toggling the window never
+  // reloads or flashes the asset table.
   function load() {
     setLoading(true);
     setErr("");
@@ -29,7 +36,15 @@ export default function InventoryPage() {
       .catch((e) => setErr(e.message))
       .finally(() => setLoading(false));
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tick]);
+  // Usage rollup — keyed on the window (+ Refresh). Latest-wins so a fast window toggle can't render a
+  // stale window; best-effort (its own capability + fresh instrumentation) so it never fails the page.
+  useEffect(() => {
+    let ignore = false;
+    apiJson(`/inventory/usage?days=${usageDays}`).then((u) => { if (!ignore) setUsage(u); }).catch(() => { if (!ignore) setUsage(null); });
+    return () => { ignore = true; };
+  }, [usageDays, tick]);
+  const refresh = () => setTick((t) => t + 1);
 
   const hostById = useMemo(() => Object.fromEntries(devices.map((d) => [d.id, d.hostname])), [devices]);
   // Distinct asset owners, labelled with the resolved name — populates the filter. Keyed on the
@@ -75,7 +90,7 @@ export default function InventoryPage() {
         icon={Boxes}
         title="Inventory"
         description="Every AI agent, skill, hook, MCP server and plugin reported across your org's machines."
-        actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+        actions={<Button variant="outline" size="sm" onClick={refresh}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
       />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
@@ -155,6 +170,90 @@ export default function InventoryPage() {
                 )}
               </TBody>
             </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* First-party skill / plugin / subagent usage — captured by the CAGIS hook on any plan (no
+          Enterprise Analytics dependency). Shows per-asset + per-user rollups and the inventory gaps. */}
+      <Card>
+        <CardContent className="py-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm font-semibold">Skill &amp; plugin usage <span className="font-normal text-muted-foreground">· who runs what, and how often</span></div>
+            <Select value={String(usageDays)} onChange={(e) => setUsageDays(Number(e.target.value))} className="h-8 w-[130px]">
+              {[7, 30, 90].map((d) => <option key={d} value={d}>Last {d} days</option>)}
+            </Select>
+          </div>
+          {!usage || (usage.totals?.events ?? 0) === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No skill/plugin usage recorded yet in this window. Usage is captured first-party by the CAGIS plugin
+              (PostToolUse hook) — it needs the <b>inventory</b> capability enabled and an updated plugin on the machines.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+                {[["Invocations", usage.totals.events], ["Skills", usage.totals.skills], ["Plugins / MCP", usage.totals.mcp], ["Subagents", usage.totals.subagents], ["Active users", usage.totals.activeUsers]].map(([label, v]) => (
+                  <div key={label as string}><div className="text-2xl font-bold tabular-nums">{nf(v)}</div><div className="text-xs text-muted-foreground">{label}</div></div>
+                ))}
+              </div>
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">Top skills / plugins / subagents</div>
+                  <div className="overflow-x-auto rounded-md border">
+                    <Table>
+                      <THead><TR className="border-b"><TH>Kind</TH><TH>Name</TH><TH className="text-right">Runs</TH><TH className="text-right">Users</TH><TH>Last used</TH></TR></THead>
+                      <TBody>
+                        {(usage.byAsset || []).slice(0, 12).map((r: any, i: number) => (
+                          <TR key={i}>
+                            <TD><Badge variant="muted">{KIND_LABEL[r.kind] || r.kind}</Badge></TD>
+                            <TD className="font-medium max-w-[200px] truncate" title={r.name}>{r.name}</TD>
+                            <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
+                            <TD className="text-right tabular-nums">{nf(r.users)}</TD>
+                            <TD className="text-muted-foreground whitespace-nowrap">{r.lastUsed ? new Date(r.lastUsed).toLocaleDateString() : "—"}</TD>
+                          </TR>
+                        ))}
+                      </TBody>
+                    </Table>
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">By user</div>
+                  <div className="overflow-x-auto rounded-md border">
+                    <Table>
+                      <THead><TR className="border-b"><TH>User</TH><TH className="text-right">Runs</TH><TH className="text-right">Distinct</TH><TH>Top used</TH></TR></THead>
+                      <TBody>
+                        {(usage.byUser || []).slice(0, 12).map((r: any, i: number) => (
+                          <TR key={i}>
+                            <TD className="font-medium">{r.user}</TD>
+                            <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
+                            <TD className="text-right tabular-nums">{nf(r.distinctAssets)}</TD>
+                            <TD className="max-w-[220px] truncate text-muted-foreground" title={(r.topAssets || []).join(", ")}>{(r.topAssets || []).join(", ") || "—"}</TD>
+                          </TR>
+                        ))}
+                      </TBody>
+                    </Table>
+                  </div>
+                </div>
+              </div>
+              {((usage.gaps?.installedNotUsed?.length ?? 0) > 0 || (usage.gaps?.usedNotInstalled?.length ?? 0) > 0) && (
+                <div className="grid gap-3 text-xs md:grid-cols-2">
+                  {usage.gaps.installedNotUsed?.length > 0 && (
+                    <div className="rounded-md border bg-secondary/40 px-3 py-2">
+                      <span className="font-medium text-foreground">{usage.gaps.installedNotUsed.length} installed, never used</span>
+                      <span className="text-muted-foreground"> (reclaim candidates): </span>
+                      <span className="text-muted-foreground">{usage.gaps.installedNotUsed.slice(0, 8).map((g: any) => `${g.name}`).join(", ")}{usage.gaps.installedNotUsed.length > 8 ? " +more" : ""}.</span>
+                    </div>
+                  )}
+                  {usage.gaps.usedNotInstalled?.length > 0 && (
+                    <div className="rounded-md border bg-warning/10 px-3 py-2">
+                      <span className="font-medium text-amber-700">{usage.gaps.usedNotInstalled.length} used but not inventoried</span>
+                      <span className="text-muted-foreground"> (running off-inventory): </span>
+                      <span className="text-muted-foreground">{usage.gaps.usedNotInstalled.slice(0, 8).map((g: any) => g.name).join(", ")}{usage.gaps.usedNotInstalled.length > 8 ? " +more" : ""}.</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </CardContent>
       </Card>

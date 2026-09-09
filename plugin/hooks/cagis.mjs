@@ -201,11 +201,17 @@ export function buildHooksConfig({ cliDir, binaryPath = null }) {
   const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "cagis-bin.mjs"))} hook ${name}`;
   const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
   const cmd = binaryPath ? binCmd : nodeCmd;
-  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end") };
+  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end"), usage: cmd("usage") };
   const hooks = {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
     PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 30 }] }],
-    PostToolUse: [{ matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: c.output, timeout: 30 }] }],
+    // Two PostToolUse hooks, independent: `output` scans results (DLP); `usage` records skill/plugin/
+    // subagent invocations (observation only — adds Skill, never gates). Kept separate so usage capture
+    // can't affect the DLP/gate path.
+    PostToolUse: [
+      { matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: c.output, timeout: 30 }] },
+      { matcher: "Task|Skill|mcp__.*", hooks: [{ type: "command", command: c.usage, timeout: 10 }] },
+    ],
     SessionStart: [{ hooks: [{ type: "command", command: c.inventory, timeout: 15 }] }],
     SessionEnd: [{ hooks: [{ type: "command", command: c.sessionEnd, timeout: 10 }] }],
   };
