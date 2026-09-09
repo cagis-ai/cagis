@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
-import { Copy, Key, Lock, RefreshCw, Eye, BarChart3, User } from "lucide-react";
+import { Copy, Key, Lock, RefreshCw, Eye, User } from "lucide-react";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8091";
 
@@ -40,16 +40,18 @@ export default function MyAgentPage() {
   }
   function copy(t: string) { navigator.clipboard?.writeText(t); setMsg("Copied to clipboard."); }
 
-  const setupSteps = `/plugin marketplace add dinesh2648/CAGIS-ai
+  // ONE command finishes laptop setup: the host serves install.sh (staged from plugin/install.sh); it
+  // stages the CLI, writes the hooks, wires Codex, and telemetry (usage+cost) auto-provisions with it.
+  const WEB_ORIGIN = API.replace(/\/api\/?$/, ""); // the CAGIS host that serves /install.sh
+  const installCmd = `curl -fsSL ${WEB_ORIGIN}/install.sh | sh -s -- --url ${API}`;
+  const pluginSteps = `/plugin marketplace add dinesh2648/CAGIS-ai
 /plugin install cagis@cagis
-cagis install        # ← one command: stages CLI, writes the approval hooks, sets URL + token
-# restart Claude Code`;
+cagis install        # writes the approval hooks, sets URL + token`;
 
   const MCP_URL = API.replace(/\/api\/?$/, "/mcp"); // CAGIS MCP gateway = sibling of the API path
   const GATEWAY_URL = API.replace(/\/api\/?$/, "/llm"); // CAGIS LLM gateway = sibling of the API path
   const gatewaySteps = `export ANTHROPIC_BASE_URL="${GATEWAY_URL}"
-export ANTHROPIC_API_KEY="<your agent token>"   # the cagis_… from the Agent token card above
-# restart Claude Code`;
+export ANTHROPIC_API_KEY="<your agent token>"   # the cagis_… from the Agent token card above`;
 
   if (!me) return <div className="text-muted-foreground">Loading…</div>;
 
@@ -91,79 +93,81 @@ export ANTHROPIC_API_KEY="<your agent token>"   # the cagis_… from the Agent t
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Connect your laptop</CardTitle>
-          <CardDescription>One command finishes setup — installs the governance gate, no file editing. ~2 minutes.</CardDescription>
+          <CardTitle className="text-base flex items-center gap-2">Connect your laptop <Badge variant="primary">1 command</Badge></CardTitle>
+          <CardDescription>One command installs the governance gate <b>and</b> turns on usage metering — nothing to hand-edit. ~2 minutes.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
           <div className="rounded-md border bg-secondary/50 px-3 py-2.5 text-xs">
-            <span className="font-semibold text-foreground">Before you start:</span> <span className="text-muted-foreground">install <b className="text-foreground">Claude Code</b> (CLI or desktop) and sign in, and <b className="text-foreground">generate your agent token</b> in the card above — you’ll paste it in step 3.</span>
+            <span className="font-semibold text-foreground">Before you start:</span> <span className="text-muted-foreground">install <b className="text-foreground">Claude Code</b> (CLI or desktop) and sign in, and <b className="text-foreground">generate your agent token</b> in the card above — you’ll paste it when the command asks.</span>
           </div>
           {!token && !me.hasToken && (
-            <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during setup (step 3).</div>
+            <div className="rounded-md bg-amber-50 text-amber-700 px-3 py-2 text-xs">Generate a token above first — you’ll paste it during setup.</div>
           )}
 
           <div className="space-y-2">
-            <p className="font-semibold">Setup — run these top to bottom</p>
+            <p className="font-semibold">Run this in your terminal</p>
             <div className="relative">
-              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{setupSteps}</pre>
-              <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(setupSteps)}><Copy className="h-4 w-4" /></Button>
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{installCmd}</pre>
+              <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(installCmd)}><Copy className="h-4 w-4" /></Button>
             </div>
             <ul className="list-disc pl-5 text-muted-foreground text-xs space-y-1.5 marker:text-foreground">
-              <li><b className="text-foreground">Lines 1–2</b> run inside <b className="text-foreground">Claude Code</b> — paste one at a time (wait for the first to finish before the second).</li>
-              <li><b className="text-foreground">Line 3</b> (<code>cagis install</code>) runs in your <b className="text-foreground">terminal</b> — this is the one command that finishes setup: it stages the CLI, <b className="text-foreground">writes the approval hooks into <code>~/.claude/settings.json</code></b> (so governance works in both the CLI <i>and</i> the desktop app), then prompts for your <b className="text-foreground">server URL</b> (<code>{API}</code>) + <b className="text-foreground">agent token</b> and verifies it.</li>
-              <li>Then <b className="text-foreground">restart Claude Code</b>. Risky actions are evaluated against your org policy — allowed, blocked, or prompted for approval; read-only commands run without a prompt.</li>
+              <li>It stages the <code>cagis</code> CLI, <b className="text-foreground">writes the approval hooks into <code>~/.claude/settings.json</code></b> (governance works in the CLI <i>and</i> the desktop app) and wires OpenAI Codex, then <b className="text-foreground">prompts for your agent token</b> (paste the <code>cagis_…</code> from above) and verifies it against <code>{API}</code>.</li>
+              <li><b className="text-foreground">Usage metering turns on automatically</b> with it — the SessionStart hook auto-provisions telemetry on your next session, so there’s no separate step. See your own numbers at <a href="/dashboard/my-usage" className="text-primary font-medium">My usage</a>.</li>
+              <li>Then <b className="text-foreground">restart Claude Code</b>. Risky actions are evaluated against your org policy — allowed, blocked, or prompted; read-only commands run without a prompt.</li>
             </ul>
-            <p className="text-muted-foreground text-xs">If <code>cagis: command not found</code>, reopen Claude Code once — installing the plugin puts <code>cagis</code> on your PATH at session start — then run line 3. Line 3 also <b className="text-foreground">disables the plugin's own hooks</b> so <code>settings.json</code> is the single source (no double prompts). Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your CAGIS repo path&gt;</code>.</p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1 rounded-md border bg-secondary/40 px-3 py-2.5 text-xs">
+              <p className="font-semibold text-foreground">Check it’s working</p>
+              <p className="text-muted-foreground">Ask Claude Code to do something risky — <code>git push</code> or deleting a file. CAGIS allows, blocks, or prompts per your org policy; read-only commands run without a prompt.</p>
+            </div>
+            <div className="space-y-1 rounded-md border bg-secondary/40 px-3 py-2.5 text-xs">
+              <p className="font-semibold text-foreground">Keep it updated</p>
+              <p className="text-muted-foreground">Re-run the same command whenever your admin ships a CAGIS update. It’s idempotent and your token is kept.</p>
+            </div>
+          </div>
+
+          <details className="text-xs">
+            <summary className="cursor-pointer font-semibold text-muted-foreground">Prefer the plugin marketplace instead? (advanced)</summary>
+            <div className="mt-2 space-y-2">
+              <p className="text-muted-foreground">Inside Claude Code run the first two lines (one at a time), then <code>cagis install</code> in your terminal, then restart:</p>
+              <div className="relative">
+                <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 leading-relaxed">{pluginSteps}</pre>
+                <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(pluginSteps)}><Copy className="h-4 w-4" /></Button>
+              </div>
+              <p className="text-muted-foreground">Local/dev: replace line 1 with <code>/plugin marketplace add &lt;your CAGIS repo path&gt;</code>.</p>
+            </div>
+          </details>
+
+          <p className="rounded-md border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground"><b className="text-foreground">Privacy:</b> your usage (tokens, cost, activity) is visible to your admins and — on a team — your team lead, for cost management and enablement, <b className="text-foreground">not performance ranking</b>.</p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Optional add-ons <Badge variant="muted">most people skip these</Badge></CardTitle>
+          <CardDescription>The one command above is all Claude Code (CLI + desktop) needs. These two are only for specific setups.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5 text-sm">
+          <div className="space-y-2">
+            <p className="font-semibold">Use CAGIS on claude.ai &amp; Cowork <Badge variant="muted">hosted surfaces</Badge></p>
+            <p className="text-muted-foreground text-xs">Those surfaces have no plugin/hook — add the <b className="text-foreground">CAGIS MCP gateway</b> as a custom connector so tools routed through it are gated by your org policy. Skip this if you only use Claude Code.</p>
+            <div className="flex items-center gap-2"><code className="flex-1 break-all rounded-md border bg-secondary px-3 py-2 font-mono text-xs">{MCP_URL}</code><Button size="sm" variant="outline" onClick={() => copy(MCP_URL)}><Copy className="h-4 w-4" /></Button></div>
+            <ul className="list-decimal pl-5 text-muted-foreground text-xs space-y-1 marker:text-foreground">
+              <li><b className="text-foreground">Org owner</b> (once): claude.ai → <b className="text-foreground">Settings → Connectors → Add custom connector</b> → paste the URL.</li>
+              <li><b className="text-foreground">Each person</b>: on connect, paste your <b className="text-foreground">agent token</b> so claude.ai calls tools <b className="text-foreground">as you</b> (policy enforced per-user).</li>
+            </ul>
           </div>
 
           <div className="space-y-2 border-t pt-4">
-            <p className="font-semibold">Check it’s working</p>
-            <p className="text-muted-foreground text-xs">In Claude Code, ask it to do something risky — e.g. <code>git push</code> or deleting a file. CAGIS evaluates the action against your org policy and <b className="text-foreground">allows, blocks, or prompts you for approval</b>; read-only commands run without a prompt.</p>
+            <p className="font-semibold">Per-user cost attribution <Badge variant="muted">needs the LLM gateway</Badge></p>
+            <p className="text-muted-foreground text-xs">Usage is already metered by the step above. To also attribute <b className="text-foreground">cost</b> to each person (plus provider failover + budgets), route Claude Code through the CAGIS LLM gateway — only if your org enabled it (otherwise it returns <code>cagis_routing_disabled</code>):</p>
+            <div className="relative">
+              <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{gatewaySteps}</pre>
+              <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(gatewaySteps)}><Copy className="h-4 w-4" /></Button>
+            </div>
           </div>
-
-          <div className="space-y-2">
-            <p className="font-semibold">Keep it updated</p>
-            <p className="text-muted-foreground text-xs">When your admin ships a CAGIS update, re-run inside Claude Code: <code>/plugin marketplace update</code> → <code>/plugin update cagis</code>, then <code>cagis install</code> again in your terminal, and restart Claude Code. Your token is kept.</p>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><BarChart3 className="h-4 w-4" /> Meter usage &amp; cost <Badge variant="muted">optional</Badge></CardTitle>
-          <CardDescription>If your org runs the CAGIS <b>LLM gateway</b>, route Claude Code through it so your token usage and cost are attributed to <b>you</b> (plus provider failover + budgets). Ask your admin whether routing is enabled — otherwise skip this; your actions are still governed by the plugin above.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 text-sm">
-          <div className="relative">
-            <pre className="overflow-x-auto rounded-md bg-sidebar text-sidebar-foreground p-3 text-xs leading-relaxed">{gatewaySteps}</pre>
-            <Button size="sm" variant="outline" className="absolute right-2 top-2" onClick={() => copy(gatewaySteps)}><Copy className="h-4 w-4" /></Button>
-          </div>
-          <p className="text-muted-foreground text-xs">Use the <b className="text-foreground">same agent token</b> as your hook. Only set these if routing is enabled — otherwise Claude Code returns <code>cagis_routing_disabled</code>. Not using the gateway? Your token counts are still metered via telemetry; only per-user <b className="text-foreground">cost</b> attribution needs the gateway. Your admin can also push these via MDM.</p>
-          <div className="rounded-md border bg-secondary/40 px-3 py-2.5 text-xs text-muted-foreground">
-            <b className="text-foreground">Transparency:</b> your individual usage (tokens, cost, Claude Code activity) is visible to your admins and, if you&apos;re on a team, your <b className="text-foreground">team lead</b> — for cost management and enablement, <b className="text-foreground">not performance ranking</b>. See exactly the same numbers about yourself at <a href="/dashboard/my-usage" className="text-primary font-medium">My usage</a>.
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> Use CAGIS on claude.ai &amp; Cowork <Badge variant="muted">Enterprise</Badge></CardTitle>
-          <CardDescription>Those surfaces have no plugin/hook — so add the <b>CAGIS MCP gateway</b> as a custom connector. Tools routed through it are gated by your org policy, just like Claude Code.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 text-sm">
-          <div className="space-y-2">
-            <p className="font-semibold">Connector URL</p>
-            <div className="flex items-center gap-2"><code className="flex-1 break-all rounded-md border bg-secondary px-3 py-2 font-mono text-xs">{MCP_URL}</code><Button size="sm" variant="outline" onClick={() => copy(MCP_URL)}><Copy className="h-4 w-4" /></Button></div>
-          </div>
-          <div className="space-y-2">
-            <p className="font-semibold">Steps</p>
-            <ul className="list-decimal pl-5 text-muted-foreground space-y-1.5 marker:text-foreground">
-              <li><b className="text-foreground">Org owner</b> (once): claude.ai → <b className="text-foreground">Settings → Connectors → Add custom connector</b> → paste the URL above.</li>
-              <li><b className="text-foreground">Each person</b>: when you connect, CAGIS shows a <b className="text-foreground">login page</b> — paste your <b className="text-foreground">agent token</b> (the <code>cagis_…</code> from the Agent token card above). claude.ai then calls tools <b className="text-foreground">as you</b>, so policy is enforced per-user.</li>
-              <li>In a chat or Cowork task, the agent calls <code>cagis_governed_action</code> before sensitive work → CAGIS evaluates your org policy and allows or blocks it, then it proceeds.</li>
-            </ul>
-          </div>
-          <p className="text-muted-foreground text-xs"><b className="text-foreground">What it covers:</b> only tools routed through the gateway. Claude&apos;s built-in tools (web search, code execution, file handling) on these surfaces can&apos;t be gated — they&apos;re monitored under <b className="text-foreground">Hosted governance</b> instead.</p>
         </CardContent>
       </Card>
 
