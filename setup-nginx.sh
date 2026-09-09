@@ -38,6 +38,8 @@ printf '%s' "$DOMAIN" | grep -qE '^[a-zA-Z0-9.-]+$' || die "that doesn't look li
 [ "$DRY_RUN" = 1 ] || [ "$(id -u)" -eq 0 ] || { need sudo || die "run as root (or install sudo). Preview with --dry-run."; }
 SUDO=""; [ "$DRY_RUN" = 0 ] && [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 run() { if [ "$DRY_RUN" = 1 ]; then printf '  %s$ %s%s\n' "$c_d" "$*" "$c_0"; else eval "$@"; fi; }
+# Write stdin to a file (as root); prints the target and swallows stdin under --dry-run.
+write_file() { local path="$1"; if [ "$DRY_RUN" = 1 ]; then printf '  %s(write %s)%s\n' "$c_d" "$path" "$c_0"; cat >/dev/null; else $SUDO tee "$path" >/dev/null; fi; }
 
 [ "$DRY_RUN" = 1 ] || need nginx || die "nginx is not installed — run  ${SUDO:+sudo }./provision.sh  first (or install nginx)."
 
