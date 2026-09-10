@@ -43,12 +43,13 @@ export class InventoryController {
     return this.inventory.listAssets(orgId, type);
   }
 
-  // Per-user × per-skill/plugin usage rollups + inventory gap analysis (org admin, scoped).
+  // Per-user × per-skill/plugin usage rollups + inventory gap analysis (org admin, scoped). `user` (a
+  // userId) narrows the usage rollups to one employee; the org scope is always derived server-side.
   @Get("inventory/usage")
   @UseGuards(JwtGuard)
-  usage(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+  usage(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string, @Query("user") user?: string) {
     const orgId = this.orgId(req, org);
-    return this.assetUsage.usage(orgId, Number(days) || 30);
+    return this.assetUsage.usage(orgId, Number(days) || 30, user || null);
   }
 
   private orgId(req: any, requested?: string): string {

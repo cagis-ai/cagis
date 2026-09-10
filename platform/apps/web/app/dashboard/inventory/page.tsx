@@ -21,6 +21,8 @@ export default function InventoryPage() {
   const [assets, setAssets] = useState<any[]>([]);
   const [usage, setUsage] = useState<any>(null);
   const [usageDays, setUsageDays] = useState(30);
+  const [usageUser, setUsageUser] = useState(""); // "" = all employees; otherwise a userId
+  const [usageUsers, setUsageUsers] = useState<{ id: string; name: string }[]>([]); // filter options (from the unfiltered rollup)
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [type, setType] = useState("all");
@@ -47,9 +49,16 @@ export default function InventoryPage() {
   // stale window; best-effort (its own capability + fresh instrumentation) so it never fails the page.
   useEffect(() => {
     let ignore = false;
-    apiJson(`/inventory/usage?days=${usageDays}`).then((u) => { if (!ignore) setUsage(u); }).catch(() => { if (!ignore) setUsage(null); });
+    const qs = `days=${usageDays}${usageUser ? `&user=${encodeURIComponent(usageUser)}` : ""}`;
+    apiJson<any>(`/inventory/usage?${qs}`).then((u) => {
+      if (ignore) return;
+      setUsage(u);
+      // Populate the user filter from the UNFILTERED response only, so narrowing to one user doesn't
+      // collapse the dropdown to that single option.
+      if (!usageUser) setUsageUsers((u?.byUser || []).filter((r: any) => r.userId).map((r: any) => ({ id: r.userId, name: r.user })));
+    }).catch(() => { if (!ignore) setUsage(null); });
     return () => { ignore = true; };
-  }, [usageDays, tick]);
+  }, [usageDays, usageUser, tick]);
   const refresh = () => setTick((t) => t + 1);
 
   const hostById = useMemo(() => Object.fromEntries(devices.map((d) => [d.id, d.hostname])), [devices]);
@@ -250,15 +259,25 @@ export default function InventoryPage() {
         <CardContent className="py-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm font-semibold">Skill &amp; plugin usage <span className="font-normal text-muted-foreground">· who runs what, and how often</span></div>
-            <Select value={String(usageDays)} onChange={(e) => setUsageDays(Number(e.target.value))} className="h-8 w-[130px]">
-              {[7, 30, 90].map((d) => <option key={d} value={d}>Last {d} days</option>)}
-            </Select>
+            <div className="flex items-center gap-2">
+              <Select value={usageUser} onChange={(e) => setUsageUser(e.target.value)} className="h-8 w-[170px]" aria-label="Filter usage by employee">
+                <option value="">All employees</option>
+                {usageUsers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </Select>
+              <Select value={String(usageDays)} onChange={(e) => setUsageDays(Number(e.target.value))} className="h-8 w-[130px]">
+                {[7, 30, 90].map((d) => <option key={d} value={d}>Last {d} days</option>)}
+              </Select>
+            </div>
           </div>
           {!usage || (usage.totals?.events ?? 0) === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No skill/plugin usage recorded yet in this window. Usage is captured first-party by the CAGIS plugin
-              (PostToolUse hook) — it needs the <b>inventory</b> capability enabled and an updated plugin on the machines.
-            </p>
+            usageUser ? (
+              <p className="text-sm text-muted-foreground">No skill/plugin usage recorded for this employee in this window.</p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No skill/plugin usage recorded yet in this window. Usage is captured first-party by the CAGIS plugin
+                (PostToolUse hook) — it needs the <b>inventory</b> capability enabled and an updated plugin on the machines.
+              </p>
+            )
           ) : (
             <>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
@@ -305,7 +324,7 @@ export default function InventoryPage() {
                   </div>
                 </div>
               </div>
-              {((usage.gaps?.installedNotUsed?.length ?? 0) > 0 || (usage.gaps?.usedNotInstalled?.length ?? 0) > 0) && (
+              {!usageUser && ((usage.gaps?.installedNotUsed?.length ?? 0) > 0 || (usage.gaps?.usedNotInstalled?.length ?? 0) > 0) && (
                 <div className="grid gap-3 text-xs md:grid-cols-2">
                   {usage.gaps.installedNotUsed?.length > 0 && (
                     <div className="rounded-md border bg-secondary/40 px-3 py-2">

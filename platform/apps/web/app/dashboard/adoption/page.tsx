@@ -27,6 +27,7 @@ export default function AdoptionPage() {
   const [data, setData] = useState<Data>({ rows: [], latest: null });
   const [users, setUsers] = useState<any[]>([]);
   const [breakdowns, setBreakdowns] = useState<any>(null);
+  const [firstParty, setFirstParty] = useState<any>(null); // first-party usage (CAGIS hooks), no Enterprise dep
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
 
@@ -35,6 +36,9 @@ export default function AdoptionPage() {
     apiJson<Data>("/connectors/engagement").then((d) => setData({ rows: d.rows || [], latest: d.latest || null })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
     apiJson<{ rows: any[] }>("/connectors/user-activity?pageSize=50").then((d) => setUsers(d.rows || [])).catch(() => {});
     apiJson<any>("/connectors/adoption-breakdowns").then(setBreakdowns).catch(() => {});
+    // First-party skill/plugin adoption from CAGIS's own hooks — the reliable base that works on any plan,
+    // shown when the Enterprise Analytics connector isn't configured (which supplies the breakdowns above).
+    apiJson<any>("/inventory/usage?days=30").then(setFirstParty).catch(() => {});
   }
   useEffect(() => { load(); }, []);
 
@@ -129,6 +133,37 @@ export default function AdoptionPage() {
           <BreakdownCard title="Top skills" rows={breakdowns.skills} cols={["Skill", "Users"]} render={(s: any) => [s.name, nf(s.users)]} />
           <BreakdownCard title="Top connectors" rows={breakdowns.connectors} cols={["Connector", "Users"]} render={(s: any) => [s.name, nf(s.users)]} />
           <BreakdownCard title="Top chat projects" rows={breakdowns.projects} cols={["Project", "Msgs"]} render={(s: any) => [s.name, nf(s.messages)]} />
+        </div>
+      )}
+
+      {/* First-party adoption from CAGIS's own hooks — shown ONLY once the breakdowns call has resolved and
+          reports Enterprise Analytics is not configured, so skill/plugin adoption is visible on ANY plan.
+          Gating on `configured === false` (not `!configured`) avoids flashing the fallback while breakdowns
+          is still loading, and avoids mislabeling an Enterprise tenant if that call errors (breakdowns stays
+          null → we simply don't render the "no Enterprise Analytics needed" section). */}
+      {breakdowns?.configured === false && firstParty && (
+        <div className="space-y-3">
+          <div className="flex items-baseline justify-between">
+            <div className="text-sm font-semibold">Skill &amp; plugin adoption <span className="font-normal text-muted-foreground">· first-party, from the CAGIS hooks — no Enterprise Analytics needed</span></div>
+            <Link href="/dashboard/inventory" className="text-xs text-primary underline">Full usage & gaps →</Link>
+          </div>
+          {(firstParty.totals?.events ?? 0) === 0 ? (
+            <Card><CardContent className="py-6 text-sm text-muted-foreground text-center">
+              No first-party usage recorded in the last 30 days. It's captured by the CAGIS plugin (PostToolUse hook) — enable the <b>inventory</b> capability and update the plugin on the machines.
+            </CardContent></Card>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                {[["Invocations", firstParty.totals.events], ["Skills", firstParty.totals.skills], ["Plugins / MCP", firstParty.totals.mcp], ["Subagents", firstParty.totals.subagents], ["Active users", firstParty.totals.activeUsers]].map(([label, v]) => (
+                  <Card key={label as string}><CardContent className="py-3"><div className="text-2xl font-bold tabular-nums">{nf(v)}</div><div className="text-xs text-muted-foreground">{label}</div></CardContent></Card>
+                ))}
+              </div>
+              <div className="grid md:grid-cols-2 gap-4">
+                <BreakdownCard title="Top skills" rows={(firstParty.byAsset || []).filter((a: any) => a.kind === "skill")} cols={["Skill", "Runs"]} render={(s: any) => [s.name, nf(s.invocations)]} />
+                <BreakdownCard title="Top plugins (MCP)" rows={(firstParty.byAsset || []).filter((a: any) => a.kind === "mcp")} cols={["Plugin", "Runs"]} render={(s: any) => [s.name, nf(s.invocations)]} />
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
