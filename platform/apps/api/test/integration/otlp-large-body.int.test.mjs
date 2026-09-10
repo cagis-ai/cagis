@@ -65,3 +65,30 @@ test("a small OTLP body still works (regression: the override did not break the 
   const [rows] = await ctx.seq.query("SELECT count(*)::int c FROM audit_bodies WHERE org_id=:o", { replacements: { o: orgId } });
   assert.ok(Number(rows[0].c) >= 1, "small flagged body retained too");
 });
+
+// Build a multi-record OTLP/logs batch from [eventName, text] pairs.
+const otlpBatch = (records) => ({
+  resourceLogs: [{ scopeLogs: [{ logRecords: records.map(([eventName, text]) => ({ eventName, body: { stringValue: text } })) }] }],
+});
+
+test("Capture=All retains only real API bodies (labeled request/response), not telemetry events", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const agent = await seedAgent(orgId, "capallagent");
+  await ctx.seq.query("UPDATE orgs SET forensics_policy='{\"mode\":\"all\"}' WHERE id=:o", { replacements: { o: orgId } });
+
+  // A realistic mix: one request body, one response body, and three telemetry events (the flood). None
+  // carry a secret, so retention is driven purely by mode=all + isApiBody — the telemetry events must drop.
+  const res = await agentPost("/v1/otlp/v1/logs", agent.agentToken, otlpBatch([
+    ["claude_code.api_request", '{"model":"claude","messages":[{"role":"user","content":"hi"}]}'],
+    ["claude_code.api_response", '{"stop_reason":"end_turn","output_tokens":5,"content":[]}'],
+    ["claude_code.internal_error", "AxiosError ERR_BAD_REQUEST"],
+    ["claude_code.hook_registered", "PostToolUse command userSettings"],
+    ["claude_code.user_prompt", "reply with just: ok"],
+  ]));
+  assert.equal(res.status, 201);
+
+  const [rows] = await ctx.seq.query("SELECT surface FROM audit_bodies WHERE org_id=:o", { replacements: { o: orgId } });
+  const surfaces = rows.map((r) => r.surface).sort();
+  assert.deepEqual(surfaces, ["otel:request", "otel:response"],
+    "only the 2 API bodies retained + correctly labeled; internal_error/hook_registered/user_prompt dropped");
+});
