@@ -36,12 +36,18 @@ export class AssetUsageService {
     } catch { return { ok: false }; }
   }
 
-  // Usage posture over a window: per-asset + per-user rollups + the inventory gap analysis.
-  async usage(orgId: string, daysIn: number) {
+  // Usage posture over a window: per-asset + per-user rollups + the inventory gap analysis. An optional
+  // `userId` scopes the usage rollups (totals + byAsset + byUser) to one employee — the gaps stay org-wide
+  // (they're inventory hygiene, orthogonal to who ran what).
+  async usage(orgId: string, daysIn: number, userId?: string | null) {
     const days = Math.min(365, Math.max(1, Number(daysIn) || 30));
     const since = new Date(Date.now() - days * 86400000);
+    // Validate the optional user scope is a UUID before trusting it in the comparison — an invalid value
+    // is ignored (falls back to org-wide), never interpolated or allowed to 500 the uuid compare.
+    const uid = userId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(userId)) ? String(userId) : null;
+    const userAnd = uid ? "AND user_id=:uid" : ""; // scopes the usage rollups when a user is selected
     const seq = this.events.sequelize!;
-    const q = (sql: string) => seq.query(sql, { replacements: { org: orgId, since }, type: QueryTypes.SELECT }) as Promise<any[]>;
+    const q = (sql: string) => seq.query(sql, { replacements: { org: orgId, since, uid }, type: QueryTypes.SELECT }) as Promise<any[]>;
 
     const [totals, byAsset, byUser, installedNotUsed, usedNotInstalled] = await Promise.all([
       q(`SELECT count(*)::int events,
@@ -49,15 +55,15 @@ export class AssetUsageService {
              count(DISTINCT name) FILTER (WHERE kind='mcp')::int mcp,
              count(DISTINCT name) FILTER (WHERE kind='subagent')::int subagents,
              count(DISTINCT user_id)::int active_users
-         FROM asset_usage_events WHERE org_id=:org AND ts>=:since`),
+         FROM asset_usage_events WHERE org_id=:org AND ts>=:since ${userAnd}`),
       q(`SELECT kind, name, count(*)::int invocations, count(DISTINCT user_id)::int users, max(ts) last_used
-         FROM asset_usage_events WHERE org_id=:org AND ts>=:since
+         FROM asset_usage_events WHERE org_id=:org AND ts>=:since ${userAnd}
          GROUP BY kind, name ORDER BY invocations DESC, users DESC LIMIT 100`),
       // Per-user rollup. topAssets = the 5 most-USED names (by invocation count, not alphabetical), so
       // the "Top used" column means what it says; distinct_assets is name-based to match topAssets.
       q(`WITH pu AS (
              SELECT user_id, name, count(*)::int c FROM asset_usage_events
-             WHERE org_id=:org AND ts>=:since AND user_id IS NOT NULL GROUP BY user_id, name)
+             WHERE org_id=:org AND ts>=:since AND user_id IS NOT NULL ${userAnd} GROUP BY user_id, name)
          SELECT user_id, sum(c)::int invocations, count(*)::int distinct_assets,
              (array_agg(name ORDER BY c DESC, name))[1:5] top_names
          FROM pu GROUP BY user_id ORDER BY invocations DESC LIMIT 100`),
@@ -90,10 +96,10 @@ export class AssetUsageService {
 
     const t = (totals as any[])[0] || {};
     return {
-      window: { days },
+      window: { days, userId: uid },
       totals: { events: t.events || 0, skills: t.skills || 0, mcp: t.mcp || 0, subagents: t.subagents || 0, activeUsers: t.active_users || 0 },
       byAsset: (byAsset as any[]).map((r) => ({ kind: r.kind, name: r.name, invocations: r.invocations, users: r.users, lastUsed: r.last_used })),
-      byUser: (byUser as any[]).map((r) => ({ user: nameOf.get(String(r.user_id)) || "unknown", invocations: r.invocations, distinctAssets: r.distinct_assets, topAssets: r.top_names || [] })),
+      byUser: (byUser as any[]).map((r) => ({ userId: r.user_id, user: nameOf.get(String(r.user_id)) || "unknown", invocations: r.invocations, distinctAssets: r.distinct_assets, topAssets: r.top_names || [] })),
       gaps: {
         installedNotUsed: (installedNotUsed as any[]).map((r) => ({ type: r.type, name: r.name, owner: r.owner_email || null, devices: r.devices || 1 })),
         usedNotInstalled: (usedNotInstalled as any[]).map((r) => ({ kind: r.kind, name: r.name, invocations: r.invocations })),
