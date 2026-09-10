@@ -424,6 +424,11 @@ CREATE INDEX IF NOT EXISTS security_findings_org_kind ON security_findings(org_i
 -- for the org and the permission sync locks new sessions.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS kill_switch jsonb;
 
+-- Per-tenant dashboard menu visibility, set by a SUPER ADMIN: { [menuKey]: false } for hidden items
+-- (absent/true = visible). Rendered by the web layout for every user in the tenant; never gates a
+-- super_admin (so they can't lock themselves out of Tenants).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS menu_config jsonb;
+
 -- Tamper-evident hash chain over the governance-decision log (approvals). Per-org monotonic seq +
 -- prev_hash/row_hash linkage so a mutated/deleted/reordered row is detectable by a verify pass.
 ALTER TABLE approvals ADD COLUMN IF NOT EXISTS seq bigint;

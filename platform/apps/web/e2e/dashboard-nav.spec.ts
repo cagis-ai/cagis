@@ -6,7 +6,7 @@ import { test, expect, type Page } from "@playwright/test";
 // groups (enterprise items only on the enterprise plan), and only a super admin sees "Tenants".
 // No backend: /auth/me is stubbed; the sidebar comes from the layout, which only needs that call.
 
-type Me = { username: string; role: string; plan: string; orgName?: string; leadsTeams: boolean; leadsTeamIds?: { id: string; name: string }[] };
+type Me = { username: string; role: string; plan: string; orgName?: string; leadsTeams: boolean; leadsTeamIds?: { id: string; name: string }[]; menuConfig?: Record<string, boolean> };
 
 async function signIn(page: Page, me: Me) {
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
@@ -95,5 +95,25 @@ test.describe("persona sidebar", () => {
   test("no token → redirected to login", async ({ page }) => {
     await page.goto("/dashboard");
     await expect(page).toHaveURL(/\/login$/);
+  });
+
+  test("a menu the super admin hid for the tenant does not render for its users", async ({ page }) => {
+    await signIn(page, { username: "boss", role: "tenant_admin", plan: "enterprise", leadsTeams: false, menuConfig: { routing: false, policy: false } });
+    await page.goto("/dashboard");
+    // Hidden per the tenant's menuConfig.
+    await expect(item(page, "LLM routing")).toHaveCount(0);
+    await expect(item(page, "Policy")).toHaveCount(0);
+    // Siblings the super admin left on are still there.
+    await expect(item(page, "Threats")).toBeVisible();
+    await expect(item(page, "People")).toBeVisible();
+  });
+
+  test("menu visibility never hides items from a super admin", async ({ page }) => {
+    await signIn(page, { username: "root", role: "super_admin", plan: "enterprise", leadsTeams: false, menuConfig: { routing: false, tenants: false, policy: false } });
+    await page.goto("/dashboard");
+    // A super admin is never gated by menuConfig — so they can't lock themselves out of the editor.
+    await expect(item(page, "LLM routing")).toBeVisible();
+    await expect(item(page, "Policy")).toBeVisible();
+    await expect(item(page, "Tenants")).toBeVisible();
   });
 });

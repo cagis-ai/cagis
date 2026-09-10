@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, User } from "../models";
 import { hashPassword, generateId } from "../common/crypto";
@@ -68,5 +68,35 @@ export class OrgsService {
 
   async remove(id: string) {
     await this.orgs.destroy({ where: { id } });
+  }
+
+  // ── Per-tenant dashboard menu visibility (super-admin managed) ──
+  // Stored SPARSE: only HIDDEN entries ({ key: false }) persist — absent/true = visible. Keys are menu
+  // slugs (validated); values coerce to boolean and a truthy (visible) entry is dropped, so the config
+  // only ever lists what's turned off. Bounded so a malformed payload can't bloat the row.
+  private sanitizeMenuConfig(input: any): Record<string, boolean> {
+    const out: Record<string, boolean> = {};
+    if (!input || typeof input !== "object") return out;
+    for (const [k, v] of Object.entries(input)) {
+      const key = String(k).trim();
+      if (!/^[a-z0-9-]{1,64}$/i.test(key)) continue; // menu slugs only (e.g. "agent-inventory")
+      if (!v) out[key] = false;                      // falsy → hidden; truthy (visible) is not stored
+      if (Object.keys(out).length >= 200) break;     // bound the map
+    }
+    return out;
+  }
+
+  async getMenuConfig(id: string): Promise<Record<string, boolean>> {
+    const o = await this.orgs.findByPk(id);
+    if (!o) throw new NotFoundException("tenant not found");
+    return this.sanitizeMenuConfig(o.menuConfig);
+  }
+
+  async setMenuConfig(id: string, config: any): Promise<Record<string, boolean>> {
+    const o = await this.orgs.findByPk(id);
+    if (!o) throw new NotFoundException("tenant not found");
+    const clean = this.sanitizeMenuConfig(config);
+    await this.orgs.update({ menuConfig: clean }, { where: { id } });
+    return clean;
   }
 }

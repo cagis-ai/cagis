@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { OrgsService } from "./orgs.service";
 
@@ -49,5 +49,19 @@ export class OrgsController {
     if (id === req.user.orgId) throw new BadRequestException("You can't delete your own org");
     await this.orgs.remove(id);
     return { ok: true };
+  }
+
+  // Per-tenant dashboard menu visibility (super-admin only). The web renders each tenant's rail from
+  // this; a hidden ({key:false}) menu is not shown to that tenant's users. Never gates a super_admin.
+  @Get(":id/menu-config")
+  async getMenu(@Req() req: any, @Param("id") id: string) {
+    this.requireSuper(req);
+    return { menuConfig: await this.orgs.getMenuConfig(id) };
+  }
+
+  @Put(":id/menu-config")
+  async setMenu(@Req() req: any, @Param("id") id: string, @Body() body: any) {
+    this.requireSuper(req);
+    return { menuConfig: await this.orgs.setMenuConfig(id, body?.config) };
   }
 }
