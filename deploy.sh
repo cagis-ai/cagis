@@ -9,7 +9,7 @@
 #   ./deploy.sh --no-pull      deploy the current working tree (skip git pull)
 #   ./deploy.sh --api-only     build + restart only the API (skip the heavy web build)
 #   ./deploy.sh --web-only     build + restart only the web
-#   ./deploy.sh --deps         also run `npm ci` (do this when a PR changed dependencies)
+#   ./deploy.sh --deps         force `npm ci` (deps are auto-installed when package-lock.json changes)
 #   ./deploy.sh --dry-run      print what it would do, change nothing
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,10 +42,23 @@ if [ "$PULL" = 1 ]; then
   run "git -C '$ROOT' pull --ff-only"
 fi
 
-# 2) deps (opt) + migrate -------------------------------------------------------------------------------
+# 2) deps (auto on lockfile change, or forced with --deps) + migrate -----------------------------------
+# A dependency change ships in platform/package-lock.json — e.g. #75's TypeScript 5→6 bump, which the
+# TS6-only tsconfig ("ignoreDeprecations": "6.0") REQUIRES: a stale TS 5 fails the build with TS5103. A
+# routine deploy can't know a PR touched deps, so DETECT it: compare the lockfile's hash to the one
+# recorded at the last successful install (in .run/, gitignored). Mismatch — or no record yet — → npm ci.
+# This also guards the pinned Nest 11 major: a node_modules left stale after a lockfile change breaks boot.
+DEPS_STAMP="$RUN_DIR/.deps-lock.sha"
+lock_hash() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | awk '{print $1}'; }
+if [ "$DEPS" = 0 ] && [ -f "$PLATFORM/package-lock.json" ] \
+   && [ "$(lock_hash "$PLATFORM/package-lock.json")" != "$(cat "$DEPS_STAMP" 2>/dev/null || true)" ]; then
+  DEPS=1; say "package-lock.json changed since the last deploy → installing dependencies"
+fi
 if [ "$DEPS" = 1 ]; then
   say "Installing dependencies (npm ci)"
-  run "( cd '$PLATFORM' && npm ci --no-audit --no-fund )"
+  run "( cd '$PLATFORM' && npm ci --no-audit --no-fund )" || die "npm ci failed (out of memory? add swap — see DEPLOY.md)"
+  # Record the installed lockfile hash so the next deploy only reinstalls when deps actually change.
+  if [ "$DRY_RUN" = 0 ]; then mkdir -p "$RUN_DIR"; lock_hash "$PLATFORM/package-lock.json" > "$DEPS_STAMP" 2>/dev/null || true; fi
 fi
 say "Applying DB migrations (idempotent)"
 if [ "$DRY_RUN" = 1 ]; then printf '  %s$ psql \"\$DATABASE_URL\" -f %s%s\n' "$c_d" "$MIGRATE_SQL" "$c_0"; else ensure_db; apply_migrations; fi
