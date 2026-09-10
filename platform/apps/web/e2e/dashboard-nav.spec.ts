@@ -1,0 +1,99 @@
+import { test, expect, type Page } from "@playwright/test";
+
+// e2e — the persona-based sidebar. The dashboard layout gates every nav group/item off /auth/me
+// ({ role, plan, leadsTeams }). We mock /auth/me per persona and assert the CLIENT gating renders the
+// right rail — an employee sees only "You", a team lead also sees "My team", an admin sees the domain
+// groups (enterprise items only on the enterprise plan), and only a super admin sees "Tenants".
+// No backend: /auth/me is stubbed; the sidebar comes from the layout, which only needs that call.
+
+type Me = { username: string; role: string; plan: string; orgName?: string; leadsTeams: boolean; leadsTeamIds?: { id: string; name: string }[] };
+
+async function signIn(page: Page, me: Me) {
+  await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
+  // Single handler for the (fake) API origin — return the persona for /auth/me, 200-empty for anything
+  // else the landing page fetches. One handler avoids route-precedence surprises (a later-registered
+  // catch-all would otherwise shadow a specific /auth/me mock and make every persona look like a member).
+  await page.route(/127\.0\.0\.1:8091\//, (route) => {
+    const url = route.request().url();
+    const body = url.includes("/auth/me") ? JSON.stringify(me) : "{}";
+    return route.fulfill({ status: 200, contentType: "application/json", body });
+  });
+}
+
+const nav = (page: Page) => page.locator("aside");
+const item = (page: Page, label: string) => nav(page).getByRole("link", { name: label, exact: true });
+const group = (page: Page, label: string) => nav(page).getByText(label, { exact: true });
+
+test.describe("persona sidebar", () => {
+  test("plain employee sees only the You group", async ({ page }) => {
+    await signIn(page, { username: "dev", role: "member", plan: "team", leadsTeams: false, leadsTeamIds: [] });
+    await page.goto("/dashboard");
+    await expect(item(page, "My agent")).toBeVisible();
+    await expect(item(page, "My usage")).toBeVisible();
+    // No team, no admin surfaces.
+    await expect(group(page, "My team")).toHaveCount(0);
+    await expect(item(page, "Team overview")).toHaveCount(0);
+    await expect(item(page, "Policy")).toHaveCount(0);
+    await expect(item(page, "People")).toHaveCount(0);
+    await expect(item(page, "Usage & cost")).toHaveCount(0);
+    // Role chip reflects the plain member.
+    await expect(nav(page).getByText("Member", { exact: true })).toBeVisible();
+  });
+
+  test("team lead also gets My team, but no admin groups", async ({ page }) => {
+    await signIn(page, { username: "lead", role: "member", plan: "team", leadsTeams: true, leadsTeamIds: [{ id: "t1", name: "Payments" }] });
+    await page.goto("/dashboard");
+    await expect(item(page, "My agent")).toBeVisible();
+    await expect(group(page, "My team")).toBeVisible();
+    await expect(item(page, "Team overview")).toBeVisible();
+    await expect(item(page, "Policy")).toHaveCount(0);
+    await expect(item(page, "People")).toHaveCount(0);
+    await expect(nav(page).getByText("Team lead", { exact: true })).toBeVisible();
+  });
+
+  test("admin (team plan) sees domain groups + renames, but no enterprise items", async ({ page }) => {
+    await signIn(page, { username: "boss", role: "tenant_admin", plan: "team", leadsTeams: false });
+    await page.goto("/dashboard");
+    // Domain groups + the resolved renames.
+    await expect(item(page, "Policy")).toBeVisible();
+    await expect(item(page, "Agent inventory")).toBeVisible();       // renamed from "Inventory", moved to Security
+    await expect(item(page, "Decision log")).toBeVisible();          // renamed from "Audit"
+    await expect(item(page, "Change history")).toBeVisible();        // renamed from "Config audit"
+    await expect(item(page, "People")).toBeVisible();                // renamed from "Team"
+    await expect(item(page, "Teams")).toBeVisible();
+    await expect(item(page, "Usage & cost")).toBeVisible();
+    // Old confusing labels are gone.
+    await expect(item(page, "Inventory")).toHaveCount(0);
+    await expect(item(page, "Audit")).toHaveCount(0);
+    // Enterprise-only items are hidden on the team plan.
+    await expect(item(page, "LLM budgets")).toHaveCount(0);
+    await expect(item(page, "Compliance")).toHaveCount(0);
+    await expect(item(page, "Adoption")).toHaveCount(0);
+    await expect(item(page, "Hosted governance")).toHaveCount(0);
+    // Not a lead, not a super admin.
+    await expect(group(page, "My team")).toHaveCount(0);
+    await expect(item(page, "Tenants")).toHaveCount(0);
+  });
+
+  test("enterprise admin unlocks the enterprise-only items", async ({ page }) => {
+    await signIn(page, { username: "boss", role: "tenant_admin", plan: "enterprise", leadsTeams: false });
+    await page.goto("/dashboard");
+    await expect(item(page, "LLM budgets")).toBeVisible();
+    await expect(item(page, "Compliance")).toBeVisible();
+    await expect(item(page, "Adoption")).toBeVisible();
+    await expect(item(page, "Hosted governance")).toBeVisible();
+    await expect(item(page, "Org governance")).toBeVisible();
+  });
+
+  test("super admin sees the Tenants (platform) surface", async ({ page }) => {
+    await signIn(page, { username: "root", role: "super_admin", plan: "enterprise", leadsTeams: false });
+    await page.goto("/dashboard");
+    await expect(item(page, "Tenants")).toBeVisible();
+    await expect(nav(page).getByText("Super admin", { exact: true })).toBeVisible();
+  });
+
+  test("no token → redirected to login", async ({ page }) => {
+    await page.goto("/dashboard");
+    await expect(page).toHaveURL(/\/login$/);
+  });
+});
