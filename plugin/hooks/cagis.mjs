@@ -203,7 +203,7 @@ export function buildHooksConfig({ cliDir, binaryPath = null }) {
   const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "cagis-bin.mjs"))} hook ${name}`;
   const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
   const cmd = binaryPath ? binCmd : nodeCmd;
-  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end"), usage: cmd("usage") };
+  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end"), usage: cmd("usage"), forensic: cmd("forensic") };
   const hooks = {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
     PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 30 }] }],
@@ -216,6 +216,9 @@ export function buildHooksConfig({ cliDir, binaryPath = null }) {
     ],
     SessionStart: [{ hooks: [{ type: "command", command: c.inventory, timeout: 15 }] }],
     SessionEnd: [{ hooks: [{ type: "command", command: c.sessionEnd, timeout: 10 }] }],
+    // Stop → transcript-based forensic capture (desktop-app coverage; the CLI's OTEL raw-body export can't
+    // reach the Code tab). Observation only — never blocks; the server redacts + applies the Capture policy.
+    Stop: [{ hooks: [{ type: "command", command: c.forensic, timeout: 10 }] }],
   };
   return { hooks };
 }

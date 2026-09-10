@@ -238,11 +238,12 @@ export class AuditBody extends Model {
   @Column(DataType.UUID) orgId: string;
   @Column(DataType.TEXT) userEmail: string;
   @Column(DataType.DATE) ts: Date;
-  @Column(DataType.TEXT) surface: string; // otel:request | otel:response
+  @Column(DataType.TEXT) surface: string; // otel:request|otel:response | transcript:request|transcript:response
   @Column(DataType.TEXT) form: string; // redacted | raw
   @Column(DataType.TEXT) bodyEncrypted: string; // AES-256-GCM ciphertext of the (redacted) body
   @Column(DataType.JSONB) detections: any; // [{detector,category,count}] summary
   @Column(DataType.TEXT) sessionId: string;
+  @Column(DataType.TEXT) extId: string; // dedup key for the transcript path (sessionId:messageUuid); null for OTEL
   @Column(DataType.DATE) createdAt: Date;
   @Column(DataType.DATE) expiresAt: Date; // retention horizon — filtered on read, purged later
 }

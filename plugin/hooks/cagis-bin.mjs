@@ -20,10 +20,11 @@ import { main as output } from "./cagis-output-hook.mjs";
 import { main as inventory } from "./cagis-inventory.mjs";
 import { main as sessionEnd } from "./cagis-session-end.mjs";
 import { main as usage } from "./cagis-usage.mjs";
+import { main as forensic } from "./cagis-forensic-hook.mjs";
 import { runCli } from "./cagis.mjs";
 
 // hook name → entrypoint. Names match buildHooksConfig() in cagis.mjs and the wired commands.
-export const HOOKS = { approval, prompt, output, inventory, "session-end": sessionEnd, usage };
+export const HOOKS = { approval, prompt, output, inventory, "session-end": sessionEnd, usage, forensic };
 
 export function dispatch(argv) {
   const [cmd, ...rest] = argv;

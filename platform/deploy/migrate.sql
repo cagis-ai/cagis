@@ -276,6 +276,10 @@ CREATE TABLE IF NOT EXISTS audit_bodies (
 );
 CREATE INDEX IF NOT EXISTS audit_bodies_org_ts ON audit_bodies(org_id, ts);
 CREATE INDEX IF NOT EXISTS audit_bodies_expires ON audit_bodies(expires_at);
+-- Transcript-forensic path (desktop-app capture): ext_id = sessionId:messageUuid, so a Stop hook re-sending
+-- the same turn dedups (partial unique — OTEL rows leave ext_id NULL and are unaffected).
+ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL;
 
 -- Admin-action audit trail: config changes (policy/routing/budget/capabilities/plan/permissions/
 -- token reveals/DLP/enforcement mode). detail = redacted metadata, never secret values.
