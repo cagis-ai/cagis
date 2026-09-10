@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 
 const { PolicyController } = require("../dist/policy/policy.controller.js");
 const { UsersController } = require("../dist/users/users.controller.js");
+const { HealthController } = require("../dist/health.controller.js");
 const { assertGatewayService } = require("../dist/common/gateway-secret.js");
 const { JwtGuard } = require("../dist/auth/jwt.guard.js");
 
@@ -109,4 +110,32 @@ test("SSRF guard: assertPublicHttps rejects non-https, loopback, private, metada
   await assert.rejects(assertPublicHttps("https://169.254.169.254", "x")); // cloud metadata
   await assert.rejects(assertPublicHttps("https://10.0.0.5", "x"));         // RFC1918
   await assert.rejects(assertPublicHttps("https://localhost", "x"));        // localhost
+});
+
+// healthz.commit is the ONE deploy-verification contract: `curl .../healthz | jq .commit` must equal the
+// deployed short SHA. The k8s path bakes GIT_SHA via the Dockerfile; the shell/systemd path stamps it into
+// the API .env at deploy time (deploy.sh). This guards the contract both rely on so a refactor can't
+// silently reduce every deploy to the unverifiable "dev" fallback again.
+test("HealthController.health: commit reflects GIT_SHA (short 12), else 'dev'", async () => {
+  const c = new HealthController({ count: async () => 3 });
+  const saved = { sha: process.env.GIT_SHA, built: process.env.BUILD_TIME };
+  try {
+    process.env.GIT_SHA = "0123456789abcdef0123456789abcdef01234567"; // full 40-char sha
+    process.env.BUILD_TIME = "2026-09-10T00:00:00Z";
+    let r = await c.health();
+    assert.equal(r.ok, true);
+    assert.equal(r.db, "connected");
+    assert.equal(r.orgs, 3);
+    assert.equal(r.commit, "0123456789ab");        // sliced to 12 — the merged short SHA an operator checks
+    assert.equal(r.builtAt, "2026-09-10T00:00:00Z");
+
+    delete process.env.GIT_SHA;
+    delete process.env.BUILD_TIME;
+    r = await c.health();
+    assert.equal(r.commit, "dev");                 // unset → the "unverifiable" sentinel
+    assert.equal(r.builtAt, null);
+  } finally {
+    if (saved.sha === undefined) delete process.env.GIT_SHA; else process.env.GIT_SHA = saved.sha;
+    if (saved.built === undefined) delete process.env.BUILD_TIME; else process.env.BUILD_TIME = saved.built;
+  }
 });
