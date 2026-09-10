@@ -57,6 +57,14 @@ export async function createApp(): Promise<NestExpressApplication> {
     });
   }
   app.use("/auth/saml/acs", urlencoded({ extended: true, limit: "2mb" })); // mounted first → wins for ACS
+  // Raw-body OTLP audit ingest (/v1/otlp/v1/logs|metrics): Claude Code exports the FULL Anthropic API
+  // request/response bodies here, which are routinely >100KB and often >1MB. Mounted BEFORE the global
+  // parser so it wins for this path (same pattern as ACS above) — otherwise every real body 413s in
+  // middleware before reaching the handler and Forensic Review stays empty. Kept BOUNDED (not unbounded):
+  // this parser runs before the agent-token guard, and otlpLogs already slices each record to 1MB and caps
+  // 200 records, so 8mb is generous headroom without opening a memory-DoS. nginx must allow at least this
+  // (client_max_body_size) so express, not nginx, is the effective bound. See platform/deploy/nginx/cagis.conf.
+  app.use("/v1/otlp", json({ limit: "8mb" }));
   app.use(json({ limit: "100kb" }));                                        // global defaults (match Nest's)
   app.use(urlencoded({ extended: true, limit: "100kb" }));
   // Fresh-DB bootstrap (local/compose): create the schema from the models before serving. Gated by

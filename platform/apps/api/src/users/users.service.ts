@@ -455,7 +455,11 @@ export class UsersService {
   // is active. The freshest of three first-party signals, all keyed by user_id: governed agent sessions
   // (gate decisions + session beacons), LLM usage events, and skill/plugin usage. Returns userId → ISO ts.
   async lastSeenByOrg(orgId: string): Promise<Record<string, string>> {
-    const seq = this.users.sequelize!;
+    // Raw SQL across three activity tables → needs the Sequelize instance. Fail OPEN (no last-seen data,
+    // never throw) when it's absent — this is a best-effort enrichment on the People list, and unit mocks
+    // supply a model without `.sequelize`; a throw here would take down the whole listByOrg response.
+    const seq = this.users.sequelize;
+    if (!seq) return {};
     const q = (sql: string) => seq.query(sql, { replacements: { org: orgId }, type: QueryTypes.SELECT }) as Promise<any[]>;
     const [sessions, llm, assets] = await Promise.all([
       q("SELECT user_id AS uid, max(last_seen_at) m FROM agent_sessions WHERE org_id=:org AND user_id IS NOT NULL GROUP BY user_id"),

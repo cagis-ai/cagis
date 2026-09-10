@@ -91,6 +91,30 @@ test("team lead sees full member detail (identity, capabilities, usage) for thei
   assert.ok("lastSeen" in byName.alice && "activeDays" in byName.alice, "activity fields present");
 });
 
+// ── Last-seen must reflect first-party activity, not just LLM-gateway metering (gateway-less orgs) ──
+test("member last-seen comes from agent-session activity even with NO usage_events (no LLM gateway)", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const teamId = await seedTeam(orgId, "Ops");
+  const lead = await seedMember(orgId, { key: "opslead", teamId });
+  await setTeamLead(teamId, lead.id);
+  // The exact prod situation: a member with ZERO usage_events (org runs no LLM gateway) but a FRESH agent
+  // session. Before the fix, member.lastSeen came from MAX(usage_events.ts) only → always null → "—".
+  const dev = await seedMember(orgId, { key: "opsdev", teamId }); // costUsd 0 → no usage_events row
+  const seenAt = new Date(Date.now() - 3600 * 1000).toISOString(); // 1h ago
+  await ctx.seq.query(
+    "INSERT INTO agent_sessions (id,org_id,user_id,session_id,started_at,last_seen_at,decision_count) VALUES (:id,:o,:uid,:s,:st,:ls,1)",
+    { replacements: { id: randomUUID(), o: orgId, uid: dev.id, s: "sess-" + randomBytes(4).toString("hex"), st: seenAt, ls: seenAt } },
+  );
+
+  const { status, body } = await api(ctx, `/teams/${teamId}/members`, { token: memberJwt(orgId, lead.id) });
+  assert.equal(status, 200);
+  const row = body.members.find((m) => m.username === "opsdev");
+  assert.ok(row, "the member is listed");
+  assert.equal(Math.round(row.costUsd), 0, "no gateway usage (usage_events empty)");
+  assert.ok(row.lastSeen, "last-seen is populated from the agent session, not the empty usage_events");
+  assert.ok(Math.abs(new Date(row.lastSeen).getTime() - new Date(seenAt).getTime()) < 2000, "last-seen ≈ the agent session's last_seen_at");
+});
+
 // ── Authz: a lead can't read a team they don't lead; a plain member can't read any team ──
 test("team lead cannot read a team they don't lead; a non-lead member is forbidden", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
