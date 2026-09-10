@@ -53,7 +53,7 @@ export class WebhooksService {
     return {
       id: h.id, kind: h.kind || "generic", config: (h.config as any) || {}, url: h.url,
       events: Array.isArray(h.events) ? h.events : [],
-      enabled: !!h.enabled, description: h.description || "", hasSecret: !!h.secretEnc,
+      enabled: !!h.enabled, description: h.description || "", hasSecret: !!h.secretEnc, hasAuthKey: !!(h as any).authKeyEnc,
       lastStatus: h.lastStatus || null, lastDeliveryAt: h.lastDeliveryAt || null,
       failureCount: h.failureCount || 0, createdAt: h.createdAt,
     };
@@ -75,7 +75,7 @@ export class WebhooksService {
     if ((await this.hooks.count({ where: { orgId } })) >= MAX_PER_ORG) throw new BadRequestException(`at most ${MAX_PER_ORG} webhooks per org`);
     const kind = isKind(body?.kind) ? body.kind : "generic";
     const config = sanitizeConfig(kind, body?.config);
-    let url = "", secretEnc: string | null = null, signingSecret: string | undefined;
+    let url = "", secretEnc: string | null = null, authKeyEnc: string | null = null, signingSecret: string | undefined;
     if (kind === "syslog") {
       if (!config.host) throw new BadRequestException("syslog host is required");
       await this.guardSyslogHost(config.host);
@@ -98,10 +98,12 @@ export class WebhooksService {
       } else {
         signingSecret = randomBytes(24).toString("base64url"); // generic: the client stores this to verify signatures
         secretEnc = encryptSecret(signingSecret);
+        const ak = String(body?.authKey || "").trim(); // optional customer auth key CAGIS sends to their endpoint
+        if (ak && !/^[•*]+$/.test(ak)) authKeyEnc = encryptSecret(ak);
       }
     }
     const row = await this.hooks.create({
-      id: generateId(), orgId, kind, config, url, secretEnc,
+      id: generateId(), orgId, kind, config, url, secretEnc, authKeyEnc,
       events: this.normEvents(body?.events), enabled: body?.enabled !== false,
       description: String(body?.description || "").trim().slice(0, 120),
       failureCount: 0, createdAt: new Date(),
@@ -147,6 +149,13 @@ export class WebhooksService {
     } else if (kind === "generic" && body?.rotateSecret) {
       signingSecret = randomBytes(24).toString("base64url");
       patch.secretEnc = encryptSecret(signingSecret);
+    }
+    // Set / rotate / clear the customer auth key (generic only). "" clears it; a masked (••••) value is
+    // ignored so re-saving the form doesn't wipe it.
+    if (kind === "generic" && typeof body?.authKey === "string") {
+      const ak = body.authKey.trim();
+      if (ak === "") patch.authKeyEnc = null;
+      else if (!/^[•*]+$/.test(ak)) patch.authKeyEnc = encryptSecret(ak);
     }
     if (Object.keys(patch).length) await this.hooks.update(patch, { where: { id, orgId } });
     this.invalidateSubCache(orgId);
@@ -215,7 +224,8 @@ export class WebhooksService {
         // generic (HMAC-signed JSON) / splunk_hec / datadog / sentinel / elastic — vendor-native body +
         // auth, delivered via ssrfSafeFetch (validates the connected IP, never follows redirects, https
         // unless on-prem flag). elastic composes its own target (same origin as the guarded base url).
-        const built = buildHttpDelivery(kind, { secret, config: (hook.config as any) || {}, type, eventId, payload, url: hook.url });
+        const authKey = (hook as any).authKeyEnc ? (() => { try { return decryptSecret((hook as any).authKeyEnc); } catch { return ""; } })() : "";
+        const built = buildHttpDelivery(kind, { secret, config: (hook.config as any) || {}, type, eventId, payload, url: hook.url, authKey });
         const r = await ssrfSafeFetch(built.url || hook.url, { method: "POST", timeoutMs: 5000, allowPrivate: this.allowPrivate(), label: "Collector URL", headers: built.headers, body: built.body });
         ok = r.ok;
         status = r.ok ? String(r.status) : `http ${r.status}`;
