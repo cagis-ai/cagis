@@ -178,6 +178,10 @@ CREATE TABLE IF NOT EXISTS detections (
   count integer DEFAULT 1, user_email text, meta jsonb
 );
 CREATE INDEX IF NOT EXISTS detections_org_ts ON detections(org_id, ts);
+-- #3 — a short, already-redacted snippet of the content that triggered the detection (secrets tokenized,
+-- PII masked) so an operator can confirm on row-click the system caught a real value. NEVER raw; null on
+-- the metadata-only hook path (the matched value never reaches the server there).
+ALTER TABLE detections ADD COLUMN IF NOT EXISTS sample text;
 
 -- Per-detector DLP action overrides (UI-configurable).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_policy jsonb;

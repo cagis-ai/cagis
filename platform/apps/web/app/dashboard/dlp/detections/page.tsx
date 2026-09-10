@@ -9,7 +9,8 @@ import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, ScanSearch } from "lucide-react";
+import { Dialog } from "@/components/ui/dialog";
+import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, ScanSearch, ShieldCheck } from "lucide-react";
 
 type Facets = { employees: string[]; detectors: string[]; sources: string[]; actions: string[] };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; facets: Facets };
@@ -32,6 +33,7 @@ export default function DetectionsPage() {
   const [err, setErr] = useState("");
   const [f, setF] = useState(EMPTY_F);
   const [page, setPage] = useState(1);
+  const [detail, setDetail] = useState<any | null>(null); // row opened for masked-sample detail
 
   function load() {
     setLoading(true); setErr("");
@@ -57,7 +59,7 @@ export default function DetectionsPage() {
       <PageHeader
         icon={ScanSearch}
         title="Detections"
-        description="Every PII/secret detection across your agents — metadata only, never the matched value."
+        description="Every PII/secret detection across your agents. Click a row to see the masked sample — redacted proof the detector caught a real value; the raw value is never stored."
         actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
       />
 
@@ -94,10 +96,18 @@ export default function DetectionsPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>When</TH><TH>Employee</TH><TH>Source</TH><TH>Type</TH><TH>Detector</TH><TH>Count</TH><TH>Action</TH></TR></THead>
+              <THead><TR className="border-b"><TH>When</TH><TH>Employee</TH><TH>Source</TH><TH>Type</TH><TH>Detector</TH><TH>Count</TH><TH>Action</TH><TH>Sample</TH></TR></THead>
               <TBody>
                 {data.rows.map((d) => (
-                  <TR key={d.id}>
+                  <TR
+                    key={d.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`View masked sample for ${d.detector} detection`}
+                    className="cursor-pointer hover:bg-muted/50 focus:bg-muted/50 focus:outline-none"
+                    onClick={() => setDetail(d)}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDetail(d); } }}
+                  >
                     <TD className="text-muted-foreground whitespace-nowrap">{new Date(d.ts).toLocaleString()}</TD>
                     <TD>{d.userEmail || "—"}</TD>
                     <TD className="text-muted-foreground">{d.source || "—"}</TD>
@@ -105,9 +115,14 @@ export default function DetectionsPage() {
                     <TD className="font-medium">{d.detector}</TD>
                     <TD className="tabular-nums">{d.count}</TD>
                     <TD><Badge variant={actionVariant(d.action)}>{d.action || "logged"}</Badge></TD>
+                    <TD className="max-w-[220px]">
+                      {d.sample
+                        ? <code className="text-xs text-muted-foreground truncate block">{d.sample}</code>
+                        : <span className="text-xs text-muted-foreground/60">metadata only</span>}
+                    </TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={7} className="text-center text-muted-foreground py-8">No detections match these filters.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No detections match these filters.</TD></TR>}
               </TBody>
             </Table>
           )}
@@ -122,6 +137,49 @@ export default function DetectionsPage() {
           <Button variant="outline" size="sm" disabled={data.page >= totalPages || loading} onClick={() => setPage((p) => p + 1)}>Next <ChevronRight className="h-4 w-4" /></Button>
         </span>
       </div>
+
+      <Dialog
+        open={!!detail}
+        onClose={() => setDetail(null)}
+        title="Detection detail"
+        description="A redacted snapshot of what triggered this detection."
+      >
+        {detail && (
+          <div className="space-y-4 text-sm">
+            <dl className="grid grid-cols-3 gap-x-4 gap-y-2">
+              <dt className="text-muted-foreground">When</dt><dd className="col-span-2">{new Date(detail.ts).toLocaleString()}</dd>
+              <dt className="text-muted-foreground">Employee</dt><dd className="col-span-2">{detail.userEmail || "—"}</dd>
+              <dt className="text-muted-foreground">Source</dt><dd className="col-span-2">{detail.source || "—"}</dd>
+              <dt className="text-muted-foreground">Detector</dt>
+              <dd className="col-span-2 flex items-center gap-2">
+                <span className="font-medium">{detail.detector}</span>
+                {detail.category && <Badge variant={detail.category === "secret" ? "destructive" : "muted"}>{detail.category}</Badge>}
+              </dd>
+              <dt className="text-muted-foreground">Matches</dt><dd className="col-span-2 tabular-nums">{detail.count}</dd>
+              <dt className="text-muted-foreground">Action</dt><dd className="col-span-2"><Badge variant={actionVariant(detail.action)}>{detail.action || "logged"}</Badge></dd>
+            </dl>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-muted-foreground">Masked sample</div>
+              {detail.sample ? (
+                <>
+                  <pre className="rounded-md bg-muted px-3 py-2 text-xs whitespace-pre-wrap break-all font-mono">{detail.sample}</pre>
+                  <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                    <ShieldCheck className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600" />
+                    Redacted before storage — secrets are tokenized (<code>CGS_…</code>) and PII masked. The raw value was never persisted.
+                  </p>
+                </>
+              ) : (
+                <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+                  No sample for this detection — it was reported as <span className="font-medium">metadata only</span> by the agent hook
+                  (detector + count), so the matched value never left the endpoint. Samples are captured on the governed-action and
+                  OTEL body-audit paths.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

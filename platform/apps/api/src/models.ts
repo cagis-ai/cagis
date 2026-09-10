@@ -208,6 +208,11 @@ export class Detection extends Model {
   @Column(DataType.TEXT) action: string; // logged|masked|blocked
   @Column(DataType.INTEGER) count: number;
   @Column(DataType.TEXT) userEmail: string;
+  // #3 — a short, already-redacted snippet (secrets→CGS_ tokens, PII→masked) of the content that triggered
+  // this detection, so an operator can confirm on row-click that a real value was caught. NEVER raw: it is
+  // captured only via redactedSample() and only on paths where the server legitimately holds the text
+  // (evaluate() subject, OTLP bodies). The metadata-only hook path leaves it null.
+  @Column(DataType.TEXT) sample: string;
   @Column(DataType.JSONB) meta: any;
 }
 

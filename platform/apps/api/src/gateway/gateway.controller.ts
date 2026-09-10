@@ -9,7 +9,7 @@ import { UsageService } from "../usage/usage.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { SessionAttestationService } from "../security/session-attestation.service";
 import { otlpLogRecords, otlpSource } from "../dlp/otlp";
-import { scanWith, redactForStorage, DETECTORS } from "../dlp/detectors";
+import { scanWith, redactForStorage, redactedSample, DETECTORS } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -160,8 +160,12 @@ export class GatewayController {
       const toRows = (hs: any[]) => hs.map((h: any) => ({ detector: h.detector, count: Number(h.count) || 1 }));
       const esc = hits.filter((h: any) => escSet.has(h.detector));
       const logged = hits.filter((h: any) => !escSet.has(h.detector));
-      if (esc.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(esc), "escalated").catch(() => {});
-      if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged").catch(() => {});
+      // #3 — attach a redacted snippet of the governed action's subject so the operator can confirm on
+      // row-click what triggered the detection. redactedSample derives from redactForStorage, so secrets
+      // are tokenized and PII masked — never a raw value.
+      const dlpSample = redactedSample(String(b?.subject || b?.summary || ""), DETECTORS);
+      if (esc.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(esc), "escalated", dlpSample).catch(() => {});
+      if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged", dlpSample).catch(() => {});
     }
 
     // Redact the subject BEFORE it enters the tamper-evident audit chain or leaves to a SIEM webhook.
@@ -259,6 +263,9 @@ export class GatewayController {
       const keepBodies = !!req.agent.capabilities?.forensics;
       const pol = keepBodies ? await this.dlp.getForensicsPolicy(req.agent.orgId) : null;
       const agg: Record<string, Record<string, number>> = {};
+      // #3 — one redacted snippet per source (the first flagged body), so the detection row carries proof
+      // the detector caught a real value. redactedSample tokenizes secrets + masks PII — never raw.
+      const samples: Record<string, string> = {};
       for (const r of records) {
         const text = String(r.text || "").slice(0, 1_000_000);
         const hits = scanWith(text, dets);
@@ -267,6 +274,7 @@ export class GatewayController {
           await this.dlp.storeBody(req.agent.orgId, req.agent.username || null, src, text, hits, dets, pol!.retentionDays);
         }
         if (!hits.length) continue;
+        if (!samples[src]) samples[src] = redactedSample(text, dets);
         agg[src] = agg[src] || {};
         for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
       }
@@ -275,7 +283,7 @@ export class GatewayController {
       const overrides = await this.dlp.getPolicy(req.agent.orgId);
       for (const [src, m] of Object.entries(agg)) {
         const rows = Object.entries(m).filter(([detector]) => overrides[detector] !== "allow").map(([detector, count]) => ({ detector, count }));
-        if (rows.length) await this.dlp.record(req.agent.orgId, src, req.agent.username || null, rows, "logged");
+        if (rows.length) await this.dlp.record(req.agent.orgId, src, req.agent.username || null, rows, "logged", samples[src] || null);
       }
     } catch { /* never fail the exporter */ }
     return {}; // OTLP/HTTP success

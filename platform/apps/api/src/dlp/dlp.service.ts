@@ -180,9 +180,12 @@ export class DlpService {
     return scanWith(text, await this.allDetectorRx(orgId));
   }
 
-  async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged") {
+  async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged", sample: string | null = null) {
     const now = new Date();
-    const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action, count: h.count, userEmail, meta: null }));
+    // `sample` is an ALREADY-REDACTED snippet (see redactedSample) captured only on paths that legitimately
+    // hold the text; the metadata-only hook path passes null. Bound it defensively even so.
+    const samp = sample ? String(sample).slice(0, 280) : null;
+    const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action, count: h.count, userEmail, sample: samp, meta: null }));
     if (!rows.length) return;
     await this.detections.bulkCreate(rows as any);
     // Emit a PII-detection event to client webhooks (Integrations). Metadata ONLY (detector + count)
