@@ -101,6 +101,10 @@ server {
         # Real peer IP so the API rate-limiter can't be spoofed via X-Forwarded-For.
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_read_timeout 300s; proxy_send_timeout 300s;   # audit-chain verify can exceed 60s
+        # Raw-body OTLP audit ingest (/api/v1/otlp/*) carries full Anthropic API bodies (often >1MB); without
+        # this nginx 413s them at its 1MB default and Forensic Review stays empty. The API bounds /v1/otlp at
+        # 8mb in express, so keep this a touch higher — express stays the bound. Mirror in platform/deploy/nginx/cagis.conf.
+        client_max_body_size 10m;
     }
 ${GATEWAY_BLOCKS}
     # everything else → Next.js dashboard at the root (incl. /_next/*, /login, /dashboard/*).
