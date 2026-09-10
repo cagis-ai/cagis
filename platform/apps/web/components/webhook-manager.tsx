@@ -58,7 +58,8 @@ export function WebhookManager() {
   const [kind, setKind] = useState("generic");
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
-  const [cfg, setCfg] = useState<any>({ tls: true, port: 6514 });
+  const [authKey, setAuthKey] = useState(""); // generic: customer auth key CAGIS sends to their endpoint
+  const [cfg, setCfg] = useState<any>({ authScheme: "Bearer" });
   const [desc, setDesc] = useState("");
   const [events, setEvents] = useState<string[]>([]);
 
@@ -73,7 +74,8 @@ export function WebhookManager() {
     setKind(k);
     setUrl(k === "datadog" ? DATADOG_DEFAULT_URL : "");
     setToken("");
-    setCfg(k === "syslog" ? { tls: true, port: 6514 } : k === "sentinel" ? { cloud: "commercial" } : {});
+    setAuthKey("");
+    setCfg(k === "syslog" ? { tls: true, port: 6514 } : k === "sentinel" ? { cloud: "commercial" } : k === "generic" ? { authScheme: "Bearer" } : {});
   }
   const setC = (patch: any) => setCfg((c: any) => ({ ...c, ...patch }));
   const toggleEvent = (e: string) => setEvents((cur) => cur.includes(e) ? cur.filter((x) => x !== e) : [...cur, e]);
@@ -98,6 +100,10 @@ export function WebhookManager() {
         if (kind === "splunk_hec") body.config = { sourcetype: String(cfg.sourcetype || "").trim() || undefined, index: String(cfg.index || "").trim() || undefined };
         if (kind === "datadog") body.config = { service: String(cfg.service || "").trim() || undefined, tags: String(cfg.tags || "").trim() || undefined };
         if (kind === "elastic") body.config = { index: String(cfg.index || "").trim() || undefined, pipeline: String(cfg.pipeline || "").trim() || undefined };
+        if (kind === "generic") {
+          body.config = { authHeader: String(cfg.authHeader || "").trim() || undefined, authScheme: String(cfg.authScheme ?? "").trim() || undefined };
+          if (authKey.trim()) body.authKey = authKey.trim();
+        }
         if (kind !== "generic") body.token = token.trim();
       }
       const r = await apiJson<{ webhook: Hook; signingSecret?: string }>("/integrations/webhooks", { method: "POST", body: JSON.stringify(body) });
@@ -133,6 +139,30 @@ export function WebhookManager() {
             a <b>generic</b> HMAC-signed JSON webhook is also available (<span className="font-mono text-xs">X-CAGIS-Signature: t=&lt;ts&gt;,v1=HMAC_SHA256(secret,"&lt;ts&gt;.&lt;body&gt;")</span>).
             Payloads carry metadata only — never the matched value.
           </CardDescription>
+          <details className="mt-2 text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none font-medium text-foreground">What CAGIS sends — payload &amp; expected response</summary>
+            <div className="mt-2 space-y-2">
+              <div>Each event is a <span className="font-mono">POST</span> with this JSON body:</div>
+              <pre className="overflow-x-auto rounded-md bg-sidebar p-3 text-[11px] text-sidebar-foreground">{`{
+  "id": "evt_…",              // delivery id (also X-CAGIS-Delivery)
+  "type": "request.blocked",  // one of the subscribed events
+  "orgId": "…",
+  "occurredAt": "2026-09-10T12:00:00.000Z",
+  "data": {                   // metadata only — never the matched value
+    "tool": "Bash", "decision": "deny", "reason": "…",
+    "risk": "high", "user": "alice", "subject": "…"
+  }
+}`}</pre>
+              <div>Request headers (generic webhook):</div>
+              <ul className="ml-4 list-disc space-y-0.5 font-mono text-[11px]">
+                <li>X-CAGIS-Event: &lt;type&gt;</li>
+                <li>X-CAGIS-Delivery: &lt;delivery id&gt;</li>
+                <li>X-CAGIS-Signature: t=&lt;ts&gt;,v1=HMAC_SHA256(secret,&quot;&lt;ts&gt;.&lt;body&gt;&quot;)</li>
+                <li>+ your Authorization header, when an auth key is set</li>
+              </ul>
+              <div><b>Expected response:</b> any <span className="font-mono">2xx</span> = delivered. A non-2xx or a 5s timeout is recorded as a failure (the connector shows its last status) — respond fast; delivery is fire-and-forget and never blocks an agent.</div>
+            </div>
+          </details>
         </CardHeader>
         <CardContent className="space-y-3">
           {err && <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{err}</div>}
@@ -161,6 +191,18 @@ export function WebhookManager() {
               <Label>{kind === "splunk_hec" ? "HEC collector URL" : kind === "datadog" ? "Logs intake URL" : kind === "elastic" ? "Elasticsearch base URL" : "Endpoint URL"}</Label>
               <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={kind === "splunk_hec" ? "https://splunk.acme.com:8088/services/collector" : kind === "elastic" ? "https://abc123.es.us-east-1.aws.elastic-cloud.com:443" : "https://siem.acme.com/hooks/cagis"} className="font-mono text-xs" />
               {kind === "elastic" && <p className="text-xs text-muted-foreground">Events are indexed via <span className="font-mono">POST &lt;base&gt;/&lt;index&gt;/_doc</span>.</p>}
+            </div>
+          )}
+          {kind === "generic" && (
+            <div className="space-y-2 rounded-lg border bg-secondary/30 p-3">
+              <div className="text-sm font-medium">Authenticate to your endpoint <span className="font-normal text-muted-foreground">(optional)</span></div>
+              <p className="text-xs text-muted-foreground">If your endpoint needs an API key, CAGIS sends it on the header below (stored AES-encrypted). This is separate from — and in addition to — the HMAC signature CAGIS always sends.</p>
+              <div className="grid gap-3 sm:grid-cols-[1fr_150px_120px]">
+                <div className="space-y-1.5"><Label>Auth key</Label><Input type="password" value={authKey} onChange={(e) => setAuthKey(e.target.value)} placeholder="sk_live_… (stored encrypted)" className="font-mono text-xs" /></div>
+                <div className="space-y-1.5"><Label>Header</Label><Input value={cfg.authHeader ?? ""} onChange={(e) => setC({ authHeader: e.target.value })} placeholder="Authorization" className="font-mono text-xs" /></div>
+                <div className="space-y-1.5"><Label>Scheme</Label><Input value={cfg.authScheme ?? ""} onChange={(e) => setC({ authScheme: e.target.value })} placeholder="Bearer" className="font-mono text-xs" /></div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">Sends <span className="font-mono">{cfg.authHeader || "Authorization"}: {cfg.authScheme ? cfg.authScheme + " " : ""}&lt;key&gt;</span>. Leave the scheme blank to send the raw key.</p>
             </div>
           )}
           {(kind === "splunk_hec" || kind === "datadog") && (

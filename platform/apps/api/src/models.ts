@@ -383,6 +383,7 @@ export class Webhook extends Model {
   @Column(DataType.JSONB) config: any;           // per-kind NON-secret settings (splunk sourcetype/index; datadog service/tags; syslog host/port/tls/appName)
   @Column(DataType.TEXT) url: string;            // HTTP collector URL (generic/splunk/datadog); display "tls://host:port" for syslog
   @Column(DataType.TEXT) secretEnc: string;      // AES-256-GCM of the HMAC signing secret (generic) OR the SIEM token/key (splunk HEC token, datadog API key)
+  @Column(DataType.TEXT) authKeyEnc: string;     // AES-256-GCM of the customer's OUTBOUND auth key for a generic webhook (sent on config.authHeader/authScheme) — separate from the HMAC signing secret
   @Column(DataType.JSONB) events: any;           // subscribed types, e.g. ["request.blocked","pii.detected"]
   @Column(DataType.BOOLEAN) enabled: boolean;
   @Column(DataType.TEXT) description: string;

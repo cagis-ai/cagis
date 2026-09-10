@@ -451,6 +451,9 @@ CREATE TABLE IF NOT EXISTS chain_heads (
 -- SIEM token/key (Splunk HEC token, Datadog API key).
 ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'generic';
 ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS config jsonb;
+-- Customer OUTBOUND auth key for a generic webhook (sent on config.authHeader/authScheme so CAGIS can
+-- authenticate to their endpoint), AES-encrypted and kept SEPARATE from the HMAC signing secret.
+ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS auth_key_enc text;
 
 -- ── Evidence-plane hardening (#1 admin-audit chain · #2 deterministic replay) ────────────────────
 -- #1: extend the tamper-evident hash chain to the ADMIN/config-change trail (audit_logs). The

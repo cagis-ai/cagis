@@ -66,13 +66,21 @@ export function sanitizeConfig(kind: string, config: any): any {
     const port = Number(c.port);
     return clean({ host: s(c.host, 253), port: Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined, tls: c.tls === false ? false : true, appName: s(c.appName, 48) });
   }
+  if (kind === "generic") {
+    // How CAGIS authenticates to the customer's endpoint (separate from the HMAC signature): a header
+    // NAME (valid HTTP token, default Authorization at delivery) + an optional SCHEME (e.g. Bearer).
+    // The key VALUE itself is stored encrypted (auth_key_enc), never in config.
+    const authHeader = /^[A-Za-z0-9-]{1,64}$/.test(String(c.authHeader || "")) ? String(c.authHeader) : undefined;
+    const authScheme = String(c.authScheme || "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 32) || undefined;
+    return clean({ authHeader, authScheme });
+  }
   return {};
 }
 
 // Build the HTTP request (headers + body) for an HTTP connector. `secret` is the HMAC signing secret
 // (generic) or the vendor token/key (splunk HEC token / datadog API key).
-export function buildHttpDelivery(kind: string, args: { secret: string; config: any; type: string; eventId: string; payload: any; url?: string }): { headers: Record<string, string>; body: string; url?: string } {
-  const { secret, config, type, eventId, payload, url } = args;
+export function buildHttpDelivery(kind: string, args: { secret: string; config: any; type: string; eventId: string; payload: any; url?: string; authKey?: string }): { headers: Record<string, string>; body: string; url?: string } {
+  const { secret, config, type, eventId, payload, url, authKey } = args;
   const bodyStr = JSON.stringify(payload);
   if (kind === "splunk_hec") {
     const cfg = config || {};
@@ -132,10 +140,11 @@ export function buildHttpDelivery(kind: string, args: { secret: string; config: 
   // generic: HMAC-signed JSON — unchanged contract (X-CAGIS-Signature: t=<ts>,v1=HMAC(secret,"<ts>.<body>")).
   const ts = Math.floor(Date.now() / 1000);
   const sig = createHmac("sha256", secret || "").update(`${ts}.${bodyStr}`).digest("hex");
-  return {
-    headers: { "content-type": "application/json", "user-agent": UA, "x-cagis-event": type, "x-cagis-delivery": eventId, "x-cagis-signature": `t=${ts},v1=${sig}` },
-    body: bodyStr,
-  };
+  const headers: Record<string, string> = { "content-type": "application/json", "user-agent": UA, "x-cagis-event": type, "x-cagis-delivery": eventId, "x-cagis-signature": `t=${ts},v1=${sig}` };
+  // Optional customer auth: send the (decrypted) key on the configured header + scheme so an endpoint
+  // that requires a bearer/API key accepts the call. Additive — the HMAC signature above still stands.
+  if (authKey) headers[config?.authHeader || "Authorization"] = config?.authScheme ? `${config.authScheme} ${authKey}` : authKey;
+  return { headers, body: bodyStr };
 }
 
 // RFC 5424 syslog message. Severity from the decision (deny→err, ask→warning, else info); facility
