@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate docker-compose stack
         run: docker compose -f docker-compose.stack.yml config -q
-      - uses: azure/setup-kubectl@v4
+      - uses: azure/setup-kubectl@v5
       - name: Build k8s kustomization
         run: kubectl kustomize platform/deploy/k8s > /tmp/k8s.yaml
       - name: Schema-validate k8s manifests (kubeconform)
