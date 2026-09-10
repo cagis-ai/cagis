@@ -325,6 +325,27 @@ export class UsersService {
     const t = await this.teamRow(orgId, teamId);
     return { ...this.normBudget(t.budgetPolicy), inherits: t.budgetPolicy == null };
   }
+
+  // Read-only team identity + budget/routing POSTURE for a caller already authorized upstream (an org
+  // admin, or the team's lead — the caller's controller does the authz). Never returns raw keys: routing
+  // is summarized to `hasOwnKey` (masked) so a lead sees whether their team has its own provider key
+  // without the key custody. Powers the "My team" overview.
+  async getTeamOverview(orgId: string, teamId: string) {
+    const t = await this.teamRow(orgId, teamId);
+    const routing = this.maskRouting(t.routingPolicy);
+    return {
+      id: t.id,
+      name: t.name,
+      budget: { ...this.normBudget(t.budgetPolicy), inherits: t.budgetPolicy == null },
+      routing: {
+        enabled: routing.enabled,
+        primary: routing.primary,
+        providers: Object.keys(routing.providers),
+        hasOwnKey: Object.values(routing.providers).some((p: any) => p.hasKey),
+        inherits: t.routingPolicy == null,
+      },
+    };
+  }
   async setTeamBudgetPolicy(orgId: string, teamId: string, body: any) {
     await this.teamRow(orgId, teamId);
     await this.teams.update({ budgetPolicy: this.nextBudget(body, false) }, { where: { id: teamId, orgId } });

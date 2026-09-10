@@ -4,7 +4,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge } from "lucide-react";
+import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge, Contact, UsersRound } from "lucide-react";
 
 type NavItem = {
   href: string; label: string; icon: any;
@@ -12,42 +12,46 @@ type NavItem = {
   min?: "member" | "admin"; // lowest role that sees it (default admin)
   enterprise?: boolean;      // hidden unless plan === enterprise
   superOnly?: boolean;
+  teamLead?: boolean;        // shows for any TEAM LEAD (me.leadsTeams), independent of the admin floor
 };
 type NavGroup = { label: string | null; items: NavItem[] };
 
+// Persona-first information architecture: everyone opens into "You"; a team lead also gets "My team";
+// admins (CISO) get the domain groups, risk/cost-first; the platform operator gets "Admin".
 const GROUPS: NavGroup[] = [
-  { label: null, items: [
-    { href: "/dashboard", label: "My Agent", icon: User, min: "member" },
+  { label: "You", items: [
+    { href: "/dashboard", label: "My agent", icon: User, min: "member" },
     { href: "/dashboard/my-usage", label: "My usage", icon: LineChart, min: "member" },
+  ] },
+  { label: "My team", items: [
+    { href: "/dashboard/my-team", label: "Team overview", icon: UsersRound, teamLead: true },
   ] },
   { label: "Security", items: [
     { href: "/dashboard/security-overview", label: "Overview", icon: Gauge },
     { href: "/dashboard/threats", label: "Threats", icon: ShieldAlert },
     { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] },
+    { href: "/dashboard/inventory", label: "Agent inventory", icon: Boxes },
     { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck, enterprise: true },
     { href: "/dashboard/activity", label: "Activity", icon: Activity, enterprise: true },
   ] },
-  { label: "Governance", items: [
-    { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
-    { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark, enterprise: true },
-    { href: "/dashboard/compliance", label: "Compliance", icon: FileCheck2, enterprise: true },
-    { href: "/dashboard/audit", label: "Audit", icon: ClipboardList },
-    { href: "/dashboard/audit-log", label: "Config audit", icon: History },
-  ] },
   { label: "Cost & usage", items: [
     { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
-    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet, enterprise: true },
-    { href: "/dashboard/routing", label: "LLM routing", icon: Route },
-    { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp, enterprise: true },
     { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
-  ] },
-  { label: "Fleet", items: [
-    { href: "/dashboard/inventory", label: "Inventory", icon: Boxes },
-    { href: "/dashboard/teams", label: "Teams", icon: Network },
-    { href: "/dashboard/team", label: "Team", icon: Users },
+    { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp, enterprise: true },
+    { href: "/dashboard/routing", label: "LLM routing", icon: Route },
+    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet, enterprise: true },
     { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
   ] },
-  { label: "Integrations", items: [
+  { label: "Governance", items: [
+    { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
+    { href: "/dashboard/audit", label: "Decision log", icon: ClipboardList },
+    { href: "/dashboard/audit-log", label: "Change history", icon: History },
+    { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark, enterprise: true },
+    { href: "/dashboard/compliance", label: "Compliance", icon: FileCheck2, enterprise: true },
+  ] },
+  { label: "Organization", items: [
+    { href: "/dashboard/team", label: "People", icon: Contact },
+    { href: "/dashboard/teams", label: "Teams", icon: Network },
     { href: "/dashboard/integrations", label: "Webhooks", icon: Webhook },
   ] },
   { label: "Admin", items: [
@@ -84,24 +88,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const isAdmin = me.role === "tenant_admin" || me.role === "super_admin";
   const isEnterprise = me.plan === "enterprise";
+  const isTeamLead = !!me.leadsTeams;
   const groups = GROUPS
     .map((g) => ({
       ...g,
       items: g.items.filter((it) => {
-        if (it.superOnly && me.role !== "super_admin") return false;
+        if (it.superOnly) return me.role === "super_admin";       // exclusive: platform-operator only
+        if (it.enterprise && !isEnterprise) return false;         // enterprise-plan gate applies to all
+        if (it.teamLead) return isTeamLead;                       // team-lead items bypass the admin floor
         if ((it.min || "admin") === "admin" && !isAdmin) return false;
-        if (it.enterprise && !isEnterprise) return false;
         return true;
       }),
     }))
     .filter((g) => g.items.length > 0);
 
-  // A member who leads a team gets team-scoped analytics.
-  if (me.role === "member" && me.leadsTeams) {
-    groups.push({ label: "Cost & usage", items: [{ href: "/dashboard/usage", label: "Team usage", icon: BarChart3, min: "member" }] });
-  }
-
-  const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : "Member";
+  const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : isTeamLead ? "Team lead" : "Member";
   const planLabel = isEnterprise ? "Enterprise" : me.plan === "team" ? "Team" : me.plan;
 
   return (

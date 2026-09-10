@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, ForbiddenException, Get, Post, Query, Req, UseGuards, Body } from "@nestjs/common";
+import { BadRequestException, Controller, ForbiddenException, Get, Param, Post, Query, Req, UseGuards, Body } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { UsageService } from "./usage.service";
@@ -197,5 +197,40 @@ export class UsageController {
     const policy = await this.users.getBudgetPolicy(orgId);
     const { orgUsd } = await this.usage.spend(orgId, null);
     return this.usage.budgetVerdict(policy, orgUsd, 0);
+  }
+
+  // The TEAM LEAD's window into their team: every member's detail (identity, role, capability overrides,
+  // metered usage/cost + last-seen), plus the team's spend-vs-budget and routing posture. Authorized by
+  // scope() — an org admin, or the team's own lead (leadUserId === them); anyone else is 403. Read-only:
+  // management (capability toggles, token reveal, password reset, budget/routing WRITE) stays admin-only.
+  @Get("teams/:id/members")
+  @UseGuards(JwtGuard)
+  async teamMembers(@Req() req: any, @Param("id") id: string, @Query("org") org?: string, @Query("days") days?: string) {
+    const sc = await this.scope(req, org, id); // 403 unless admin or the lead of team `id`; sc.emails = team members
+    const d = Math.min(Math.max(Number(days) || 30, 1), 90);
+    const [roster, activity, spendRes, team] = await Promise.all([
+      this.users.listByOrg(sc.orgId),
+      this.usage.usageByEmail(sc.orgId, d, sc.emails),
+      this.usage.spend(sc.orgId, null, id),
+      this.users.getTeamOverview(sc.orgId, id), // 404 if the team isn't in this org (cross-org guard)
+    ]);
+    const members = roster
+      .filter((u: any) => String(u.teamId) === String(id))
+      .map((u: any) => {
+        const a = (u.email && activity.get(String(u.email))) || null;
+        return {
+          id: u.id, username: u.username, email: u.email || null, role: u.role, hasToken: u.hasToken,
+          capabilities: u.capabilities,
+          costUsd: a ? a.costUsd : 0, events: a ? a.events : 0, activeDays: a ? a.activeDays : 0,
+          lastSeen: a ? a.lastSeen : null, inputTokens: a ? a.inputTokens : 0, outputTokens: a ? a.outputTokens : 0,
+        };
+      })
+      .sort((x: any, y: any) => y.costUsd - x.costUsd);
+    return {
+      team: { ...team, spendUsd: Number((spendRes.teamUsd || 0).toFixed(6)) },
+      members,
+      totals: { members: members.length, costUsd: Number(members.reduce((s: number, m: any) => s + m.costUsd, 0).toFixed(6)) },
+      days: d,
+    };
   }
 }
