@@ -1,0 +1,454 @@
+// Unit tests for ApprovalsService — the per-org tamper-evident governance-decision chain.
+// Runs on `node --test` against the COMPILED service (dist/), with MOCK Sequelize models injected
+// via the constructor (approvals, users, chainHeads, webhooks). No DB, no network. Focus: chain
+// integrity corner cases — logAuto appends a valid chained row, verifyChain catches tamper / gap /
+// reorder / tail-truncation / checkpoint divergence, and list/scoping honour tenancy + bounds.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+// Chain hashing reads the signing key from the env at call time; pin it so recomputed hashes match.
+process.env.SESSION_SECRET = "unit-test-secret";
+delete process.env.CAGIS_CHAIN_KEY;
+delete process.env.AUDIT_ALLOW_LEGACY_SHA256;
+
+const require = createRequire(import.meta.url);
+const { ApprovalsService, computeRowHash, checkpointSig, CHAIN_ALG } = require("../dist/approvals/approvals.service.js");
+
+const GENESIS = "0".repeat(64);
+
+// ---------- helpers: build a genuinely valid chained row / chain ----------
+function makeRow(seq, prevHash, overrides = {}) {
+  const base = {
+    id: "ap_" + seq, orgId: "o1", userId: "u1", source: "claude-code", toolName: "Bash",
+    summary: null, subject: "s" + seq, risk: "low", status: "allow", decidedBy: "policy",
+    reason: null, cwd: null, sessionId: null, matchedRuleId: null, policyHash: null,
+    contentVer: 2, createdAt: new Date("2026-08-20T00:00:00.000Z"),
+    resolvedAt: new Date("2026-08-20T00:00:00.000Z"),
+  };
+  const r = { ...base, ...overrides, seq, prevHash };
+  r.rowHash = computeRowHash(CHAIN_ALG, prevHash, seq, r);
+  r.hashAlg = CHAIN_ALG;
+  return r;
+}
+function buildChain(n) {
+  const rows = [];
+  let prev = GENESIS;
+  for (let i = 1; i <= n; i++) { const r = makeRow(i, prev); rows.push(r); prev = r.rowHash; }
+  return rows;
+}
+
+// A verifyChain-shaped mock: count(total/chained), findAll(batched, ordered), chainHeads.findByPk.
+function verifyMocks(rows, { total, anchor } = {}) {
+  const chained = rows.length;
+  const approvals = {
+    count: async ({ where }) => (where && where.seq !== undefined ? chained : (total ?? chained)),
+    findAll: async ({ offset }) => (offset === 0 ? rows : []),
+  };
+  const chainHeads = { findByPk: async () => (anchor === undefined ? null : anchor) };
+  return new ApprovalsService(approvals, {}, chainHeads, { deliver: async () => {} });
+}
+function anchorFor(rows) {
+  const last = rows[rows.length - 1];
+  return { orgId: "o1", headSeq: last.seq, headHash: last.rowHash };
+}
+
+// =================== verifyChain ===================
+test("verifyChain: a valid, anchored chain passes", async () => {
+  const rows = buildChain(4);
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, true);
+  assert.equal(r.chained, 4);
+  assert.equal(r.throughSeq, 4);
+  assert.equal(r.head, rows[3].rowHash);
+});
+
+test("verifyChain: empty chain with no checkpoint is ok (nothing to walk)", async () => {
+  const svc = verifyMocks([], { total: 0 });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, true);
+  assert.equal(r.chained, 0);
+});
+
+test("verifyChain: empty chain but an archived checkpoint expects a row → erased", async () => {
+  const svc = verifyMocks([], { total: 0 });
+  const r = await svc.verifyChain("o1", { sinceSeq: 3, sinceHash: "abc" });
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 3);
+  assert.match(r.reason, /erased/);
+});
+
+test("verifyChain: legacy unchained-only rows (total>0, chained=0) report ok/unchained", async () => {
+  const svc = verifyMocks([], { total: 5 });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, true);
+  assert.equal(r.unchained, 5);
+  assert.equal(r.total, 5);
+});
+
+test("verifyChain: a mutated field (content edit) fails the hash check", async () => {
+  const rows = buildChain(3);
+  rows[1].status = "deny"; // flip a decision WITHOUT recomputing the hash
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 2);
+  assert.match(r.reason, /keyed|tampered|downgraded/);
+});
+
+test("verifyChain: a mutated reason at the tail is caught", async () => {
+  const rows = buildChain(2);
+  const anchor = anchorFor(rows);
+  rows[1].reason = "post-hoc note"; // tamper after anchor recorded
+  const svc = verifyMocks(rows, { anchor });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+});
+
+test("verifyChain: an interior deletion (seq gap) is caught", async () => {
+  const rows = buildChain(4);
+  rows.splice(1, 1); // remove seq 2 → seqs become 1,3,4
+  const svc = verifyMocks(rows, { anchor: { orgId: "o1", headSeq: 4, headHash: rows[rows.length - 1].rowHash } });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 2); // expected seq 2 not present
+  assert.match(r.reason, /sequence gap/);
+});
+
+test("verifyChain: a reorder / broken prev-hash link is caught", async () => {
+  const rows = buildChain(3);
+  rows[2].prevHash = GENESIS; // break the link into row 3 (recompute its hash so the LINK, not the hash, is what fails)
+  rows[2].rowHash = computeRowHash(CHAIN_ALG, GENESIS, 3, rows[2]);
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 3);
+  assert.match(r.reason, /previous-hash link mismatch/);
+});
+
+test("verifyChain: tail truncation (anchor ahead of last row) is caught", async () => {
+  const full = buildChain(5);
+  const anchor = { orgId: "o1", headSeq: 5, headHash: full[4].rowHash };
+  const truncated = full.slice(0, 3); // newest 2 deleted, but anchor still says 5
+  const svc = verifyMocks(truncated, { anchor });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 5);
+  assert.match(r.reason, /truncated/);
+});
+
+test("verifyChain: head-hash mismatch (last row altered, seq intact) is caught", async () => {
+  const rows = buildChain(3);
+  // anchor recorded the authentic head; now replace the last row's hash with a valid-looking but
+  // different one at the same seq (its prevHash link still holds, so we reach the anchor comparison).
+  const anchor = anchorFor(rows);
+  const forged = makeRow(3, rows[1].rowHash, { subject: "tampered-subject" });
+  rows[2] = forged;
+  const svc = verifyMocks(rows, { anchor });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /head-hash mismatch/);
+});
+
+test("verifyChain: matches an archived checkpoint that agrees", async () => {
+  const rows = buildChain(4);
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1", { sinceSeq: 2, sinceHash: rows[1].rowHash });
+  assert.equal(r.ok, true);
+});
+
+test("verifyChain: diverges from an archived checkpoint at a good seq → rewritten", async () => {
+  const rows = buildChain(4);
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1", { sinceSeq: 2, sinceHash: "deadbeef-not-the-real-hash" });
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 2);
+  assert.match(r.reason, /rewritten/);
+});
+
+test("verifyChain: server policy pins HMAC — a sha256-relabelled chain is rejected", async () => {
+  // A DB actor recomputes UNKEYED sha256 hashes and relabels every row hashAlg=sha256. Because verify
+  // fixes the algorithm to HMAC by policy (ignores the row's hashAlg), the forgery is caught.
+  const rows = buildChain(3).map((r) => {
+    const forged = { ...r, hashAlg: "sha256" };
+    forged.rowHash = computeRowHash("sha256", r.prevHash, r.seq, forged);
+    return forged;
+  });
+  // rebuild links so prevHash chains the forged sha256 hashes (so we fail on the HMAC check, not the link)
+  let prev = GENESIS;
+  for (const r of rows) { r.prevHash = prev; r.rowHash = computeRowHash("sha256", prev, r.seq, r); prev = r.rowHash; }
+  const svc = verifyMocks(rows, { anchor: { orgId: "o1", headSeq: 3, headHash: rows[2].rowHash } });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, false);
+  assert.equal(r.brokenAtSeq, 1);
+  assert.match(r.reason, /keyed|HMAC|downgraded/i);
+});
+
+test("verifyChain: legacy sha256 mode (opt-in) accepts a genuine sha256 chain", async () => {
+  process.env.AUDIT_ALLOW_LEGACY_SHA256 = "1";
+  try {
+    let prev = GENESIS;
+    const rows = [];
+    for (let i = 1; i <= 3; i++) {
+      const r = makeRow(i, prev);
+      r.hashAlg = "sha256";
+      r.rowHash = computeRowHash("sha256", prev, i, r);
+      rows.push(r); prev = r.rowHash;
+    }
+    const svc = verifyMocks(rows, { anchor: { orgId: "o1", headSeq: 3, headHash: rows[2].rowHash } });
+    const r = await svc.verifyChain("o1");
+    assert.equal(r.ok, true);
+  } finally {
+    delete process.env.AUDIT_ALLOW_LEGACY_SHA256;
+  }
+});
+
+// =================== logAuto ===================
+function logAutoMocks({ head = null, throwInTxn = false } = {}) {
+  const created = [];
+  const upserts = [];
+  const delivered = [];
+  const queries = [];
+  const approvals = {
+    sequelize: {
+      transaction: async (fn) => {
+        if (throwInTxn) throw new Error("advisory lock failed");
+        return fn("TX");
+      },
+      query: async (sql, opts) => { queries.push({ sql, opts }); },
+    },
+    findOne: async () => head,
+    create: async (r) => { created.push(r); return r; },
+  };
+  const chainHeads = { upsert: async (v) => { upserts.push(v); } };
+  const webhooks = { deliver: async (...a) => { delivered.push(a); } };
+  const svc = new ApprovalsService(approvals, {}, chainHeads, webhooks);
+  return { svc, created, upserts, delivered, queries };
+}
+
+test("logAuto: first decision → seq 1, prevHash GENESIS, valid rowHash, head advanced, checkpoint emitted", async () => {
+  const { svc, created, upserts, delivered, queries } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", toolName: "Bash", subject: "rm -rf", decision: "deny", reason: "risky" });
+  assert.equal(created.length, 1);
+  const row = created[0];
+  assert.equal(row.seq, 1);
+  assert.equal(row.prevHash, GENESIS);
+  assert.equal(row.status, "deny");
+  assert.equal(row.decidedBy, "policy");
+  assert.equal(row.contentVer, 2);
+  assert.equal(row.hashAlg, CHAIN_ALG);
+  // the persisted rowHash is the genuine keyed hash of its own content
+  assert.equal(row.rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, row));
+  // advisory lock taken before reading the head
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].sql, /pg_advisory_xact_lock/);
+  // head anchor advanced to this row
+  assert.equal(upserts.length, 1);
+  assert.equal(upserts[0].headSeq, 1);
+  assert.equal(upserts[0].headHash, row.rowHash);
+  // continuous checkpoint delivered with a valid signature
+  assert.equal(delivered.length, 1);
+  const [org, evt, cp] = delivered[0];
+  assert.equal(org, "o1");
+  assert.equal(evt, "audit.checkpoint");
+  assert.equal(cp.throughSeq, 1);
+  assert.equal(cp.headHash, row.rowHash);
+  assert.equal(cp.sig, checkpointSig("o1", 1, row.rowHash, cp.ts));
+});
+
+test("logAuto: appends after an existing head (seq+1, prevHash = head.rowHash)", async () => {
+  const head = { seq: 7, rowHash: "prevheadhash" };
+  const { svc, created, upserts } = logAutoMocks({ head });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow" });
+  const row = created[0];
+  assert.equal(row.seq, 8);
+  assert.equal(row.prevHash, "prevheadhash");
+  assert.equal(row.rowHash, computeRowHash(CHAIN_ALG, "prevheadhash", 8, row));
+  assert.equal(upserts[0].headSeq, 8);
+});
+
+test("logAuto: bounds/coerces cwd and sessionId at the boundary", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  const longCwd = "/" + "a".repeat(1000);
+  const longSess = "S".repeat(500);
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "ask", cwd: longCwd, sessionId: longSess });
+  const row = created[0];
+  assert.equal(row.cwd.length, 500);
+  assert.equal(row.sessionId.length, 200);
+});
+
+test("logAuto: chain failure falls back to an UNCHAINED insert and never throws / no checkpoint", async () => {
+  const { svc, created, upserts, delivered } = logAutoMocks({ throwInTxn: true });
+  await assert.doesNotReject(() => svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow" }));
+  // the decision is still recorded, but without seq/prevHash/rowHash
+  assert.equal(created.length, 1);
+  assert.equal(created[0].seq, undefined);
+  assert.equal(created[0].prevHash, undefined);
+  assert.equal(created[0].status, "allow");
+  assert.equal(upserts.length, 0);
+  assert.equal(delivered.length, 0); // committedSeq stayed 0 → no checkpoint stampede on failure
+});
+
+test("logAuto: a null decision-metadata still produces a well-formed row (defaults applied)", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow" });
+  const row = created[0];
+  assert.equal(row.toolName, null);
+  assert.equal(row.subject, null);
+  assert.equal(row.risk, null);
+  assert.equal(row.cwd, null);
+  assert.equal(row.sessionId, null);
+  assert.equal(row.matchedRuleId, null);
+  assert.equal(row.policyHash, null);
+  assert.match(row.id, /^ap_[0-9a-f]{24}$/);
+});
+
+// =================== checkpoint ===================
+test("checkpoint: no anchor → seq 0, GENESIS head, signed", async () => {
+  const svc = new ApprovalsService({}, {}, { findByPk: async () => null }, { deliver: async () => {} });
+  const cp = await svc.checkpoint("o1");
+  assert.equal(cp.throughSeq, 0);
+  assert.equal(cp.headHash, GENESIS);
+  assert.equal(cp.alg, CHAIN_ALG);
+  assert.equal(cp.sig, checkpointSig("o1", 0, GENESIS, cp.ts));
+});
+
+test("checkpoint: with an anchor reflects its head + valid signature", async () => {
+  const svc = new ApprovalsService({}, {}, { findByPk: async () => ({ headSeq: 42, headHash: "abc123" }) }, { deliver: async () => {} });
+  const cp = await svc.checkpoint("o1");
+  assert.equal(cp.throughSeq, 42);
+  assert.equal(cp.headHash, "abc123");
+  assert.equal(cp.sig, checkpointSig("o1", 42, "abc123", cp.ts));
+});
+
+// =================== list / scoping ===================
+function listMocks({ findAndCount, users } = {}) {
+  const calls = { where: null, limit: null, offset: null, counts: [] };
+  const approvals = {
+    findAndCountAll: async (arg) => {
+      calls.where = arg.where; calls.limit = arg.limit; calls.offset = arg.offset;
+      return findAndCount || { rows: [], count: 0 };
+    },
+    count: async ({ where }) => { calls.counts.push(where); return 0; },
+  };
+  const usersModel = users || { findAll: async () => [], findOne: async () => null };
+  const svc = new ApprovalsService(approvals, usersModel, {}, { deliver: async () => {} });
+  return { svc, calls };
+}
+
+test("list: member scope pins userId into the where clause", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ userId: "u2" });
+  assert.equal(calls.where.userId, "u2");
+});
+
+test("list: pageSize is clamped to [1,100] and page floored at 1", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", pageSize: 9999, page: -3 });
+  assert.equal(calls.limit, 100);
+  assert.equal(calls.offset, 0); // page floored to 1 → offset 0
+});
+
+test("list: default paging is 25/page-1", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1" });
+  assert.equal(calls.limit, 25);
+  assert.equal(calls.offset, 0);
+});
+
+test("list: page 3 computes the right offset", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", pageSize: 10, page: 3 });
+  assert.equal(calls.offset, 20);
+});
+
+test("list: an unmatched employee filter yields IN([]) → zero rows, not the whole org", async () => {
+  const users = { findAll: async () => [], findOne: async () => null };
+  const { svc, calls } = listMocks({ users });
+  await svc.list({ orgId: "o1", employee: "ghost" });
+  // base.userId is an Op.in over an empty id list
+  const inVals = Object.getOwnPropertySymbols(calls.where.userId).map((s) => calls.where.userId[s]);
+  assert.deepEqual(inVals[0], []);
+});
+
+test("list: employee filter resolves matching users to their ids (scoped)", async () => {
+  const users = { findAll: async () => [{ id: "u5" }, { id: "u6" }], findOne: async () => null };
+  const { svc, calls } = listMocks({ users });
+  await svc.list({ orgId: "o1", employee: "ali" });
+  const inVals = Object.getOwnPropertySymbols(calls.where.userId).map((s) => calls.where.userId[s]);
+  assert.deepEqual(inVals[0], ["u5", "u6"]);
+});
+
+test("list: member scope (userId present) IGNORES the employee filter (no privilege widening)", async () => {
+  const users = { findAll: async () => [{ id: "other" }], findOne: async () => null };
+  const { svc, calls } = listMocks({ users });
+  await svc.list({ userId: "u2", employee: "someone-else" });
+  assert.equal(calls.where.userId, "u2"); // stays pinned, not overwritten by employee resolution
+});
+
+test("list: a canonical UUID employee resolves via findOne (id column), not substring", async () => {
+  let sawId = null;
+  const uuid = "12345678-1234-1234-1234-1234567890ab";
+  const users = {
+    findOne: async ({ where }) => { sawId = where.id; return { id: "u9" }; },
+    findAll: async () => { throw new Error("should not use substring branch for a canonical uuid"); },
+  };
+  const { svc, calls } = listMocks({ users });
+  await svc.list({ orgId: "o1", employee: uuid });
+  assert.equal(sawId, uuid);
+  const inVals = Object.getOwnPropertySymbols(calls.where.userId).map((s) => calls.where.userId[s]);
+  assert.deepEqual(inVals[0], ["u9"]);
+});
+
+test("list: free-text q builds an escaped iLike OR over subject/summary", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", q: "50%_off\\x" });
+  const orSym = Object.getOwnPropertySymbols(calls.where).find((s) => s.toString().includes("or"));
+  assert.ok(orSym, "an Op.or clause is present for the search");
+  const clauses = calls.where[orSym];
+  // wildcards escaped so a literal % / _ / \ isn't treated as a pattern metacharacter
+  const likeSym = Object.getOwnPropertySymbols(clauses[0].subject)[0];
+  const like = clauses[0].subject[likeSym];
+  assert.ok(like.includes("\\%"), "literal % is escaped");
+  assert.ok(like.includes("\\_"), "literal _ is escaped");
+  assert.ok(like.includes("\\\\"), "literal backslash is escaped");
+});
+
+test("list: status filter only honours allow/deny/ask; anything else is ignored", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", status: "allow" });
+  assert.equal(calls.where.status, "allow");
+  const { svc: svc2, calls: calls2 } = listMocks();
+  await svc2.list({ orgId: "o1", status: "bogus" });
+  assert.equal(calls2.where.status, undefined);
+});
+
+test("list: rowView resolves identities and returns null name/email for a since-deleted user", async () => {
+  const rows = [
+    { id: "a1", userId: "u1", source: "claude-code", toolName: "Bash", summary: null, subject: "x", risk: "low", cwd: null, sessionId: null, status: "allow", decidedBy: "policy", reason: null, createdAt: new Date(), resolvedAt: new Date() },
+    { id: "a2", userId: "gone", source: "claude-code", toolName: "Read", summary: null, subject: "y", risk: "low", cwd: null, sessionId: null, status: "deny", decidedBy: "policy", reason: null, createdAt: new Date(), resolvedAt: new Date() },
+  ];
+  const users = {
+    findAll: async () => [{ id: "u1", username: "alice", email: "alice@x.com" }],
+    findOne: async () => null,
+  };
+  const { svc } = listMocks({ findAndCount: { rows, count: 2 }, users });
+  const out = await svc.list({ orgId: "o1" });
+  assert.equal(out.total, 2);
+  const r1 = out.rows.find((r) => r.id === "a1");
+  const r2 = out.rows.find((r) => r.id === "a2");
+  assert.equal(r1.userName, "alice");
+  assert.equal(r1.userEmail, "alice@x.com");
+  assert.equal(r2.userName, null); // deleted user → no identity leaked, row still shown
+  assert.equal(r2.userEmail, null);
+});
+
+// =================== get ===================
+test("get: delegates to findByPk with the id", async () => {
+  let asked = null;
+  const svc = new ApprovalsService({ findByPk: async (id) => { asked = id; return { id }; } }, {}, {}, { deliver: async () => {} });
+  const r = await svc.get("ap_abc");
+  assert.equal(asked, "ap_abc");
+  assert.equal(r.id, "ap_abc");
+});

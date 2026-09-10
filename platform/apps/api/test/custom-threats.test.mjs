@@ -21,13 +21,20 @@ test("compile is defensive: skips oversized + RE2-incompatible patterns, caps th
 test("ReDoS is structurally impossible: catastrophic patterns match in LINEAR time (RE2)", () => {
   // Every one of these hangs the native backtracking engine for >8s on this input; under RE2 they must
   // stay fast. (These are exactly the patterns an adversarial review used to defeat the earlier guard.)
+  const input = "a".repeat(4096);
+  // Warm up RE2 once (module load + JIT) so the first timed scan doesn't pay cold-start cost — otherwise
+  // the measurement conflates one-time setup with match time, especially under coverage instrumentation.
+  scanCustomThreats(input, compileCustomThreats([{ id: "warm", category: "c", severity: "high", pattern: "z*z" }]));
   for (const pattern of ["a.*a.*a.*z", "[a-z]*.*[a-z]*.*z", "([.]{1,}){1,}$", "a{0,200}a{0,200}a{0,200}z", "(=|=){1,}$"]) {
     const c = compileCustomThreats([{ id: "e", category: "c", severity: "high", pattern }]);
     assert.equal(c.length, 1, `${pattern} should compile under RE2`);
     const t = performance.now();
-    scanCustomThreats("a".repeat(4096), c);
+    scanCustomThreats(input, c);
     const ms = performance.now() - t;
-    assert.ok(ms < 500, `${pattern} took ${ms.toFixed(0)}ms on 4096 chars — not linear`);
+    // Bound is deliberately generous (linear RE2 runs in tens of ms here; the native backtracking engine
+    // takes >8s). A 2s ceiling keeps a wide margin below the catastrophic floor while tolerating the
+    // slowdown of --experimental-test-coverage / a loaded CI box, so it flags real ReDoS, not jitter.
+    assert.ok(ms < 2000, `${pattern} took ${ms.toFixed(0)}ms on 4096 chars — not linear`);
   }
 });
 
