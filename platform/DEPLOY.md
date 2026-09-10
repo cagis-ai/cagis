@@ -146,8 +146,14 @@ For the **root single-origin** deploy (the scripted quick-start above), ship sub
 
 ```bash
 cd /srv/CAGIS && sudo ./deploy.sh          # git pull → migrate → build api+web → restart systemd → health-check
-#   --api-only / --web-only to build just one · --deps if a change bumped dependencies · --dry-run to preview
+#   --api-only / --web-only to build just one · --deps to force npm ci · --dry-run to preview
 ```
+
+**Dependencies are installed automatically when they change.** `deploy.sh` compares `platform/package-lock.json`
+against the hash it recorded at the last successful install (in `.run/.deps-lock.sha`); on a mismatch — or the
+first deploy after this was added — it runs `npm ci` before building. This is what keeps a dependency bump safe:
+e.g. the TypeScript 5→6 upgrade made the tsconfig TS6-only (`"ignoreDeprecations": "6.0"`), so a deploy that
+built against a stale TypeScript 5 would fail with `TS5103`. `--deps` still forces a reinstall on demand.
 
 For the older **sub-path staging** layout (web at `/cagis`), use the staging script instead — it rebuilds
 the web with `BASE_PATH=/cagis`, so do **not** run it against the root layout:

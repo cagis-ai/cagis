@@ -86,6 +86,11 @@ if [ -f "$PLATFORM/package-lock.json" ]; then
 else
   ( cd "$PLATFORM" && npm install --no-audit --no-fund )
 fi
+# Record the installed lockfile hash so deploy.sh only reinstalls when deps actually change (it auto-detects
+# a drift between this stamp and platform/package-lock.json). Keep this in sync with deploy.sh's stamp.
+if [ -f "$PLATFORM/package-lock.json" ]; then
+  { sha256sum "$PLATFORM/package-lock.json" 2>/dev/null || shasum -a 256 "$PLATFORM/package-lock.json" 2>/dev/null; } | awk '{print $1}' > "$RUN_DIR/.deps-lock.sha" 2>/dev/null || true
+fi
 ok "dependencies installed"
 
 # 5) database: ensure server + role + database, then migrate --------------------
