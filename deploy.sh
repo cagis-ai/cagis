@@ -42,6 +42,25 @@ if [ "$PULL" = 1 ]; then
   run "git -C '$ROOT' pull --ff-only"
 fi
 
+# 1b) stamp build provenance so `healthz.commit` reflects THIS deploy -----------------------------------
+# The k8s/Docker path bakes GIT_SHA into the image via the Dockerfile; the shell/systemd path has no image
+# build, so without this healthz.commit is ALWAYS "dev" and a deploy is unverifiable ("is my change even
+# live?"). Write the deployed short SHA + build time into the API .env — systemd loads it as EnvironmentFile,
+# so the API reports it on the next restart (step 4). Idempotent upsert: only the GIT_SHA/BUILD_TIME lines are
+# rewritten (via a temp file `cat` back into place, preserving the .env's 600 perms + inode), never the
+# generated secrets. `git describe`-style short SHA matches what CI pins, so both deploy modes read alike.
+STAMP_SHA="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo dev)"
+STAMP_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+say "Stamping build provenance (GIT_SHA=$STAMP_SHA)"
+if [ "$DRY_RUN" = 1 ]; then
+  printf '  %s$ upsert GIT_SHA=%s BUILD_TIME=%s → %s%s\n' "$c_d" "$STAMP_SHA" "$STAMP_TIME" "$API_ENV" "$c_0"
+else
+  _stamp_tmp="$(mktemp)"
+  grep -vE '^(GIT_SHA|BUILD_TIME)=' "$API_ENV" > "$_stamp_tmp" 2>/dev/null || true
+  printf 'GIT_SHA=%s\nBUILD_TIME=%s\n' "$STAMP_SHA" "$STAMP_TIME" >> "$_stamp_tmp"
+  cat "$_stamp_tmp" > "$API_ENV"; rm -f "$_stamp_tmp"
+fi
+
 # 2) deps (auto on lockfile change, or forced with --deps) + migrate -----------------------------------
 # A dependency change ships in platform/package-lock.json — e.g. #75's TypeScript 5→6 bump, which the
 # TS6-only tsconfig ("ignoreDeprecations": "6.0") REQUIRES: a stale TS 5 fails the build with TS5103. A
@@ -91,7 +110,12 @@ ok "restarted:$UNITS"
 # 5) verify ---------------------------------------------------------------------------------------------
 if [ "$DRY_RUN" = 0 ] && [ "$BUILD_API" = 1 ]; then
   say "Health check"
-  if wait_http "http://127.0.0.1:$API_PORT/healthz" 30; then ok "API healthy on :$API_PORT"
+  if wait_http "http://127.0.0.1:$API_PORT/healthz" 30; then
+    ok "API healthy on :$API_PORT"
+    # Confirm the running build reports the SHA we just stamped — this is the deploy actually taking effect.
+    live_sha="$(curl -fsS "http://127.0.0.1:$API_PORT/healthz" 2>/dev/null | sed -n 's/.*"commit":"\([^"]*\)".*/\1/p')"
+    if [ "$live_sha" = "$STAMP_SHA" ]; then ok "healthz.commit=$live_sha (matches deployed HEAD)"
+    else warn "healthz.commit=${live_sha:-?} but deployed HEAD=$STAMP_SHA — the API may not have restarted onto the new build (check: journalctl -u cagis-api -n 40 --no-pager)"; fi
   else warn "API not healthy yet — check: journalctl -u cagis-api -n 40 --no-pager"; fi
 fi
 

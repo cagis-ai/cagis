@@ -155,6 +155,14 @@ first deploy after this was added — it runs `npm ci` before building. This is 
 e.g. the TypeScript 5→6 upgrade made the tsconfig TS6-only (`"ignoreDeprecations": "6.0"`), so a deploy that
 built against a stale TypeScript 5 would fail with `TS5103`. `--deps` still forces a reinstall on demand.
 
+**`healthz.commit` is verifiable on this path too.** The k8s/Docker path bakes `GIT_SHA` into the image via
+the Dockerfile; the shell/systemd path has no image build, so `deploy.sh` stamps the deployed short SHA (and
+`BUILD_TIME`) into `apps/api/.env` (systemd loads it as an `EnvironmentFile`) right after the pull — an
+idempotent upsert that never touches the generated secrets. The API reports it on restart, and the deploy's
+health check prints `healthz.commit=<sha> (matches deployed HEAD)` as proof the new build is actually live;
+a mismatch warning means the API didn't restart onto it. Before this, `curl .../api/healthz | jq .commit`
+always returned `"dev"` on a droplet, so a deploy couldn't be verified — do not trust an old `"dev"` reading.
+
 For the older **sub-path staging** layout (web at `/cagis`), use the staging script instead — it rebuilds
 the web with `BASE_PATH=/cagis`, so do **not** run it against the root layout:
 
