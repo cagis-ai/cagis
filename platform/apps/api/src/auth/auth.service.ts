@@ -33,6 +33,9 @@ export class AuthService {
     const user = await this.users.findByPk(userId);
     if (!user) return null;
     const org = user.orgId ? await this.orgs.findByPk(user.orgId) : null;
+    // Teams this user LEADS — powers the persona "My team" nav area + its team switcher (a lead may
+    // lead more than one). `leadsTeams` (boolean) is kept for back-compat with existing gates.
+    const led = await this.teams.findAll({ where: { leadUserId: user.id }, attributes: ["id", "name"], order: [["name", "ASC"]] });
     return {
       id: user.id,
       username: user.username,
@@ -41,7 +44,8 @@ export class AuthService {
       orgName: org?.name ?? null,
       plan: org?.plan === "enterprise" ? "enterprise" : "team",
       hasToken: !!user.apiTokenHash,
-      leadsTeams: (await this.teams.count({ where: { leadUserId: user.id } })) > 0, // → team-scoped analytics access
+      leadsTeams: led.length > 0, // → team-scoped analytics access
+      leadsTeamIds: led.map((t) => ({ id: t.id, name: t.name })),
     };
   }
 }
