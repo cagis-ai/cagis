@@ -8,7 +8,7 @@ import { UsersService } from "../users/users.service";
 import { UsageService } from "../usage/usage.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { SessionAttestationService } from "../security/session-attestation.service";
-import { otlpLogRecords, otlpSource } from "../dlp/otlp";
+import { otlpLogRecords, otlpSource, isApiBody } from "../dlp/otlp";
 import { scanWith, redactForStorage, redactedSample, DETECTORS } from "../dlp/detectors";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -270,7 +270,12 @@ export class GatewayController {
         const text = String(r.text || "").slice(0, 1_000_000);
         const hits = scanWith(text, dets);
         const src = otlpSource(r.event, text);
-        if (keepBodies && (pol!.mode === "all" || hits.length)) {
+        // Retain the full body when it's flagged (a detection fired — keep it regardless of record type) OR
+        // Capture=All AND this record is an actual API request/response body. Without the isApiBody gate,
+        // mode=all stored EVERY OTLP log event (internal_error, hook_registered, user_prompt, tool_decision…)
+        // — flooding Forensic Review with non-body telemetry, all surfacing as the generic "otel". Scanning
+        // (below) still runs on every record, so a secret in any event is still detected.
+        if (keepBodies && (hits.length || (pol!.mode === "all" && isApiBody(r.event, text)))) {
           await this.dlp.storeBody(req.agent.orgId, req.agent.username || null, src, text, hits, dets, pol!.retentionDays);
         }
         if (!hits.length) continue;
