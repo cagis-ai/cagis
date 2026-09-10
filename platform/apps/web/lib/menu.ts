@@ -53,6 +53,7 @@ export const MENU_GROUPS: MenuGroup[] = [
   ] },
   { label: "Admin", items: [
     { key: "tenants", href: "/dashboard/tenants", label: "Tenants", superOnly: true },
+    { key: "packages", href: "/dashboard/packages", label: "Packages", superOnly: true },
   ] },
 ];
 

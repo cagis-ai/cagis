@@ -23,6 +23,20 @@ export class Org extends Model {
   @Column(DataType.JSONB) samlConfig: any; // SAML 2.0 SP: { enabled, idpEntityId, idpSsoUrl, idpCert (public signing cert), allowedDomains:string[], buttonLabel, nameIdFormat, wantAuthnResponseSigned }
   @Column(DataType.JSONB) killSwitch: any; // emergency stop: { armed, reason, by, at } — when armed, the gate denies ALL actions org-wide + permissions lock
   @Column(DataType.JSONB) menuConfig: any; // per-tenant dashboard menu visibility { [menuKey]: false } — super-admin-managed; absent/true = visible. Never gates a super_admin.
+  @Column(DataType.UUID) packageId: string; // assigned tenant package (a named tier); null → the default package. Sets the baseline for capabilities + menuConfig, which the per-tenant fields above OVERRIDE.
+  @Column(DataType.DATE) createdAt: Date;
+}
+
+// A tenant PACKAGE — a named tier (super-admin managed) that sets a baseline for BOTH functionality
+// (capabilities) and UI (menuConfig). One package may be flagged isDefault → it applies to every tenant
+// that has no explicit packageId. Per-tenant orgs.capabilities / orgs.menuConfig override this baseline.
+@Table({ tableName: "packages", timestamps: false, underscored: true })
+export class Package extends Model {
+  @PrimaryKey @Column(DataType.UUID) id: string;
+  @Column(DataType.TEXT) name: string;
+  @Column(DataType.JSONB) capabilities: any; // { [cap]: false } disables in this tier; absent = on
+  @Column(DataType.JSONB) menuConfig: any;    // { [menuKey]: false } hides in this tier; absent = visible
+  @Column(DataType.BOOLEAN) isDefault: boolean; // the tier applied to tenants with no explicit package
   @Column(DataType.DATE) createdAt: Date;
 }
 
@@ -486,4 +500,4 @@ export class AssetUsageEvent extends Model {
   @Column(DataType.DATE) ts: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent];
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent, Package];

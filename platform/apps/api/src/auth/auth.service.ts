@@ -2,7 +2,9 @@ import { Injectable } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { InjectModel } from "@nestjs/sequelize";
 import { scryptSync, timingSafeEqual } from "node:crypto";
-import { User, Org, Team } from "../models";
+import { User, Org, Team, Package } from "../models";
+import { resolveMenu } from "../packages/package-resolve";
+import { effectivePackage } from "../packages/package-lookup";
 
 @Injectable()
 export class AuthService {
@@ -10,6 +12,7 @@ export class AuthService {
     @InjectModel(User) private readonly users: typeof User,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(Team) private readonly teams: typeof Team,
+    @InjectModel(Package) private readonly packages: typeof Package,
     private readonly jwt: JwtService,
   ) {}
 
@@ -36,6 +39,9 @@ export class AuthService {
     // Teams this user LEADS — powers the persona "My team" nav area + its team switcher (a lead may
     // lead more than one). `leadsTeams` (boolean) is kept for back-compat with existing gates.
     const led = await this.teams.findAll({ where: { leadUserId: user.id }, attributes: ["id", "name"], order: [["name", "ASC"]] });
+    // Effective menu visibility = the tenant PACKAGE's baseline, then the per-tenant menuConfig override.
+    const pkg = await effectivePackage(this.packages, org);
+    const menuConfig = resolveMenu(pkg.menuConfig, org?.menuConfig);
     return {
       id: user.id,
       username: user.username,
@@ -46,9 +52,10 @@ export class AuthService {
       hasToken: !!user.apiTokenHash,
       leadsTeams: led.length > 0, // → team-scoped analytics access
       leadsTeamIds: led.map((t) => ({ id: t.id, name: t.name })),
-      // Per-tenant dashboard menu visibility set by a super admin ({ [menuKey]: false } = hidden). The
-      // web layout gates each item on it; it never applies to a super_admin (they'd lock themselves out).
-      menuConfig: org?.menuConfig && typeof org.menuConfig === "object" ? org.menuConfig : {},
+      // Effective per-tenant dashboard menu visibility ({ [menuKey]: false } = hidden) — the package tier
+      // baseline with the tenant's own menuConfig override applied. The web layout gates each item on it;
+      // it never applies to a super_admin (they'd lock themselves out).
+      menuConfig,
     };
   }
 }

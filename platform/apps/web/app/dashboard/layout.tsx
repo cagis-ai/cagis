@@ -15,7 +15,7 @@ const ICONS: Record<string, any> = {
   "hosted-governance": ShieldCheck, activity: Activity,
   usage: BarChart3, "cc-analytics": Terminal, adoption: TrendingUp, routing: Route, budgets: Wallet, connectors: Cable,
   policy: ScrollText, "decision-log": ClipboardList, "change-history": History, "org-governance": Landmark, compliance: FileCheck2,
-  people: Contact, teams: Network, webhooks: Webhook, tenants: Building2,
+  people: Contact, teams: Network, webhooks: Webhook, tenants: Building2, packages: Boxes,
 };
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {

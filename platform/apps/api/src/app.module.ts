@@ -20,6 +20,7 @@ import { SsoModule } from "./auth/sso.module";
 import { SamlModule } from "./auth/saml.module";
 import { WebhooksModule } from "./webhooks/webhooks.module";
 import { SecurityModule } from "./security/security.module";
+import { PackagesModule } from "./packages/packages.module";
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { SecurityModule } from "./security/security.module";
     SamlModule,
     WebhooksModule,
     SecurityModule,
+    PackagesModule,
   ],
   controllers: [HealthController, DownloadController, ReleaseAssetsController, ContactController],
 })
