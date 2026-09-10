@@ -258,39 +258,78 @@ export class GatewayController {
     try {
       const records = otlpLogRecords(b).slice(0, 200);
       const dets = await this.dlp.allDetectorRx(req.agent.orgId);
-      // Forensic content-review tier: when the org+user `forensics` capability is on, retain the
-      // flagged bodies — redacted (secrets→tokens, PII→masked) + encrypted. Off → scan-and-discard.
+      // Forensic content-review tier: when the org+user `forensics` capability is on, retain the bodies —
+      // redacted (secrets→tokens, PII→masked) + encrypted. Off → scan-and-discard. bodyEligible = the record
+      // is a real API request/response body (isApiBody), so Capture=All doesn't flood the store with the
+      // other OTLP telemetry events (internal_error, hook_registered, user_prompt, tool_decision…).
       const keepBodies = !!req.agent.capabilities?.forensics;
       const pol = keepBodies ? await this.dlp.getForensicsPolicy(req.agent.orgId) : null;
-      const agg: Record<string, Record<string, number>> = {};
-      // #3 — one redacted snippet per source (the first flagged body), so the detection row carries proof
-      // the detector caught a real value. redactedSample tokenizes secrets + masks PII — never raw.
-      const samples: Record<string, string> = {};
-      for (const r of records) {
+      await this.retainAndScan(req.agent, pol, dets, records.map((r) => {
         const text = String(r.text || "").slice(0, 1_000_000);
-        const hits = scanWith(text, dets);
-        const src = otlpSource(r.event, text);
-        // Retain the full body when it's flagged (a detection fired — keep it regardless of record type) OR
-        // Capture=All AND this record is an actual API request/response body. Without the isApiBody gate,
-        // mode=all stored EVERY OTLP log event (internal_error, hook_registered, user_prompt, tool_decision…)
-        // — flooding Forensic Review with non-body telemetry, all surfacing as the generic "otel". Scanning
-        // (below) still runs on every record, so a secret in any event is still detected.
-        if (keepBodies && (hits.length || (pol!.mode === "all" && isApiBody(r.event, text)))) {
-          await this.dlp.storeBody(req.agent.orgId, req.agent.username || null, src, text, hits, dets, pol!.retentionDays);
-        }
-        if (!hits.length) continue;
-        if (!samples[src]) samples[src] = redactedSample(text, dets);
-        agg[src] = agg[src] || {};
-        for (const h of hits) agg[src][h.detector] = (agg[src][h.detector] || 0) + h.count;
-      }
-      // Honor per-detector "allow" overrides here too (mirrors the evaluate() path) so an admin who
-      // allow-lists a detector gets neither detection rows nor pii.detected webhooks from this surface.
-      const overrides = await this.dlp.getPolicy(req.agent.orgId);
-      for (const [src, m] of Object.entries(agg)) {
-        const rows = Object.entries(m).filter(([detector]) => overrides[detector] !== "allow").map(([detector, count]) => ({ detector, count }));
-        if (rows.length) await this.dlp.record(req.agent.orgId, src, req.agent.username || null, rows, "logged", samples[src] || null);
-      }
+        return { surface: otlpSource(r.event, text), text, bodyEligible: isApiBody(r.event, text) };
+      }));
     } catch { /* never fail the exporter */ }
     return {}; // OTLP/HTTP success
+  }
+
+  // Transcript-based forensic capture — the DESKTOP-APP path. Claude Code's OTEL raw-body export runs only in
+  // the CLI; a Stop hook reads the session transcript and POSTs the turn's prompt + assistant response here,
+  // so Forensic Review also covers desktop-app / Code-tab sessions. Records are already prompts/responses
+  // (bodyEligible always true); dedup by ext_id (sessionId:messageUuid) makes a re-sent turn idempotent.
+  // Redaction + retention policy are identical to the OTEL path (server-side redact, gated forensics + Capture).
+  @Post("forensic/transcript")
+  async forensicTranscript(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.audit) return {};
+    try {
+      if (!req.agent.capabilities?.forensics) return {}; // scan-and-discard tier retains nothing here
+      const pol = await this.dlp.getForensicsPolicy(req.agent.orgId);
+      const dets = await this.dlp.allDetectorRx(req.agent.orgId);
+      const sessionId = String(b?.sessionId || "").slice(0, 200);
+      const records = (Array.isArray(b?.records) ? b.records : []).slice(0, 50);
+      await this.retainAndScan(req.agent, pol, dets, records.map((r: any) => {
+        const kind = r?.kind === "response" ? "response" : "request";
+        const uuid = r?.uuid ? String(r.uuid).slice(0, 80) : null;
+        return {
+          surface: `transcript:${kind}`,
+          text: String(r?.text || "").slice(0, 1_000_000),
+          bodyEligible: true,
+          extId: sessionId && uuid ? `${sessionId}:${uuid}` : null,
+          sessionId: sessionId || null,
+        };
+      }));
+    } catch { /* never fail the hook */ }
+    return {};
+  }
+
+  // Shared forensic ingest for both surfaces above: scan every item for DLP, retain the full (redacted,
+  // encrypted) body per policy — flagged → on a hit; Capture=All → any bodyEligible item — and record one
+  // detection row + redacted sample per surface (honoring per-detector "allow" overrides, mirroring
+  // evaluate()). Scanning ALWAYS runs, so a secret in any item is detected even when the body isn't retained.
+  private async retainAndScan(
+    agent: any,
+    pol: { mode: string; retentionDays: number } | null,
+    dets: any[],
+    items: { surface: string; text: string; bodyEligible: boolean; extId?: string | null; sessionId?: string | null }[],
+  ) {
+    const keepBodies = !!agent.capabilities?.forensics;
+    const agg: Record<string, Record<string, number>> = {};
+    const samples: Record<string, string> = {};
+    for (const it of items) {
+      const text = String(it.text || "").slice(0, 1_000_000);
+      if (!text) continue;
+      const hits = scanWith(text, dets);
+      if (keepBodies && pol && (hits.length || (pol.mode === "all" && it.bodyEligible))) {
+        await this.dlp.storeBody(agent.orgId, agent.username || null, it.surface, text, hits, dets, pol.retentionDays, it.extId || null, it.sessionId || null);
+      }
+      if (!hits.length) continue;
+      if (!samples[it.surface]) samples[it.surface] = redactedSample(text, dets);
+      agg[it.surface] = agg[it.surface] || {};
+      for (const h of hits) agg[it.surface][h.detector] = (agg[it.surface][h.detector] || 0) + h.count;
+    }
+    const overrides = await this.dlp.getPolicy(agent.orgId);
+    for (const [src, m] of Object.entries(agg)) {
+      const rows = Object.entries(m).filter(([detector]) => overrides[detector] !== "allow").map(([detector, count]) => ({ detector, count }));
+      if (rows.length) await this.dlp.record(agent.orgId, src, agent.username || null, rows, "logged", samples[src] || null);
+    }
   }
 }

@@ -33,6 +33,10 @@ export async function startTestApp() {
   // (a known quirk — prod uses the additive migrate.sql, not sync). Ensure the columns the suite depends on,
   // idempotently, so every int test sees the current schema regardless of a leftover table from an old run.
   await seq.query("ALTER TABLE orgs ADD COLUMN IF NOT EXISTS package_id uuid").catch(() => {});
+  // Transcript-forensic dedup: ext_id + its partial unique index (sync creates the column from the model but
+  // not the partial index, which the dedup — ON CONFLICT DO NOTHING — needs to actually fire).
+  await seq.query("ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text").catch(() => {});
+  await seq.query("CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL").catch(() => {});
   return { app, url, jwt, seq, close: () => app.close() };
 }
 

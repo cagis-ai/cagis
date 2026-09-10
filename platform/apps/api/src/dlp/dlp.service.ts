@@ -43,10 +43,12 @@ export class DlpService {
     return this.getForensicsPolicy(orgId);
   }
 
-  // Redact + encrypt + store one flagged body. Called from the OTLP ingest when forensics is on.
-  async storeBody(orgId: string, userEmail: string | null, surface: string, rawText: string, hits: any[], dets: any[], retentionDays = 30) {
+  // Redact + encrypt + store one body. Called from the OTLP ingest (extId null) and the transcript-forensic
+  // ingest (extId = sessionId:messageUuid). When extId is set, dedup via the partial unique index on
+  // (org_id, ext_id) — ON CONFLICT DO NOTHING — so a Stop hook re-sending the same turn never double-stores.
+  async storeBody(orgId: string, userEmail: string | null, surface: string, rawText: string, hits: any[], dets: any[], retentionDays = 30, extId: string | null = null, sessionId: string | null = null) {
     const now = new Date();
-    await this.auditBodies.create({
+    const row = {
       id: generateId(),
       orgId,
       userEmail: userEmail || null,
@@ -55,10 +57,13 @@ export class DlpService {
       form: "redacted",
       bodyEncrypted: encryptSecret(redactForStorage(rawText, dets)),
       detections: hits,
-      sessionId: null,
+      sessionId: sessionId || null,
+      extId: extId || null,
       createdAt: now,
       expiresAt: new Date(now.getTime() + retentionDays * 86400000),
-    } as any);
+    };
+    if (extId) await this.auditBodies.bulkCreate([row] as any, { ignoreDuplicates: true }); // dedup on (org_id, ext_id)
+    else await this.auditBodies.create(row as any);
   }
 
   // Paginated list (metadata only — never the encrypted body) of non-expired bodies + facets.

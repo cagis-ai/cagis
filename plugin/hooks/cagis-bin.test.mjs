@@ -36,6 +36,7 @@ test("buildHooksConfig node mode → `node <cagis-bin> hook <name>` commands, no
   assert.equal(hooks.PostToolUse[1].hooks[0].command, 'node "/c/cagis-bin.mjs" hook usage');
   assert.equal(hooks.PostToolUse[1].matcher, "Task|Skill|mcp__.*");
   assert.equal(hooks.SessionEnd[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook session-end');
+  assert.equal(hooks.Stop[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook forensic');
   assert.equal(mcpServers, undefined, "ask_human MCP removed");
   assert.equal(hooks.Notification, undefined, "Slack notify hook removed");
 });
@@ -45,6 +46,7 @@ test("buildHooksConfig binary mode → `<binary> hook <name>` (no node), no MCP"
   assert.equal(hooks.PreToolUse[0].hooks[0].command, '"/b/cagis" hook approval');
   assert.equal(hooks.PostToolUse[0].hooks[0].command, '"/b/cagis" hook output');
   assert.equal(hooks.SessionEnd[0].hooks[0].command, '"/b/cagis" hook session-end');
+  assert.equal(hooks.Stop[0].hooks[0].command, '"/b/cagis" hook forensic');
   for (const ev of Object.values(hooks)) assert.doesNotMatch(ev[0].hooks[0].command, /\bnode\b/);
   assert.equal(mcpServers, undefined);
 });
@@ -85,6 +87,13 @@ test("hook output: clean output → exit 0, no stdout", () => {
 test("hook session-end: clears vault → exit 0, no stdout", () => {
   const stdin = JSON.stringify({ session_id: "sess-xyz" });
   const viaBin = runScript("cagis-bin.mjs", ["hook", "session-end"], stdin);
+  assert.equal(viaBin.code, 0);
+  assert.equal(viaBin.stdout, "");
+});
+
+test("hook forensic: unreadable transcript / no token → exit 0, no stdout (fail-open, never blocks Stop)", () => {
+  const stdin = JSON.stringify({ session_id: "s1", transcript_path: "/nonexistent/transcript.jsonl" });
+  const viaBin = runScript("cagis-bin.mjs", ["hook", "forensic"], stdin, { CAGIS_TOKEN: "" });
   assert.equal(viaBin.code, 0);
   assert.equal(viaBin.stdout, "");
 });
