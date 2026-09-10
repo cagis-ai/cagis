@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/select";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import { UsersRound, Wallet, Users, Route } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 // Capability keys → friendly labels (kept in parity with the People page). A member shows an amber
 // chip for each capability their org/self has turned OFF; "all on" when nothing is disabled.
@@ -22,7 +23,7 @@ type Member = {
 type Budget = { enabled: boolean; monthlyUsdLimit: number | null; perUserMonthlyUsdLimit: number | null; onExceed: string; inherits?: boolean };
 type Routing = { enabled: boolean; primary: string; providers: string[]; hasOwnKey: boolean; inherits?: boolean };
 type TeamData = {
-  team: { id: string; name: string; budget: Budget; routing: Routing; spendUsd: number };
+  team: { id: string; name: string; budget: Budget; routing: Routing; spendUsd: number; orgRoutingEnabled?: boolean; orgBudgetEnabled?: boolean };
   members: Member[];
   totals: { members: number; costUsd: number };
   days: number;
@@ -69,6 +70,13 @@ export default function MyTeamPage() {
   const cap = t?.budget?.enabled ? t.budget.monthlyUsdLimit : null;
   const burn = cap ? Math.round(((t!.spendUsd || 0) / cap) * 100) : null;
   const overBudget = cap != null && (t!.spendUsd || 0) >= cap;
+  // Only show the gateway/cost tiles when they're meaningful. LLM routing is a gateway feature — hide it
+  // unless routing is enabled at the team OR org level (a team that "inherits" an org with no gateway is
+  // NOT actually routed). Show Team spend when cost governance is on (routing/budget) OR real cost exists.
+  const routingOn = !!(t?.routing?.enabled || t?.orgRoutingEnabled);
+  const costGovOn = routingOn || !!(t?.budget?.enabled || t?.orgBudgetEnabled);
+  const showSpend = costGovOn || (t?.spendUsd || 0) > 0;
+  const tileCount = 1 + (showSpend ? 1 : 0) + (routingOn ? 1 : 0); // Members is always shown
 
   return (
     <div className="space-y-6">
@@ -91,21 +99,26 @@ export default function MyTeamPage() {
         <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">You don&apos;t lead any team yet. When an admin makes you a team lead, your team&apos;s members and cost show up here.</CardContent></Card>
       ) : !t ? null : (
         <>
-          {/* Summary — the three numbers a cost-center owner checks first. */}
-          <div className="grid gap-4 sm:grid-cols-3">
-            <StatTile
-              label="Team spend (this month)" icon={Wallet}
-              value={usd(t.spendUsd)}
-              tone={overBudget ? "warn" : "default"}
-              track={burn ?? undefined}
-              sub={cap != null ? <>of {usd(cap)} cap{burn != null && ` · ${burn}%`}{t.budget.inherits && " · inherited"}</> : <>no team budget set{" "}<span className="opacity-70">(org budget still applies)</span></>}
-            />
+          {/* Summary — the numbers a cost-center owner checks first. The gateway/cost tiles only appear when
+              they mean something (see routingOn / showSpend); when the LLM gateway is off, just Members shows. */}
+          <div className={cn("grid gap-4", tileCount >= 3 ? "sm:grid-cols-3" : tileCount === 2 ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
+            {showSpend && (
+              <StatTile
+                label="Team spend (this month)" icon={Wallet}
+                value={usd(t.spendUsd)}
+                tone={overBudget ? "warn" : "default"}
+                track={burn ?? undefined}
+                sub={cap != null ? <>of {usd(cap)} cap{burn != null && ` · ${burn}%`}{t.budget.inherits && " · inherited"}</> : <>no team budget set{" "}<span className="opacity-70">(org budget still applies)</span></>}
+              />
+            )}
             <StatTile label="Members" icon={Users} value={data!.totals.members} sub={<>{data!.members.filter((m) => m.events > 0).length} active in 30d</>} />
-            <StatTile
-              label="LLM routing" icon={Route}
-              value={t.routing.enabled ? (t.routing.hasOwnKey ? "Own key" : "On") : t.routing.inherits ? "Inherited" : "Off"}
-              sub={t.routing.inherits ? "uses the org's routing" : t.routing.hasOwnKey ? `own provider key${t.routing.primary ? ` · ${t.routing.primary}` : ""}` : "no team key — org key used"}
-            />
+            {routingOn && (
+              <StatTile
+                label="LLM routing" icon={Route}
+                value={t.routing.enabled ? (t.routing.hasOwnKey ? "Own key" : "On") : "Inherited"}
+                sub={t.routing.enabled ? (t.routing.hasOwnKey ? `own provider key${t.routing.primary ? ` · ${t.routing.primary}` : ""}` : "no team key — org key used") : "uses the org's routing"}
+              />
+            )}
           </div>
 
           {/* Per-member detail. */}

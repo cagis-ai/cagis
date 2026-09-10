@@ -339,6 +339,10 @@ export class UsersService {
   async getTeamOverview(orgId: string, teamId: string) {
     const t = await this.teamRow(orgId, teamId);
     const routing = this.maskRouting(t.routingPolicy);
+    // The org-level state too, so the UI can tell whether the LLM gateway / cost governance is actually ON
+    // for this tenant. A team that INHERITS (team row null) is only really routed/budgeted if the ORG has
+    // it enabled — without this the "LLM routing" + spend tiles show even when the gateway is disabled.
+    const org = await this.orgs.findByPk(orgId);
     return {
       id: t.id,
       name: t.name,
@@ -350,6 +354,8 @@ export class UsersService {
         hasOwnKey: Object.values(routing.providers).some((p: any) => p.hasKey),
         inherits: t.routingPolicy == null,
       },
+      orgRoutingEnabled: !!this.maskRouting((org as any)?.routingPolicy).enabled,
+      orgBudgetEnabled: !!this.normBudget((org as any)?.budgetPolicy).enabled,
     };
   }
   async setTeamBudgetPolicy(orgId: string, teamId: string, body: any) {
