@@ -73,6 +73,28 @@ bootstrap it, then apply `deploy/migrate.sql` for later additive columns).
 > Services + ingress) are in [`platform/deploy/k8s/`](deploy/k8s/README.md). The steps below are the
 > systemd single-host layout.
 
+### LLM routing & budgets resolve org → team → user
+
+The LLM gateway's routing policy and spend budgets are **hierarchical**. Each of `orgs`, `teams`, and
+`users` may carry its own `routing_policy` + `budget_policy` (JSONB); the gateway resolves the effective
+policy **per developer** off their agent token (their user → their team → org):
+
+- **Keys / routing — most-specific configured level wins _wholesale_** (user > team > org). `null` at a
+  level inherits the level above; a team or developer can bring its own provider key + fallback chain (a
+  cost center, or a developer's BYO key). Provider keys are **AES-encrypted at rest** with `SESSION_SECRET`
+  at every level, and only ever decrypted for the gateway on `POST /v1/routing` (which also requires
+  `CAGIS_GATEWAY_SECRET`).
+- **Budgets _stack_** — the org cap is always enforced; a team/user budget adds a **tighter** sub-cap
+  (never a looser one), each measured against that level's this-calendar-month spend, and the tightest
+  breach blocks first. So a per-developer budget can never loosen the org ceiling.
+
+**Deploy implications:** none special. The four columns (`teams/users.routing_policy` + `budget_policy`)
+are **additive** and auto-applied by the migrate step (`deploy.sh` / `start.sh` / the k8s migrate
+initContainer). The **gateways need no change or redeploy** — they cache policy per agent-token hash and
+just receive the resolved policy. The dashboard adds an **Org / Team / Developer** scope selector to the
+LLM routing + Budgets pages, so a normal **web rebuild** (the default `./deploy.sh`, not `--api-only`)
+picks it up. Admins set any level; developers can self-serve their own key via `PUT /me/routing`.
+
 ### Binding to a custom host / port
 
 By default the **API binds `127.0.0.1`** (loopback) — it assumes a reverse proxy on the same host
