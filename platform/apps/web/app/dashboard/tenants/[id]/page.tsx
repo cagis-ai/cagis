@@ -12,6 +12,9 @@ import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { Switch } from "@/components/ui/switch";
+import { MENU_CATALOG } from "@/lib/menu";
+import { cn } from "@/lib/utils";
 import { ArrowLeft, Plus, Trash2, Building2 } from "lucide-react";
 
 export default function TenantDetailPage() {
@@ -25,12 +28,30 @@ export default function TenantDetailPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState({ username: "", password: "", role: "member" });
   const [saving, setSaving] = useState(false);
+  const [menuConfig, setMenuConfig] = useState<Record<string, boolean>>({}); // sparse: only hidden ({key:false})
+  const [savingMenu, setSavingMenu] = useState(false);
 
   function load() {
     apiJson(`/orgs/${id}`).then((o) => { setOrg(o); setName(o.name); }).catch((e) => setErr(e.message));
     apiJson(`/users?org=${id}`).then(setMembers).catch(() => {});
+    apiJson<{ menuConfig: Record<string, boolean> }>(`/orgs/${id}/menu-config`).then((r) => setMenuConfig(r.menuConfig || {})).catch(() => {});
   }
   useEffect(() => { if (id) load(); }, [id]);
+
+  // Show/hide one menu for this tenant. visible=true removes the hidden entry; false adds { key:false }.
+  // Persist optimistically; revert on failure.
+  async function toggleMenu(key: string, visible: boolean) {
+    const prev = menuConfig;
+    const next = { ...menuConfig };
+    if (visible) delete next[key]; else next[key] = false;
+    setMenuConfig(next); setSavingMenu(true);
+    try {
+      const r = await apiJson<{ menuConfig: Record<string, boolean> }>(`/orgs/${id}/menu-config`, { method: "PUT", body: JSON.stringify({ config: next }) });
+      setMenuConfig(r.menuConfig || {});
+    } catch (e: any) { alert(e.message); setMenuConfig(prev); } finally { setSavingMenu(false); }
+  }
+  // Group the flat catalog for display (insertion order already groups You → … → Organization).
+  const menuByGroup = MENU_CATALOG.reduce((acc, it) => { (acc[it.group || "Other"] ||= []).push(it); return acc; }, {} as Record<string, typeof MENU_CATALOG>);
 
   async function rename() { setSavingName(true); try { await apiJson(`/orgs/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }); load(); } catch (e: any) { alert(e.message); } finally { setSavingName(false); } }
   async function addMember(e: any) { e.preventDefault(); setSaving(true); try { await apiJson(`/users`, { method: "POST", body: JSON.stringify({ ...form, org: id }) }); setAddOpen(false); setForm({ username: "", password: "", role: "member" }); load(); } catch (e: any) { alert(e.message); } finally { setSaving(false); } }
@@ -58,6 +79,31 @@ export default function TenantDetailPage() {
       <Card className="max-w-xl">
         <CardHeader><CardTitle className="text-base">Organization name</CardTitle><CardDescription>Rename this tenant.</CardDescription></CardHeader>
         <CardContent><div className="flex gap-2"><Input value={name} onChange={(e) => setName(e.target.value)} /><Button onClick={rename} disabled={savingName || name === org.name}>{savingName ? "Saving…" : "Save"}</Button></div></CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Menu visibility</CardTitle>
+          <CardDescription>Choose which dashboard menus this tenant&apos;s users see. A hidden menu doesn&apos;t render for anyone in the org (super admins always see everything, so you can&apos;t lock yourself out). Changes save immediately.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-x-10 gap-y-5 sm:grid-cols-2">
+          {Object.entries(menuByGroup).map(([group, items]) => (
+            <div key={group}>
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{group}</div>
+              <div className="space-y-2">
+                {items.map((it) => {
+                  const visible = menuConfig[it.key] !== false;
+                  return (
+                    <div key={it.key} className="flex items-center justify-between gap-3">
+                      <span className={cn("text-sm", !visible && "text-muted-foreground line-through")}>{it.label}</span>
+                      <Switch checked={visible} disabled={savingMenu} onCheckedChange={(v) => toggleMenu(it.key, v)} />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </CardContent>
       </Card>
 
       <div>

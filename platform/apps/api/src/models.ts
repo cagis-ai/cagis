@@ -22,6 +22,7 @@ export class Org extends Model {
   @Column(DataType.JSONB) ssoConfig: any; // OIDC SSO: { enabled, issuer, clientId, clientSecretEnc (AES), allowedDomains:string[], buttonLabel } — clientSecret encrypted at rest
   @Column(DataType.JSONB) samlConfig: any; // SAML 2.0 SP: { enabled, idpEntityId, idpSsoUrl, idpCert (public signing cert), allowedDomains:string[], buttonLabel, nameIdFormat, wantAuthnResponseSigned }
   @Column(DataType.JSONB) killSwitch: any; // emergency stop: { armed, reason, by, at } — when armed, the gate denies ALL actions org-wide + permissions lock
+  @Column(DataType.JSONB) menuConfig: any; // per-tenant dashboard menu visibility { [menuKey]: false } — super-admin-managed; absent/true = visible. Never gates a super_admin.
   @Column(DataType.DATE) createdAt: Date;
 }
 

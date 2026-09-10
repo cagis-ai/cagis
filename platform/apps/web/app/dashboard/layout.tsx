@@ -4,60 +4,19 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, Users, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge, Contact, UsersRound } from "lucide-react";
+import { ShieldCheck, User, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge, Contact, UsersRound } from "lucide-react";
+import { MENU_GROUPS, isMenuHidden } from "@/lib/menu";
 
-type NavItem = {
-  href: string; label: string; icon: any;
-  children?: { href: string; label: string }[];
-  min?: "member" | "admin"; // lowest role that sees it (default admin)
-  enterprise?: boolean;      // hidden unless plan === enterprise
-  superOnly?: boolean;
-  teamLead?: boolean;        // shows for any TEAM LEAD (me.leadsTeams), independent of the admin floor
+// key → icon. The menu DATA (keys, labels, gates) lives in lib/menu so the super-admin per-tenant
+// visibility editor shares one source of truth; icons stay here to keep that catalog plain data.
+const ICONS: Record<string, any> = {
+  "my-agent": User, "my-usage": LineChart, "my-team": UsersRound,
+  "security-overview": Gauge, threats: ShieldAlert, dlp: Eye, "agent-inventory": Boxes,
+  "hosted-governance": ShieldCheck, activity: Activity,
+  usage: BarChart3, "cc-analytics": Terminal, adoption: TrendingUp, routing: Route, budgets: Wallet, connectors: Cable,
+  policy: ScrollText, "decision-log": ClipboardList, "change-history": History, "org-governance": Landmark, compliance: FileCheck2,
+  people: Contact, teams: Network, webhooks: Webhook, tenants: Building2,
 };
-type NavGroup = { label: string | null; items: NavItem[] };
-
-// Persona-first information architecture: everyone opens into "You"; a team lead also gets "My team";
-// admins (CISO) get the domain groups, risk/cost-first; the platform operator gets "Admin".
-const GROUPS: NavGroup[] = [
-  { label: "You", items: [
-    { href: "/dashboard", label: "My agent", icon: User, min: "member" },
-    { href: "/dashboard/my-usage", label: "My usage", icon: LineChart, min: "member" },
-  ] },
-  { label: "My team", items: [
-    { href: "/dashboard/my-team", label: "Team overview", icon: UsersRound, teamLead: true },
-  ] },
-  { label: "Security", items: [
-    { href: "/dashboard/security-overview", label: "Overview", icon: Gauge },
-    { href: "/dashboard/threats", label: "Threats", icon: ShieldAlert },
-    { href: "/dashboard/dlp", label: "PII / DLP", icon: Eye, children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] },
-    { href: "/dashboard/inventory", label: "Agent inventory", icon: Boxes },
-    { href: "/dashboard/hosted-governance", label: "Hosted governance", icon: ShieldCheck, enterprise: true },
-    { href: "/dashboard/activity", label: "Activity", icon: Activity, enterprise: true },
-  ] },
-  { label: "Cost & usage", items: [
-    { href: "/dashboard/usage", label: "Usage & cost", icon: BarChart3 },
-    { href: "/dashboard/cc-analytics", label: "Claude Code", icon: Terminal },
-    { href: "/dashboard/adoption", label: "Adoption", icon: TrendingUp, enterprise: true },
-    { href: "/dashboard/routing", label: "LLM routing", icon: Route },
-    { href: "/dashboard/budgets", label: "LLM budgets", icon: Wallet, enterprise: true },
-    { href: "/dashboard/connectors", label: "Connectors", icon: Cable },
-  ] },
-  { label: "Governance", items: [
-    { href: "/dashboard/policy", label: "Policy", icon: ScrollText },
-    { href: "/dashboard/audit", label: "Decision log", icon: ClipboardList },
-    { href: "/dashboard/audit-log", label: "Change history", icon: History },
-    { href: "/dashboard/org-governance", label: "Org governance", icon: Landmark, enterprise: true },
-    { href: "/dashboard/compliance", label: "Compliance", icon: FileCheck2, enterprise: true },
-  ] },
-  { label: "Organization", items: [
-    { href: "/dashboard/team", label: "People", icon: Contact },
-    { href: "/dashboard/teams", label: "Teams", icon: Network },
-    { href: "/dashboard/integrations", label: "Webhooks", icon: Webhook },
-  ] },
-  { label: "Admin", items: [
-    { href: "/dashboard/tenants", label: "Tenants", icon: Building2, superOnly: true },
-  ] },
-];
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -87,13 +46,18 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   const isAdmin = me.role === "tenant_admin" || me.role === "super_admin";
+  const isSuper = me.role === "super_admin";
   const isEnterprise = me.plan === "enterprise";
   const isTeamLead = !!me.leadsTeams;
-  const groups = GROUPS
+  const menuConfig = (me.menuConfig || {}) as Record<string, boolean>;
+  const groups = MENU_GROUPS
     .map((g) => ({
       ...g,
       items: g.items.filter((it) => {
-        if (it.superOnly) return me.role === "super_admin";       // exclusive: platform-operator only
+        if (it.superOnly) return isSuper;                         // exclusive: platform-operator only
+        // Per-tenant visibility set by a super admin — hides the item for this tenant's users, but NEVER
+        // for a super admin (so they can't lock themselves out of Tenants / the menu editor).
+        if (!isSuper && isMenuHidden(menuConfig, it.key)) return false;
         if (it.enterprise && !isEnterprise) return false;         // enterprise-plan gate applies to all
         if (it.teamLead) return isTeamLead;                       // team-lead items bypass the admin floor
         if ((it.min || "admin") === "admin" && !isAdmin) return false;
@@ -125,7 +89,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               )}
               <div className="space-y-0.5">
                 {group.items.map((item) => {
-                  const Icon = item.icon;
+                  const Icon = ICONS[item.key] || Boxes;
                   const active = pathname === item.href;
                   const inSection = pathname === item.href || pathname.startsWith(item.href + "/");
                   return (
