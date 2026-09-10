@@ -14,7 +14,10 @@ export class InventoryController {
   @UseGuards(AgentTokenGuard)
   ingest(@Req() req: any, @Body() b: any) {
     if (!req.agent.capabilities?.inventory) return { deviceId: null, assets: 0 };
-    return this.inventory.ingest(req.agent.orgId, req.agent.id, b || {});
+    // Pass the authenticated reporter's display identity so security findings raised during ingest
+    // (MCP threats, content-integrity drift) are attributed to a person — the hook body carries no
+    // userEmail, so without this the threats page shows "—". Username matches the DLP detection convention.
+    return this.inventory.ingest(req.agent.orgId, req.agent.id, b || {}, req.agent.username || req.agent.email || null);
   }
 
   // Skill/plugin/subagent usage beacon from the CAGIS PostToolUse hook (agent token → org + user).

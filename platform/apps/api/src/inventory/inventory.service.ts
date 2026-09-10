@@ -53,7 +53,7 @@ export class InventoryService {
     return "low";
   }
 
-  async ingest(orgId: string, userId: string, body: any) {
+  async ingest(orgId: string, userId: string, body: any, reporter: string | null = null) {
     const d = body?.device || {};
     const hostname = String(d.hostname || "unknown");
     const now = new Date();
@@ -85,7 +85,7 @@ export class InventoryService {
           if (findings.length) {
             risk = this.higherRisk(risk, worstMcpRisk(findings));
             // Fire-and-forget: persistence + webhook must not block or fail inventory ingest.
-            this.security.record(orgId, "mcp", `mcp:${String(a.name).slice(0, 80)}`, d.userEmail || null, findings, a.name).catch(() => {});
+            this.security.record(orgId, "mcp", `mcp:${String(a.name).slice(0, 80)}`, reporter || d.userEmail || null, findings, a.name).catch(() => {});
           }
         }
         // Never downgrade a previously-elevated asset — applies to new/changed/unchanged alike.
@@ -94,7 +94,7 @@ export class InventoryService {
         // Content-integrity drift for a file-backed asset (skill/agent): its SHA changed since we last
         // saw it — a silent redefinition / supply-chain tamper. (mcp_server drift is the def-hash above.)
         risk = this.higherRisk(risk, "medium");
-        this.security.record(orgId, "integrity", `${a.type}:${String(a.name).slice(0, 80)}`, d.userEmail || null,
+        this.security.record(orgId, "integrity", `${a.type}:${String(a.name).slice(0, 80)}`, reporter || d.userEmail || null,
           [{ id: "asset.content_drift", category: "integrity", severity: "medium", meta: { type: a.type, before: existing.meta.sha, after: a.meta.sha } }], a.name).catch(() => {});
       }
       if (existing) risk = this.higherRisk(risk, existing.riskLevel); // preserve prior elevation for non-mcp assets too
