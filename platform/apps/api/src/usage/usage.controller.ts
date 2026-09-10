@@ -218,11 +218,16 @@ export class UsageController {
       .filter((u: any) => String(u.teamId) === String(id))
       .map((u: any) => {
         const a = (u.email && activity.get(String(u.email))) || null;
+        // "Last seen" must reflect ALL first-party activity, not just LLM-gateway metering. usageByEmail's
+        // lastSeen is MAX(usage_events.ts) — 0 for an org with no LLM gateway, so it would always show "—"
+        // even when the member is active in agent sessions / skill usage. listByOrg already carries
+        // lastSeenAt (the max across agent_sessions + usage_events + asset_usage_events); prefer it, falling
+        // back to the gateway ts (lastSeenAt already includes it, so this is just a null-safety belt).
         return {
           id: u.id, username: u.username, email: u.email || null, role: u.role, hasToken: u.hasToken,
           capabilities: u.capabilities,
           costUsd: a ? a.costUsd : 0, events: a ? a.events : 0, activeDays: a ? a.activeDays : 0,
-          lastSeen: a ? a.lastSeen : null, inputTokens: a ? a.inputTokens : 0, outputTokens: a ? a.outputTokens : 0,
+          lastSeen: u.lastSeenAt || (a ? a.lastSeen : null), inputTokens: a ? a.inputTokens : 0, outputTokens: a ? a.outputTokens : 0,
         };
       })
       .sort((x: any, y: any) => y.costUsd - x.costUsd);
