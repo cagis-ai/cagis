@@ -110,6 +110,19 @@ export default function ForensicBodiesPage() {
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+          ) : data.rows.length === 0 && !hasFilters ? (
+            <div className="px-6 py-10">
+              <div className="mx-auto max-w-xl space-y-4">
+                <div className="flex items-center gap-2 font-medium"><FileSearch className="h-4 w-4 text-muted-foreground" /> No forensic bodies retained yet</div>
+                <p className="text-sm text-muted-foreground">Forensic review stores <b>redacted, encrypted</b> copies of flagged LLM prompts/responses (secrets tokenized, PII masked). It stays empty until all three are true:</p>
+                <ol className="space-y-2 text-sm">
+                  <li><span className="font-medium">1. Forensics + Audit capabilities on</span> for the employees you want captured — set per user under <Link href="/dashboard/team" className="text-primary hover:underline">People</Link> (both default on).</li>
+                  <li><span className="font-medium">2. Raw LLM bodies reach CAGIS</span> — agents must export OTLP raw bodies (<code className="rounded bg-secondary px-1 text-xs">OTEL_LOG_RAW_API_BODIES=1</code>), which the CAGIS plugin&apos;s telemetry sets up on install. Without it there is nothing to retain.</li>
+                  <li><span className="font-medium">3. A detection fires</span> (secret/PII) while Capture is <b>Flagged</b> — or set Capture to <b>All bodies</b> above to retain every body (higher volume).</li>
+                </ol>
+                <p className="text-xs text-muted-foreground">Quickest way to confirm it works: set Capture to <b>All bodies</b>, run one agent session through the LLM gateway, then Refresh.</p>
+              </div>
+            </div>
           ) : (
             <Table>
               <THead><TR className="border-b"><TH>When</TH><TH>Employee</TH><TH>Surface</TH><TH>Detections</TH><TH>Form</TH><TH></TH></TR></THead>
@@ -130,7 +143,7 @@ export default function ForensicBodiesPage() {
                     <TD className="text-right text-xs text-muted-foreground">view →</TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={6} className="text-center text-muted-foreground py-8">No retained bodies. They appear here when an employee with Forensics enabled triggers a detection.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={6} className="text-center text-muted-foreground py-8">No bodies match these filters.</TD></TR>}
               </TBody>
             </Table>
           )}
