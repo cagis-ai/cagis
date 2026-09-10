@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { Plus, Trash2, Key, Pencil, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { lastActive } from "@/lib/last-active";
 
 // Per-user capability toggles (default on). Disabling makes the agent work as normal for that area.
 const CAPS = [
@@ -159,7 +160,7 @@ export default function TeamPage() {
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Token</TH><TH></TH></TR></THead>
+              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Token</TH><TH>Last active</TH><TH></TH></TR></THead>
               <TBody>
                 {users.map((u) => (
                   <TR key={u.id}>
@@ -191,6 +192,14 @@ export default function TeamPage() {
                       </span>
                     </TD>
                     <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
+                    <TD className="whitespace-nowrap">
+                      {(() => { const la = lastActive(u.lastSeenAt); return (
+                        <span className="inline-flex items-center gap-1.5 text-sm" title={u.lastSeenAt ? new Date(u.lastSeenAt).toLocaleString() : "No LLM/agent activity recorded"}>
+                          <span className={cn("h-2 w-2 rounded-full", la.active ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                          <span className={la.active ? "" : "text-muted-foreground"}>{la.label}</span>
+                        </span>
+                      ); })()}
+                    </TD>
                     <TD className="text-right">
                       <span className="flex gap-1 justify-end">
                         <Button variant="ghost" size="sm" onClick={() => openEdit(u)} title="Edit email"><Pencil className="h-4 w-4" /></Button>
