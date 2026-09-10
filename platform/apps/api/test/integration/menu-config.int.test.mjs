@@ -19,7 +19,8 @@ const superToken = () => token(ctx, { userId: randomUUID(), orgId: randomUUID(),
 test("super admin hides menus for a tenant; the tenant's users see it in /auth/me", async () => {
   const { orgId, adminToken } = await seedOrgAdmin(ctx);
   const su = superToken();
-  // Hide routing + threats; explicitly-visible (true) entries are dropped (absent = visible).
+  // Hide routing + threats; explicitly SHOW dlp. Since a package tier can now set a menu baseline, an
+  // explicit true is a meaningful override (re-show a package-hidden menu) and IS persisted (tri-state).
   const put = await api(ctx, `/orgs/${orgId}/menu-config`, { token: su, method: "PUT", body: { config: { routing: false, threats: false, dlp: true } } });
   assert.equal(put.status, 200);
 
@@ -27,7 +28,7 @@ test("super admin hides menus for a tenant; the tenant's users see it in /auth/m
   assert.equal(got.status, 200);
   assert.equal(got.body.menuConfig.routing, false);
   assert.equal(got.body.menuConfig.threats, false);
-  assert.ok(!("dlp" in got.body.menuConfig), "a true (visible) entry is not persisted — sparse config");
+  assert.equal(got.body.menuConfig.dlp, true, "an explicit visible (true) override IS persisted now (tri-state)");
 
   // Every user in the tenant receives the config so the layout can gate.
   const me = await api(ctx, "/auth/me", { token: adminToken });
@@ -43,15 +44,15 @@ test("only a super admin may read/write a tenant's menu config", async () => {
   assert.equal((await api(ctx, `/orgs/${orgId}/menu-config`, { token: null })).status, 401);
 });
 
-test("values coerce to booleans, only hidden entries persist, keys are validated", async () => {
+test("values coerce to booleans (tri-state), keys are validated", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
   const su = superToken();
   await api(ctx, `/orgs/${orgId}/menu-config`, { token: su, method: "PUT", body: { config: { "agent-inventory": 0, "usage": "", "adoption": "yes", "policy": true, "": false, "bad key!": false } } });
   const got = await api(ctx, `/orgs/${orgId}/menu-config`, { token: su });
   assert.equal(got.body.menuConfig["agent-inventory"], false, "0 → hidden");
   assert.equal(got.body.menuConfig.usage, false, "'' → hidden");
-  assert.ok(!("adoption" in got.body.menuConfig), "'yes' is truthy → visible → dropped");
-  assert.ok(!("policy" in got.body.menuConfig), "true → visible → dropped");
+  assert.equal(got.body.menuConfig.adoption, true, "'yes' is truthy → stored as a visible override");
+  assert.equal(got.body.menuConfig.policy, true, "true → stored as a visible override");
   assert.ok(!("" in got.body.menuConfig), "empty key rejected");
   assert.ok(!("bad key!" in got.body.menuConfig), "non-slug key rejected");
 });

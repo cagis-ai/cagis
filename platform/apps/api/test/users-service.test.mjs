@@ -27,9 +27,10 @@ function makeModel(overrides = {}) {
     ...overrides,
   };
 }
-// Construct the service with the three models (users, orgs, teams).
-function svc({ users = {}, orgs = {}, teams = {} } = {}) {
-  return new UsersService(makeModel(users), makeModel(orgs), makeModel(teams));
+// Construct the service with the models (users, orgs, teams, packages). The packages mock defaults to
+// "no package" (findByPk/findOne → null) → the all-on tier baseline, so capability tests are unaffected.
+function svc({ users = {}, orgs = {}, teams = {}, packages = {} } = {}) {
+  return new UsersService(makeModel(users), makeModel(orgs), makeModel(teams), makeModel(packages));
 }
 
 // ─────────────────────────── effectiveCaps + CAPABILITIES ───────────────────────────

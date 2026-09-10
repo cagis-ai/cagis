@@ -28,22 +28,39 @@ export default function TenantDetailPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState({ username: "", password: "", role: "member" });
   const [saving, setSaving] = useState(false);
-  const [menuConfig, setMenuConfig] = useState<Record<string, boolean>>({}); // sparse: only hidden ({key:false})
+  const [menuConfig, setMenuConfig] = useState<Record<string, boolean>>({}); // per-tenant override (tri-state: true=show, false=hide)
   const [savingMenu, setSavingMenu] = useState(false);
+  const [packages, setPackages] = useState<any[]>([]);
+  const [savingPkg, setSavingPkg] = useState(false);
 
   function load() {
     apiJson(`/orgs/${id}`).then((o) => { setOrg(o); setName(o.name); }).catch((e) => setErr(e.message));
     apiJson(`/users?org=${id}`).then(setMembers).catch(() => {});
     apiJson<{ menuConfig: Record<string, boolean> }>(`/orgs/${id}/menu-config`).then((r) => setMenuConfig(r.menuConfig || {})).catch(() => {});
+    apiJson<any[]>("/packages").then((p) => setPackages(p || [])).catch(() => {});
   }
   useEffect(() => { if (id) load(); }, [id]);
 
-  // Show/hide one menu for this tenant. visible=true removes the hidden entry; false adds { key:false }.
-  // Persist optimistically; revert on failure.
+  // The package that sets this tenant's baseline (its assigned tier, else the platform default).
+  const assignedPkg = packages.find((p) => p.id === org?.packageId) || packages.find((p) => p.isDefault) || null;
+  const pkgMenu: Record<string, boolean> = assignedPkg?.menuConfig || {};
+  // Effective visibility for a menu = the per-tenant override wins, else the package baseline, else visible.
+  const isVisible = (key: string) => (key in menuConfig ? menuConfig[key] !== false : pkgMenu[key] !== false);
+
+  // Assign a package (tier) to this tenant. "" → inherit the platform default.
+  async function assignPackage(packageId: string) {
+    setSavingPkg(true);
+    try {
+      await apiJson(`/packages/assign/${id}`, { method: "PUT", body: JSON.stringify({ packageId: packageId || null }) });
+      load();
+    } catch (e: any) { alert(e.message); } finally { setSavingPkg(false); }
+  }
+
+  // Per-tenant menu OVERRIDE: store the EXPLICIT choice so it wins over the package (true re-shows a
+  // package-hidden menu, false hides). Persist optimistically; revert on failure.
   async function toggleMenu(key: string, visible: boolean) {
     const prev = menuConfig;
-    const next = { ...menuConfig };
-    if (visible) delete next[key]; else next[key] = false;
+    const next = { ...menuConfig, [key]: visible };
     setMenuConfig(next); setSavingMenu(true);
     try {
       const r = await apiJson<{ menuConfig: Record<string, boolean> }>(`/orgs/${id}/menu-config`, { method: "PUT", body: JSON.stringify({ config: next }) });
@@ -81,10 +98,23 @@ export default function TenantDetailPage() {
         <CardContent><div className="flex gap-2"><Input value={name} onChange={(e) => setName(e.target.value)} /><Button onClick={rename} disabled={savingName || name === org.name}>{savingName ? "Saving…" : "Save"}</Button></div></CardContent>
       </Card>
 
+      <Card className="max-w-xl">
+        <CardHeader>
+          <CardTitle className="text-base">Package</CardTitle>
+          <CardDescription>The tier that sets this tenant&apos;s baseline features (functionality + menus). Manage tiers under <span className="font-medium">Packages</span>. The per-tenant settings below override the tier.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Select value={org.packageId || ""} disabled={savingPkg} onChange={(e) => assignPackage(e.target.value)} className="h-9 w-full sm:w-80">
+            <option value="">Default{packages.find((p) => p.isDefault) ? ` — ${packages.find((p) => p.isDefault).name}` : " (none configured — all features on)"}</option>
+            {packages.map((p) => <option key={p.id} value={p.id}>{p.name}{p.isDefault ? " (default)" : ""}</option>)}
+          </Select>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Menu visibility</CardTitle>
-          <CardDescription>Choose which dashboard menus this tenant&apos;s users see. A hidden menu doesn&apos;t render for anyone in the org (super admins always see everything, so you can&apos;t lock yourself out). Changes save immediately.</CardDescription>
+          <CardDescription>Per-tenant override of what this tenant&apos;s users see — on top of the package tier{assignedPkg ? ` (${assignedPkg.name})` : ""}. A hidden menu doesn&apos;t render for anyone in the org (super admins always see everything, so you can&apos;t lock yourself out). Changes save immediately.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-x-10 gap-y-5 sm:grid-cols-2">
           {Object.entries(menuByGroup).map(([group, items]) => (
@@ -92,7 +122,7 @@ export default function TenantDetailPage() {
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{group}</div>
               <div className="space-y-2">
                 {items.map((it) => {
-                  const visible = menuConfig[it.key] !== false;
+                  const visible = isVisible(it.key);
                   return (
                     <div key={it.key} className="flex items-center justify-between gap-3">
                       <span className={cn("text-sm", !visible && "text-muted-foreground line-through")}>{it.label}</span>

@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Org, User } from "../models";
 import { hashPassword, generateId } from "../common/crypto";
+import { sanitizeMenuConfig } from "../packages/package-resolve";
 
 @Injectable()
 export class OrgsService {
@@ -15,7 +16,7 @@ export class OrgsService {
     const out = [];
     for (const o of orgs) {
       const userCount = await this.users.count({ where: { orgId: o.id } });
-      out.push({ id: o.id, name: o.name, slug: o.slug, createdAt: o.createdAt, userCount });
+      out.push({ id: o.id, name: o.name, slug: o.slug, createdAt: o.createdAt, userCount, packageId: (o as any).packageId || null });
     }
     return out;
   }
@@ -28,7 +29,7 @@ export class OrgsService {
     const o = await this.orgs.findByPk(id);
     if (!o) return null;
     const userCount = await this.users.count({ where: { orgId: id } });
-    return { id: o.id, name: o.name, slug: o.slug, createdAt: o.createdAt, defaultEffect: o.defaultEffect, userCount };
+    return { id: o.id, name: o.name, slug: o.slug, createdAt: o.createdAt, defaultEffect: o.defaultEffect, userCount, packageId: (o as any).packageId || null };
   }
 
   async rename(id: string, name: string) {
@@ -74,16 +75,10 @@ export class OrgsService {
   // Stored SPARSE: only HIDDEN entries ({ key: false }) persist — absent/true = visible. Keys are menu
   // slugs (validated); values coerce to boolean and a truthy (visible) entry is dropped, so the config
   // only ever lists what's turned off. Bounded so a malformed payload can't bloat the row.
+  // Per-tenant menu OVERRIDE — tri-state now that a package can set a menu baseline: false hides, true
+  // re-shows a package-hidden menu, absent inherits the package. Shared with the package tier sanitizer.
   private sanitizeMenuConfig(input: any): Record<string, boolean> {
-    const out: Record<string, boolean> = {};
-    if (!input || typeof input !== "object") return out;
-    for (const [k, v] of Object.entries(input)) {
-      const key = String(k).trim();
-      if (!/^[a-z0-9-]{1,64}$/i.test(key)) continue; // menu slugs only (e.g. "agent-inventory")
-      if (!v) out[key] = false;                      // falsy → hidden; truthy (visible) is not stored
-      if (Object.keys(out).length >= 200) break;     // bound the map
-    }
-    return out;
+    return sanitizeMenuConfig(input);
   }
 
   async getMenuConfig(id: string): Promise<Record<string, boolean>> {

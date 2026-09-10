@@ -183,6 +183,22 @@ CREATE INDEX IF NOT EXISTS detections_org_ts ON detections(org_id, ts);
 -- the metadata-only hook path (the matched value never reaches the server there).
 ALTER TABLE detections ADD COLUMN IF NOT EXISTS sample text;
 
+-- Tenant PACKAGES — named tiers (super-admin managed) that set a baseline for BOTH functionality
+-- (capabilities) and UI (menu_config). One row may be is_default=true → it applies to any tenant with no
+-- explicit package. Per-tenant orgs.capabilities / orgs.menu_config override this baseline.
+CREATE TABLE IF NOT EXISTS packages (
+  id uuid PRIMARY KEY,
+  name text NOT NULL,
+  capabilities jsonb,
+  menu_config jsonb,
+  is_default boolean DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+-- At most one default package (a partial unique index — only is_default=true rows are constrained).
+CREATE UNIQUE INDEX IF NOT EXISTS packages_one_default ON packages(is_default) WHERE is_default;
+-- The tenant's assigned package (null → the default package applies).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS package_id uuid;
+
 -- Per-detector DLP action overrides (UI-configurable).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_policy jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS threat_policy jsonb;

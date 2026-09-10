@@ -43,10 +43,10 @@ function usersModel(o = {}) {
     count: async () => o.count ?? 0,
   };
 }
-function svc({ users = {}, orgs = {}, teams = {} } = {}) {
-  const u = usersModel(users), o = usersModel(orgs), t = usersModel(teams);
-  const s = new UsersService(u, o, t);
-  return Object.assign(s, { _users: u, _orgs: o, _teams: t });
+function svc({ users = {}, orgs = {}, teams = {}, packages = {} } = {}) {
+  const u = usersModel(users), o = usersModel(orgs), t = usersModel(teams), p = usersModel(packages);
+  const s = new UsersService(u, o, t, p); // packages mock defaults to no-package → all-on tier baseline
+  return Object.assign(s, { _users: u, _orgs: o, _teams: t, _packages: p });
 }
 
 // ═══════════════════════════════ UsersService ═══════════════════════════════

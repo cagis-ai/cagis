@@ -1,8 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Op } from "sequelize";
-import { User, Org, Team } from "../models";
+import { User, Org, Team, Package } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId, encryptSecret, decryptSecret } from "../common/crypto";
+import { CAPABILITIES, resolveTenantCaps, resolveUserCaps } from "../packages/package-resolve";
+import { effectivePackage } from "../packages/package-lookup";
+export { CAPABILITIES }; // re-exported so existing importers keep working; canonical home is package-resolve
 
 const slugify = (s: string) => String(s || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "team";
 const isUniqueErr = (e: any) => e?.name === "SequelizeUniqueConstraintError" || e?.original?.code === "23505";
@@ -26,7 +29,7 @@ function sanitizeAliases(a: any): Record<string, string> {
 }
 
 // Capability toggles (org + per-user). Absent/true = enabled; only an explicit `false` disables.
-export const CAPABILITIES = ["gate", "dlp", "audit", "ask", "inventory", "forensics", "hosted_visibility"];
+// (CAPABILITIES now lives in ../packages/package-resolve; imported + re-exported above.)
 export function effectiveCaps(stored: any): Record<string, boolean> {
   return Object.fromEntries(CAPABILITIES.map((c) => [c, stored?.[c] !== false]));
 }
@@ -76,6 +79,7 @@ export class UsersService {
     @InjectModel(User) private readonly users: typeof User,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(Team) private readonly teams: typeof Team,
+    @InjectModel(Package) private readonly packages: typeof Package,
   ) {}
 
   // ---- Teams (cost centers) — org-scoped groups used for per-team analytics + manager access ----
@@ -155,7 +159,9 @@ export class UsersService {
     if (!CAPABILITIES.includes(capability)) throw new BadRequestException("unknown capability");
     const org = await this.orgs.findByPk(orgId);
     const caps = { ...((org?.capabilities as any) || {}) };
-    if (enabled) delete caps[capability]; else caps[capability] = false;
+    // Store the EXPLICIT choice (not delete-on-enable) so a tenant override can force a capability ON over a
+    // package tier that disabled it — as well as OFF. Absent still means "inherit the package baseline".
+    caps[capability] = enabled;
     await this.orgs.update({ capabilities: caps }, { where: { id: orgId } });
     return effectiveCaps(caps);
   }
@@ -398,9 +404,11 @@ export class UsersService {
   // What the agent actually gets: a capability is on only if BOTH org and user allow it.
   async effectiveCapabilities(user: User): Promise<Record<string, boolean>> {
     const org = await this.orgs.findByPk(user.orgId);
-    const orgCaps = effectiveCaps(org?.capabilities);
-    const userCaps = effectiveCaps(user.capabilities);
-    return Object.fromEntries(CAPABILITIES.map((c) => [c, orgCaps[c] && userCaps[c]]));
+    // Package baseline (tier) → tenant override wins → per-user override can only restrict. This makes a
+    // super-admin-disabled feature enforced server-side, not just hidden.
+    const pkg = await effectivePackage(this.packages, org);
+    const tenantCaps = resolveTenantCaps(pkg.capabilities, org?.capabilities);
+    return resolveUserCaps(tenantCaps, user.capabilities);
   }
 
   private publicView(u: User) {

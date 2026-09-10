@@ -29,6 +29,10 @@ export async function startTestApp() {
   const url = await app.getUrl();
   const jwt = app.get(JwtService, { strict: false });
   const seq = app.get(getConnectionToken());
+  // DB_SYNC's sync() reliably creates missing TABLES but can miss a newly-added COLUMN on an existing one
+  // (a known quirk — prod uses the additive migrate.sql, not sync). Ensure the columns the suite depends on,
+  // idempotently, so every int test sees the current schema regardless of a leftover table from an old run.
+  await seq.query("ALTER TABLE orgs ADD COLUMN IF NOT EXISTS package_id uuid").catch(() => {});
   return { app, url, jwt, seq, close: () => app.close() };
 }
 
