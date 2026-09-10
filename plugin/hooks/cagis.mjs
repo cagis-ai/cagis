@@ -17,6 +17,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { wireCodex } from "./codex-wire.mjs";
+import { applyOtelDirect, otelEnabled } from "./cagis-otel-lib.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -147,6 +148,7 @@ async function install(args = []) {
   if (tokenArg !== undefined) {
     const cargs = ["--token", tokenArg];
     if (urlArg !== undefined) cargs.unshift("--url", urlArg);
+    if (args.includes("--no-otel")) cargs.push("--no-otel"); // forward the raw-body-telemetry opt-out
     await configCmd(cargs);
     return;
   }
@@ -164,7 +166,7 @@ async function install(args = []) {
   if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'cagis config' to change it.`); return; }
   if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'cagis config' to set your server URL + agent token."); return; }
   console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
-  await configCmd([]); // prompts, writes ~/.cagis/config.json, verifies, then exits
+  await configCmd(args.includes("--no-otel") ? ["--no-otel"] : []); // prompts, writes config, verifies, exits
 }
 
 // Best-effort: register this endpoint with the server right after config verifies, so it shows up
@@ -311,6 +313,20 @@ async function configCmd(args) {
   if (verified) {
     await registerEndpoint(url, token); // show up in the console right away (best-effort)
     console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
+    // #B — enable raw-body OTLP telemetry by DEFAULT so LLM request/response bodies reach CAGIS (for
+    // Forensic Review + Capture=Flagged/All) WITHOUT the LLM Gateway. Skippable with --no-otel /
+    // CAGIS_NO_OTEL=1, and never clobbers a telemetry setup the user already chose (e.g. a zero-egress
+    // collector via `cagis otel on --collector`). Best-effort — a failure here must not fail config.
+    const skipOtel = args.includes("--no-otel") || process.env.CAGIS_NO_OTEL === "1";
+    const settingsPath = join(HOME, ".claude", "settings.json");
+    if (!skipOtel && !otelEnabled(loadJson(settingsPath, {}))) {
+      try {
+        applyOtelDirect(settingsPath, { apiBase: url, token });
+        console.log("  ✓ raw-body telemetry enabled (OTEL → " + url + "/v1/otlp) — bodies are scanned server-side; only metadata is retained unless Forensic capture is on.");
+      } catch (e) { console.log(`  ⚠ couldn't enable raw-body telemetry automatically (run 'cagis otel on'): ${String(e?.message || e)}`); }
+    } else if (skipOtel) {
+      console.log("  · raw-body telemetry NOT enabled (--no-otel). Enable later with 'cagis otel on'.");
+    }
   }
   console.log("\nRestart Claude Code so the hooks pick this up.");
   // Non-interactive (MDM/install.sh): a failed verify is a real failure — exit non-zero so the
@@ -322,6 +338,7 @@ async function configCmd(args) {
 function help() {
   console.log("CAGIS CLI\n");
   console.log("  cagis config                 set your server URL + agent token (interactive; also --url/--token)");
+  console.log("                                 auto-enables raw-body telemetry (OTEL_LOG_RAW_API_BODIES) — pass --no-otel to skip");
   console.log("  cagis reveal CGS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
   console.log("  cagis scan [--case DIR]      read-only forensic scan of past agent transcripts (threats + DLP; --case writes a tamper-evident bundle)");
   console.log("  cagis agents                 list AI agents on this machine + whether CAGIS governs each");
@@ -330,7 +347,8 @@ function help() {
   console.log("  cagis status                 server, plugin version, telemetry, vault, capabilities");
   console.log("  cagis install [--codex] [--token T] [--url U]");
   console.log("                                 full setup: stage CLI on PATH + hooks/MCP to settings.json (+ Codex with --codex),");
-  console.log("                                 then verify + register. --token/--url configure non-interactively (MDM); --no-config to skip");
+  console.log("                                 then verify + register, and enable raw-body telemetry by default.");
+  console.log("                                 --token/--url configure non-interactively (MDM); --no-config to skip; --no-otel to skip telemetry");
   console.log("  cagis help");
 }
 

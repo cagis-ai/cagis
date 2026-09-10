@@ -120,7 +120,7 @@ export default function ForensicBodiesPage() {
                   <li><span className="font-medium">2. Raw LLM bodies reach CAGIS</span> — agents must export OTLP raw bodies (<code className="rounded bg-secondary px-1 text-xs">OTEL_LOG_RAW_API_BODIES=1</code>), which the CAGIS plugin&apos;s telemetry sets up on install. Without it there is nothing to retain.</li>
                   <li><span className="font-medium">3. A detection fires</span> (secret/PII) while Capture is <b>Flagged</b> — or set Capture to <b>All bodies</b> above to retain every body (higher volume).</li>
                 </ol>
-                <p className="text-xs text-muted-foreground">Quickest way to confirm it works: set Capture to <b>All bodies</b>, run one agent session through the LLM gateway, then Refresh.</p>
+                <p className="text-xs text-muted-foreground">Quickest way to confirm it works: set Capture to <b>All bodies</b> above, restart Claude Code (so it picks up the telemetry the plugin configured on install), run one agent session, then Refresh. No LLM gateway or routing required — bodies flow straight from the agent via OTLP.</p>
               </div>
             </div>
           ) : (

@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { OTEL_KEYS, OTEL_BASE_ENV, otelDirectEnv } from "./cagis-otel-lib.mjs";
 
 const HOME = homedir();
 const SELF = dirname(fileURLToPath(import.meta.url));
@@ -29,19 +30,8 @@ const LABEL = "com.cagis.collector";
 const COLLECTOR = join(CAGIS, "cagis-otel-collector.mjs");
 const PORT = process.env.CAGIS_COLLECTOR_PORT || "4318";
 
-// Every OTEL key this tool manages (removed on `off`, so neither mode leaves stragglers).
-const OTEL_KEYS = [
-  "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER",
-  "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_LOG_RAW_API_BODIES",
-  "OTEL_EXPORTER_OTLP_HEADERS",
-];
-const BASE_ENV = {
-  CLAUDE_CODE_ENABLE_TELEMETRY: "1",
-  OTEL_LOGS_EXPORTER: "otlp",
-  OTEL_METRICS_EXPORTER: "otlp",
-  OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
-  OTEL_LOG_RAW_API_BODIES: "1",
-};
+// OTEL_KEYS / OTEL_BASE_ENV / otelDirectEnv come from cagis-otel-lib.mjs — the single source of truth
+// shared with the install/config auto-enable, so the raw-body telemetry contract can't drift between them.
 
 const args = process.argv.slice(2);
 const mode = args.find((a) => a === "on" || a === "off") || "on";
@@ -53,10 +43,10 @@ const writeJson = (p, obj, m) => { mkdirSync(dirname(p), { recursive: true }); w
 const tryExec = (file, argv) => { try { execFileSync(file, argv, { stdio: "ignore" }); return true; } catch { return false; } };
 const uid = () => process.getuid?.() ?? "";
 
-function mergeEnv(extra, mode600) {
+function mergeEnv(env, mode600) {
   const settings = readJson(SETTINGS);
   if (existsSync(SETTINGS)) writeFileSync(SETTINGS + ".cagis-otel.bak", readFileSync(SETTINGS));
-  settings.env = { ...(settings.env || {}), ...BASE_ENV, ...extra };
+  settings.env = { ...(settings.env || {}), ...env };
   writeJson(SETTINGS, settings, mode600 ? 0o600 : undefined);
 }
 
@@ -95,7 +85,7 @@ function enableDirect() {
     process.exit(1);
   }
   stopDaemon(); // a clean switch from any prior collector setup
-  mergeEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: `${apiBase}/v1/otlp`, OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${token}` }, 0o600);
+  mergeEnv(otelDirectEnv({ apiBase, token }), 0o600);
   console.log("CAGIS OTEL audit: ENABLED (direct → server, no daemon)");
   console.log("  endpoint     :", `${apiBase}/v1/otlp`, "(Claude Code appends /v1/logs, /v1/metrics)");
   console.log("  settings.json:", SETTINGS, "(chmod 600 — holds the OTLP auth token; + .cagis-otel.bak)");
@@ -109,7 +99,7 @@ function enableCollector() {
     const src = join(SELF, f);
     if (existsSync(src)) copyFileSync(src, join(CAGIS, f));
   }
-  mergeEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${PORT}` });
+  mergeEnv({ ...OTEL_BASE_ENV, OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${PORT}` });
   mkdirSync(dirname(PLIST), { recursive: true });
   writeFileSync(PLIST, plistXml(process.execPath));
   let loaded = false;
