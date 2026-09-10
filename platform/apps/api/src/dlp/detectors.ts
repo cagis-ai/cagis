@@ -125,3 +125,14 @@ export function redactForStorage(text: string, detectors: CompiledDetector[]): s
   }
   return s;
 }
+
+// #3 — a short, SAFE snippet to store on a detection row so an operator can confirm on row-click that a
+// REAL secret/PII was caught (redaction is working; it isn't a false positive) WITHOUT ever seeing the raw
+// value. Derived ONLY from redactForStorage output (secrets → CGS_ tokens, PII → masked), then collapsed
+// to a single line and length-bounded. Because it is built from the already-redacted string, no raw match
+// can survive into it — the scan-and-discard guarantee holds end to end.
+export function redactedSample(text: string, detectors: CompiledDetector[], maxLen = 240): string {
+  const oneLine = redactForStorage(text, detectors).replace(/\s+/g, " ").trim();
+  if (!oneLine) return "";
+  return oneLine.length > maxLen ? oneLine.slice(0, maxLen) + "…" : oneLine;
+}
