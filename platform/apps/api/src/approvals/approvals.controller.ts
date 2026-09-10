@@ -39,12 +39,14 @@ export class ApprovalsController {
     @Query("to") to?: string,
     @Query("employee") employee?: string,
     @Query("q") q?: string,
+    @Query("risk") risk?: string,
+    @Query("tool") tool?: string,
     @Query("page") page?: string,
     @Query("pageSize") pageSize?: string,
   ) {
     // Filter by decision outcome (allow / deny / ask); anything else = the whole list.
     const s = ["allow", "deny", "ask"].includes(status || "") ? status : "all";
-    const common = { status: s, from, to, q, page: Number(page) || 1, pageSize: Number(pageSize) || 25 };
+    const common = { status: s, from, to, q, risk, tool, page: Number(page) || 1, pageSize: Number(pageSize) || 25 };
     // Members see only their own history (employee filter is ignored for them — never widens scope);
     // admins see the whole org's audit and may narrow it to one employee.
     if (req.user.role === "member") return this.approvals.list({ userId: req.user.sub, ...common });

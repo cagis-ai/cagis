@@ -1,11 +1,13 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatTile } from "@/components/ui/stat-tile";
+import { DrillDown, type DrillColumn } from "@/components/ui/drill-down";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StackedTrend } from "@/components/charts/stacked-trend";
 import {
@@ -16,6 +18,30 @@ import {
 const RANGES = [7, 30, 90];
 const fmt = (n: number) => (n || 0).toLocaleString();
 const pct = (n: number) => `${(n || 0).toFixed(n < 10 ? 1 : 0)}%`;
+
+// Column specs for the tile drill-downs (the underlying rows behind each headline stat).
+const shortDate = (s: any) => (s ? new Date(s).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—");
+const APPROVAL_COLS: DrillColumn[] = [
+  { header: "When", cell: (r) => <span className="whitespace-nowrap text-muted-foreground">{shortDate(r.createdAt)}</span> },
+  { header: "User", cell: (r) => r.userName || r.userEmail || "—" },
+  { header: "Tool", cell: (r) => <span className="font-mono text-xs">{r.toolName || "—"}</span> },
+  { header: "Action", cell: (r) => <Badge variant={r.status === "deny" ? "destructive" : r.status === "ask" ? "warning" : "muted"}>{r.status === "deny" ? "blocked" : r.status === "ask" ? "held" : r.status}</Badge> },
+  { header: "Risk", cell: (r) => <Badge variant={r.risk === "high" ? "destructive" : r.risk === "medium" ? "warning" : "muted"}>{r.risk || "low"}</Badge> },
+  { header: "Subject", cell: (r) => <span className="block max-w-[200px] truncate text-muted-foreground" title={r.subject || r.summary || ""}>{r.subject || r.summary || "—"}</span> },
+];
+const FINDING_COLS: DrillColumn[] = [
+  { header: "When", cell: (r) => <span className="whitespace-nowrap text-muted-foreground">{shortDate(r.ts)}</span> },
+  { header: "Severity", cell: (r) => <Badge variant={r.severity === "critical" || r.severity === "high" ? "destructive" : r.severity === "medium" ? "warning" : "muted"}>{r.severity || "—"}</Badge> },
+  { header: "Surface", cell: (r) => <span className="text-muted-foreground">{r.surface || "—"}</span> },
+  { header: "Rule", cell: (r) => <span className="font-mono text-xs">{r.ruleId || r.kind || "—"}</span> },
+];
+const DETECTION_COLS: DrillColumn[] = [
+  { header: "When", cell: (r) => <span className="whitespace-nowrap text-muted-foreground">{shortDate(r.ts)}</span> },
+  { header: "Detector", cell: (r) => <span className="font-mono text-xs">{r.detector || "—"}</span> },
+  { header: "Count", cell: (r) => fmt(r.count ?? 1), align: "right" as const },
+  { header: "User", cell: (r) => <span className="text-muted-foreground">{r.userEmail || "—"}</span> },
+  { header: "Source", cell: (r) => <span className="text-muted-foreground">{r.source || "—"}</span> },
+];
 
 type Posture = {
   window: { days: number };
@@ -54,6 +80,7 @@ export default function SecurityOverviewPage() {
   const [decChain, setDecChain] = useState<Verify>(null);
   const [cfgChain, setCfgChain] = useState<Verify>(null);
   const [verifying, setVerifying] = useState(false);
+  const [drill, setDrill] = useState<any>(null); // active tile drill-down config, or null
 
   const load = useCallback(async () => {
     setLoading(true); setErr("");
@@ -87,6 +114,8 @@ export default function SecurityOverviewPage() {
   const p = d.posture;
   const sev = p.threats.bySeverity || {};
   const riskTotal = p.risk.low + p.risk.medium + p.risk.high || 1;
+  const fromISO = new Date(Date.now() - (d.window.days || 30) * 86400000).toISOString();
+  const win = `in the last ${d.window.days} days`;
 
   return (
     <div className="space-y-6">
@@ -121,18 +150,24 @@ export default function SecurityOverviewPage() {
 
       {/* Headline KPIs */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <StatTile label="Governed actions" value={fmt(p.decisions.total)} icon={ScrollText} sub={`over ${d.window.days} days`} />
+        <StatTile label="Governed actions" value={fmt(p.decisions.total)} icon={ScrollText} sub={`over ${d.window.days} days`}
+          onClick={() => setDrill({ title: "Governed actions", description: `Gated agent actions ${win}`, path: `/approvals?from=${fromISO}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} />
         <StatTile label="Blocked or held" value={pct(p.decisions.blockRatePct)} icon={Ban}
           tone={p.decisions.blockRatePct >= 15 ? "warn" : "default"}
-          sub={`${fmt(p.decisions.blocked)} denied · ${fmt(p.decisions.review)} held for review`} />
+          sub={`${fmt(p.decisions.blocked)} denied · ${fmt(p.decisions.review)} held for review`}
+          onClick={() => setDrill({ title: "Blocked actions", description: `Denied agent actions ${win} — held-for-review are in the decision log`, path: `/approvals?status=deny&from=${fromISO}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} />
         <StatTile label="Threats & injections" value={fmt(p.threats.total)} icon={ShieldAlert}
           tone={p.threats.total > 0 ? "warn" : "good"}
-          sub={`${fmt(p.threats.injection)} injection · ${fmt(p.threats.mcp)} MCP`} />
+          sub={`${fmt(p.threats.injection)} injection · ${fmt(p.threats.mcp)} MCP`}
+          onClick={() => setDrill({ title: "Threats & injections", description: `Prompt-injection + MCP findings ${win}`, path: `/security/findings?from=${fromISO}&pageSize=50`, columns: FINDING_COLS, viewAllHref: "/dashboard/threats", viewAllLabel: "Open Threats" })} />
         <StatTile label="Secrets caught" value={fmt(p.dlp.secrets)} icon={KeyRound}
-          tone={p.dlp.secrets > 0 ? "warn" : "good"} sub="credentials / keys / tokens" />
-        <StatTile label="PII detected" value={fmt(p.dlp.pii)} icon={Eye} sub="emails, cards, phone, SSN…" />
+          tone={p.dlp.secrets > 0 ? "warn" : "good"} sub="credentials / keys / tokens"
+          onClick={() => setDrill({ title: "Secrets caught", description: "Secret detections (metadata only — values never leave the endpoint)", path: `/detections?category=secret&pageSize=50`, columns: DETECTION_COLS, viewAllHref: "/dashboard/dlp/detections", viewAllLabel: "Open Detections" })} />
+        <StatTile label="PII detected" value={fmt(p.dlp.pii)} icon={Eye} sub="emails, cards, phone, SSN…"
+          onClick={() => setDrill({ title: "PII detected", description: "PII detections (metadata only)", path: `/detections?category=pii&pageSize=50`, columns: DETECTION_COLS, viewAllHref: "/dashboard/dlp/detections", viewAllLabel: "Open Detections" })} />
         <StatTile label="High-risk actions" value={fmt(p.risk.high)} icon={AlertTriangle}
-          tone={p.risk.high > 0 ? "warn" : "good"} sub={`${fmt(p.risk.medium)} medium · ${fmt(p.risk.low)} low`} />
+          tone={p.risk.high > 0 ? "warn" : "good"} sub={`${fmt(p.risk.medium)} medium · ${fmt(p.risk.low)} low`}
+          onClick={() => setDrill({ title: "High-risk actions", description: `Actions the policy scored high-risk ${win}`, path: `/approvals?risk=high&from=${fromISO}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} />
       </div>
 
       {/* Integrity + assurance */}
@@ -171,7 +206,9 @@ export default function SecurityOverviewPage() {
                 <div className="border-b border-destructive/15 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-destructive">Coverage gaps</div>
                 <div className="divide-y divide-border">
                   {gate.gaps.slice(0, 8).map((g, i) => (
-                    <div key={i} className="flex items-center justify-between px-3 py-2 text-sm">
+                    <div key={i}
+                      onClick={() => setDrill({ title: `Coverage gap — ${g.user}`, description: g.kind === "ungoverned_user" ? "LLM-gateway usage with no gate decisions. Recent governed actions for this user (if any):" : "A session enrolled but recorded no gate decisions.", path: `/approvals?employee=${encodeURIComponent(g.user)}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log", emptyText: "No governed actions — this user's agent activity isn't reaching the gate." })}
+                      className="flex cursor-pointer items-center justify-between px-3 py-2 text-sm transition-colors hover:bg-destructive/10">
                       <span className="flex items-center gap-2">
                         <AlertTriangle className="h-3.5 w-3.5 text-destructive" />
                         <span className="font-medium">{g.user}</span>
@@ -233,7 +270,8 @@ export default function SecurityOverviewPage() {
       {/* Top-risk tables */}
       <div className="grid gap-4 lg:grid-cols-2">
         <RankTable title="Most-blocked tools" empty="No blocked actions this period."
-          rows={d.topBlockedTools.map((t) => ({ label: t.tool, value: t.count }))} valueLabel="Blocked" />
+          rows={d.topBlockedTools.map((t) => ({ label: t.tool, value: t.count }))} valueLabel="Blocked"
+          onRowClick={(label) => setDrill({ title: `Blocked: ${label}`, description: `Denied actions using ${label} ${win}`, path: `/approvals?status=deny&tool=${encodeURIComponent(label)}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} />
         <Card>
           <CardHeader><CardTitle className="text-base">Highest-risk users</CardTitle>
             <CardDescription>Your own team members with the most blocked or high-risk actions.</CardDescription></CardHeader>
@@ -242,7 +280,7 @@ export default function SecurityOverviewPage() {
               <Table>
                 <THead><TR><TH>User</TH><TH className="text-right">Blocked</TH><TH className="text-right">High-risk</TH><TH className="text-right">Actions</TH></TR></THead>
                 <TBody>{d.topRiskyUsers.map((u, i) => (
-                  <TR key={i}><TD className="font-medium">{u.user}</TD>
+                  <TR key={i} onClick={() => setDrill({ title: `Actions by ${u.user}`, description: `This user's gated actions ${win}`, path: `/approvals?employee=${encodeURIComponent(u.user)}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} className="cursor-pointer hover:bg-secondary/50"><TD className="font-medium">{u.user}</TD>
                     <TD className="text-right tabular-nums">{u.denies ? <span className="text-destructive">{fmt(u.denies)}</span> : "—"}</TD>
                     <TD className="text-right tabular-nums">{u.high ? <span className="text-warning">{fmt(u.high)}</span> : "—"}</TD>
                     <TD className="text-right tabular-nums text-muted-foreground">{fmt(u.total)}</TD></TR>
@@ -276,6 +314,8 @@ export default function SecurityOverviewPage() {
           </CardContent>
         </Card>
       ) : null}
+
+      <DrillDown open={!!drill} onClose={() => setDrill(null)} title={drill?.title || ""} description={drill?.description} path={drill?.path} rows={drill?.rows} columns={drill?.columns || []} viewAllHref={drill?.viewAllHref} viewAllLabel={drill?.viewAllLabel} />
     </div>
   );
 }
@@ -306,7 +346,7 @@ function ChainStatus({ label, v }: { label: string; v: Verify }) {
   );
 }
 
-function RankTable({ title, rows, valueLabel, empty }: { title: string; rows: { label: string; value: number }[]; valueLabel: string; empty: string }) {
+function RankTable({ title, rows, valueLabel, empty, onRowClick }: { title: string; rows: { label: string; value: number }[]; valueLabel: string; empty: string; onRowClick?: (label: string) => void }) {
   const max = Math.max(...rows.map((r) => r.value), 1);
   return (
     <Card>
@@ -315,7 +355,9 @@ function RankTable({ title, rows, valueLabel, empty }: { title: string; rows: { 
         {rows.length ? (
           <div className="space-y-2.5">
             {rows.map((r, i) => (
-              <div key={i} className="flex items-center gap-3">
+              <div key={i}
+                {...(onRowClick ? { role: "button" as const, tabIndex: 0, onClick: () => onRowClick(r.label), onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onRowClick(r.label); } } } : {})}
+                className={cn("flex items-center gap-3 rounded-md", onRowClick && "-mx-1.5 cursor-pointer px-1.5 py-0.5 hover:bg-secondary/60")}>
                 <span className="w-40 shrink-0 truncate font-mono text-xs" title={r.label}>{r.label}</span>
                 <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
                   <div className="h-full rounded-full bg-destructive/70" style={{ width: `${(r.value / max) * 100}%` }} />

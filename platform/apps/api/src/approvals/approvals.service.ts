@@ -103,10 +103,15 @@ export class ApprovalsService {
 
   // Paginated, filtered audit list. scope = { orgId } (admins) or { userId } (members).
   // Returns rows + total (for the active filter) + per-outcome counts (for the tabs).
-  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
+  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; status?: string; risk?: string; tool?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
     const base: any = {};
     if (f.orgId) base.orgId = f.orgId;
     if (f.userId) base.userId = f.userId;
+    // Risk + tool filters power the security-overview tile drill-downs ("High-risk actions",
+    // "Most-blocked tools"). Risk is an allow-list (a bogus value is ignored, never a literal); tool is
+    // an exact tool_name match, bounded. Both AND into `base` so the tab counts honour them too.
+    if (["low", "medium", "high"].includes(String(f.risk || ""))) base.risk = f.risk;
+    if (f.tool) base.toolName = String(f.tool).slice(0, 200);
     // Admin-only employee filter. Members are already pinned to their own userId upstream (and we
     // never overwrite it here), so this can only narrow an admin's org-wide view. An id/name that
     // matches no one yields `IN (NULL)` → zero rows, not the whole org.
