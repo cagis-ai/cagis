@@ -15,6 +15,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Switch } from "@/components/ui/switch";
 import { MENU_CATALOG } from "@/lib/menu";
 import { cn } from "@/lib/utils";
+import { lastActive } from "@/lib/last-active";
 import { ArrowLeft, Plus, Trash2, Building2 } from "lucide-react";
 
 export default function TenantDetailPage() {
@@ -148,17 +149,26 @@ export default function TenantDetailPage() {
         </div>
         <CardContent className="p-0 pb-2">
           <Table>
-            <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Token</TH><TH></TH></TR></THead>
+            <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Token</TH><TH>Last active</TH><TH></TH></TR></THead>
             <TBody>
-              {members.map((u) => (
+              {members.map((u) => {
+                const la = lastActive(u.lastSeenAt);
+                return (
                 <TR key={u.id}>
                   <TD className="font-medium">{u.username}</TD>
                   <TD><Select value={u.role} onChange={(e) => changeRole(u, e.target.value)} className="h-8 w-32"><option value="member">member</option><option value="tenant_admin">admin</option></Select></TD>
                   <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
+                  <TD className="whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1.5 text-sm" title={u.lastSeenAt ? new Date(u.lastSeenAt).toLocaleString() : "No LLM/agent activity recorded"}>
+                      <span className={cn("h-2 w-2 rounded-full", la.active ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                      <span className={la.active ? "" : "text-muted-foreground"}>{la.label}</span>
+                    </span>
+                  </TD>
                   <TD className="text-right"><Button variant="ghost" size="sm" onClick={() => removeMember(u)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button></TD>
                 </TR>
-              ))}
-              {members.length === 0 && <TR><TD colSpan={4} className="text-center text-muted-foreground py-8">No members yet.</TD></TR>}
+                );
+              })}
+              {members.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No members yet.</TD></TR>}
             </TBody>
           </Table>
         </CardContent>

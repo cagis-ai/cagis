@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
-import { Op } from "sequelize";
+import { Op, QueryTypes } from "sequelize";
 import { User, Org, Team, Package } from "../models";
 import { hashPassword, generateAgentToken, hashToken, generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { CAPABILITIES, resolveTenantCaps, resolveUserCaps } from "../packages/package-resolve";
@@ -441,7 +441,29 @@ export class UsersService {
 
   async listByOrg(orgId: string) {
     const rows = await this.users.findAll({ where: { orgId }, order: [["created_at", "ASC"]] });
-    return rows.filter((u) => u.role !== "super_admin").map((u) => this.publicView(u));
+    const lastSeen = await this.lastSeenByOrg(orgId);
+    return rows.filter((u) => u.role !== "super_admin").map((u) => ({ ...this.publicView(u), lastSeenAt: lastSeen[u.id] || null }));
+  }
+
+  // Per-user "last interaction with an LLM/agent" for the People list — so an admin can tell at a glance who
+  // is active. The freshest of three first-party signals, all keyed by user_id: governed agent sessions
+  // (gate decisions + session beacons), LLM usage events, and skill/plugin usage. Returns userId → ISO ts.
+  async lastSeenByOrg(orgId: string): Promise<Record<string, string>> {
+    const seq = this.users.sequelize!;
+    const q = (sql: string) => seq.query(sql, { replacements: { org: orgId }, type: QueryTypes.SELECT }) as Promise<any[]>;
+    const [sessions, llm, assets] = await Promise.all([
+      q("SELECT user_id AS uid, max(last_seen_at) m FROM agent_sessions WHERE org_id=:org AND user_id IS NOT NULL GROUP BY user_id"),
+      q("SELECT user_id AS uid, max(ts) m FROM usage_events WHERE org_id=:org AND user_id IS NOT NULL GROUP BY user_id"),
+      q("SELECT user_id AS uid, max(ts) m FROM asset_usage_events WHERE org_id=:org AND user_id IS NOT NULL GROUP BY user_id"),
+    ]);
+    const maxMs: Record<string, number> = {};
+    for (const rows of [sessions, llm, assets]) for (const r of rows as any[]) {
+      if (!r.uid || !r.m) continue;
+      const t = new Date(r.m).getTime();
+      if (!Number.isFinite(t)) continue;
+      if (!maxMs[r.uid] || t > maxMs[r.uid]) maxMs[r.uid] = t;
+    }
+    return Object.fromEntries(Object.entries(maxMs).map(([k, v]) => [k, new Date(v).toISOString()]));
   }
 
   findById(id: string) {
