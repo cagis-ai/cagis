@@ -5,10 +5,11 @@ import { cn } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, HardDrive, Boxes, ShieldAlert } from "lucide-react";
+import { RefreshCw, HardDrive, Boxes, ShieldAlert, Search, X } from "lucide-react";
 
 const riskVariant = (r: string) => (r === "high" ? "destructive" : r === "medium" ? "warning" : "muted");
 const TYPE_LABEL: Record<string, string> = { skill: "Skill", agent: "Agent", hook: "Hook", mcp_server: "MCP server", plugin: "Plugin", ai_app: "AI app" };
@@ -24,6 +25,10 @@ export default function InventoryPage() {
   const [err, setErr] = useState("");
   const [type, setType] = useState("all");
   const [owner, setOwner] = useState(""); // "" = all employees; otherwise an ownerEmail
+  const [risk, setRisk] = useState("all"); // all | low | medium | high
+  const [source, setSource] = useState("all"); // all | a distinct asset source
+  const [device, setDevice] = useState("all"); // all | a deviceId
+  const [q, setQ] = useState(""); // free-text name search
   const [showRemoved, setShowRemoved] = useState(false); // include reconciled-removed (uninstalled/disabled) assets
   const [tick, setTick] = useState(0);    // Refresh bumps this to re-fetch both inventory + usage
 
@@ -75,16 +80,35 @@ export default function InventoryPage() {
   useEffect(() => {
     if (owner && !owners.some(([email]) => email === owner)) { setOwner(""); setType("all"); }
   }, [owners, owner]);
+  // Distinct source + device options for the filter dropdowns (scoped to the owner-filtered set).
+  const sources = useMemo(() => [...new Set(byOwner.map((a) => a.source).filter(Boolean))].sort() as string[], [byOwner]);
+  const deviceOpts = useMemo(() => {
+    const ids = [...new Set(byOwner.map((a) => a.deviceId).filter(Boolean))] as string[];
+    return ids.map((id) => [id, hostById[id] || id] as [string, string]).sort((x, y) => x[1].localeCompare(y[1]));
+  }, [byOwner, hostById]);
+  // Additional (non-type) filters — risk / source / device / name search — kept separate from the type
+  // tabs so the tab counts reflect these narrowings and stay consistent with the table.
+  const needle = q.trim().toLowerCase();
+  const matchExtra = (a: any) =>
+    (risk === "all" || (a.riskLevel || "low") === risk) &&
+    (source === "all" || a.source === source) &&
+    (device === "all" || a.deviceId === device) &&
+    (!needle || String(a.name || "").toLowerCase().includes(needle));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const filtered = useMemo(() => byOwner.filter(matchExtra), [byOwner, risk, source, device, needle]);
   const types = useMemo(() => {
     const c: Record<string, number> = {};
-    for (const a of byOwner) c[a.type] = (c[a.type] || 0) + 1;
+    for (const a of filtered) c[a.type] = (c[a.type] || 0) + 1;
     return c;
-  }, [byOwner]);
+  }, [filtered]);
   const attention = active.filter((a) => a.riskLevel === "medium" || a.riskLevel === "high").length;
-  const base = type === "all" ? byOwner : byOwner.filter((a) => a.type === type);
-  // Removed rows matching the current owner + type filter, appended only when "Show removed" is on.
-  const removedShown = useMemo(() => (showRemoved ? removed.filter((a) => (!owner || a.ownerEmail?.toLowerCase() === owner) && (type === "all" || a.type === type)) : []), [showRemoved, removed, owner, type]);
+  const base = type === "all" ? filtered : filtered.filter((a) => a.type === type);
+  // Removed rows matching the current filters, appended only when "Show removed" is on.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const removedShown = useMemo(() => (showRemoved ? removed.filter((a) => (!owner || a.ownerEmail?.toLowerCase() === owner) && matchExtra(a) && (type === "all" || a.type === type)) : []), [showRemoved, removed, owner, type, risk, source, device, needle]);
   const shown = [...base, ...removedShown];
+  const clearFilters = () => { setOwner(""); setType("all"); setRisk("all"); setSource("all"); setDevice("all"); setQ(""); };
+  const activeFilters = (owner ? 1 : 0) + (risk !== "all" ? 1 : 0) + (source !== "all" ? 1 : 0) + (device !== "all" ? 1 : 0) + (needle ? 1 : 0);
   const shownDevices = owner ? devices.filter((d) => d.userEmail?.toLowerCase() === owner) : devices;
 
   const STATS = [
@@ -123,7 +147,47 @@ export default function InventoryPage() {
         })}
       </div>
 
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      {/* Filters — search + employee + risk + source + device. The type tabs below narrow within these. */}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs text-muted-foreground">Search
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="name…" className="h-9 pl-8" />
+          </div>
+        </label>
+        {owners.length > 0 && (
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
+            <Select value={owner} onChange={(e) => { setOwner(e.target.value); setType("all"); }} className="h-9 w-[200px]">
+              <option value="">All employees</option>
+              {owners.map(([email, label]) => <option key={email} value={email}>{label}</option>)}
+            </Select>
+          </label>
+        )}
+        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Risk
+          <Select value={risk} onChange={(e) => setRisk(e.target.value)} className="h-9 w-[120px]">
+            {["all", "high", "medium", "low"].map((r) => <option key={r} value={r}>{r === "all" ? "All risk" : r}</option>)}
+          </Select>
+        </label>
+        {sources.length > 1 && (
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Source
+            <Select value={source} onChange={(e) => setSource(e.target.value)} className="h-9 w-[150px]">
+              <option value="all">All sources</option>
+              {sources.map((s) => <option key={s} value={s}>{s}</option>)}
+            </Select>
+          </label>
+        )}
+        {deviceOpts.length > 1 && (
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Device
+            <Select value={device} onChange={(e) => setDevice(e.target.value)} className="h-9 w-[170px]">
+              <option value="all">All devices</option>
+              {deviceOpts.map(([id, host]) => <option key={id} value={id}>{host}</option>)}
+            </Select>
+          </label>
+        )}
+        {activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters} className="h-9"><X className="h-4 w-4" /> Clear ({activeFilters})</Button>}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex w-fit flex-wrap gap-1 rounded-lg border p-1">
           {[["all", "All"], ...Object.keys(types).sort().map((t) => [t, TYPE_LABEL[t] || t])].map(([key, label]) => (
             <button
@@ -134,7 +198,7 @@ export default function InventoryPage() {
                 type === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
               )}
             >
-              {label} <span className="opacity-60">{key === "all" ? byOwner.length : types[key] || 0}</span>
+              {label} <span className="opacity-60">{key === "all" ? filtered.length : types[key] || 0}</span>
             </button>
           ))}
         </div>
@@ -145,17 +209,6 @@ export default function InventoryPage() {
           >
             {showRemoved ? "Hide" : "Show"} removed <span className="opacity-60">{removed.length}</span>
           </button>
-        )}
-        {owners.length > 0 && (
-          <div className="flex items-end gap-2">
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
-              <Select value={owner} onChange={(e) => { setOwner(e.target.value); setType("all"); }} className="h-9 w-[220px]">
-                <option value="">All employees</option>
-                {owners.map(([email, label]) => <option key={email} value={email}>{label}</option>)}
-              </Select>
-            </label>
-            {owner && <Button variant="ghost" size="sm" onClick={() => { setOwner(""); setType("all"); }}>Clear</Button>}
-          </div>
         )}
       </div>
 
