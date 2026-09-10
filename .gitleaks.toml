@@ -1,0 +1,19 @@
+# gitleaks configuration for CAGIS.
+#
+# Keep gitleaks' full default ruleset (below) for real source + config, and add ONE narrow allowlist:
+# TEST FILES. The unit/e2e suites deliberately embed fake secret-shaped strings — agent tokens, and
+# `ghp_` / `sk-` / `AKIA…` / `xox…` / `user:pass@…` samples — as FIXTURES that exercise the secret
+# scrubbers (cagis-inventory `scrubUrl`/`scrubSecretStr`) and the DLP detectors. They are not real
+# credentials and never leave a test. Real leaks in source/config are still caught, and CAGIS's own
+# DLP + code review cover the (fixture-only) test paths this exempts.
+title = "CAGIS gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures contain fake secret-shaped strings to exercise the secret scrubbers + DLP detectors."
+paths = [
+  '''.*\.test\.mjs$''',   # API + plugin unit tests (node --test)
+  '''.*\.spec\.ts$''',    # web Playwright e2e specs
+]
