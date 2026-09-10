@@ -1,0 +1,546 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildHooksConfig } from "./cagis.mjs";
+
+const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
+const BIN = join(HOOKS_DIR, "cagis-bin.mjs");
+
+// Drive the CLI (cagis.mjs) exactly as it ships: through cagis-bin's dispatch, in a child process
+// under an ISOLATED, throwaway HOME so config/settings land in a temp dir and NEVER the real home.
+// os.homedir() reads $HOME on POSIX (same pattern the existing cagis-bin.test.mjs relies on), so a
+// fresh HOME fully sandboxes ~/.cagis and ~/.claude. Offline by construction: any URL we pass points
+// at a dead port so no real network call escapes.
+function makeHome() {
+  return mkdtempSync(join(tmpdir(), "cagis-main-"));
+}
+function cli(argv, home, extraEnv = {}) {
+  const r = spawnSync(process.execPath, [BIN, ...argv], {
+    input: "", // pipe stdin → not a TTY → the non-interactive branches run (no prompt blocking)
+    env: { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv },
+    encoding: "utf8",
+  });
+  return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+}
+const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
+
+// ASYNC child runner (merged from cagis-main-cov2.test.mjs) — required for the tests that stand up an
+// in-process loopback server: with the synchronous spawnSync the parent's event loop is blocked while
+// the child runs, so the server could never answer the child's fetch (deadlock). spawn keeps the parent
+// loop live to serve the request. Kept alongside the sync cli() above because its behavior differs.
+function cliAsync(argv, home, extraEnv = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [BIN, ...argv], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.stdin.end(""); // stdin is a pipe, closed → NOT a TTY → non-interactive branches run
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+// A loopback HTTP server that records every request and answers with a fixed status. Lets the
+// child's real fetch() reach a live endpoint so the verified-OK / non-OK branches execute — no
+// fetch stubbing needed and nothing leaves 127.0.0.1.
+function startServer({ status = 200 } = {}) {
+  return new Promise((resolve) => {
+    const seen = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        seen.push({ method: req.method, url: req.url, auth: req.headers.authorization || "", body });
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port, seen }));
+  });
+}
+const stop = (server) => new Promise((res) => server.close(res));
+
+// ---------------------------------------------------------------------------
+// buildHooksConfig — shape + PARITY with plugin.json (the two must stay in sync)
+// ---------------------------------------------------------------------------
+
+test("buildHooksConfig registers exactly the plugin.json events, matchers and timeouts", () => {
+  const { hooks } = buildHooksConfig({ cliDir: "/c" });
+  const plugin = readJson(join(HOOKS_DIR, "..", ".claude-plugin", "plugin.json")).hooks;
+
+  // Same set of hook events as the shipped plugin manifest.
+  assert.deepEqual(Object.keys(hooks).sort(), Object.keys(plugin).sort());
+
+  // Each event: same matcher(s) and same per-hook timeout as plugin.json (only the command binary
+  // path differs — plugin uses ${CLAUDE_PLUGIN_ROOT}, settings.json uses the staged cli dir).
+  for (const ev of Object.keys(plugin)) {
+    assert.equal(hooks[ev].length, plugin[ev].length, `${ev}: entry count parity`);
+    hooks[ev].forEach((entry, i) => {
+      assert.equal(entry.matcher, plugin[ev][i].matcher, `${ev}[${i}] matcher parity`);
+      assert.equal(entry.hooks[0].timeout, plugin[ev][i].hooks[0].timeout, `${ev}[${i}] timeout parity`);
+      // command must dispatch through cagis-bin's `hook <name>` verb, same name as plugin.json
+      const name = plugin[ev][i].hooks[0].command.match(/hook (\S+)$/)[1];
+      assert.match(entry.hooks[0].command, new RegExp(`hook ${name}$`), `${ev}[${i}] hook name parity`);
+    });
+  }
+});
+
+test("buildHooksConfig: PostToolUse carries the two independent DLP + usage hooks", () => {
+  const { hooks } = buildHooksConfig({ cliDir: "/c" });
+  assert.equal(hooks.PostToolUse.length, 2);
+  assert.equal(hooks.PostToolUse[0].hooks[0].command, 'node "/c/cagis-bin.mjs" hook output');
+  assert.equal(hooks.PostToolUse[1].hooks[0].command, 'node "/c/cagis-bin.mjs" hook usage');
+  assert.equal(hooks.PostToolUse[1].matcher, "Task|Skill|mcp__.*");
+});
+
+// ---------------------------------------------------------------------------
+// help / dispatch default
+// ---------------------------------------------------------------------------
+
+test("`cagis help` and an unknown verb both print the help banner", () => {
+  const home = makeHome();
+  try {
+    for (const argv of [["help"], ["totally-unknown-verb"], []]) {
+      const r = cli(argv, home);
+      assert.equal(r.code, 0);
+      assert.match(r.stdout, /CAGIS CLI/);
+      assert.match(r.stdout, /cagis install/);
+      assert.match(r.stdout, /cagis config/);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// install — stages the CLI + writes settings.json hooks, offline (--no-config)
+// ---------------------------------------------------------------------------
+
+test("install --no-config: stages the cli, writes settings.json hooks pointing at the staged path", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--no-config"], home);
+    assert.equal(r.code, 0, r.stderr);
+
+    // CLI staged into ~/.cagis/cli (node mode copies the .mjs bundle there).
+    const stagedBin = join(home, ".cagis", "cli", "cagis-bin.mjs");
+    assert.ok(existsSync(stagedBin), "cagis-bin.mjs staged");
+    assert.ok(existsSync(join(home, ".cagis", "cli", "cagis.mjs")), "cagis.mjs staged");
+
+    // settings.json written with the full hook set, commands routed through the STAGED cagis-bin.
+    const sp = join(home, ".claude", "settings.json");
+    assert.ok(existsSync(sp), "settings.json written");
+    const s = readJson(sp);
+    assert.equal(s.hooks.PreToolUse[0].hooks[0].command, `node ${JSON.stringify(stagedBin)} hook approval`);
+    assert.equal(s.hooks.SessionStart[0].hooks[0].command, `node ${JSON.stringify(stagedBin)} hook inventory`);
+    assert.match(s.hooks.UserPromptSubmit[0].hooks[0].command, /hook prompt$/);
+
+    // Single hook source: the plugin's own hooks are turned OFF, and no leftover MCP server.
+    assert.equal(s.enabledPlugins["cagis@cagis"], false);
+    assert.equal(s.disableAllHooks, false);
+    assert.equal(s.mcpServers, undefined);
+
+    // Non-interactive, no creds → it defers config with a clear next step (never blocks on a prompt).
+    assert.match(r.stdout, /run 'cagis config'/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install is idempotent — running twice yields identical settings and never duplicates hooks", () => {
+  const home = makeHome();
+  try {
+    const first = cli(["install", "--no-config"], home);
+    assert.equal(first.code, 0, first.stderr);
+    const sp = join(home, ".claude", "settings.json");
+    const after1 = readFileSync(sp, "utf8");
+
+    const second = cli(["install", "--no-config"], home);
+    assert.equal(second.code, 0, second.stderr);
+    const after2 = readFileSync(sp, "utf8");
+
+    assert.equal(after2, after1, "settings.json byte-identical on re-run (idempotent)");
+
+    const s = readJson(sp);
+    assert.equal(s.hooks.PreToolUse.length, 1, "no duplicate PreToolUse entry");
+    assert.equal(s.hooks.PostToolUse.length, 2, "PostToolUse still the two intended hooks");
+    // enabledPlugins merged, not stacked
+    assert.equal(Object.keys(s.enabledPlugins).filter((k) => k === "cagis@cagis").length, 1);
+
+    // The pristine settings.json is backed up exactly once (created on the 2nd run, when a prior
+    // settings.json existed and no backup did yet).
+    assert.ok(existsSync(sp + ".pre-cagis.bak"), "backup created");
+    assert.equal(readFileSync(sp + ".pre-cagis.bak", "utf8"), after1, "backup == the pre-existing settings");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install merges into an EXISTING settings.json — preserving unrelated keys", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".claude");
+    mkdirSync(cdir, { recursive: true });
+    const sp = join(cdir, "settings.json");
+    writeFileSync(sp, JSON.stringify({ theme: "dark", env: { FOO: "bar" }, enabledPlugins: { "other@x": true } }, null, 2));
+
+    const r = cli(["install", "--no-config"], home);
+    assert.equal(r.code, 0, r.stderr);
+
+    const s = readJson(sp);
+    assert.equal(s.theme, "dark", "unrelated key preserved");
+    assert.equal(s.env.FOO, "bar", "unrelated env preserved");
+    assert.equal(s.enabledPlugins["other@x"], true, "other plugin flag preserved");
+    assert.equal(s.enabledPlugins["cagis@cagis"], false, "cagis plugin disabled");
+    assert.ok(s.hooks && s.hooks.PreToolUse, "hooks installed alongside existing config");
+    // The user's original file was backed up before the first overwrite.
+    assert.ok(existsSync(sp + ".pre-cagis.bak"), "pre-existing settings backed up");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install strips a stale wired MCP server so settings.json is the single source", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".claude");
+    mkdirSync(cdir, { recursive: true });
+    const sp = join(cdir, "settings.json");
+    writeFileSync(sp, JSON.stringify({ mcpServers: { cagis: { command: "old" } } }));
+
+    const r = cli(["install", "--no-config"], home);
+    assert.equal(r.code, 0, r.stderr);
+    const s = readJson(sp);
+    // the only server was cagis → whole mcpServers key removed
+    assert.equal(s.mcpServers, undefined, "stale cagis MCP server removed");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// install / config — token + apiBase persistence to ~/.cagis/config.json
+// ---------------------------------------------------------------------------
+
+test("install --url only saves apiBase (trailing slashes stripped), no token, exit 0", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--no-config", "--url", "http://127.0.0.1:1/cagis/api///"], home);
+    assert.equal(r.code, 0, r.stderr);
+    const cfg = readJson(join(home, ".cagis", "config.json"));
+    assert.equal(cfg.apiBase, "http://127.0.0.1:1/cagis/api", "trailing slashes trimmed");
+    assert.equal(cfg.token, undefined, "no token persisted from a url-only install");
+    assert.match(r.stdout, /Server URL saved/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("config --url --token persists both (600), merges existing keys; dead server → verify fails, exit 1", () => {
+  const home = makeHome();
+  try {
+    // Pre-seed a config with an unrelated key that must survive the merge.
+    const cdir = join(home, ".cagis");
+    mkdirSync(cdir, { recursive: true });
+    const cfgPath = join(cdir, "config.json");
+    writeFileSync(cfgPath, JSON.stringify({ keepMe: 42 }));
+
+    const r = cli(["config", "--url", "http://127.0.0.1:1/x/", "--token", "cagis_secrettoken123"], home);
+    // Non-interactive + unreachable server ⇒ verify fails ⇒ exit 1 (caller must know it's ungoverned).
+    assert.equal(r.code, 1, r.stderr);
+
+    const cfg = readJson(cfgPath);
+    assert.equal(cfg.apiBase, "http://127.0.0.1:1/x", "apiBase stored, trailing slash trimmed");
+    assert.equal(cfg.token, "cagis_secrettoken123", "token persisted verbatim");
+    assert.equal(cfg.keepMe, 42, "existing config key merged, not clobbered");
+
+    // Written private — never a world-readable window on the token.
+    assert.equal(statSync(cfgPath).mode & 0o777, 0o600, "config.json is chmod 600");
+    // Token value is not echoed in full to stdout (only a truncated prefix).
+    assert.doesNotMatch(r.stdout, /cagis_secrettoken123/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install --url --token bridges into config and persists both (offline verify → exit 1)", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--url", "http://127.0.0.1:1/api/", "--token", "cagis_inlineTok"], home);
+    assert.equal(r.code, 1, r.stderr); // offline verify fails, non-interactive → non-zero
+    const cfg = readJson(join(home, ".cagis", "config.json"));
+    assert.equal(cfg.apiBase, "http://127.0.0.1:1/api");
+    assert.equal(cfg.token, "cagis_inlineTok");
+    // still staged the cli + wrote settings hooks on the way through
+    assert.ok(existsSync(join(home, ".claude", "settings.json")), "settings written before config bridge");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("config with NO token (non-interactive) refuses and leaves config unchanged", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".cagis");
+    mkdirSync(cdir, { recursive: true });
+    const cfgPath = join(cdir, "config.json");
+    writeFileSync(cfgPath, JSON.stringify({ apiBase: "http://preexisting", token: "cagis_old" }));
+
+    const r = cli(["config", "--url", "http://127.0.0.1:1/x"], home);
+    assert.equal(r.code, 1, "non-interactive with no token → exit 1");
+    assert.match(r.stderr, /No token provided/);
+    // config file untouched (the error is raised BEFORE any write).
+    assert.deepEqual(readJson(cfgPath), { apiBase: "http://preexisting", token: "cagis_old" });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install with an already-configured token skips reconfig (keeps existing creds)", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".cagis");
+    mkdirSync(cdir, { recursive: true });
+    writeFileSync(join(cdir, "config.json"), JSON.stringify({ apiBase: "http://already", token: "cagis_present" }));
+
+    const r = cli(["install"], home); // no --no-config, but a token already exists
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Already configured/);
+    // creds untouched
+    assert.deepEqual(readJson(join(cdir, "config.json")), { apiBase: "http://already", token: "cagis_present" });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// status — reads config/settings/vault under the temp HOME
+// ---------------------------------------------------------------------------
+
+test("status reports server + token 'set' from config.json, and vault token counts", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".cagis");
+    mkdirSync(join(cdir, "vault"), { recursive: true });
+    writeFileSync(join(cdir, "config.json"), JSON.stringify({ apiBase: "http://server.example", token: "cagis_abcdefgh1234" }));
+    // two tokenized secrets across a vault file → counted
+    writeFileSync(join(cdir, "vault", "sess.json"), JSON.stringify({ "CGS_a": "x", "CGS_b": "y" }));
+
+    const r = cli(["status"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /CAGIS status/);
+    assert.match(r.stdout, /server\s+: http:\/\/server\.example/);
+    assert.match(r.stdout, /agent token\s+: set/);
+    assert.match(r.stdout, /vault tokens\s+: 2/);
+    assert.match(r.stdout, /telemetry\s+: off/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("status on a pristine machine reports '(not set)' server + token, all caps on", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["status"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /server\s+: \(not set\)/);
+    assert.match(r.stdout, /agent token\s+: \(not set\)/);
+    assert.match(r.stdout, /vault tokens\s+: 0/);
+    assert.match(r.stdout, /capabilities\s+: all on/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("status: a disabled capability is surfaced as 'off: <name>'", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".cagis");
+    mkdirSync(cdir, { recursive: true });
+    writeFileSync(join(cdir, "capabilities.json"), JSON.stringify({ dlp: true, approvals: false }));
+    const r = cli(["status"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /capabilities\s+: off: approvals/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ===========================================================================
+// Second coverage pass (merged from cagis-main-cov2.test.mjs). Adds the branches the tests above
+// missed: pluginVersion() resolution from installed_plugins.json (object + array shapes + corrupt
+// fallback), install --codex (wireCodex success + its best-effort catch), and the config verified-OK
+// path + registerEndpoint plus the non-OK (5xx) verify — the last two using the loopback startServer
+// via the async cliAsync runner defined above.
+// ---------------------------------------------------------------------------
+// pluginVersion() — resolve the installed version from installed_plugins.json
+// ---------------------------------------------------------------------------
+
+test("status: plugin version resolves from installed_plugins.json (object entry)", () => {
+  const home = makeHome();
+  try {
+    const pdir = join(home, ".claude", "plugins");
+    mkdirSync(pdir, { recursive: true });
+    writeFileSync(join(pdir, "installed_plugins.json"), JSON.stringify({ plugins: { "cagis@cagis": { version: "9.9.9" } } }));
+
+    const r = cli(["status"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /plugin version\s+: 9\.9\.9/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("status: plugin version resolves from installed_plugins.json (array entry → first element)", () => {
+  const home = makeHome();
+  try {
+    const pdir = join(home, ".claude", "plugins");
+    mkdirSync(pdir, { recursive: true });
+    // Array shape (Array.isArray(v) branch) + a non-cagis key that must be skipped by the /cagis/i test.
+    writeFileSync(
+      join(pdir, "installed_plugins.json"),
+      JSON.stringify({ plugins: { "other@x": [{ version: "1.0.0" }], "cagis@cagis": [{ version: "7.7.7" }] } }),
+    );
+
+    const r = cli(["status"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /plugin version\s+: 7\.7\.7/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("status: a corrupt installed_plugins.json falls through to the bundled plugin.json version", () => {
+  const home = makeHome();
+  try {
+    const pdir = join(home, ".claude", "plugins");
+    mkdirSync(pdir, { recursive: true });
+    writeFileSync(join(pdir, "installed_plugins.json"), "{ this is : not json ]");
+
+    const r = cli(["status"], home);
+    assert.equal(r.code, 0, r.stderr);
+    // Falls back to the real bundled plugin.json (currently 2.0.0) — not "?" and not a crash.
+    assert.match(r.stdout, /plugin version\s+: \d+\.\d+\.\d+/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// install --codex — wires ~/.codex/{config.toml,hooks.json}, and its catch
+// ---------------------------------------------------------------------------
+
+test("install --codex --no-config: wires ~/.codex config.toml + hooks.json (idempotent)", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--codex", "--no-config"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Wired Codex governance/);
+
+    const cfgPath = join(home, ".codex", "config.toml");
+    const hooksPath = join(home, ".codex", "hooks.json");
+    assert.ok(existsSync(cfgPath), "config.toml written");
+    assert.ok(existsSync(hooksPath), "hooks.json written");
+
+    // codex_hooks enabled under [features]; PreToolUse entry routes Bash → the staged CAGIS gate.
+    const toml = readFileSync(cfgPath, "utf8");
+    assert.match(toml, /\[features\]/);
+    assert.match(toml, /codex_hooks = true/);
+    const hooks = readJson(hooksPath);
+    const pre = hooks.hooks.PreToolUse;
+    assert.equal(pre.length, 1, "exactly one CAGIS Codex PreToolUse entry");
+    assert.equal(pre[0].matcher, "^Bash$");
+    assert.match(pre[0].hooks[0].command, /CAGIS_SOURCE=codex node .*cagis-bin\.mjs.*hook approval/);
+
+    // Re-run → still exactly one entry, config.toml unchanged (idempotent refresh, no stacking).
+    const tomlBefore = readFileSync(cfgPath, "utf8");
+    const r2 = cli(["install", "--codex", "--no-config"], home);
+    assert.equal(r2.code, 0, r2.stderr);
+    assert.equal(readFileSync(cfgPath, "utf8"), tomlBefore, "config.toml stable on re-run");
+    assert.equal(readJson(hooksPath).hooks.PreToolUse.length, 1, "no duplicate Codex hook on re-run");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install --codex: an unparseable Codex config is a best-effort warning, not a failure", () => {
+  const home = makeHome();
+  try {
+    // [[features]] (array-of-tables) makes codexConfigWithHooks throw → wireCodex throws → the
+    // install catch logs a warning and keeps going (best-effort; never aborts the install).
+    const cdir = join(home, ".codex");
+    mkdirSync(cdir, { recursive: true });
+    writeFileSync(join(cdir, "config.toml"), "[[features]]\nname = \"x\"\n");
+
+    const r = cli(["install", "--codex", "--no-config"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Could not wire Codex/);
+    // The Claude side still wired regardless of the Codex failure.
+    assert.ok(existsSync(join(home, ".claude", "settings.json")), "settings.json still written");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// config — verified-OK path + registerEndpoint (needs a reachable server)
+// ---------------------------------------------------------------------------
+
+test("config against a reachable server verifies, registers the endpoint, exits 0", async () => {
+  const home = makeHome();
+  const { server, port, seen } = await startServer({ status: 200 });
+  try {
+    const url = `http://127.0.0.1:${port}`;
+    const r = await cliAsync(["config", "--url", url, "--token", "cagis_verifytok123"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /verified against the server/);
+    assert.match(r.stdout, /CAGIS is governing this machine/);
+    assert.match(r.stdout, /Restart Claude Code/);
+
+    // Verify hit /v1/capabilities, and the verified branch then registered via /v1/inventory.
+    const paths = seen.map((s) => s.url);
+    assert.ok(paths.includes("/v1/capabilities"), "capabilities verify call made");
+    assert.ok(paths.includes("/v1/inventory"), "registerEndpoint inventory call made");
+    // Both carried the bearer token.
+    for (const s of seen) assert.equal(s.auth, "Bearer cagis_verifytok123", `${s.url} bearer`);
+    // The inventory beacon posts device metadata only (no assets).
+    const inv = JSON.parse(seen.find((s) => s.url === "/v1/inventory").body);
+    assert.ok(inv.device && typeof inv.device.hostname === "string", "device metadata sent");
+    assert.deepEqual(inv.assets, [], "no assets in the endpoint registration");
+
+    // Config persisted with the verified creds.
+    const cfg = readJson(join(home, ".cagis", "config.json"));
+    assert.equal(cfg.apiBase, url);
+    assert.equal(cfg.token, "cagis_verifytok123");
+  } finally {
+    await stop(server);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("config against a server that returns 5xx warns and exits 1 (non-interactive)", async () => {
+  const home = makeHome();
+  const { server, port, seen } = await startServer({ status: 503 });
+  try {
+    const url = `http://127.0.0.1:${port}`;
+    const r = await cliAsync(["config", "--url", url, "--token", "cagis_badtok"], home);
+    // Non-OK verify + non-interactive ⇒ the caller must learn the endpoint is NOT governed → exit 1.
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stdout, /server returned HTTP 503/);
+    // It did NOT reach the verified branch, so no endpoint registration was attempted.
+    assert.ok(!seen.some((s) => s.url === "/v1/inventory"), "no registration on a failed verify");
+    // But the config was still written to disk before verification (server/token saved for retry).
+    const cfg = readJson(join(home, ".cagis", "config.json"));
+    assert.equal(cfg.token, "cagis_badtok");
+  } finally {
+    await stop(server);
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -16,7 +16,9 @@ function loadCfg() {
 }
 const CFG = loadCfg();
 const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
-const URL = process.env.CAGIS_INVENTORY_URL || (BASE && `${BASE}/v1/inventory`) || "http://127.0.0.1:8091/v1/inventory";
+// NOTE: named INVENTORY_URL, not `URL` — a module-scope `const URL` would shadow the global URL
+// constructor, breaking scrubUrl()'s `new URL()` (credentials would then leak past the regex fallback).
+const INVENTORY_URL = process.env.CAGIS_INVENTORY_URL || (BASE && `${BASE}/v1/inventory`) || "http://127.0.0.1:8091/v1/inventory";
 const POLICY_URL = process.env.CAGIS_DLP_POLICY_URL || (BASE && `${BASE}/v1/dlp/policy`) || "http://127.0.0.1:8091/v1/dlp/policy";
 const CAPS_URL = process.env.CAGIS_CAPS_URL || (BASE && `${BASE}/v1/capabilities`) || "http://127.0.0.1:8091/v1/capabilities";
 const PERMS_URL = process.env.CAGIS_PERMS_URL || (BASE && `${BASE}/v1/permissions`) || "http://127.0.0.1:8091/v1/permissions";
@@ -279,7 +281,7 @@ function main() {
         if (capEnabled(caps, "inventory")) {
           const c = new AbortController();
           const t = setTimeout(() => c.abort(), 8000);
-          fetch(URL, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(payload), signal: c.signal })
+          fetch(INVENTORY_URL, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(payload), signal: c.signal })
             .catch(() => {}).finally(() => clearTimeout(t));
         }
 
