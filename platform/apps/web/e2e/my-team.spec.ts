@@ -62,4 +62,42 @@ test.describe("my team", () => {
     await page.goto("/dashboard/my-team");
     await expect(page.getByText(/don't lead any team/i)).toBeVisible();
   });
+
+  test("hides Team spend + LLM routing when the LLM gateway is disabled (no routing/budget, no spend)", async ({ page }) => {
+    await signIn(page, { username: "lead", role: "member", plan: "team", leadsTeams: true, leadsTeamIds: [{ id: "t1", name: "Payments" }] });
+    const noGateway = {
+      ...TEAM_MEMBERS,
+      team: {
+        id: "t1", name: "Payments", spendUsd: 0,
+        budget: { enabled: false, monthlyUsdLimit: null, perUserMonthlyUsdLimit: null, onExceed: "block", inherits: true },
+        routing: { enabled: false, primary: "", providers: [], hasOwnKey: false, inherits: true },
+        orgRoutingEnabled: false, orgBudgetEnabled: false,
+      },
+    };
+    await page.route("**/teams/t1/members**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(noGateway) }));
+    await page.goto("/dashboard/my-team");
+
+    await expect(page.getByRole("heading", { name: "My team" })).toBeVisible();
+    await expect(page.getByText("Members", { exact: true }).first()).toBeVisible(); // Members tile still shows
+    await expect(page.getByText("LLM routing")).toHaveCount(0);            // gateway feature hidden when off
+    await expect(page.getByText("Team spend (this month)")).toHaveCount(0); // no cost governance, no spend → hidden
+  });
+
+  test("still shows Team spend when the team inherits an org that HAS the gateway on", async ({ page }) => {
+    await signIn(page, { username: "lead", role: "member", plan: "team", leadsTeams: true, leadsTeamIds: [{ id: "t1", name: "Payments" }] });
+    const inheritsOrgGateway = {
+      ...TEAM_MEMBERS,
+      team: {
+        id: "t1", name: "Payments", spendUsd: 12,
+        budget: { enabled: false, monthlyUsdLimit: null, perUserMonthlyUsdLimit: null, onExceed: "block", inherits: true },
+        routing: { enabled: false, primary: "", providers: [], hasOwnKey: false, inherits: true },
+        orgRoutingEnabled: true, orgBudgetEnabled: true, // org runs the gateway → team inherits it
+      },
+    };
+    await page.route("**/teams/t1/members**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(inheritsOrgGateway) }));
+    await page.goto("/dashboard/my-team");
+    await expect(page.getByText("Team spend (this month)")).toBeVisible();
+    await expect(page.getByText("LLM routing")).toBeVisible();
+    await expect(page.getByText("Inherited")).toBeVisible(); // uses the org's routing
+  });
 });
