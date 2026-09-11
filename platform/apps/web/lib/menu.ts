@@ -24,6 +24,7 @@ export const MENU_GROUPS: MenuGroup[] = [
     { key: "my-team", href: "/dashboard/my-team", label: "Team overview", teamLead: true },
   ] },
   { label: "Security", items: [
+    { key: "insights", href: "/dashboard/insights", label: "Insights" },
     { key: "security-overview", href: "/dashboard/security-overview", label: "Overview" },
     { key: "threats", href: "/dashboard/threats", label: "Threats" },
     { key: "dlp", href: "/dashboard/dlp", label: "PII / DLP", children: [{ href: "/dashboard/dlp/detections", label: "Detections" }, { href: "/dashboard/dlp/bodies", label: "Forensic review" }] },
