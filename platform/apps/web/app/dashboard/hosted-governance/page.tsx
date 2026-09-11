@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { StatTile } from "@/components/ui/stat-tile";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { ShieldCheck, Eye, Lock, AlertTriangle } from "lucide-react";
 
 // Layer-1 (detective) + Layer-2 (MCP-gateway preventive) governance posture for the HOSTED
@@ -27,6 +28,12 @@ export default function HostedGovernancePage() {
     }).catch(() => setEngaged(null));
   }, []);
 
+  const navItems: PageNavItem[] = [
+    { id: "coverage", label: "What CAGIS can do" },
+    { id: "mcp-gateway", label: "MCP gateway" },
+    { id: "dlp-findings", label: "DLP findings" },
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -34,6 +41,8 @@ export default function HostedGovernancePage() {
         title="Hosted-surface governance"
         description="claude.ai · Chat · Cowork — surfaces with no client hook. Governed by visibility (detective) + the CAGIS MCP gateway (preventive, for MCP-routed tools)."
       />
+
+      <PageNav items={navItems} />
 
       {err && <div className="rounded-md bg-warning/10 text-amber-700 text-sm px-3 py-2">Some data needs an Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
 
@@ -61,7 +70,7 @@ export default function HostedGovernancePage() {
       </div>
 
       {/* What's gateable vs observable — set expectations honestly */}
-      <Card>
+      <Card id="coverage" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">What CAGIS can do on hosted surfaces</CardTitle>
           <CardDescription>These surfaces have no client hook — so the Claude Code real-time approval dialog isn&apos;t available. Coverage:</CardDescription>
@@ -74,7 +83,7 @@ export default function HostedGovernancePage() {
       </Card>
 
       {/* The MCP gateway — the preventive layer */}
-      <Card>
+      <Card id="mcp-gateway" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2"><Lock className="h-4 w-4" /> CAGIS MCP gateway <Badge variant="muted">connector</Badge></CardTitle>
           <CardDescription>Add as a custom connector in claude.ai/Cowork (Org settings → Connectors → Add custom connector). Tools that flow through it are gated by your org policy.</CardDescription>
@@ -86,7 +95,7 @@ export default function HostedGovernancePage() {
       </Card>
 
       {/* Recent hosted DLP findings */}
-      <Card>
+      <Card id="dlp-findings" className="scroll-mt-24">
         <CardHeader><CardTitle className="text-base">Recent hosted DLP findings</CardTitle><CardDescription>Detective — from claude.ai/Chat conversations via the Compliance API.</CardDescription></CardHeader>
         <CardContent className="p-0">
           {det?.rows?.length ? (

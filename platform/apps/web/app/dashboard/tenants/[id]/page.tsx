@@ -12,6 +12,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { Switch } from "@/components/ui/switch";
 import { MENU_CATALOG } from "@/lib/menu";
 import { cn } from "@/lib/utils";
@@ -85,6 +86,14 @@ export default function TenantDetailPage() {
   if (err) return <div className="space-y-4">{back}<div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div></div>;
   if (!org) return <div className="text-muted-foreground">Loading…</div>;
 
+  const navItems: PageNavItem[] = [
+    { id: "organization", label: "Organization" },
+    { id: "package", label: "Package" },
+    { id: "menu-visibility", label: "Menu visibility" },
+    { id: "policy", label: "Policy" },
+    { id: "members", label: "Members" },
+  ];
+
   return (
     <div className="space-y-6">
       {back}
@@ -94,8 +103,10 @@ export default function TenantDetailPage() {
         description={`${org.slug} · ${org.userCount} members · created ${new Date(org.createdAt).toLocaleDateString()}`}
       />
 
+      <PageNav items={navItems} />
+
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        <Card>
+        <Card id="organization" className="scroll-mt-24">
           <CardHeader><CardTitle className="text-base">Organization name</CardTitle><CardDescription>Rename this tenant.</CardDescription></CardHeader>
           <CardContent>
             <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
@@ -108,7 +119,7 @@ export default function TenantDetailPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="package" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base">Package</CardTitle>
             <CardDescription>The tier that sets this tenant&apos;s baseline features (functionality + menus). Manage tiers under <span className="font-medium">Packages</span>. The per-tenant settings below override the tier.</CardDescription>
@@ -125,7 +136,7 @@ export default function TenantDetailPage() {
         </Card>
       </div>
 
-      <Card>
+      <Card id="menu-visibility" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">Menu visibility</CardTitle>
           <CardDescription>Per-tenant override of what this tenant&apos;s users see — on top of the package tier{assignedPkg ? ` (${assignedPkg.name})` : ""}. A hidden menu doesn&apos;t render for anyone in the org (super admins always see everything, so you can&apos;t lock yourself out). Changes save immediately.</CardDescription>
@@ -150,12 +161,12 @@ export default function TenantDetailPage() {
         </CardContent>
       </Card>
 
-      <div>
+      <div id="policy" className="scroll-mt-24">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground mb-3">Policy</h2>
         <PolicyManager org={id} />
       </div>
 
-      <Card>
+      <Card id="members" className="scroll-mt-24">
         <CardHeader>
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-1.5">

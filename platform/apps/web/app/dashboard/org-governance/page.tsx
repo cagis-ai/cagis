@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { SsoManager } from "@/components/sso-manager";
 import { SamlManager } from "@/components/saml-manager";
 import { RefreshCw, ShieldCheck } from "lucide-react";
@@ -41,6 +42,12 @@ export default function OrgGovernancePage() {
   }
   useEffect(() => { load(); }, []);
 
+  const navItems: PageNavItem[] = [
+    { id: "sso", label: "Single sign-on" },
+    { id: "saml", label: "SAML" },
+    ...(gov?.configured ? [{ id: "effective-settings", label: "Effective settings" }, { id: "roles-groups", label: "Roles & groups" }] : []),
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -50,8 +57,10 @@ export default function OrgGovernancePage() {
         actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
       />
 
-      <SsoManager />
-      <SamlManager />
+      <PageNav items={navItems} />
+
+      <div id="sso" className="scroll-mt-24"><SsoManager /></div>
+      <div id="saml" className="scroll-mt-24"><SamlManager /></div>
 
       {err && <div className="rounded-lg bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       {loading && <div className="text-sm text-muted-foreground">Reading from the provider…</div>}
@@ -69,7 +78,7 @@ export default function OrgGovernancePage() {
             <div className="rounded-lg bg-warning/10 text-amber-700 text-xs px-3 py-2">Some sections couldn't be read (key scope): {Object.entries(gov.errors).map(([k, v]) => `${k} — ${v}`).join("; ")}</div>
           )}
 
-          <Card>
+          <Card id="effective-settings" className="scroll-mt-24">
             <CardHeader>
               <CardTitle className="text-base">Effective settings</CardTitle>
               <CardDescription>Enforced state — for attestation.</CardDescription>
@@ -87,7 +96,7 @@ export default function OrgGovernancePage() {
             </CardContent>
           </Card>
 
-          <div className="grid md:grid-cols-2 gap-4">
+          <div id="roles-groups" className="scroll-mt-24 grid md:grid-cols-2 gap-4">
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Roles</CardTitle>

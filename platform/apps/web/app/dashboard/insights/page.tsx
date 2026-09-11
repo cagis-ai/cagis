@@ -4,6 +4,7 @@ import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { StatTile } from "@/components/ui/stat-tile";
 import { CalendarHeatmap } from "@/components/charts/heatmap";
 import { Donut } from "@/components/charts/donut";
@@ -90,6 +91,12 @@ export default function InsightsPage() {
   const sev = p.threats.bySeverity || {};
   const riskTotal = p.risk.low + p.risk.medium + p.risk.high;
   const spendTrend = (usage?.timeseries || []).map((t) => ({ label: new Date(t.day).toLocaleDateString(undefined, { month: "numeric", day: "numeric" }), value: t.costUsd || 0 }));
+  const navItems: PageNavItem[] = [
+    { id: "activity-heatmap", label: "Activity heatmap" },
+    { id: "breakdowns", label: "Breakdowns" },
+    { id: "trends", label: "Trends" },
+    { id: "rankings", label: "Rankings" },
+  ];
 
   return (
     <div className="space-y-6">
@@ -104,6 +111,8 @@ export default function InsightsPage() {
           <Button variant="outline" size="sm" onClick={load} disabled={loading}><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh</Button>
         </div>
       </div>
+
+      <PageNav items={navItems} />
 
       {/* Hero numbers */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -120,7 +129,7 @@ export default function InsightsPage() {
       </div>
 
       {/* Activity heatmap */}
-      <Card>
+      <Card id="activity-heatmap" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">Activity heatmap</CardTitle>
           <CardDescription>Governed agent actions per day — darker = busier. Hover a day for the count.</CardDescription>
@@ -132,7 +141,7 @@ export default function InsightsPage() {
       </Card>
 
       {/* Donuts */}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div id="breakdowns" className="grid gap-4 md:grid-cols-3 scroll-mt-24">
         <Card>
           <CardHeader><CardTitle className="text-base">Decision mix</CardTitle><CardDescription>How gated actions resolved.</CardDescription></CardHeader>
           <CardContent><Donut size={104} centerValue={fmt(p.decisions.total)} centerLabel="actions" segments={[
@@ -161,7 +170,7 @@ export default function InsightsPage() {
       </div>
 
       {/* Trends */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div id="trends" className="grid gap-4 lg:grid-cols-2 scroll-mt-24">
         <Card>
           <CardHeader><CardTitle className="text-base">Decisions over time</CardTitle><CardDescription>Allowed · held for review · blocked, per day.</CardDescription></CardHeader>
           <CardContent><StackedTrend data={d.decisionsByDay} format={fmt}
@@ -181,7 +190,7 @@ export default function InsightsPage() {
       </div>
 
       {/* Top-N rankings */}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div id="rankings" className="grid gap-4 md:grid-cols-3 scroll-mt-24">
         <Card>
           <CardHeader><CardTitle className="text-base">Most-blocked tools</CardTitle><CardDescription>Where denials concentrate.</CardDescription></CardHeader>
           <CardContent><BarList empty="No blocked actions this period." rows={(d.topBlockedTools || []).slice(0, 6).map((t) => ({ label: t.tool, value: t.count }))} /></CardContent>
