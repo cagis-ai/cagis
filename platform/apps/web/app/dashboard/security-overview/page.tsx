@@ -12,7 +12,7 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StackedTrend } from "@/components/charts/stacked-trend";
 import {
   ShieldCheck, RefreshCw, Ban, Eye, KeyRound, ScrollText, Fingerprint,
-  AlertTriangle, CheckCircle2, ShieldAlert, Loader2, FileCheck2,
+  AlertTriangle, CheckCircle2, ShieldAlert, Loader2, FileCheck2, ChevronRight,
 } from "lucide-react";
 
 const RANGES = [7, 30, 90];
@@ -117,6 +117,25 @@ export default function SecurityOverviewPage() {
   const fromISO = new Date(Date.now() - (d.window.days || 30) * 86400000).toISOString();
   const win = `in the last ${d.window.days} days`;
 
+  // "Needs attention" — every active problem across the posture, folded into ONE intuitive, prioritized
+  // list (critical first). Built entirely from data already loaded; each item links to its underlying rows.
+  const DRILL = {
+    threats: { title: "Threats & injections", description: `Prompt-injection + MCP findings ${win}`, path: `/security/findings?from=${fromISO}&pageSize=50`, columns: FINDING_COLS, viewAllHref: "/dashboard/threats", viewAllLabel: "Open Threats" },
+    secrets: { title: "Secrets caught", description: "Secret detections (metadata only — values never leave the endpoint)", path: `/detections?category=secret&pageSize=50`, columns: DETECTION_COLS, viewAllHref: "/dashboard/dlp/detections", viewAllLabel: "Open Detections" },
+    highRisk: { title: "High-risk actions", description: `Actions the policy scored high-risk ${win}`, path: `/approvals?risk=high&from=${fromISO}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" },
+  };
+  const critThreats = (sev.critical || 0) + (sev.high || 0);
+  const alerts: { sev: "critical" | "warning"; icon: any; title: string; detail: string; onClick?: () => void }[] = [];
+  if (p.killSwitch.armed) alerts.push({ sev: "critical", icon: ShieldAlert, title: "Emergency stop is armed", detail: `Every agent action is denied org-wide.${p.killSwitch.reason ? ` Reason: ${p.killSwitch.reason}.` : ""}${p.killSwitch.at ? ` Since ${new Date(p.killSwitch.at).toLocaleString()}.` : ""}` });
+  if (decChain && decChain.ok === false) alerts.push({ sev: "critical", icon: Fingerprint, title: "Decision-log tamper detected", detail: decChain.reason || "The agent decision chain failed verification." });
+  if (cfgChain && cfgChain.ok === false) alerts.push({ sev: "critical", icon: Fingerprint, title: "Config-audit tamper detected", detail: cfgChain.reason || "The config-change chain failed verification." });
+  if (gate && gate.users.ungoverned > 0) alerts.push({ sev: "critical", icon: AlertTriangle, title: `${fmt(gate.users.ungoverned)} ungoverned ${gate.users.ungoverned === 1 ? "user" : "users"}`, detail: "Agents running outside the gate — a possible bypass. See Gate coverage below." });
+  if (p.threats.total > 0) alerts.push({ sev: critThreats > 0 ? "critical" : "warning", icon: ShieldAlert, title: `${fmt(p.threats.total)} threat${p.threats.total === 1 ? "" : "s"} & injection${p.threats.total === 1 ? "" : "s"}`, detail: `${fmt(p.threats.injection)} prompt-injection · ${fmt(p.threats.mcp)} MCP${critThreats > 0 ? ` · ${fmt(critThreats)} high/critical` : ""} ${win}.`, onClick: () => setDrill(DRILL.threats) });
+  if (p.dlp.secrets > 0) alerts.push({ sev: "warning", icon: KeyRound, title: `${fmt(p.dlp.secrets)} secret${p.dlp.secrets === 1 ? "" : "s"} caught`, detail: `Credentials / keys / tokens detected in agent traffic ${win}.`, onClick: () => setDrill(DRILL.secrets) });
+  if (p.risk.high > 0) alerts.push({ sev: "warning", icon: AlertTriangle, title: `${fmt(p.risk.high)} high-risk action${p.risk.high === 1 ? "" : "s"}`, detail: `Actions the policy scored high-risk ${win}.`, onClick: () => setDrill(DRILL.highRisk) });
+  if (gate && gate.coveragePct < 60) alerts.push({ sev: "warning", icon: ShieldAlert, title: `Gate coverage is ${gate.coveragePct}%`, detail: "Some active agents may not be running through CAGIS." });
+  alerts.sort((a, b) => (a.sev === b.sev ? 0 : a.sev === "critical" ? -1 : 1));
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -136,17 +155,46 @@ export default function SecurityOverviewPage() {
         </div>
       </div>
 
-      {/* Emergency stop banner */}
-      {p.killSwitch.armed && (
-        <div className="flex items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-destructive">
-          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
-          <div className="text-sm">
-            <span className="font-semibold">Emergency stop is ARMED</span> — every agent action is being denied org-wide.
-            {p.killSwitch.reason ? <span className="opacity-80"> Reason: {p.killSwitch.reason}.</span> : null}
-            {p.killSwitch.at ? <span className="opacity-70"> Since {new Date(p.killSwitch.at).toLocaleString()}.</span> : null}
+      {/* Needs attention — the single, prioritized "what's wrong right now" panel. */}
+      <Card>
+        <CardHeader className="flex-row items-center justify-between space-y-0">
+          <div>
+            <CardTitle className="flex items-center gap-2 text-base"><AlertTriangle className="h-4 w-4" /> Needs attention</CardTitle>
+            <CardDescription>{alerts.length ? `${alerts.length} active alert${alerts.length === 1 ? "" : "s"} — most urgent first. Click one to see the underlying activity.` : `Your governance posture ${win}.`}</CardDescription>
           </div>
-        </div>
-      )}
+          {alerts.length > 0 && <Badge variant={alerts.some((a) => a.sev === "critical") ? "destructive" : "warning"}>{alerts.length}</Badge>}
+        </CardHeader>
+        <CardContent className={alerts.length ? "space-y-2" : ""}>
+          {alerts.length === 0 ? (
+            <div className="flex items-center gap-2 rounded-lg border border-success/25 bg-success/5 px-3 py-2.5 text-sm text-success">
+              <CheckCircle2 className="h-4 w-4 shrink-0" /> All clear — every active agent is governed, and no threats, secrets, high-risk actions or tamper were detected {win}.
+            </div>
+          ) : alerts.map((a, i) => {
+            const Icon = a.icon;
+            const crit = a.sev === "critical";
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={a.onClick}
+                disabled={!a.onClick}
+                className={cn(
+                  "flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left",
+                  crit ? "border-destructive/25 bg-destructive/5" : "border-warning/30 bg-warning/10",
+                  a.onClick ? cn("cursor-pointer transition-colors", crit ? "hover:bg-destructive/10" : "hover:bg-warning/15") : "cursor-default",
+                )}
+              >
+                <span className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-lg", crit ? "bg-destructive/10 text-destructive" : "bg-warning/15 text-amber-700")}><Icon className="h-4 w-4" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold">{a.title}</span>
+                  <span className="block text-xs text-muted-foreground">{a.detail}</span>
+                </span>
+                {a.onClick && <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />}
+              </button>
+            );
+          })}
+        </CardContent>
+      </Card>
 
       {/* Headline KPIs */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
