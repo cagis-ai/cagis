@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -49,20 +49,34 @@ export default function TenantsPage() {
         actions={<><Button onClick={() => setOpen(true)}><Plus className="h-4 w-4" /> New tenant</Button></>}
       />
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+
+      {/* All organizations — one titled card wrapping the roster table. */}
       <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Organizations</CardTitle>
+          <CardDescription>Every tenant on the platform, with its slug, member count and creation date. Open one to manage it.</CardDescription>
+        </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Name</TH><TH>Slug</TH><TH>Members</TH><TH>Created</TH><TH></TH></TR></THead>
+              <THead>
+                <TR className="border-y bg-muted/30">
+                  <TH>Name</TH>
+                  <TH>Slug</TH>
+                  <TH className="text-right">Members</TH>
+                  <TH>Created</TH>
+                  <TH className="text-right">Actions</TH>
+                </TR>
+              </THead>
               <TBody>
                 {orgs.map((o) => (
-                  <TR key={o.id}>
+                  <TR key={o.id} className="transition-colors hover:bg-muted/40">
                     <TD className="font-medium"><span className="flex items-center gap-2"><Building2 className="h-4 w-4 text-muted-foreground" />{o.name}</span></TD>
-                    <TD className="text-muted-foreground">{o.slug}</TD>
-                    <TD><Badge variant="muted">{o.userCount}</Badge></TD>
-                    <TD className="text-muted-foreground">{new Date(o.createdAt).toLocaleDateString()}</TD>
+                    <TD className="font-mono text-xs text-muted-foreground">{o.slug}</TD>
+                    <TD className="text-right"><Badge variant="muted">{o.userCount}</Badge></TD>
+                    <TD className="whitespace-nowrap text-muted-foreground">{new Date(o.createdAt).toLocaleDateString()}</TD>
                     <TD className="text-right">
                       <span className="flex justify-end gap-1">
                         <Button variant="outline" size="sm" onClick={() => router.push(`/dashboard/tenants/${o.id}`)}><Settings2 className="h-4 w-4" /> Manage</Button>
@@ -71,12 +85,13 @@ export default function TenantsPage() {
                     </TD>
                   </TR>
                 ))}
-                {orgs.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No tenants yet.</TD></TR>}
+                {orgs.length === 0 && <TR><TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No tenants yet.</TD></TR>}
               </TBody>
             </Table>
           )}
         </CardContent>
       </Card>
+
       <Dialog open={open} onClose={() => setOpen(false)} title="Create tenant" description="Creates the organization and its first tenant admin.">
         <form onSubmit={create} className="space-y-3">
           <div className="space-y-1.5"><Label>Organization name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus /></div>

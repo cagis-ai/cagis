@@ -1,6 +1,6 @@
 "use client";
 import { cn } from "@/lib/utils";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
@@ -54,15 +54,21 @@ export function MyUsageView({ data, days, onDays, onRefresh, loading, err }: { d
       </div>
 
       <Card>
-        <CardContent className="py-5">
-          <div className="mb-4 text-sm font-semibold">My daily spend <span className="font-normal text-muted-foreground">· last {days} days</span></div>
+        <CardHeader>
+          <CardTitle className="text-base">My daily spend</CardTitle>
+          <CardDescription>Estimated cost over the last {days} days.</CardDescription>
+        </CardHeader>
+        <CardContent>
           <TrendChart data={trend} format={usd} />
         </CardContent>
       </Card>
 
       <Card>
-        <CardContent className="py-5">
-          <div className="mb-4 text-sm font-semibold">My tokens by model</div>
+        <CardHeader>
+          <CardTitle className="text-base">My tokens by model</CardTitle>
+          <CardDescription>Which models your agent used this period, by token volume.</CardDescription>
+        </CardHeader>
+        <CardContent>
           {models.length === 0 ? (
             <div className="flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> No usage recorded for this period.</div>
           ) : (
@@ -70,7 +76,7 @@ export function MyUsageView({ data, days, onDays, onRefresh, loading, err }: { d
               {models.map(([model, tok]) => (
                 <div key={model} className="flex items-center gap-3 text-sm">
                   <span className="w-40 shrink-0 truncate font-medium" title={model}>{model}</span>
-                  <div className="h-2 flex-1 rounded-full bg-secondary"><div className="h-2 rounded-full bg-primary" style={{ width: `${maxTok ? (tok / maxTok) * 100 : 0}%` }} /></div>
+                  <div className="h-2 flex-1 rounded-full bg-muted"><div className="h-2 rounded-full bg-primary" style={{ width: `${maxTok ? (tok / maxTok) * 100 : 0}%` }} /></div>
                   <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">{fmt(tok)}</span>
                 </div>
               ))}

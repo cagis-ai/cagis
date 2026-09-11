@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { StatTile } from "@/components/ui/stat-tile";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { PageHeader } from "@/components/ui/page-header";
 import { ShieldCheck, Eye, Lock, AlertTriangle } from "lucide-react";
 
@@ -35,20 +37,27 @@ export default function HostedGovernancePage() {
 
       {err && <div className="rounded-md bg-warning/10 text-amber-700 text-sm px-3 py-2">Some data needs an Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
 
-      {/* Posture summary */}
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center gap-2 text-muted-foreground"><Eye className="h-4 w-4" /> DLP findings (detective)</CardTitle></CardHeader>
-          <CardContent><div className="text-2xl font-bold">{det?.total ?? "—"}</div><div className="text-xs text-muted-foreground">secrets/PII detected in hosted conversations</div></CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center gap-2 text-muted-foreground"><ShieldCheck className="h-4 w-4" /> Tracked users</CardTitle></CardHeader>
-          <CardContent><div className="text-2xl font-bold">{engaged ?? "—"}</div><div className="text-xs text-muted-foreground">claude.ai/Chat/Cowork via Analytics API</div></CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center gap-2 text-muted-foreground"><Lock className="h-4 w-4" /> Preventive (MCP gateway)</CardTitle></CardHeader>
-          <CardContent><div className="text-2xl font-bold">MCP-routed</div><div className="text-xs text-muted-foreground">tool calls gated by org policy</div></CardContent>
-        </Card>
+      {/* Posture summary — the three numbers that describe hosted-surface coverage. */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatTile
+          label="DLP findings (detective)"
+          icon={Eye}
+          value={det?.total ?? "—"}
+          sub="secrets/PII detected in hosted conversations"
+          tone={det?.total ? "warn" : "default"}
+        />
+        <StatTile
+          label="Tracked users"
+          icon={ShieldCheck}
+          value={engaged ?? "—"}
+          sub="claude.ai/Chat/Cowork via Analytics API"
+        />
+        <StatTile
+          label="Preventive (MCP gateway)"
+          icon={Lock}
+          value="MCP-routed"
+          sub="tool calls gated by org policy"
+        />
       </div>
 
       {/* What's gateable vs observable — set expectations honestly */}
@@ -58,9 +67,9 @@ export default function HostedGovernancePage() {
           <CardDescription>These surfaces have no client hook — so the Claude Code real-time approval dialog isn&apos;t available. Coverage:</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <div className="flex items-start gap-2"><Badge variant="success">Preventive</Badge><span><b>Tools routed through the CAGIS MCP gateway</b> — each call runs org policy before it proceeds.</span></div>
-          <div className="flex items-start gap-2"><Badge variant="primary">Detective</Badge><span><b>All activity</b> (prompts, conversations, cost, adoption) — ingested via the Compliance + Analytics APIs, DLP-scanned, audited, and alerted on.</span></div>
-          <div className="flex items-start gap-2"><Badge variant="destructive">Not gateable</Badge><span><b>Built-in tools</b> (web search, code execution, file handling, artifacts) — controlled by Anthropic; observable only, not approvable.</span></div>
+          <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2"><Badge variant="success">Preventive</Badge><span><b>Tools routed through the CAGIS MCP gateway</b> — each call runs org policy before it proceeds.</span></div>
+          <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2"><Badge variant="primary">Detective</Badge><span><b>All activity</b> (prompts, conversations, cost, adoption) — ingested via the Compliance + Analytics APIs, DLP-scanned, audited, and alerted on.</span></div>
+          <div className="flex items-start gap-2 rounded-lg border bg-muted/30 px-3 py-2"><Badge variant="destructive">Not gateable</Badge><span><b>Built-in tools</b> (web search, code execution, file handling, artifacts) — controlled by Anthropic; observable only, not approvable.</span></div>
         </CardContent>
       </Card>
 
@@ -71,7 +80,7 @@ export default function HostedGovernancePage() {
           <CardDescription>Add as a custom connector in claude.ai/Cowork (Org settings → Connectors → Add custom connector). Tools that flow through it are gated by your org policy.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <p className="flex items-start gap-2"><AlertTriangle className="h-4 w-4 mt-0.5 text-amber-600" /> Hosted tool calls time out (~60s claude.ai, ~4min Cowork), so the gateway returns its policy decision within that window.</p>
+          <p className="flex items-start gap-2 rounded-lg border bg-warning/10 px-3 py-2 text-amber-700"><AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" /> Hosted tool calls time out (~60s claude.ai, ~4min Cowork), so the gateway returns its policy decision within that window.</p>
           <p className="text-muted-foreground">Each user connects with their CAGIS agent token, so policy + approval are per-user. Setup: <code>platform/services/mcp-gateway</code>.</p>
         </CardContent>
       </Card>
@@ -79,18 +88,24 @@ export default function HostedGovernancePage() {
       {/* Recent hosted DLP findings */}
       <Card>
         <CardHeader><CardTitle className="text-base">Recent hosted DLP findings</CardTitle><CardDescription>Detective — from claude.ai/Chat conversations via the Compliance API.</CardDescription></CardHeader>
-        <CardContent>
+        <CardContent className="p-0">
           {det?.rows?.length ? (
-            <div className="space-y-1.5 text-sm">
-              {det.rows.slice(0, 5).map((r: any, i: number) => (
-                <div key={i} className="flex items-center justify-between border-b pb-1.5 last:border-0">
-                  <span className="font-mono">{r.detector}</span>
-                  <span className="text-muted-foreground text-xs">{r.source} · {r.action} · ×{r.count}{r.userEmail ? ` · ${r.userEmail}` : ""}</span>
-                </div>
-              ))}
-            </div>
+            <Table>
+              <THead><TR className="border-y bg-muted/30"><TH>Detector</TH><TH>Source</TH><TH>Action</TH><TH className="text-right">Count</TH><TH>User</TH></TR></THead>
+              <TBody>
+                {det.rows.slice(0, 5).map((r: any, i: number) => (
+                  <TR key={i} className="transition-colors hover:bg-muted/40">
+                    <TD className="font-mono">{r.detector}</TD>
+                    <TD className="text-muted-foreground">{r.source}</TD>
+                    <TD className="text-muted-foreground">{r.action}</TD>
+                    <TD className="text-right tabular-nums">×{r.count}</TD>
+                    <TD className="text-muted-foreground">{r.userEmail || "—"}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
           ) : (
-            <div className="text-sm text-muted-foreground">No findings yet (or connect the Compliance connector on the Connectors page).</div>
+            <div className="px-3 py-10 text-center text-sm text-muted-foreground">No findings yet (or connect the Compliance connector on the Connectors page).</div>
           )}
         </CardContent>
       </Card>
