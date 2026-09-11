@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import { RefreshCw, ChevronLeft, ChevronRight, ShieldAlert, Syringe, Plug } from "lucide-react";
 
@@ -67,63 +68,61 @@ export default function ThreatsPage() {
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Card><CardContent className="flex items-center gap-3 p-4">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Syringe className="h-5 w-5" /></div>
-          <div><div className="text-2xl font-bold tabular-nums">{s.injection}</div><div className="text-xs text-muted-foreground">Injection detections · 7d</div></div>
-        </CardContent></Card>
-        <Card><CardContent className="flex items-center gap-3 p-4">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Plug className="h-5 w-5" /></div>
-          <div><div className="text-2xl font-bold tabular-nums">{s.mcp}</div><div className="text-xs text-muted-foreground">MCP threats · 7d</div></div>
-        </CardContent></Card>
-        <Card><CardContent className="flex items-center gap-3 p-4">
-          <div className="grid h-9 w-9 place-items-center rounded-lg bg-destructive/10 text-destructive"><ShieldAlert className="h-5 w-5" /></div>
-          <div><div className="text-2xl font-bold tabular-nums">{s.high}</div><div className="text-xs text-muted-foreground">High / critical · 7d</div></div>
-        </CardContent></Card>
+      {/* KPIs — the three numbers a security owner checks first (trailing 7 days). */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatTile label="Injection detections" icon={Syringe} value={s.injection} sub="last 7 days" />
+        <StatTile label="MCP threats" icon={Plug} value={s.mcp} sub="last 7 days" />
+        <StatTile label="High / critical" icon={ShieldAlert} value={s.high} tone={s.high > 0 ? "warn" : "good"} sub={s.high > 0 ? "last 7 days" : "all clear"} />
       </div>
 
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
-          <Input type="date" value={f.from} onChange={(e) => set("from", e.target.value)} className="h-9 w-[150px]" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
-          <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Kind
-          <Select value={f.kind} onChange={(e) => set("kind", e.target.value)} className="h-9 w-[150px]"><option value="">All</option><option value="injection">Prompt injection</option><option value="mcp">MCP threat</option><option value="integrity">Integrity drift</option></Select>
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Severity
-          <Select value={f.severity} onChange={(e) => set("severity", e.target.value)} className="h-9 w-[130px]"><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></Select>
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
-          <Select value={f.employee} onChange={(e) => set("employee", e.target.value)} className="h-9 w-[160px]"><option value="">All</option>{data.facets.employees.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Surface
-          <Select value={f.surface} onChange={(e) => set("surface", e.target.value)} className="h-9 w-[170px]"><option value="">All</option>{data.facets.surfaces.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
-        </label>
-        {hasFilters && <Button variant="ghost" size="sm" onClick={() => { setPage(1); setF(EMPTY_F); }}>Clear</Button>}
-      </div>
-
+      {/* Findings — filter toolbar lives INSIDE the card header, directly above the table it scopes. */}
       <Card>
+        <CardHeader className="gap-4">
+          <div>
+            <CardTitle className="text-base">Findings</CardTitle>
+            <CardDescription>Detections raised across your org, newest first. Metadata only — the matched content is never stored.</CardDescription>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">From
+              <Input type="date" value={f.from} onChange={(e) => set("from", e.target.value)} className="h-9 w-[150px]" />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">To
+              <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Kind
+              <Select value={f.kind} onChange={(e) => set("kind", e.target.value)} className="h-9 w-[150px]"><option value="">All</option><option value="injection">Prompt injection</option><option value="mcp">MCP threat</option><option value="integrity">Integrity drift</option></Select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Severity
+              <Select value={f.severity} onChange={(e) => set("severity", e.target.value)} className="h-9 w-[130px]"><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></Select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Employee
+              <Select value={f.employee} onChange={(e) => set("employee", e.target.value)} className="h-9 w-[160px]"><option value="">All</option>{data.facets.employees.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Surface
+              <Select value={f.surface} onChange={(e) => set("surface", e.target.value)} className="h-9 w-[170px]"><option value="">All</option>{data.facets.surfaces.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
+            </label>
+            {hasFilters && <Button variant="ghost" size="sm" onClick={() => { setPage(1); setF(EMPTY_F); }} className="h-9">Clear</Button>}
+          </div>
+        </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>When</TH><TH>Employee</TH><TH>Kind</TH><TH>Surface</TH><TH>Rule</TH><TH>Severity</TH><TH>Detail</TH></TR></THead>
+              <THead><TR className="border-y bg-muted/30"><TH>When</TH><TH>Employee</TH><TH>Kind</TH><TH>Surface</TH><TH>Rule</TH><TH>Severity</TH><TH>Detail</TH></TR></THead>
               <TBody>
                 {data.rows.map((r) => (
-                  <TR key={r.id}>
-                    <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.ts).toLocaleString()}</TD>
+                  <TR key={r.id} className="transition-colors hover:bg-muted/40">
+                    <TD className="whitespace-nowrap text-muted-foreground">{new Date(r.ts).toLocaleString()}</TD>
                     <TD>{r.userEmail || "—"}</TD>
                     <TD><Badge variant={r.kind === "injection" ? "primary" : "warning"}>{KIND_LABEL[r.kind] || r.kind}</Badge></TD>
-                    <TD className="text-muted-foreground font-mono text-xs">{r.surface || "—"}</TD>
+                    <TD className="font-mono text-xs text-muted-foreground">{r.surface || "—"}</TD>
                     <TD className="font-medium">{r.ruleId}</TD>
                     <TD><Badge variant={sevVariant(r.severity)}>{r.severity}</Badge></TD>
-                    <TD className="text-muted-foreground max-w-[280px] truncate" title={detailOf(r)}>{detailOf(r) || "—"}</TD>
+                    <TD className="max-w-[280px] truncate text-muted-foreground" title={detailOf(r)}>{detailOf(r) || "—"}</TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={7} className="text-center text-muted-foreground py-8">No threats match these filters.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={7} className="py-10 text-center text-sm text-muted-foreground">No threats match these filters.</TD></TR>}
               </TBody>
             </Table>
           )}

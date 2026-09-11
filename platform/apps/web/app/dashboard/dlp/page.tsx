@@ -1,16 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import Link from "next/link";
-import { RefreshCw, ShieldCheck, Play, Plus, Trash2, ArrowRight } from "lucide-react";
+import { RefreshCw, ShieldCheck, Play, Plus, Trash2, ArrowRight, KeyRound, EyeOff, Wrench } from "lucide-react";
 
 type DetectorPolicy = { id: string; name: string; category: string; action: string; custom?: boolean };
 type Hit = { detector: string; category: string; count: number };
@@ -84,14 +85,45 @@ export default function DlpPage() {
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
+      {/* KPIs — coverage at a glance: how many detectors, how many cover secrets, how many are ignored
+          (a coverage gap), and how many the org added themselves. */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatTile label="Detectors" icon={ShieldCheck} value={detectors.length} sub="PII + secret patterns" />
+        <StatTile label="Secret detectors" icon={KeyRound} value={detectors.filter((d) => d.category === "secret").length} sub="keys, tokens, credentials" />
+        <StatTile label="Ignored" icon={EyeOff} value={detectors.filter((d) => d.action === "allow").length} tone={detectors.some((d) => d.action === "allow") ? "warn" : "good"} sub={detectors.some((d) => d.action === "allow") ? "not logged — coverage gap" : "all detectors act"} />
+        <StatTile label="Custom" icon={Wrench} value={detectors.filter((d) => d.custom).length} sub="org-defined detectors" />
+      </div>
+
+      {/* Detector policy — the add-custom form sits in the card header (below a divider), directly above
+          the table it feeds, so the controls and their result read as one unit. */}
       <Card>
+        <CardHeader className="gap-4">
+          <div>
+            <CardTitle className="text-base">Detector policy</CardTitle>
+            <CardDescription>What each detector does to prompts, tool outputs, and actions across your agents.</CardDescription>
+          </div>
+          <form onSubmit={addCustom} className="flex flex-wrap items-end gap-2 border-t pt-3">
+            <label className="flex min-w-[160px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">Custom detector name
+              <Input value={cd.name} onChange={(e) => setCd({ ...cd, name: e.target.value })} placeholder="e.g. Employee ID" className="h-9" required />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Type
+              <Select value={cd.category} onChange={(e) => setCd({ ...cd, category: e.target.value })} className="h-9 w-[120px]">
+                <option value="pii">pii</option>
+                <option value="secret">secret</option>
+              </Select>
+            </label>
+            <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">Regex pattern
+              <Input value={cd.pattern} onChange={(e) => setCd({ ...cd, pattern: e.target.value })} placeholder="EMP-\d{5}" className="h-9 font-mono" required />
+            </label>
+            <Button type="submit" size="sm" className="h-9" disabled={adding || !cd.name.trim() || !cd.pattern.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add"}</Button>
+          </form>
+        </CardHeader>
         <CardContent className="p-0">
-          <div className="flex items-center gap-2 px-4 pt-4 pb-2 text-sm font-medium"><ShieldCheck className="h-4 w-4" /> Detector policy</div>
           <Table>
-            <THead><TR className="border-b"><TH>Detector</TH><TH>Type</TH><TH>Action</TH><TH>What it does</TH><TH></TH></TR></THead>
+            <THead><TR className="border-y bg-muted/30"><TH>Detector</TH><TH>Type</TH><TH>Action</TH><TH>What it does</TH><TH></TH></TR></THead>
             <TBody>
               {detectors.map((d) => (
-                <TR key={d.id}>
+                <TR key={d.id} className="transition-colors hover:bg-muted/40">
                   <TD className="font-medium">{d.name}{d.custom && <Badge variant="primary" className="ml-2">custom</Badge>}</TD>
                   <TD><Badge variant={catVariant(d.category)}>{d.category}</Badge></TD>
                   <TD>
@@ -99,7 +131,7 @@ export default function DlpPage() {
                       value={d.action}
                       disabled={saving === d.id}
                       onChange={(e) => setAction(d.id, e.target.value)}
-                      className="h-8 rounded-md border bg-background px-2 text-sm capitalize"
+                      className="h-9 rounded-md border bg-background px-2 text-sm capitalize"
                     >
                       {OPTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
                     </select>
@@ -108,24 +140,22 @@ export default function DlpPage() {
                   <TD className="text-right">{d.custom && <Button variant="ghost" size="sm" onClick={() => removeCustom(d.id)} title="Delete custom detector"><Trash2 className="h-4 w-4 text-destructive" /></Button>}</TD>
                 </TR>
               ))}
-              {detectors.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No detectors loaded.</TD></TR>}
+              {detectors.length === 0 && <TR><TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No detectors loaded.</TD></TR>}
             </TBody>
           </Table>
-          <form onSubmit={addCustom} className="flex flex-wrap items-end gap-2 border-t px-4 py-3">
-            <div className="flex-1 min-w-[140px]"><label className="text-xs text-muted-foreground">Custom detector name</label><Input value={cd.name} onChange={(e) => setCd({ ...cd, name: e.target.value })} placeholder="e.g. Employee ID" className="h-8" required /></div>
-            <div><label className="text-xs text-muted-foreground">Type</label><Select value={cd.category} onChange={(e) => setCd({ ...cd, category: e.target.value })} className="h-8"><option value="pii">pii</option><option value="secret">secret</option></Select></div>
-            <div className="flex-1 min-w-[180px]"><label className="text-xs text-muted-foreground">Regex pattern</label><Input value={cd.pattern} onChange={(e) => setCd({ ...cd, pattern: e.target.value })} placeholder="EMP-\d{5}" className="h-8 font-mono" required /></div>
-            <Button type="submit" size="sm" disabled={adding || !cd.name.trim() || !cd.pattern.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add"}</Button>
-          </form>
-          <p className="px-4 pb-3 text-xs text-muted-foreground">
+          <p className="border-t px-4 py-3 text-xs text-muted-foreground">
             Prompts can only be blocked or allowed (Claude Code can't rewrite a prompt) — so mask/redact/tokenize apply to <strong>tool output</strong>; on a prompt they log. Changes apply to each machine on its next session.
           </p>
         </CardContent>
       </Card>
 
+      {/* Test a detector — paste text and see which detectors match, without leaving the config page. */}
       <Card>
-        <CardContent className="py-5 space-y-3">
-          <div className="text-sm font-medium">Test a detector</div>
+        <CardHeader>
+          <CardTitle className="text-base">Test a detector</CardTitle>
+          <CardDescription>Paste sample text to see which detectors would match — nothing is stored.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
           <Textarea rows={3} placeholder="Paste text to scan for PII / secrets…" value={text} onChange={(e) => setText(e.target.value)} />
           <div className="flex items-center gap-3">
             <Button size="sm" onClick={scan} disabled={scanning || !text.trim()}><Play className="h-4 w-4" /> {scanning ? "Scanning…" : "Scan"}</Button>
