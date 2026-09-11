@@ -94,38 +94,51 @@ export default function TenantDetailPage() {
         description={`${org.slug} · ${org.userCount} members · created ${new Date(org.createdAt).toLocaleDateString()}`}
       />
 
-      <Card className="max-w-xl">
-        <CardHeader><CardTitle className="text-base">Organization name</CardTitle><CardDescription>Rename this tenant.</CardDescription></CardHeader>
-        <CardContent><div className="flex gap-2"><Input value={name} onChange={(e) => setName(e.target.value)} /><Button onClick={rename} disabled={savingName || name === org.name}>{savingName ? "Saving…" : "Save"}</Button></div></CardContent>
-      </Card>
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader><CardTitle className="text-base">Organization name</CardTitle><CardDescription>Rename this tenant.</CardDescription></CardHeader>
+          <CardContent>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              Display name
+              <div className="flex gap-2">
+                <Input value={name} onChange={(e) => setName(e.target.value)} className="h-9" />
+                <Button className="h-9 shrink-0" onClick={rename} disabled={savingName || name === org.name}>{savingName ? "Saving…" : "Save"}</Button>
+              </div>
+            </label>
+          </CardContent>
+        </Card>
 
-      <Card className="max-w-xl">
-        <CardHeader>
-          <CardTitle className="text-base">Package</CardTitle>
-          <CardDescription>The tier that sets this tenant&apos;s baseline features (functionality + menus). Manage tiers under <span className="font-medium">Packages</span>. The per-tenant settings below override the tier.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Select value={org.packageId || ""} disabled={savingPkg} onChange={(e) => assignPackage(e.target.value)} className="h-9 w-full sm:w-80">
-            <option value="">Default{packages.find((p) => p.isDefault) ? ` — ${packages.find((p) => p.isDefault).name}` : " (none configured — all features on)"}</option>
-            {packages.map((p) => <option key={p.id} value={p.id}>{p.name}{p.isDefault ? " (default)" : ""}</option>)}
-          </Select>
-        </CardContent>
-      </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Package</CardTitle>
+            <CardDescription>The tier that sets this tenant&apos;s baseline features (functionality + menus). Manage tiers under <span className="font-medium">Packages</span>. The per-tenant settings below override the tier.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              Assigned tier
+              <Select value={org.packageId || ""} disabled={savingPkg} onChange={(e) => assignPackage(e.target.value)} className="h-9 w-full sm:w-80">
+                <option value="">Default{packages.find((p) => p.isDefault) ? ` — ${packages.find((p) => p.isDefault).name}` : " (none configured — all features on)"}</option>
+                {packages.map((p) => <option key={p.id} value={p.id}>{p.name}{p.isDefault ? " (default)" : ""}</option>)}
+              </Select>
+            </label>
+          </CardContent>
+        </Card>
+      </div>
 
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Menu visibility</CardTitle>
           <CardDescription>Per-tenant override of what this tenant&apos;s users see — on top of the package tier{assignedPkg ? ` (${assignedPkg.name})` : ""}. A hidden menu doesn&apos;t render for anyone in the org (super admins always see everything, so you can&apos;t lock yourself out). Changes save immediately.</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-x-10 gap-y-5 sm:grid-cols-2">
+        <CardContent className="grid gap-x-10 gap-y-6 sm:grid-cols-2">
           {Object.entries(menuByGroup).map(([group, items]) => (
             <div key={group}>
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{group}</div>
-              <div className="space-y-2">
+              <div className="divide-y rounded-lg border bg-muted/30">
                 {items.map((it) => {
                   const visible = isVisible(it.key);
                   return (
-                    <div key={it.key} className="flex items-center justify-between gap-3">
+                    <div key={it.key} className="flex items-center justify-between gap-3 px-3 py-2">
                       <span className={cn("text-sm", !visible && "text-muted-foreground line-through")}>{it.label}</span>
                       <Switch checked={visible} disabled={savingMenu} onCheckedChange={(v) => toggleMenu(it.key, v)} />
                     </div>
@@ -143,18 +156,31 @@ export default function TenantDetailPage() {
       </div>
 
       <Card>
-        <div className="flex items-center justify-between p-6 pb-3">
-          <div><h3 className="font-semibold tracking-tight">Members</h3><p className="text-sm text-muted-foreground">Employees in this organization.</p></div>
-          <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add member</Button>
-        </div>
-        <CardContent className="p-0 pb-2">
+        <CardHeader>
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <CardTitle className="text-base">Members</CardTitle>
+              <CardDescription>Employees in this organization.</CardDescription>
+            </div>
+            <Button size="sm" className="shrink-0" onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add member</Button>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
           <Table>
-            <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Token</TH><TH>Last active</TH><TH></TH></TR></THead>
+            <THead>
+              <TR className="border-y bg-muted/30">
+                <TH>Username</TH>
+                <TH>Role</TH>
+                <TH>Token</TH>
+                <TH>Last active</TH>
+                <TH className="text-right">Actions</TH>
+              </TR>
+            </THead>
             <TBody>
               {members.map((u) => {
                 const la = lastActive(u.lastSeenAt);
                 return (
-                <TR key={u.id}>
+                <TR key={u.id} className="transition-colors hover:bg-muted/40">
                   <TD className="font-medium">{u.username}</TD>
                   <TD><Select value={u.role} onChange={(e) => changeRole(u, e.target.value)} className="h-8 w-32"><option value="member">member</option><option value="tenant_admin">admin</option></Select></TD>
                   <TD>{u.hasToken ? <Badge variant="primary">set</Badge> : <Badge variant="muted">none</Badge>}</TD>
@@ -168,7 +194,7 @@ export default function TenantDetailPage() {
                 </TR>
                 );
               })}
-              {members.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No members yet.</TD></TR>}
+              {members.length === 0 && <TR><TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No members yet.</TD></TR>}
             </TBody>
           </Table>
         </CardContent>
