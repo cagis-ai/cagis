@@ -10,6 +10,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { Plus, Trash2, Key, Pencil, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { lastActive } from "@/lib/last-active";
@@ -104,6 +105,12 @@ export default function TeamPage() {
     catch (e: any) { setPwErr(e.message); } finally { setPwSaving(false); }
   }
 
+  const navItems: PageNavItem[] = [
+    { id: "plan", label: "Plan" },
+    { id: "organization-capabilities", label: "Org capabilities" },
+    { id: "people", label: "People" },
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -112,10 +119,13 @@ export default function TeamPage() {
         description="Manage employees."
         actions={<><Button onClick={() => setAddOpen(true)}><Plus className="h-4 w-4" /> Add employee</Button></>}
       />
+
+      <PageNav items={navItems} />
+
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
       {/* Plan — the org-level switch that unlocks the Enterprise-gated dashboards. */}
-      <Card>
+      <Card id="plan" className="scroll-mt-24">
         <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between sm:space-y-0">
           <div className="space-y-1.5">
             <CardTitle className="text-base">Plan</CardTitle>
@@ -129,7 +139,7 @@ export default function TeamPage() {
       </Card>
 
       {/* Organization capabilities — the master switches applied to every employee. */}
-      <Card>
+      <Card id="organization-capabilities" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">Organization capabilities</CardTitle>
           <CardDescription>Off here = off for everyone, and hidden from the per-employee toggles below.</CardDescription>
@@ -157,7 +167,7 @@ export default function TeamPage() {
       </Card>
 
       {/* People — everyone in the org, their role, capabilities and last activity. */}
-      <Card>
+      <Card id="people" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">People</CardTitle>
           <CardDescription>Employees in your organization. Change a role inline, toggle per-employee capabilities, or manage credentials.</CardDescription>

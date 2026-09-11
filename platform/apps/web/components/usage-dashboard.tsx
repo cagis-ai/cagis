@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { TrendChart } from "@/components/charts/trend-chart";
 import { Donut } from "@/components/charts/donut";
 import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info, TrendingDown, LineChart, Gauge, Scale, Layers, Armchair, Activity } from "lucide-react";
@@ -99,6 +100,16 @@ export function UsageDashboard({
       })
     : [];
 
+  const navItems: PageNavItem[] = [
+    { id: "daily-spend", label: "Daily spend" },
+    ...(value && value.hasData ? [{ id: "value-indicators", label: "Value indicators" }] : []),
+    { id: "roi", label: "ROI" },
+    { id: "tokens-by-model", label: "Tokens by model" },
+    { id: "spend-by-developer", label: "Spend by developer" },
+    ...(seats && seats.assigned > 0 ? [{ id: "seat-right-sizing", label: "Seat right-sizing" }] : []),
+    ...(engagement && engagement.provisioned > 0 ? [{ id: "user-engagement", label: "User engagement" }] : []),
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader icon={DollarSign} title="Usage & cost" description="Token spend, trend, and per-developer breakdown across your org's AI agents." actions={
@@ -118,6 +129,8 @@ export function UsageDashboard({
         </>
       } />
 
+      <PageNav items={navItems} />
+
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
       {/* KPIs — the five numbers a cost owner scans first. */}
@@ -134,7 +147,7 @@ export function UsageDashboard({
         <StatTile label="Output tokens" icon={ArrowUpFromLine} value={loading ? "…" : fmt(summary.outputTokens)} />
       </div>
 
-      <Card>
+      <Card id="daily-spend" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2"><LineChart className="h-4 w-4 text-muted-foreground" /> Daily spend</CardTitle>
           <CardDescription>Token cost per day over the last {days} days.</CardDescription>
@@ -145,7 +158,7 @@ export function UsageDashboard({
       </Card>
 
       {value && value.hasData && (
-        <Card>
+        <Card id="value-indicators" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Gauge className="h-4 w-4 text-muted-foreground" /> Value indicators</CardTitle>
             <CardDescription>Directional signals from Claude Code analytics — read them together, not in isolation.</CardDescription>
@@ -169,7 +182,7 @@ export function UsageDashboard({
         </Card>
       )}
 
-      <Card>
+      <Card id="roi" className="scroll-mt-24">
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -241,7 +254,7 @@ export function UsageDashboard({
       </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card>
+        <Card id="tokens-by-model" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Layers className="h-4 w-4 text-muted-foreground" /> Tokens by model</CardTitle>
             <CardDescription>Total tokens consumed per model this period.</CardDescription>
@@ -265,7 +278,7 @@ export function UsageDashboard({
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="spend-by-developer" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4 text-muted-foreground" /> Spend by developer</CardTitle>
             <CardDescription>Top developers by attributed cost this period.</CardDescription>
@@ -302,7 +315,7 @@ export function UsageDashboard({
       </div>
 
       {seats && seats.assigned > 0 && (
-        <Card>
+        <Card id="seat-right-sizing" className="scroll-mt-24">
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -386,7 +399,7 @@ export function UsageDashboard({
       {/* User engagement — idle / light / moderate / heavy classification with per-user token + cost
           metrics. First-party (usage_events from OTLP + gateway), so it works on any plan. */}
       {engagement && engagement.provisioned > 0 && (
-        <Card>
+        <Card id="user-engagement" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Activity className="h-4 w-4 text-muted-foreground" /> User engagement</CardTitle>
             <CardDescription>How much each person uses their agent, last {engagement.window.days}d.</CardDescription>

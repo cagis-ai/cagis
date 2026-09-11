@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { CalendarHeatmap } from "@/components/charts/heatmap";
 import { RefreshCw, TrendingUp, Users, Activity, CalendarDays, CalendarRange, Sparkles } from "lucide-react";
 
@@ -36,6 +37,14 @@ export default function AdoptionPage() {
 
   const l = data.latest;
 
+  const navItems: PageNavItem[] = [
+    ...(data.rows.length > 0 ? [{ id: "activity-heatmap", label: "Activity heatmap" }] : []),
+    { id: "daily-engagement", label: "Daily engagement" },
+    { id: "per-employee", label: "Per-employee" },
+    ...(breakdowns?.configured ? [{ id: "breakdowns", label: "Breakdowns" }] : []),
+    ...(breakdowns?.configured === false && firstParty ? [{ id: "skill-plugin-adoption", label: "Skill & plugin" }] : []),
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -44,6 +53,8 @@ export default function AdoptionPage() {
         description="Org-wide Claude engagement & adoption (Enterprise Analytics) — active users, seat adoption, Cowork. Aggregate counts, no per-person data."
         actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
       />
+
+      <PageNav items={navItems} />
 
       <div className="rounded-lg border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
         Configure the Analytics API key (claude.ai → Organization settings → API) under <Link href="/dashboard/connectors" className="underline">Connectors → Claude Enterprise analytics</Link>, then <b>Sync now</b>. Data starts 2026-01-01, finalized with a 3-day lag.
@@ -69,7 +80,7 @@ export default function AdoptionPage() {
       )}
 
       {data.rows.length > 0 && (
-        <Card>
+        <Card id="activity-heatmap" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base">Daily active — heatmap</CardTitle>
             <CardDescription>Daily active users per day — darker = more of the org active. Hover a day for the count.</CardDescription>
@@ -84,7 +95,7 @@ export default function AdoptionPage() {
         </Card>
       )}
 
-      <Card>
+      <Card id="daily-engagement" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">Daily engagement</CardTitle>
           <CardDescription>Assigned seats and daily / weekly / monthly active users, per finalized day.</CardDescription>
@@ -115,7 +126,7 @@ export default function AdoptionPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="per-employee" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4 text-muted-foreground" /> Per-employee activity</CardTitle>
           <CardDescription>Last 7 days · only employees with Hosted AI enabled.</CardDescription>
@@ -144,7 +155,7 @@ export default function AdoptionPage() {
       </Card>
 
       {breakdowns?.configured && (
-        <div className="grid gap-4 md:grid-cols-3">
+        <div id="breakdowns" className="scroll-mt-24 grid gap-4 md:grid-cols-3">
           <BreakdownCard title="Top skills" rows={breakdowns.skills} cols={["Skill", "Users"]} render={(s: any) => [s.name, nf(s.users)]} />
           <BreakdownCard title="Top connectors" rows={breakdowns.connectors} cols={["Connector", "Users"]} render={(s: any) => [s.name, nf(s.users)]} />
           <BreakdownCard title="Top chat projects" rows={breakdowns.projects} cols={["Project", "Msgs"]} render={(s: any) => [s.name, nf(s.messages)]} />
@@ -157,7 +168,7 @@ export default function AdoptionPage() {
           is still loading, and avoids mislabeling an Enterprise tenant if that call errors (breakdowns stays
           null → we simply don't render the "no Enterprise Analytics needed" section). */}
       {breakdowns?.configured === false && firstParty && (
-        <Card>
+        <Card id="skill-plugin-adoption" className="scroll-mt-24">
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>

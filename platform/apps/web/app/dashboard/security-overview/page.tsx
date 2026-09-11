@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { StatTile } from "@/components/ui/stat-tile";
 import { DrillDown, type DrillColumn } from "@/components/ui/drill-down";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
@@ -138,6 +139,17 @@ export default function SecurityOverviewPage() {
   if (gate && gate.coveragePct < 60) alerts.push({ sev: "warning", icon: ShieldAlert, title: `Gate coverage is ${gate.coveragePct}%`, detail: "Some active agents may not be running through CAGIS." });
   alerts.sort((a, b) => (a.sev === b.sev ? 0 : a.sev === "critical" ? -1 : 1));
 
+  const navItems: PageNavItem[] = [
+    { id: "needs-attention", label: "Needs attention" },
+    { id: "activity-heatmap", label: "Activity heatmap" },
+    { id: "decision-risk-mix", label: "Decision & risk mix" },
+    { id: "evidence-integrity", label: "Evidence integrity" },
+    ...(gate ? [{ id: "gate-coverage", label: "Gate coverage" }] : []),
+    { id: "detections-threats", label: "Detections & threats" },
+    { id: "top-risk", label: "Top-risk" },
+    ...(cov?.frameworks?.length ? [{ id: "compliance", label: "Compliance" }] : []),
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -157,8 +169,10 @@ export default function SecurityOverviewPage() {
         </div>
       </div>
 
+      <PageNav items={navItems} />
+
       {/* Needs attention — the single, prioritized "what's wrong right now" panel. */}
-      <Card>
+      <Card id="needs-attention" className="scroll-mt-24">
         <CardHeader className="flex-row items-center justify-between space-y-0">
           <div>
             <CardTitle className="flex items-center gap-2 text-base"><AlertTriangle className="h-4 w-4" /> Needs attention</CardTitle>
@@ -221,7 +235,7 @@ export default function SecurityOverviewPage() {
       </div>
 
       {/* At a glance — visual composition of the window: when agents were busy, and how actions + risk resolved. */}
-      <Card>
+      <Card id="activity-heatmap" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">Activity heatmap</CardTitle>
           <CardDescription>Governed agent actions per day over the window — darker = busier. Hover a day for the count.</CardDescription>
@@ -235,7 +249,7 @@ export default function SecurityOverviewPage() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div id="decision-risk-mix" className="grid gap-4 md:grid-cols-2 scroll-mt-24">
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Decision mix</CardTitle>
@@ -273,7 +287,7 @@ export default function SecurityOverviewPage() {
       </div>
 
       {/* Integrity + assurance */}
-      <Card>
+      <Card id="evidence-integrity" className="scroll-mt-24">
         <CardHeader className="flex-row items-center justify-between space-y-0">
           <div>
             <CardTitle className="flex items-center gap-2 text-base"><Fingerprint className="h-4 w-4" /> Evidence integrity</CardTitle>
@@ -291,7 +305,7 @@ export default function SecurityOverviewPage() {
 
       {/* Gate coverage (#3 — bypass detection) */}
       {gate ? (
-        <Card>
+        <Card id="gate-coverage" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base"><ShieldAlert className="h-4 w-4" /> Gate coverage</CardTitle>
             <CardDescription>Are agents actually running through CAGIS? A user active on the LLM gateway (or a session that ran) with no gate decisions is a possible bypass.</CardDescription>
@@ -343,7 +357,7 @@ export default function SecurityOverviewPage() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div id="detections-threats" className="grid gap-4 lg:grid-cols-2 scroll-mt-24">
         <Card>
           <CardHeader><CardTitle className="text-base">Data-loss detections</CardTitle>
             <CardDescription>Secrets & PII caught in agent inputs/outputs (metadata only — values never leave the endpoint).</CardDescription></CardHeader>
@@ -370,7 +384,7 @@ export default function SecurityOverviewPage() {
       </div>
 
       {/* Top-risk tables */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div id="top-risk" className="grid gap-4 lg:grid-cols-2 scroll-mt-24">
         <RankTable title="Most-blocked tools" empty="No blocked actions this period."
           rows={d.topBlockedTools.map((t) => ({ label: t.tool, value: t.count }))} valueLabel="Blocked"
           onRowClick={(label) => setDrill({ title: `Blocked: ${label}`, description: `Denied actions using ${label} ${win}`, path: `/approvals?status=deny&tool=${encodeURIComponent(label)}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} />
@@ -395,7 +409,7 @@ export default function SecurityOverviewPage() {
 
       {/* Compliance coverage */}
       {cov?.frameworks?.length ? (
-        <Card>
+        <Card id="compliance" className="scroll-mt-24">
           <CardHeader><CardTitle className="flex items-center gap-2 text-base"><FileCheck2 className="h-4 w-4" /> Compliance coverage</CardTitle>
             <CardDescription>Clauses each framework maps to that are backed by live CAGIS evidence. A control crosswalk, not a certification.</CardDescription></CardHeader>
           <CardContent className="grid gap-x-8 gap-y-4 sm:grid-cols-2">

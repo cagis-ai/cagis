@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
 import { X, Plus, Route } from "lucide-react";
 
 type Provider = { type?: string; baseUrl?: string; hasKey?: boolean };
@@ -88,14 +89,27 @@ export default function RoutingPage() {
     setP({ ...p, aliases });
   }
 
+  const navItems: PageNavItem[] = [
+    { id: "scope", label: "Editing policy" },
+    ...(!loading ? [
+      { id: "routing-status", label: "Status" },
+      { id: "providers", label: "Providers" },
+      { id: "fallback", label: "Primary & fallback" },
+      { id: "aliases", label: "Model aliases" },
+      { id: "connect", label: "Connect a tool" },
+    ] : []),
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader icon={Route} title="LLM routing" description="Opt-in model routing: passthrough to your primary provider, with automatic fallback when it's down or rate-limited. Set a policy for the whole org, a single team (its own key + budget = a cost center), or one developer — the gateway resolves the most-specific one per user (user → team → org)." />
 
+      <PageNav items={navItems} />
+
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
 
-      <Card>
+      <Card id="scope" className="scroll-mt-24">
         <CardHeader>
           <CardTitle className="text-base">Editing policy for</CardTitle>
           <CardDescription>Pick the level to configure. A team or developer inherits the level above until you save an override here; the gateway always applies the <b>most-specific</b> configured level for each developer.</CardDescription>
@@ -136,7 +150,7 @@ export default function RoutingPage() {
 
       {loading ? <div className="text-sm text-muted-foreground">Loading…</div> : (
         <>
-          <Card>
+          <Card id="routing-status" className="scroll-mt-24">
             <CardHeader>
               <CardTitle className="text-base flex items-center justify-between gap-3">
                 <span className="flex items-center gap-2">Routing {p.enabled ? <Badge variant="success">enabled</Badge> : <Badge variant="muted">off</Badge>}</span>
@@ -146,7 +160,7 @@ export default function RoutingPage() {
             </CardHeader>
           </Card>
 
-          <Card>
+          <Card id="providers" className="scroll-mt-24">
             <CardHeader>
               <CardTitle className="text-base">Providers</CardTitle>
               <CardDescription>Anthropic- or OpenAI-compatible endpoints (pick the type + base URL + key). Keys are stored AES-encrypted; leave a key blank to keep the saved one. <span className="text-muted-foreground">Bedrock/Vertex signing is coming (P2b).</span> <b>This is the only place a real provider key is entered</b> — developers point <code>ANTHROPIC_BASE_URL</code> at the gateway using their <b>CAGIS agent token</b> (never a real key), and the gateway swaps in the key you save here. Applies only to <b>API-key</b> sign-in; email/OAuth (Pro/Max) sessions don&apos;t route through the gateway.</CardDescription>
@@ -174,7 +188,7 @@ export default function RoutingPage() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="fallback" className="scroll-mt-24">
             <CardHeader>
               <CardTitle className="text-base">Primary &amp; fallback chain</CardTitle>
               <CardDescription>Primary serves every request; on 5xx / 429 / timeout it fails over down the fallback chain (in order). Keep fallbacks the <b>same model class</b> (e.g. another Anthropic endpoint) for resilience with no quality change.</CardDescription>
@@ -203,7 +217,7 @@ export default function RoutingPage() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="aliases" className="scroll-mt-24">
             <CardHeader>
               <CardTitle className="text-base">Cost optimization — model aliases</CardTitle>
               <CardDescription>Rewrite a requested model to a cheaper (or preferred) substitute before it reaches the provider — e.g. route <span className="font-mono">claude-opus-4-8</span> → <span className="font-mono">claude-haiku-4-5</span> for non-critical agents. Applied to every routed request. <span className="text-muted-foreground">Map a <b>real model id</b> to a cheaper one and the savings show up on the Usage dashboard.</span></CardDescription>
@@ -232,7 +246,7 @@ export default function RoutingPage() {
             <span className="text-xs text-muted-foreground">Provider keys encrypted at rest. Routing uses <b>metered API keys</b>, not a Claude subscription.</span>
           </div>
 
-          <Card>
+          <Card id="connect" className="scroll-mt-24">
             <CardHeader>
               <CardTitle className="text-base">Connect a coding tool</CardTitle>
               <CardDescription>Point your agent at the gateway with a CAGIS agent token — never a real provider key.</CardDescription>
