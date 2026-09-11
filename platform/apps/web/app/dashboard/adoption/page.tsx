@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
+import { CalendarHeatmap } from "@/components/charts/heatmap";
 import { RefreshCw, TrendingUp, Users, Activity, CalendarDays, CalendarRange, Sparkles } from "lucide-react";
 
 type Row = any;
@@ -65,6 +66,22 @@ export default function AdoptionPage() {
             <StatTile label="Cowork — monthly" icon={Sparkles} value={nf(l.coworkMau)} />
           </div>
         </section>
+      )}
+
+      {data.rows.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Daily active — heatmap</CardTitle>
+            <CardDescription>Daily active users per day — darker = more of the org active. Hover a day for the count.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CalendarHeatmap
+              unit="active users"
+              weeks={Math.min(26, Math.max(6, Math.ceil(data.rows.length / 7) + 1))}
+              data={data.rows.map((r: any) => ({ date: r.date, value: Number(r.dau) || 0 }))}
+            />
+          </CardContent>
+        </Card>
       )}
 
       <Card>

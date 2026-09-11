@@ -10,6 +10,7 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import { TrendChart } from "@/components/charts/trend-chart";
+import { Donut } from "@/components/charts/donut";
 import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info, TrendingDown, LineChart, Gauge, Scale, Layers, Armchair, Activity } from "lucide-react";
 
 export type UsageData = {
@@ -323,10 +324,15 @@ export function UsageDashboard({
               <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-destructive">{fmt(seats.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
             </div>
 
-            <div>
-              <div className="mb-1 text-xs text-muted-foreground">{seats.utilizationPct}% utilization</div>
-              <div className="h-2 rounded-full bg-secondary"><div className="h-2 rounded-full bg-primary" style={{ width: `${seats.utilizationPct}%` }} /></div>
-            </div>
+            <Donut
+              centerValue={`${seats.utilizationPct}%`}
+              centerLabel="utilized"
+              segments={[
+                { label: "Active", value: seats.active, color: "hsl(var(--success))" },
+                { label: `Light (≤${seats.lightMaxDays}d)`, value: seats.light, color: "hsl(var(--warning))" },
+                { label: "Idle", value: seats.idle, color: "hsl(var(--destructive))" },
+              ]}
+            />
 
             {(seats.idle > 0 || seats.light > 0) && (
               <div className="rounded-lg border bg-secondary/40 p-3">
