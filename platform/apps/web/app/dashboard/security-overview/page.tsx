@@ -10,6 +10,8 @@ import { StatTile } from "@/components/ui/stat-tile";
 import { DrillDown, type DrillColumn } from "@/components/ui/drill-down";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StackedTrend } from "@/components/charts/stacked-trend";
+import { CalendarHeatmap } from "@/components/charts/heatmap";
+import { Donut } from "@/components/charts/donut";
 import {
   ShieldCheck, RefreshCw, Ban, Eye, KeyRound, ScrollText, Fingerprint,
   AlertTriangle, CheckCircle2, ShieldAlert, Loader2, FileCheck2, ChevronRight,
@@ -216,6 +218,58 @@ export default function SecurityOverviewPage() {
         <StatTile label="High-risk actions" value={fmt(p.risk.high)} icon={AlertTriangle}
           tone={p.risk.high > 0 ? "warn" : "good"} sub={`${fmt(p.risk.medium)} medium · ${fmt(p.risk.low)} low`}
           onClick={() => setDrill({ title: "High-risk actions", description: `Actions the policy scored high-risk ${win}`, path: `/approvals?risk=high&from=${fromISO}&pageSize=50`, columns: APPROVAL_COLS, viewAllHref: "/dashboard/audit", viewAllLabel: "Open decision log" })} />
+      </div>
+
+      {/* At a glance — visual composition of the window: when agents were busy, and how actions + risk resolved. */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Activity heatmap</CardTitle>
+          <CardDescription>Governed agent actions per day over the window — darker = busier. Hover a day for the count.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <CalendarHeatmap
+            unit="actions"
+            weeks={Math.min(26, Math.max(5, Math.ceil((d.window.days || 30) / 7) + 1))}
+            data={d.decisionsByDay.map((x) => ({ date: x.day, value: (x.allow || 0) + (x.deny || 0) + (x.ask || 0) }))}
+          />
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Decision mix</CardTitle>
+            <CardDescription>How every gated action resolved {win}.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Donut
+              centerValue={fmt(p.decisions.total)}
+              centerLabel="actions"
+              segments={[
+                { label: "Allowed", value: p.decisions.allowed, color: "hsl(var(--success))" },
+                { label: "Held for review", value: p.decisions.review, color: "hsl(var(--warning))" },
+                { label: "Blocked", value: p.decisions.blocked, color: "hsl(var(--destructive))" },
+              ]}
+            />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Risk mix</CardTitle>
+            <CardDescription>Policy risk score across gated actions {win}.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Donut
+              centerValue={fmt(p.risk.low + p.risk.medium + p.risk.high)}
+              centerLabel="scored"
+              segments={[
+                { label: "Low", value: p.risk.low, color: "hsl(var(--muted-foreground))" },
+                { label: "Medium", value: p.risk.medium, color: "hsl(var(--warning))" },
+                { label: "High", value: p.risk.high, color: "hsl(var(--destructive))" },
+              ]}
+            />
+          </CardContent>
+        </Card>
       </div>
 
       {/* Integrity + assurance */}
