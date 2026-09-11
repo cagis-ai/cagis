@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { History } from "lucide-react";
@@ -38,33 +39,43 @@ export default function AuditLogPage() {
           <CardDescription>Newest first. Details are redacted metadata — never secret values.</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-left text-muted-foreground border-b">
-                <tr><th className="px-4 py-2 font-medium">When</th><th className="px-4 py-2 font-medium">Actor</th><th className="px-4 py-2 font-medium">Action</th><th className="px-4 py-2 font-medium">Target</th><th className="px-4 py-2 font-medium">Detail</th></tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">No changes recorded yet.</td></tr>}
-                {rows.map((r) => (
-                  <tr key={r.id} className="border-b last:border-0 align-top">
-                    <td className="px-4 py-2 whitespace-nowrap text-muted-foreground">{new Date(r.ts).toLocaleString()}</td>
-                    <td className="px-4 py-2 whitespace-nowrap">{r.actor || "—"}</td>
-                    <td className="px-4 py-2 whitespace-nowrap font-mono text-xs"><Badge variant="secondary">{r.action}</Badge></td>
-                    <td className="px-4 py-2 whitespace-nowrap font-mono text-xs text-muted-foreground">{r.resource || "—"}</td>
-                    <td className="px-4 py-2 font-mono text-xs text-muted-foreground max-w-md truncate">{r.detail ? JSON.stringify(r.detail) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table>
+            <THead>
+              <TR className="border-y bg-muted/30">
+                <TH>When</TH>
+                <TH>Actor</TH>
+                <TH>Action</TH>
+                <TH>Target</TH>
+                <TH>Detail</TH>
+              </TR>
+            </THead>
+            <TBody>
+              {rows.length === 0 && (
+                <TR>
+                  <TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No changes recorded yet.</TD>
+                </TR>
+              )}
+              {rows.map((r) => (
+                <TR key={r.id} className="align-top transition-colors hover:bg-muted/40">
+                  <TD className="whitespace-nowrap text-muted-foreground">{new Date(r.ts).toLocaleString()}</TD>
+                  <TD className="whitespace-nowrap">{r.actor || "—"}</TD>
+                  <TD className="whitespace-nowrap"><Badge variant="secondary">{r.action}</Badge></TD>
+                  <TD className="whitespace-nowrap font-mono text-xs text-muted-foreground">{r.resource || "—"}</TD>
+                  <TD className="max-w-md truncate font-mono text-xs text-muted-foreground" title={r.detail ? JSON.stringify(r.detail) : "—"}>{r.detail ? JSON.stringify(r.detail) : "—"}</TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
         </CardContent>
       </Card>
 
       {pages > 1 && (
-        <div className="flex items-center gap-3 text-sm">
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
-          <span className="text-muted-foreground">Page {page} of {pages}</span>
-          <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+        <div className="flex items-center justify-between text-sm text-muted-foreground">
+          <span>Page {page} of {pages}</span>
+          <span className="flex items-center gap-3">
+            <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+            <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+          </span>
         </div>
       )}
     </div>

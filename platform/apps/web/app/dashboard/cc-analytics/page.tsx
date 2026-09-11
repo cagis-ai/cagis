@@ -2,13 +2,14 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
+import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
-import { BarChart3, RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
+import { BarChart3, RefreshCw, ChevronLeft, ChevronRight, Users, Activity, Code, GitPullRequest, DollarSign } from "lucide-react";
 
 type Totals = { sessions: number; linesAdded: number; linesRemoved: number; commits: number; pullRequests: number; costUsd: number; developers: number };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; totals: Totals; facets: { employees: string[] } };
@@ -17,16 +18,6 @@ const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, totals: Z, face
 const EMPTY_F = { from: "", to: "", employee: "" };
 const nf = (n: number) => (n || 0).toLocaleString();
 const rate = (a: number, r: number) => (a + r > 0 ? Math.round((a / (a + r)) * 100) + "%" : "—");
-
-function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <Card><CardContent className="py-4">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="text-2xl font-bold tracking-tight">{value}</div>
-      {sub && <div className="text-xs text-muted-foreground mt-0.5">{sub}</div>}
-    </CardContent></Card>
-  );
-}
 
 export default function CcAnalyticsPage() {
   const [data, setData] = useState<Data>(EMPTY);
@@ -59,56 +50,61 @@ export default function CcAnalyticsPage() {
         actions={<Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
       />
 
-      <div className="rounded-md border bg-secondary/40 text-xs text-muted-foreground px-3 py-2">
-        Only employees with <b>Hosted AI</b> enabled are stored. Configure the Admin API key under <Link href="/dashboard/connectors" className="underline">Connectors → Claude Code analytics</Link>, then <b>Sync now</b>.
+      <div className="rounded-lg border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+        Only employees with <b>Hosted AI</b> enabled are stored. Configure the Admin API key under <Link href="/dashboard/connectors" className="text-primary underline">Connectors → Claude Code analytics</Link>, then <b>Sync now</b>.
       </div>
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Tile label="Developers" value={nf(t.developers)} />
-        <Tile label="Sessions" value={nf(t.sessions)} />
-        <Tile label="Lines of code" value={`+${nf(t.linesAdded)}`} sub={`−${nf(t.linesRemoved)} removed`} />
-        <Tile label="Commits / PRs" value={`${nf(t.commits)} / ${nf(t.pullRequests)}`} />
-      </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <Tile label="Estimated cost" value={`$${t.costUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} sub="for the filtered range" />
-      </div>
-
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
-          <Input type="date" value={f.from} onChange={(e) => set("from", e.target.value)} className="h-9 w-[150px]" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
-          <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
-          <Select value={f.employee} onChange={(e) => set("employee", e.target.value)} className="h-9 w-[180px]"><option value="">All</option>{data.facets.employees.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
-        </label>
-        {hasFilters && <Button variant="ghost" size="sm" onClick={() => { setPage(1); setF(EMPTY_F); }}>Clear</Button>}
+      {/* KPIs — the totals for the filtered range a productivity owner scans first. */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <StatTile label="Developers" icon={Users} value={nf(t.developers)} />
+        <StatTile label="Sessions" icon={Activity} value={nf(t.sessions)} />
+        <StatTile label="Lines of code" icon={Code} value={`+${nf(t.linesAdded)}`} sub={`−${nf(t.linesRemoved)} removed`} />
+        <StatTile label="Commits / PRs" icon={GitPullRequest} value={`${nf(t.commits)} / ${nf(t.pullRequests)}`} />
+        <StatTile label="Estimated cost" icon={DollarSign} value={`$${t.costUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} sub="for the filtered range" />
       </div>
 
+      {/* Daily activity — filter toolbar lives INSIDE the card header, directly above the table it scopes. */}
       <Card>
+        <CardHeader className="gap-4">
+          <div>
+            <CardTitle className="text-base">Daily activity</CardTitle>
+            <CardDescription>One row per developer per day — sessions, code changes, commits, tool acceptance and estimated cost.</CardDescription>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">From
+              <Input type="date" value={f.from} onChange={(e) => set("from", e.target.value)} className="h-9 w-[150px]" />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">To
+              <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Employee
+              <Select value={f.employee} onChange={(e) => set("employee", e.target.value)} className="h-9 w-[180px]"><option value="">All</option>{data.facets.employees.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
+            </label>
+            {hasFilters && <Button variant="ghost" size="sm" onClick={() => { setPage(1); setF(EMPTY_F); }} className="h-9">Clear</Button>}
+          </div>
+        </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Date</TH><TH>Employee</TH><TH>Sessions</TH><TH>Lines (+/−)</TH><TH>Commits</TH><TH>PRs</TH><TH>Tool accept</TH><TH>Cost</TH></TR></THead>
+              <THead><TR className="border-y bg-muted/30"><TH>Date</TH><TH>Employee</TH><TH className="text-right">Sessions</TH><TH className="text-right">Lines (+/−)</TH><TH className="text-right">Commits</TH><TH className="text-right">PRs</TH><TH className="text-right">Tool accept</TH><TH className="text-right">Cost</TH></TR></THead>
               <TBody>
                 {data.rows.map((r) => (
-                  <TR key={r.id}>
-                    <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.date).toLocaleDateString()}</TD>
+                  <TR key={r.id} className="transition-colors hover:bg-muted/40">
+                    <TD className="whitespace-nowrap text-muted-foreground">{new Date(r.date).toLocaleDateString()}</TD>
                     <TD>{r.actorEmail || "—"}</TD>
-                    <TD className="tabular-nums">{nf(r.numSessions)}</TD>
-                    <TD className="tabular-nums"><span className="text-success">+{nf(r.linesAdded)}</span> / <span className="text-destructive">−{nf(r.linesRemoved)}</span></TD>
-                    <TD className="tabular-nums">{nf(r.commits)}</TD>
-                    <TD className="tabular-nums">{nf(r.pullRequests)}</TD>
-                    <TD className="tabular-nums">{rate(r.toolAccepted, r.toolRejected)}</TD>
-                    <TD className="tabular-nums">${Number(r.costUsd || 0).toFixed(2)}</TD>
+                    <TD className="text-right tabular-nums">{nf(r.numSessions)}</TD>
+                    <TD className="text-right tabular-nums"><span className="text-success">+{nf(r.linesAdded)}</span> / <span className="text-destructive">−{nf(r.linesRemoved)}</span></TD>
+                    <TD className="text-right tabular-nums">{nf(r.commits)}</TD>
+                    <TD className="text-right tabular-nums">{nf(r.pullRequests)}</TD>
+                    <TD className="text-right tabular-nums">{rate(r.toolAccepted, r.toolRejected)}</TD>
+                    <TD className="text-right tabular-nums">${Number(r.costUsd || 0).toFixed(2)}</TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={8} className="text-center text-muted-foreground py-8">No Claude Code analytics yet. Add the connector, enable Hosted AI for employees, then Sync now.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={8} className="py-10 text-center text-sm text-muted-foreground">No Claude Code analytics yet. Add the connector, enable Hosted AI for employees, then Sync now.</TD></TR>}
               </TBody>
             </Table>
           )}

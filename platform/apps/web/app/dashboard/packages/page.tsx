@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Dialog } from "@/components/ui/dialog";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { MENU_CATALOG } from "@/lib/menu";
@@ -87,31 +88,63 @@ export default function PackagesPage() {
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {loading ? (
-          <div className="text-sm text-muted-foreground">Loading…</div>
-        ) : packages.length === 0 ? (
-          <Card className="md:col-span-2 lg:col-span-3"><CardContent className="py-10 text-center text-sm text-muted-foreground">No packages yet. Create a tier (e.g. Starter, Pro, Enterprise) and assign it to tenants.</CardContent></Card>
-        ) : packages.map((p) => (
-          <Card key={p.id} className="flex flex-col">
-            <CardContent className="py-4 space-y-3 flex-1">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold">{p.name}{p.isDefault && <Badge variant="primary"><Star className="h-3 w-3" /> Default</Badge>}</div>
-                <span className="text-xs text-muted-foreground">{p.assignedCount} tenant{p.assignedCount === 1 ? "" : "s"}</span>
-              </div>
-              <div className="space-y-1.5 text-xs">
-                <div className="text-muted-foreground">Disabled features: {disabledCaps(p).length ? disabledCaps(p).map((c) => CAP_LABELS[c] || c).join(", ") : <span className="text-emerald-600">none (all on)</span>}</div>
-                <div className="text-muted-foreground">Hidden menus: {hiddenMenus(p).length ? hiddenMenus(p).join(", ") : <span className="text-emerald-600">none</span>}</div>
-              </div>
-            </CardContent>
-            <div className="flex items-center gap-2 border-t px-4 py-2">
-              <Button variant="outline" size="sm" onClick={() => openEdit(p)}>Edit</Button>
-              {!p.isDefault && <Button variant="ghost" size="sm" onClick={() => makeDefault(p)}><Star className="h-3.5 w-3.5" /> Make default</Button>}
-              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => remove(p)} title="Delete"><Trash2 className="h-4 w-4 text-destructive" /></Button>
-            </div>
-          </Card>
-        ))}
-      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">All tiers</CardTitle>
+          <CardDescription>Each tier sets a baseline of features and menu visibility; per-tenant settings still override it.</CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+          ) : (
+            <Table>
+              <THead>
+                <TR className="border-y bg-muted/30">
+                  <TH>Package</TH>
+                  <TH className="text-right">Assigned</TH>
+                  <TH>Disabled features</TH>
+                  <TH>Hidden menus</TH>
+                  <TH className="text-right">Actions</TH>
+                </TR>
+              </THead>
+              <TBody>
+                {packages.length === 0 ? (
+                  <TR>
+                    <TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No packages yet. Create a tier (e.g. Starter, Pro, Enterprise) and assign it to tenants.</TD>
+                  </TR>
+                ) : packages.map((p) => (
+                  <TR key={p.id} className="transition-colors hover:bg-muted/40">
+                    <TD>
+                      <div className="flex items-center gap-2 font-medium">
+                        {p.name}
+                        {p.isDefault && <Badge variant="primary"><Star className="h-3 w-3" /> Default</Badge>}
+                      </div>
+                    </TD>
+                    <TD className="whitespace-nowrap text-right tabular-nums text-muted-foreground">{p.assignedCount} tenant{p.assignedCount === 1 ? "" : "s"}</TD>
+                    <TD>
+                      {disabledCaps(p).length ? (
+                        <div className="flex flex-wrap gap-1">{disabledCaps(p).map((c) => <Badge key={c} variant="muted">{CAP_LABELS[c] || c}</Badge>)}</div>
+                      ) : <span className="text-xs text-success">none (all on)</span>}
+                    </TD>
+                    <TD>
+                      {hiddenMenus(p).length ? (
+                        <div className="flex flex-wrap gap-1">{hiddenMenus(p).map((k) => <Badge key={k} variant="muted">{k}</Badge>)}</div>
+                      ) : <span className="text-xs text-success">none</span>}
+                    </TD>
+                    <TD className="text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <Button variant="outline" size="sm" onClick={() => openEdit(p)}>Edit</Button>
+                        {!p.isDefault && <Button variant="ghost" size="sm" onClick={() => makeDefault(p)}><Star className="h-3.5 w-3.5" /> Make default</Button>}
+                        <Button variant="ghost" size="sm" aria-label="Delete" title="Delete" onClick={() => remove(p)}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                      </div>
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
 
       <Dialog open={!!form} onClose={() => setForm(null)} title={form?.id ? "Edit package" : "New package"} description="A tier's baseline. Per-tenant settings still override it." className="max-w-2xl">
         {form && (
@@ -122,7 +155,7 @@ export default function PackagesPage() {
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Functionality (server-enforced)</div>
               <div className="grid gap-2 sm:grid-cols-2">
                 {caps.map((c) => (
-                  <div key={c} className="flex items-center justify-between gap-3">
+                  <div key={c} className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2">
                     <span className={form.capabilities[c] ? "text-sm" : "text-sm text-muted-foreground line-through"}>{CAP_LABELS[c] || c}</span>
                     <Switch checked={form.capabilities[c]} onCheckedChange={(v) => setForm({ ...form, capabilities: { ...form.capabilities, [c]: v } })} />
                   </div>

@@ -2,12 +2,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { PageHeader } from "@/components/ui/page-header";
 import { RefreshCw, Trash2, Plus, Cable, ArrowRight } from "lucide-react";
 
@@ -78,50 +79,67 @@ export default function ConnectorsPage() {
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
       {msg && <div className="rounded-md bg-success/10 text-success text-sm px-3 py-2">{msg}</div>}
 
-      <div className="space-y-3">
-        {list.map((c) => (
-          <Card key={c.id}>
-            <CardContent className="flex items-center justify-between py-4">
-              <div className="flex items-center gap-3">
-                <div className="rounded-lg bg-secondary p-2.5 text-muted-foreground"><Cable className="h-5 w-5" /></div>
-                <div>
-                  <div className="font-medium">{c.name} <Badge variant={statusVariant(c.status)} className="ml-1">{c.status}</Badge></div>
-                  <div className="text-xs text-muted-foreground">
-                    {c.provider} · {c.lastSyncAt ? `last synced ${new Date(c.lastSyncAt).toLocaleString()}` : "never synced"}
-                    {c.lastError && <span className="text-destructive" title={c.lastError}> · {c.lastError.slice(0, 220)}</span>}
-                  </div>
-                </div>
-              </div>
-              <div className="flex gap-1">
-                <Button variant="outline" size="sm" onClick={() => sync(c.id)} disabled={syncing === c.id}><RefreshCw className={"h-4 w-4 " + (syncing === c.id ? "animate-spin" : "")} /> {syncing === c.id ? "Syncing…" : "Sync now"}</Button>
-                <Button variant="ghost" size="sm" onClick={() => sync(c.id, true)} disabled={syncing === c.id} title="Re-pull the full 30-day window (ignore last sync)">Backfill</Button>
-                <Button variant="ghost" size="sm" onClick={() => remove(c.id)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-        {list.length === 0 && <p className="text-sm text-muted-foreground">No connectors yet. Add your Claude admin API key below to start syncing cost &amp; usage.</p>}
-      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Connected sources</CardTitle>
+          <CardDescription>Provider admin APIs CAGIS pulls cost &amp; usage from. Sync on demand or backfill the full window.</CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <THead><TR className="border-y bg-muted/30"><TH>Source</TH><TH>Provider</TH><TH>Last synced</TH><TH className="text-right">Actions</TH></TR></THead>
+            <TBody>
+              {list.map((c) => (
+                <TR key={c.id} className="transition-colors hover:bg-muted/40">
+                  <TD>
+                    <div className="flex items-start gap-3">
+                      <div className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground"><Cable className="h-4 w-4" /></div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-medium">{c.name} <Badge variant={statusVariant(c.status)}>{c.status}</Badge></div>
+                        {c.lastError && <div className="mt-0.5 text-xs text-destructive" title={c.lastError}>{c.lastError.slice(0, 220)}</div>}
+                      </div>
+                    </div>
+                  </TD>
+                  <TD className="text-muted-foreground">{c.provider}</TD>
+                  <TD className="whitespace-nowrap text-muted-foreground">{c.lastSyncAt ? `last synced ${new Date(c.lastSyncAt).toLocaleString()}` : "never synced"}</TD>
+                  <TD className="text-right">
+                    <div className="flex justify-end gap-1">
+                      <Button variant="outline" size="sm" onClick={() => sync(c.id)} disabled={syncing === c.id}><RefreshCw className={"h-4 w-4 " + (syncing === c.id ? "animate-spin" : "")} /> {syncing === c.id ? "Syncing…" : "Sync now"}</Button>
+                      <Button variant="ghost" size="sm" onClick={() => sync(c.id, true)} disabled={syncing === c.id} title="Re-pull the full 30-day window (ignore last sync)">Backfill</Button>
+                      <Button variant="ghost" size="sm" onClick={() => remove(c.id)} title="Remove"><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                    </div>
+                  </TD>
+                </TR>
+              ))}
+              {list.length === 0 && (
+                <TR><TD colSpan={4} className="py-10 text-center text-sm text-muted-foreground">No connectors yet. Add your Claude admin API key below to start syncing cost &amp; usage.</TD></TR>
+              )}
+            </TBody>
+          </Table>
+        </CardContent>
+      </Card>
 
       <Card>
-        <CardContent className="py-5">
+        <CardHeader>
+          <CardTitle className="text-base">Add connector</CardTitle>
+          <CardDescription>Connect a provider admin API key to start syncing. Encrypted at rest, never shown again.</CardDescription>
+        </CardHeader>
+        <CardContent>
           <form onSubmit={add} className="space-y-3">
-            <div className="text-sm font-medium">Add connector</div>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5"><Label>Type</Label>
-                <Select value={form.type} onChange={(e) => pickType(e.target.value)}>
+                <Select value={form.type} onChange={(e) => pickType(e.target.value)} className="h-9">
                   <option value="anthropic_admin">Claude — usage &amp; cost</option>
                   <option value="claude_code_analytics">Claude Code — analytics</option>
                   {enterprise && <option value="enterprise_analytics">Claude Enterprise — adoption</option>}
                   {enterprise && <option value="compliance_anthropic">Claude — activity / Compliance</option>}
                 </Select>
               </div>
-              <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="space-y-1.5"><Label>{TYPES[form.type].keyLabel}</Label><Input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={TYPES[form.type].placeholder} required className="font-mono" /></div>
+              <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="h-9" /></div>
+              <div className="space-y-1.5"><Label>{TYPES[form.type].keyLabel}</Label><Input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={TYPES[form.type].placeholder} required className="h-9 font-mono" /></div>
             </div>
             <p className="text-xs text-muted-foreground">{TYPES[form.type].help} Encrypted at rest, never shown again.</p>
             {!enterprise && <p className="text-xs text-muted-foreground">Enterprise connectors (Adoption, Compliance/Activity) are hidden on the Team plan. An admin can switch the tenant to Enterprise on the <Link href="/dashboard/team" className="underline">Team</Link> page once your org is upgraded.</p>}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 border-t pt-3">
               <Button type="submit" size="sm" disabled={adding || !form.apiKey.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add connector"}</Button>
               {(() => { const dest = form.type === "compliance_anthropic" ? { href: "/dashboard/activity", label: "Activity" } : form.type === "claude_code_analytics" ? { href: "/dashboard/cc-analytics", label: "Claude Code" } : form.type === "enterprise_analytics" ? { href: "/dashboard/adoption", label: "Adoption" } : { href: "/dashboard/usage", label: "Usage & cost" };
                 return <Link href={dest.href} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">View {dest.label} <ArrowRight className="h-3.5 w-3.5" /></Link>; })()}
