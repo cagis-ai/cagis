@@ -10,12 +10,40 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, HardDrive, Boxes, ShieldAlert, Search, X, Laptop, Activity } from "lucide-react";
+import { PageNav, type PageNavItem } from "@/components/ui/page-nav";
+import { DrillDown, type DrillColumn } from "@/components/ui/drill-down";
+import { RefreshCw, HardDrive, Boxes, ShieldAlert, Search, X, Laptop, Activity, ChevronRight } from "lucide-react";
 
 const riskVariant = (r: string) => (r === "high" ? "destructive" : r === "medium" ? "warning" : "muted");
 const TYPE_LABEL: Record<string, string> = { skill: "Skill", agent: "Agent", hook: "Hook", mcp_server: "MCP server", plugin: "Plugin", ai_app: "AI app" };
 const KIND_LABEL: Record<string, string> = { skill: "Skill", mcp: "Plugin/MCP", subagent: "Subagent" };
 const nf = (n: any) => Number(n || 0).toLocaleString();
+const dt = (v: any) => (v ? new Date(v).toLocaleDateString() : "—");
+
+// Column specs for the usage drill-downs (the rows a usage cell expands to via <DrillDown>).
+const USERS_OF_ASSET_COLS: DrillColumn[] = [
+  { header: "User", cell: (r) => <span className="font-medium">{r.user}</span> },
+  { header: "Runs", align: "right", cell: (r) => nf(r.invocations) },
+  { header: "Last used", align: "right", cell: (r) => dt(r.lastUsed) },
+];
+const ASSETS_OF_USER_COLS: DrillColumn[] = [
+  { header: "Kind", cell: (r) => <Badge variant="muted">{KIND_LABEL[r.kind] || r.kind}</Badge> },
+  { header: "Name", cell: (r) => <span className="font-medium">{r.name}</span> },
+  { header: "Runs", align: "right", cell: (r) => nf(r.invocations) },
+  { header: "Last used", align: "right", cell: (r) => dt(r.lastUsed) },
+];
+// KPI-strip drill-downs work off the in-memory rollup (no fetch) — a distinct list of assets, or users.
+const ASSET_LIST_COLS: DrillColumn[] = [
+  { header: "Name", cell: (r) => <span className="font-medium">{r.name}</span> },
+  { header: "Kind", cell: (r) => <Badge variant="muted">{KIND_LABEL[r.kind] || r.kind}</Badge> },
+  { header: "Runs", align: "right", cell: (r) => nf(r.invocations) },
+  { header: "Users", align: "right", cell: (r) => nf(r.users) },
+];
+const USER_LIST_COLS: DrillColumn[] = [
+  { header: "User", cell: (r) => <span className="font-medium">{r.user}</span> },
+  { header: "Runs", align: "right", cell: (r) => nf(r.invocations) },
+  { header: "Distinct assets", align: "right", cell: (r) => nf(r.distinctAssets) },
+];
 
 export default function InventoryPage() {
   const [devices, setDevices] = useState<any[]>([]);
@@ -34,6 +62,7 @@ export default function InventoryPage() {
   const [q, setQ] = useState(""); // free-text name search
   const [showRemoved, setShowRemoved] = useState(false); // include reconciled-removed (uninstalled/disabled) assets
   const [tick, setTick] = useState(0);    // Refresh bumps this to re-fetch both inventory + usage
+  const [drill, setDrill] = useState<any>(null); // active usage drill-down config, or null
 
   // Inventory (devices + assets) — independent of the usage window, so toggling the window never
   // reloads or flashes the asset table.
@@ -123,6 +152,15 @@ export default function InventoryPage() {
 
   const assetTypes = useMemo(() => new Set(active.map((a) => a.type)).size, [active]);
 
+  // Usage query string reused for the drill-down paths, so a drill respects the active window + employee.
+  const usageQs = `days=${usageDays}${usageUser ? `&user=${encodeURIComponent(usageUser)}` : ""}`;
+  const winLabel = `in the last ${usageDays} days`;
+  const navItems: PageNavItem[] = [
+    { id: "assets", label: "Assets" },
+    { id: "usage", label: "Skill & plugin usage" },
+    ...(devices.length > 0 ? [{ id: "devices", label: "Devices" }] : []),
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -131,6 +169,8 @@ export default function InventoryPage() {
         description="Every AI agent, skill, hook, MCP server and plugin reported across your org's machines."
         actions={<Button variant="outline" size="sm" onClick={refresh}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
       />
+
+      <PageNav items={navItems} />
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
@@ -143,7 +183,7 @@ export default function InventoryPage() {
 
       {/* Assets — the filter toolbar + type tabs live INSIDE the card, directly above the table they scope,
           so the controls and their result read as one unit instead of floating above a separate table. */}
-      <Card>
+      <Card id="assets" className="scroll-mt-24">
         <CardHeader className="gap-4">
           <div>
             <CardTitle className="text-base">Assets</CardTitle>
@@ -245,7 +285,7 @@ export default function InventoryPage() {
 
       {/* First-party skill / plugin / subagent usage — captured by the CAGIS hook on any plan (no
           Enterprise Analytics dependency). Shows per-asset + per-user rollups and the inventory gaps. */}
-      <Card>
+      <Card id="usage" className="scroll-mt-24">
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -275,28 +315,49 @@ export default function InventoryPage() {
             )
           ) : (
             <>
-              {/* KPI strip — hairline-separated cells so the five metrics read as one banded unit. */}
+              {/* KPI strip — hairline-separated cells so the five metrics read as one banded unit. Each
+                  cell is a drill-down: it expands to the distinct list behind the count (no fetch — off
+                  the in-memory rollup). Cells with a zero count stay inert. */}
               <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-5">
-                {[["Invocations", usage.totals.events], ["Skills", usage.totals.skills], ["Plugins / MCP", usage.totals.mcp], ["Subagents", usage.totals.subagents], ["Active users", usage.totals.activeUsers]].map(([label, v]) => (
-                  <div key={label as string} className="bg-card px-4 py-3">
-                    <div className="text-xl font-bold tabular-nums">{nf(v)}</div>
-                    <div className="text-xs text-muted-foreground">{label}</div>
-                  </div>
-                ))}
+                {([
+                  { label: "Invocations", v: usage.totals.events, cfg: { title: "All usage", description: `Every skill, plugin & subagent run ${winLabel}`, rows: usage.byAsset || [], columns: ASSET_LIST_COLS } },
+                  { label: "Skills", v: usage.totals.skills, cfg: { title: "Skills used", description: `Distinct skills run ${winLabel}`, rows: (usage.byAsset || []).filter((a: any) => a.kind === "skill"), columns: ASSET_LIST_COLS } },
+                  { label: "Plugins / MCP", v: usage.totals.mcp, cfg: { title: "Plugins / MCP used", description: `Distinct plugins / MCP servers run ${winLabel}`, rows: (usage.byAsset || []).filter((a: any) => a.kind === "mcp"), columns: ASSET_LIST_COLS } },
+                  { label: "Subagents", v: usage.totals.subagents, cfg: { title: "Subagents used", description: `Distinct subagents run ${winLabel}`, rows: (usage.byAsset || []).filter((a: any) => a.kind === "subagent"), columns: ASSET_LIST_COLS } },
+                  { label: "Active users", v: usage.totals.activeUsers, cfg: { title: "Active users", description: `Employees who ran a skill / plugin ${winLabel}`, rows: usage.byUser || [], columns: USER_LIST_COLS } },
+                ]).map(({ label, v, cfg }) =>
+                  Number(v) > 0 ? (
+                    <button key={label} type="button" onClick={() => setDrill(cfg)}
+                      className="group bg-card px-4 py-3 text-left transition-colors hover:bg-secondary/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40">
+                      <div className="text-xl font-bold tabular-nums">{nf(v)}</div>
+                      <div className="flex items-center gap-0.5 text-xs text-muted-foreground">{label}<ChevronRight className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-70" /></div>
+                    </button>
+                  ) : (
+                    <div key={label} className="bg-card px-4 py-3">
+                      <div className="text-xl font-bold tabular-nums">{nf(v)}</div>
+                      <div className="text-xs text-muted-foreground">{label}</div>
+                    </div>
+                  ),
+                )}
               </div>
               <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
                 <div className="min-w-0 space-y-2">
                   <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Top skills / plugins / subagents</div>
+                  <div className="text-[11px] text-muted-foreground">Click a row to see who runs it.</div>
                   <Table>
-                    <THead><TR className="border-b"><TH>Kind</TH><TH>Name</TH><TH className="text-right">Runs</TH><TH className="text-right">Users</TH><TH className="text-right">Last used</TH></TR></THead>
+                    <THead><TR className="border-b"><TH>Kind</TH><TH>Name</TH><TH className="text-right">Runs</TH><TH className="text-right">Users</TH><TH className="text-right">Last used</TH><TH className="w-6" /></TR></THead>
                     <TBody>
                       {(usage.byAsset || []).slice(0, 12).map((r: any, i: number) => (
-                        <TR key={i}>
+                        <TR key={i} role="button" tabIndex={0}
+                          onClick={() => setDrill({ title: `Who runs ${r.name}`, description: `Employees who ran this ${(KIND_LABEL[r.kind] || r.kind).toLowerCase()} ${winLabel}`, path: `/inventory/usage/detail?kind=${encodeURIComponent(r.kind)}&name=${encodeURIComponent(r.name)}&${usageQs}`, columns: USERS_OF_ASSET_COLS, emptyText: "No attributed users for this asset in this window." })}
+                          onKeyDown={(e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); (e.currentTarget as HTMLElement).click(); } }}
+                          className="group cursor-pointer transition-colors hover:bg-secondary/50">
                           <TD><Badge variant="muted">{KIND_LABEL[r.kind] || r.kind}</Badge></TD>
                           <TD className="max-w-[170px] truncate font-medium" title={r.name}>{r.name}</TD>
                           <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
-                          <TD className="text-right tabular-nums">{nf(r.users)}</TD>
-                          <TD className="whitespace-nowrap text-right text-muted-foreground">{r.lastUsed ? new Date(r.lastUsed).toLocaleDateString() : "—"}</TD>
+                          <TD className="text-right tabular-nums font-medium text-foreground">{nf(r.users)}</TD>
+                          <TD className="whitespace-nowrap text-right text-muted-foreground">{dt(r.lastUsed)}</TD>
+                          <TD className="pr-2 text-right"><ChevronRight className="h-3.5 w-3.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-70" /></TD>
                         </TR>
                       ))}
                     </TBody>
@@ -304,17 +365,25 @@ export default function InventoryPage() {
                 </div>
                 <div className="min-w-0 space-y-2">
                   <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">By user</div>
+                  <div className="text-[11px] text-muted-foreground">Click a user to see everything they run.</div>
                   <Table>
-                    <THead><TR className="border-b"><TH>User</TH><TH className="text-right">Runs</TH><TH className="text-right">Distinct</TH><TH>Top used</TH></TR></THead>
+                    <THead><TR className="border-b"><TH>User</TH><TH className="text-right">Runs</TH><TH className="text-right">Distinct</TH><TH>Top used</TH><TH className="w-6" /></TR></THead>
                     <TBody>
-                      {(usage.byUser || []).slice(0, 12).map((r: any, i: number) => (
-                        <TR key={i}>
+                      {(usage.byUser || []).slice(0, 12).map((r: any, i: number) => {
+                        const clickable = !!r.userId;
+                        return (
+                        <TR key={i} {...(clickable ? { role: "button" as const, tabIndex: 0,
+                          onClick: () => setDrill({ title: `${r.user}'s usage`, description: `Every skill / plugin / subagent ${r.user} ran ${winLabel}`, path: `/inventory/usage/detail?userId=${encodeURIComponent(r.userId)}&days=${usageDays}`, columns: ASSETS_OF_USER_COLS, emptyText: "No usage recorded for this employee in this window." }),
+                          onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); (e.currentTarget as HTMLElement).click(); } } } : {})}
+                          className={cn("group", clickable && "cursor-pointer transition-colors hover:bg-secondary/50")}>
                           <TD className="font-medium">{r.user}</TD>
                           <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
                           <TD className="text-right tabular-nums">{nf(r.distinctAssets)}</TD>
                           <TD className="max-w-[200px] truncate text-muted-foreground" title={(r.topAssets || []).join(", ")}>{(r.topAssets || []).join(", ") || "—"}</TD>
+                          <TD className="pr-2 text-right">{clickable && <ChevronRight className="h-3.5 w-3.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-70" />}</TD>
                         </TR>
-                      ))}
+                        );
+                      })}
                     </TBody>
                   </Table>
                 </div>
@@ -341,7 +410,7 @@ export default function InventoryPage() {
       </Card>
 
       {devices.length > 0 && (
-        <Card>
+        <Card id="devices" className="scroll-mt-24">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Laptop className="h-4 w-4 text-muted-foreground" /> Devices</CardTitle>
             <CardDescription>Machines reporting inventory to CAGIS{owner ? " for the selected employee" : ""}.</CardDescription>
@@ -366,6 +435,10 @@ export default function InventoryPage() {
           </CardContent>
         </Card>
       )}
+
+      {/* Shared drill-down behind every clickable usage cell / row (KPI strip, Top-assets, By-user). */}
+      <DrillDown open={!!drill} onClose={() => setDrill(null)} title={drill?.title || ""} description={drill?.description}
+        path={drill?.path} rows={drill?.rows} columns={drill?.columns || []} emptyText={drill?.emptyText} />
     </div>
   );
 }
