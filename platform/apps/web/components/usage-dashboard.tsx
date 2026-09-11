@@ -1,15 +1,16 @@
 "use client";
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import { TrendChart } from "@/components/charts/trend-chart";
-import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info, TrendingDown } from "lucide-react";
+import { RefreshCw, DollarSign, Users, ArrowDownToLine, ArrowUpFromLine, Info, TrendingDown, LineChart, Gauge, Scale, Layers, Armchair, Activity } from "lucide-react";
 
 export type UsageData = {
   summary: { events: number; inputTokens: number; outputTokens: number; costUsd: number; savedUsd: number; byModel: Record<string, number> };
@@ -118,6 +119,7 @@ export function UsageDashboard({
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
+      {/* KPIs — the five numbers a cost owner scans first. */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-5">
         <StatTile label="Est. spend" icon={DollarSign} value={loading ? "…" : usd(windowSpend)}
           track={burnPct}
@@ -132,51 +134,66 @@ export function UsageDashboard({
       </div>
 
       <Card>
-        <CardContent className="py-5">
-          <div className="mb-4 text-sm font-semibold">Daily spend <span className="font-normal text-muted-foreground">· last {days} days</span></div>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><LineChart className="h-4 w-4 text-muted-foreground" /> Daily spend</CardTitle>
+          <CardDescription>Token cost per day over the last {days} days.</CardDescription>
+        </CardHeader>
+        <CardContent>
           <TrendChart data={trendData} format={usd} />
         </CardContent>
       </Card>
 
       {value && value.hasData && (
         <Card>
-          <CardContent className="py-5">
-            <div className="mb-4 text-sm font-semibold">Value indicators <span className="font-normal text-muted-foreground">· directional, from Claude Code analytics</span></div>
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-              <div><div className="text-2xl font-bold tabular-nums">{value.acceptanceRate != null ? `${value.acceptanceRate}%` : "—"}</div><div className="text-xs text-muted-foreground">Suggestion acceptance</div></div>
-              <div><div className="text-2xl font-bold tabular-nums">{value.costPerPr != null ? usd(value.costPerPr) : "—"}</div><div className="text-xs text-muted-foreground">Cost / merged PR</div></div>
-              <div><div className="text-2xl font-bold tabular-nums">{value.costPerCommit != null ? usd(value.costPerCommit) : "—"}</div><div className="text-xs text-muted-foreground">Cost / commit</div></div>
-              <div><div className="text-2xl font-bold tabular-nums">{value.tokensPerSession != null ? fmt(value.tokensPerSession) : "—"}</div><div className="text-xs text-muted-foreground">Tokens / session</div></div>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Gauge className="h-4 w-4 text-muted-foreground" /> Value indicators</CardTitle>
+            <CardDescription>Directional signals from Claude Code analytics — read them together, not in isolation.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4">
+              {([
+                [value.acceptanceRate != null ? `${value.acceptanceRate}%` : "—", "Suggestion acceptance"],
+                [value.costPerPr != null ? usd(value.costPerPr) : "—", "Cost / merged PR"],
+                [value.costPerCommit != null ? usd(value.costPerCommit) : "—", "Cost / commit"],
+                [value.tokensPerSession != null ? fmt(value.tokensPerSession) : "—", "Tokens / session"],
+              ] as [string, string][]).map(([v, label]) => (
+                <div key={label} className="bg-card px-4 py-3">
+                  <div className="text-xl font-bold tabular-nums">{v}</div>
+                  <div className="text-xs text-muted-foreground">{label}</div>
+                </div>
+              ))}
             </div>
-            <p className="mt-4 text-xs text-muted-foreground">Directional signals, not a performance score — {fmt(value.pullRequests)} PRs / {fmt(value.commits)} commits from {fmt(value.developers)} developers this period. Gaming any single ratio is easy; read them together.</p>
+            <p className="text-xs text-muted-foreground">Directional signals, not a performance score — {fmt(value.pullRequests)} PRs / {fmt(value.commits)} commits from {fmt(value.developers)} developers this period. Gaming any single ratio is easy; read them together.</p>
           </CardContent>
         </Card>
       )}
 
       <Card>
-        <CardContent className="py-5">
-          <div className="mb-1 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-sm font-semibold">ROI <span className="font-normal text-muted-foreground">· before/after adoption + adopter cohort · directional</span></div>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              Adoption date
-              <input type="date" value={adoptionDate || ""} onChange={(e) => onAdoptionDate?.(e.target.value)}
-                className="rounded-md border bg-background px-2 py-1 text-sm text-foreground" />
+        <CardHeader>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2"><Scale className="h-4 w-4 text-muted-foreground" /> ROI</CardTitle>
+              <CardDescription>Before/after adoption + adopter cohort · directional.</CardDescription>
+            </div>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Adoption date
+              <Input type="date" value={adoptionDate || ""} onChange={(e) => onAdoptionDate?.(e.target.value)} className="h-9 w-[160px]" />
             </label>
           </div>
-
+        </CardHeader>
+        <CardContent>
           {roi?.suppressed ? (
-            <div className="mt-3 flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> Hidden for privacy — fewer than {roi.kMin ?? 3} developers in scope.</div>
+            <div className="flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> Hidden for privacy — fewer than {roi.kMin ?? 3} developers in scope.</div>
           ) : !roi || (!roi.beforeAfter && !roi.cohort) ? (
-            <div className="mt-3 flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> {adoptionDate ? "No Claude Code analytics in this period." : "Pick an adoption date to compare before vs. after. The heavy-vs-light cohort appears once there's activity."}</div>
+            <div className="flex items-start gap-3 text-sm text-muted-foreground"><Info className="h-4 w-4 mt-0.5 shrink-0" /> {adoptionDate ? "No Claude Code analytics in this period." : "Pick an adoption date to compare before vs. after. The heavy-vs-light cohort appears once there's activity."}</div>
           ) : (
-            <div className="mt-4 space-y-5">
+            <div className="space-y-5">
               {roi.beforeAfter && (
                 <div>
-                  <div className="mb-2 text-xs font-medium text-muted-foreground">Before vs. after {roi.beforeAfter.adoptionDate} ({roi.beforeAfter.windowDays}d each side)</div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[420px] text-sm">
-                      <thead><tr className="border-b text-xs text-muted-foreground"><th className="py-1.5 text-left font-medium">Metric</th><th className="py-1.5 text-right font-medium">Before</th><th className="py-1.5 text-right font-medium">After</th><th className="py-1.5 text-right font-medium">Change</th></tr></thead>
-                      <tbody>
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Before vs. after {roi.beforeAfter.adoptionDate} ({roi.beforeAfter.windowDays}d each side)</div>
+                  <div className="overflow-hidden rounded-lg border">
+                    <Table className="min-w-[420px]">
+                      <THead><TR className="border-y bg-muted/30"><TH>Metric</TH><TH className="text-right">Before</TH><TH className="text-right">After</TH><TH className="text-right">Change</TH></TR></THead>
+                      <TBody>
                         {([
                           ["Merged PRs", roi.beforeAfter.before.pullRequests, roi.beforeAfter.after.pullRequests, "count"],
                           ["Commits", roi.beforeAfter.before.commits, roi.beforeAfter.after.commits, "count"],
@@ -187,22 +204,22 @@ export function UsageDashboard({
                           const good = kind === "usd" ? (delta ?? 0) < 0 : (delta ?? 0) > 0; // lower cost = good; more output/acceptance = good
                           const show = (v: number | null) => v == null ? "—" : kind === "usd" ? usd(v) : kind === "pct" ? `${v}%` : fmt(v);
                           return (
-                            <tr key={label} className="border-b last:border-0">
-                              <td className="py-1.5">{label}</td>
-                              <td className="py-1.5 text-right tabular-nums text-muted-foreground">{show(b)}</td>
-                              <td className="py-1.5 text-right tabular-nums">{show(a)}</td>
-                              <td className={cn("py-1.5 text-right tabular-nums", delta == null ? "text-muted-foreground" : good ? "text-success" : "text-destructive")}>{delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta}%`}</td>
-                            </tr>
+                            <TR key={label} className="transition-colors hover:bg-muted/40">
+                              <TD>{label}</TD>
+                              <TD className="text-right tabular-nums text-muted-foreground">{show(b)}</TD>
+                              <TD className="text-right tabular-nums">{show(a)}</TD>
+                              <TD className={cn("text-right tabular-nums", delta == null ? "text-muted-foreground" : good ? "text-success" : "text-destructive")}>{delta == null ? "—" : `${delta > 0 ? "+" : ""}${delta}%`}</TD>
+                            </TR>
                           );
                         })}
-                      </tbody>
-                    </table>
+                      </TBody>
+                    </Table>
                   </div>
                 </div>
               )}
               {roi.cohort && (
                 <div>
-                  <div className="mb-2 text-xs font-medium text-muted-foreground">Heavy vs. light adopters (split at median usage)</div>
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Heavy vs. light adopters (split at median usage)</div>
                   <div className="grid grid-cols-2 gap-4">
                     {([["Heavy", roi.cohort.heavy], ["Light", roi.cohort.light]] as [string, CohortSide][]).map(([label, c]) => (
                       <div key={label} className="rounded-lg border p-3">
@@ -224,8 +241,11 @@ export function UsageDashboard({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
-          <CardContent className="py-5">
-            <div className="mb-4 text-sm font-semibold">Tokens by model</div>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Layers className="h-4 w-4 text-muted-foreground" /> Tokens by model</CardTitle>
+            <CardDescription>Total tokens consumed per model this period.</CardDescription>
+          </CardHeader>
+          <CardContent>
             {models.length === 0 ? (
               <div className="flex items-start gap-3 text-sm text-muted-foreground">
                 <Info className="h-4 w-4 mt-0.5 shrink-0" /> No usage recorded for this period.
@@ -245,22 +265,29 @@ export function UsageDashboard({
         </Card>
 
         <Card>
-          <CardContent className="py-5">
-            <div className="mb-4 text-sm font-semibold">Spend by developer</div>
-            {devSuppressed ? (
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Users className="h-4 w-4 text-muted-foreground" /> Spend by developer</CardTitle>
+            <CardDescription>Top developers by attributed cost this period.</CardDescription>
+          </CardHeader>
+          {devSuppressed ? (
+            <CardContent>
               <div className="flex items-start gap-3 text-sm text-muted-foreground">
                 <Info className="h-4 w-4 mt-0.5 shrink-0" /> Per-developer breakdown hidden for privacy — this team has fewer than 3 developers.
               </div>
-            ) : leaderboard.length === 0 ? (
+            </CardContent>
+          ) : leaderboard.length === 0 ? (
+            <CardContent>
               <div className="flex items-start gap-3 text-sm text-muted-foreground">
                 <Info className="h-4 w-4 mt-0.5 shrink-0" /> No per-developer usage yet. Route agent traffic through the CAGIS gateway to attribute cost.
               </div>
-            ) : (
+            </CardContent>
+          ) : (
+            <CardContent className="p-0">
               <Table>
-                <THead><TR className="border-b"><TH>Developer</TH><TH className="text-right">Cost</TH><TH className="w-1/3"></TH></TR></THead>
+                <THead><TR className="border-y bg-muted/30"><TH>Developer</TH><TH className="text-right">Cost</TH><TH className="w-1/3"></TH></TR></THead>
                 <TBody>
                   {leaderboard.slice(0, 10).map((l) => (
-                    <TR key={l.userEmail || "unknown"}>
+                    <TR key={l.userEmail || "unknown"} className="transition-colors hover:bg-muted/40">
                       <TD className="font-medium truncate max-w-[180px]" title={l.userEmail || "unattributed"}>{l.userEmail || <span className="text-muted-foreground italic">unattributed</span>}</TD>
                       <TD className="text-right tabular-nums">{usd(l.costUsd)}</TD>
                       <TD><div className="h-2 rounded-full bg-secondary"><div className="h-2 rounded-full bg-primary" style={{ width: `${maxSpend ? (l.costUsd / maxSpend) * 100 : 0}%` }} /></div></TD>
@@ -268,38 +295,41 @@ export function UsageDashboard({
                   ))}
                 </TBody>
               </Table>
-            )}
-          </CardContent>
+            </CardContent>
+          )}
         </Card>
       </div>
 
       {seats && seats.assigned > 0 && (
         <Card>
-          <CardContent className="py-5">
-            <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="text-sm font-semibold">Seat right-sizing <span className="font-normal text-muted-foreground">· provisioned agents by activity in last {seats.activeDays}d</span></div>
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                License&nbsp;$/seat/mo
-                <input type="number" min={0} step={1} inputMode="decimal" value={seatPrice} placeholder="e.g. 30"
+          <CardHeader>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-base flex items-center gap-2"><Armchair className="h-4 w-4 text-muted-foreground" /> Seat right-sizing</CardTitle>
+                <CardDescription>Provisioned agents by activity in the last {seats.activeDays}d.</CardDescription>
+              </div>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">License&nbsp;$/seat/mo
+                <Input type="number" min={0} step={1} inputMode="decimal" value={seatPrice} placeholder="e.g. 30"
                   onChange={(e) => setSeatPrice(e.target.value)}
-                  className="w-24 rounded-md border bg-background px-2 py-1 text-right text-sm text-foreground tabular-nums" />
+                  className="h-9 w-28 text-right tabular-nums" />
               </label>
             </div>
-
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <div><div className="text-2xl font-bold tabular-nums">{fmt(seats.assigned)}</div><div className="text-xs text-muted-foreground">Provisioned</div></div>
-              <div><div className="text-2xl font-bold tabular-nums text-success">{fmt(seats.active)}</div><div className="text-xs text-muted-foreground">Active</div></div>
-              <div><div className="text-2xl font-bold tabular-nums text-amber-600">{fmt(seats.light)}</div><div className="text-xs text-muted-foreground">Light · ≤{seats.lightMaxDays}d</div></div>
-              <div><div className="text-2xl font-bold tabular-nums text-destructive">{fmt(seats.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4">
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums">{fmt(seats.assigned)}</div><div className="text-xs text-muted-foreground">Provisioned</div></div>
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-success">{fmt(seats.active)}</div><div className="text-xs text-muted-foreground">Active</div></div>
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-amber-600">{fmt(seats.light)}</div><div className="text-xs text-muted-foreground">Light · ≤{seats.lightMaxDays}d</div></div>
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-destructive">{fmt(seats.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
             </div>
 
-            <div className="mt-4">
+            <div>
               <div className="mb-1 text-xs text-muted-foreground">{seats.utilizationPct}% utilization</div>
               <div className="h-2 rounded-full bg-secondary"><div className="h-2 rounded-full bg-primary" style={{ width: `${seats.utilizationPct}%` }} /></div>
             </div>
 
             {(seats.idle > 0 || seats.light > 0) && (
-              <div className="mt-4 rounded-lg border bg-secondary/40 p-3">
+              <div className="rounded-lg border bg-secondary/40 p-3">
                 <div className="flex items-start gap-2 text-sm">
                   <TrendingDown className="mt-0.5 h-4 w-4 shrink-0 text-success" />
                   <div>
@@ -318,27 +348,29 @@ export function UsageDashboard({
             )}
 
             {(seats.underutilized ?? []).length > 0 && (
-              <div className="mt-4 overflow-x-auto">
-                <Table>
-                  <THead><TR className="border-b"><TH>Developer</TH><TH>Status</TH><TH className="text-right">Active days</TH><TH className="text-right">Spend</TH><TH>Last seen</TH><TH>Recommendation</TH></TR></THead>
-                  <TBody>
-                    {(seats.underutilized ?? []).slice(0, 12).map((r) => (
-                      <TR key={r.email}>
-                        <TD className="max-w-[200px] truncate font-medium" title={r.email}>{r.email}</TD>
-                        <TD><Badge variant={r.tier === "idle" ? "destructive" : "warning"}>{r.tier === "idle" ? "Idle" : "Light"}</Badge></TD>
-                        <TD className="text-right tabular-nums">{fmt(r.activeDays)}</TD>
-                        <TD className="text-right tabular-nums">{usd(r.costUsd)}</TD>
-                        <TD className="whitespace-nowrap text-xs text-muted-foreground">{r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : "—"}</TD>
-                        <TD className="text-xs text-muted-foreground">{r.tier === "idle" ? "Reclaim seat" : "Review · downgrade or reclaim"}</TD>
-                      </TR>
-                    ))}
-                  </TBody>
-                </Table>
+              <div>
+                <div className="overflow-hidden rounded-lg border">
+                  <Table>
+                    <THead><TR className="border-y bg-muted/30"><TH>Developer</TH><TH>Status</TH><TH className="text-right">Active days</TH><TH className="text-right">Spend</TH><TH>Last seen</TH><TH>Recommendation</TH></TR></THead>
+                    <TBody>
+                      {(seats.underutilized ?? []).slice(0, 12).map((r) => (
+                        <TR key={r.email} className="transition-colors hover:bg-muted/40">
+                          <TD className="max-w-[200px] truncate font-medium" title={r.email}>{r.email}</TD>
+                          <TD><Badge variant={r.tier === "idle" ? "destructive" : "warning"}>{r.tier === "idle" ? "Idle" : "Light"}</Badge></TD>
+                          <TD className="text-right tabular-nums">{fmt(r.activeDays)}</TD>
+                          <TD className="text-right tabular-nums">{usd(r.costUsd)}</TD>
+                          <TD className="whitespace-nowrap text-xs text-muted-foreground">{r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : "—"}</TD>
+                          <TD className="text-xs text-muted-foreground">{r.tier === "idle" ? "Reclaim seat" : "Review · downgrade or reclaim"}</TD>
+                        </TR>
+                      ))}
+                    </TBody>
+                  </Table>
+                </div>
                 {(seats.underutilized ?? []).length > 12 && <p className="mt-2 text-xs text-muted-foreground">+{(seats.underutilized ?? []).length - 12} more underutilized seat{(seats.underutilized ?? []).length - 12 === 1 ? "" : "s"}.</p>}
               </div>
             )}
 
-            <p className="mt-3 text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               &ldquo;Not using much&rdquo; = active on ≤{seats.lightMaxDays} day{seats.lightMaxDays === 1 ? "" : "s"} of the last {seats.activeDays} (light) or zero (idle). Reclaiming a seat stops its license cost; the estimate assumes your per-seat price. Review light seats before cutting — a quiet month can be PTO or ramp-up.
             </p>
           </CardContent>
@@ -349,35 +381,40 @@ export function UsageDashboard({
           metrics. First-party (usage_events from OTLP + gateway), so it works on any plan. */}
       {engagement && engagement.provisioned > 0 && (
         <Card>
-          <CardContent className="py-5 space-y-4">
-            <div className="text-sm font-semibold">User engagement <span className="font-normal text-muted-foreground">· how much each person uses their agent, last {engagement.window.days}d</span></div>
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <div><div className="text-2xl font-bold tabular-nums text-success">{fmt(engagement.counts.heavy)}</div><div className="text-xs text-muted-foreground">Heavy</div></div>
-              <div><div className="text-2xl font-bold tabular-nums">{fmt(engagement.counts.moderate)}</div><div className="text-xs text-muted-foreground">Moderate</div></div>
-              <div><div className="text-2xl font-bold tabular-nums text-amber-600">{fmt(engagement.counts.light)}</div><div className="text-xs text-muted-foreground">Light · ≤{engagement.window.lightMaxDays}d</div></div>
-              <div><div className="text-2xl font-bold tabular-nums text-destructive">{fmt(engagement.counts.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Activity className="h-4 w-4 text-muted-foreground" /> User engagement</CardTitle>
+            <CardDescription>How much each person uses their agent, last {engagement.window.days}d.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-success">{fmt(engagement.counts.heavy)}</div><div className="text-xs text-muted-foreground">Heavy</div></div>
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums">{fmt(engagement.counts.moderate)}</div><div className="text-xs text-muted-foreground">Moderate</div></div>
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-amber-600">{fmt(engagement.counts.light)}</div><div className="text-xs text-muted-foreground">Light · ≤{engagement.window.lightMaxDays}d</div></div>
+              <div className="bg-card px-4 py-3"><div className="text-xl font-bold tabular-nums text-destructive">{fmt(engagement.counts.idle)}</div><div className="text-xs text-muted-foreground">Idle</div></div>
             </div>
             {engagement.suppressed ? (
               <p className="text-sm text-muted-foreground">Per-person breakdown is hidden for this team (below the k-anonymity minimum). Tier counts above still apply.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <THead><TR className="border-b"><TH>User</TH><TH>Tier</TH><TH className="text-right">Active days</TH><TH className="text-right">In tokens</TH><TH className="text-right">Out tokens</TH><TH className="text-right">Cost</TH><TH>Last active</TH></TR></THead>
-                  <TBody>
-                    {engagement.users.slice(0, 20).map((u, i) => (
-                      <TR key={i}>
-                        <TD className="max-w-[200px] truncate font-medium" title={u.user}>{u.user}</TD>
-                        <TD><Badge variant={TIER[u.tier].variant}>{TIER[u.tier].label}</Badge></TD>
-                        <TD className="text-right tabular-nums">{fmt(u.activeDays)}</TD>
-                        <TD className="text-right tabular-nums">{compactTok(u.inputTokens)}</TD>
-                        <TD className="text-right tabular-nums">{compactTok(u.outputTokens)}</TD>
-                        <TD className="text-right tabular-nums">{usd(u.costUsd)}</TD>
-                        <TD className="whitespace-nowrap text-xs text-muted-foreground">{ago(u.lastActive)}</TD>
-                      </TR>
-                    ))}
-                  </TBody>
-                </Table>
-                {engagement.users.length > 20 && <p className="mt-2 text-xs text-muted-foreground">+{engagement.users.length - 20} more.</p>}
+              <div className="space-y-2">
+                <div className="overflow-hidden rounded-lg border">
+                  <Table>
+                    <THead><TR className="border-y bg-muted/30"><TH>User</TH><TH>Tier</TH><TH className="text-right">Active days</TH><TH className="text-right">In tokens</TH><TH className="text-right">Out tokens</TH><TH className="text-right">Cost</TH><TH>Last active</TH></TR></THead>
+                    <TBody>
+                      {engagement.users.slice(0, 20).map((u, i) => (
+                        <TR key={i} className="transition-colors hover:bg-muted/40">
+                          <TD className="max-w-[200px] truncate font-medium" title={u.user}>{u.user}</TD>
+                          <TD><Badge variant={TIER[u.tier].variant}>{TIER[u.tier].label}</Badge></TD>
+                          <TD className="text-right tabular-nums">{fmt(u.activeDays)}</TD>
+                          <TD className="text-right tabular-nums">{compactTok(u.inputTokens)}</TD>
+                          <TD className="text-right tabular-nums">{compactTok(u.outputTokens)}</TD>
+                          <TD className="text-right tabular-nums">{usd(u.costUsd)}</TD>
+                          <TD className="whitespace-nowrap text-xs text-muted-foreground">{ago(u.lastActive)}</TD>
+                        </TR>
+                      ))}
+                    </TBody>
+                  </Table>
+                </div>
+                {engagement.users.length > 20 && <p className="text-xs text-muted-foreground">+{engagement.users.length - 20} more.</p>}
               </div>
             )}
             <p className="text-xs text-muted-foreground">Heavy = top quartile of active users by token volume. Per-user tokens come from first-party telemetry (any plan); cost from priced gateway + CLI calls. For enablement, not performance ranking.</p>
