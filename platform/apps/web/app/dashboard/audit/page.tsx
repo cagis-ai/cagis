@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -10,7 +10,8 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
+import { StatTile } from "@/components/ui/stat-tile";
+import { RefreshCw, ChevronLeft, ChevronRight, ShieldCheck, ListChecks, CircleCheck, Ban, CircleHelp } from "lucide-react";
 
 const statusVariant = (s: string) =>
   s === "allow" ? "success" : s === "deny" ? "destructive" : s === "pending" ? "warning" : "muted";
@@ -104,56 +105,69 @@ export default function AuditPage() {
         </>}
       />
 
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex w-fit gap-1 rounded-lg border p-1">
-          {FILTERS.map((f) => (
-            <button
-              key={f.key}
-              onClick={() => { setFilter(f.key); setPage(1); }}
-              className={cn(
-                "rounded-md px-3 py-1 text-sm font-medium transition-colors",
-                filter === f.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
-              )}
-            >
-              {f.label} <span className="opacity-60">{f.n}</span>
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Action
-            <Input type="search" value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="Search action text…" className="h-9 w-[200px]" />
-          </label>
-          {isAdmin && (
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
-              <Select value={employee} onChange={(e) => { setEmployee(e.target.value); setPage(1); }} className="h-9 w-[200px]">
-                <option value="">All employees</option>
-                {employees.map((u) => (
-                  <option key={u.id} value={u.id}>{u.username}{u.email ? ` (${u.email})` : ""}</option>
-                ))}
-              </Select>
-            </label>
-          )}
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
-            <Input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
-            <Input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
-          </label>
-          {(from || to || employee || qInput) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setEmployee(""); setQInput(""); setQ(""); setPage(1); }}>Clear</Button>}
-        </div>
+      {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+
+      {/* KPIs — decision mix for the current range, the numbers a reviewer scans first. */}
+      <div className="grid gap-4 sm:grid-cols-4">
+        <StatTile label="All decisions" icon={ListChecks} value={data.counts.all} sub="in range" />
+        <StatTile label="Allowed" icon={CircleCheck} value={data.counts.allow} tone="good" />
+        <StatTile label="Denied" icon={Ban} value={data.counts.deny} tone={data.counts.deny > 0 ? "warn" : "default"} />
+        <StatTile label="Ask" icon={CircleHelp} value={data.counts.ask} tone={data.counts.ask > 0 ? "warn" : "default"} />
       </div>
 
-      {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
+      {/* Decision log — filters scope the table directly below; status tabs sit under a divider. */}
       <Card>
+        <CardHeader className="gap-4">
+          <div>
+            <CardTitle className="text-base">Decision log</CardTitle>
+            <CardDescription>Every gate decision across your org, newest first. Click a row for the full record.</CardDescription>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Action
+              <Input type="search" value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="Search action text…" className="h-9 w-[200px]" />
+            </label>
+            {isAdmin && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Employee
+                <Select value={employee} onChange={(e) => { setEmployee(e.target.value); setPage(1); }} className="h-9 w-[200px]">
+                  <option value="">All employees</option>
+                  {employees.map((u) => (
+                    <option key={u.id} value={u.id}>{u.username}{u.email ? ` (${u.email})` : ""}</option>
+                  ))}
+                </Select>
+              </label>
+            )}
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">From
+              <Input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">To
+              <Input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} className="h-9 w-[150px]" />
+            </label>
+            {(from || to || employee || qInput) && <Button variant="ghost" size="sm" onClick={() => { setFrom(""); setTo(""); setEmployee(""); setQInput(""); setQ(""); setPage(1); }} className="h-9">Clear</Button>}
+          </div>
+          <div className="flex flex-wrap gap-1 border-t pt-3">
+            {FILTERS.map((f) => (
+              <button
+                key={f.key}
+                onClick={() => { setFilter(f.key); setPage(1); }}
+                className={cn(
+                  "rounded-md px-3 py-1 text-sm font-medium transition-colors",
+                  filter === f.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted/60",
+                )}
+              >
+                {f.label} <span className="opacity-60">{f.n}</span>
+              </button>
+            ))}
+          </div>
+        </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>When</TH>{isAdmin && <TH>Employee</TH>}<TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH></TR></THead>
+              <THead><TR className="border-y bg-muted/30"><TH>When</TH>{isAdmin && <TH>Employee</TH>}<TH>Tool</TH><TH>Action</TH><TH>Risk</TH><TH>Decision</TH><TH>By</TH><TH>Why</TH></TR></THead>
               <TBody>
                 {data.rows.map((r) => (
-                  <TR key={r.id} onClick={() => setSelected(r)} className="cursor-pointer hover:bg-secondary/50">
+                  <TR key={r.id} onClick={() => setSelected(r)} className="cursor-pointer transition-colors hover:bg-muted/40">
                     <TD className="text-muted-foreground whitespace-nowrap">{new Date(r.createdAt).toLocaleString()}</TD>
                     {isAdmin && <TD className="max-w-[160px] truncate" title={r.userEmail || r.userName || ""}>{r.userName || r.userEmail || "—"}</TD>}
                     <TD className="font-medium">{r.toolName || "—"}</TD>
@@ -164,7 +178,7 @@ export default function AuditPage() {
                     <TD className="max-w-[170px] truncate text-xs text-muted-foreground" title={r.reason || ""}>{r.reason || "—"}</TD>
                   </TR>
                 ))}
-                {data.rows.length === 0 && <TR><TD colSpan={isAdmin ? 8 : 7} className="text-center text-muted-foreground py-8">No matching records.</TD></TR>}
+                {data.rows.length === 0 && <TR><TD colSpan={isAdmin ? 8 : 7} className="py-10 text-center text-sm text-muted-foreground">No matching records.</TD></TR>}
               </TBody>
             </Table>
           )}

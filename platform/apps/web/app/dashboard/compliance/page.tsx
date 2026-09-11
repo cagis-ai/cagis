@@ -4,6 +4,8 @@ import Link from "next/link";
 import { apiJson } from "@/lib/api";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
+import { StatTile } from "@/components/ui/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { FileCheck2, ArrowUpRight } from "lucide-react";
 
@@ -24,58 +26,75 @@ export default function CompliancePage() {
 
       {data && (
         <>
+          {/* Framework KPIs — clauses mapped per framework, with the share backed by live evidence as the track. */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {data.frameworks.map((f: any) => (
-              <Card key={f.id}>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-base">{f.name}</CardTitle>
-                  <CardDescription className="text-xs">{f.full}</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="font-display text-3xl font-bold tabular-nums">
-                    {f.mappedClauses}<span className="text-sm font-normal text-muted-foreground"> clauses mapped</span>
-                  </div>
-                  <div className="mt-1 text-sm text-muted-foreground">{f.clausesWithEvidence} backed by live evidence</div>
-                </CardContent>
-              </Card>
+              <StatTile
+                key={f.id}
+                label={f.name}
+                icon={FileCheck2}
+                value={<>{f.mappedClauses}<span className="text-sm font-normal text-muted-foreground"> clauses mapped</span></>}
+                sub={<><span className="block text-muted-foreground">{f.full}</span>{f.clausesWithEvidence} backed by live evidence</>}
+                tone={Number(f.clausesWithEvidence) > 0 ? "good" : "default"}
+                track={Number(f.mappedClauses) ? Math.round((Number(f.clausesWithEvidence) / Number(f.mappedClauses)) * 100) : 0}
+              />
             ))}
           </div>
 
+          {/* Control coverage — one row per CAGIS control: its framework crosswalk and the live evidence it produces. */}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Control coverage</CardTitle>
               <CardDescription>Each CAGIS control, the framework clauses it supports, and the live evidence it produces in your org.</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3">
-              {data.controls.map((c: any) => (
-                <div key={c.id} className="rounded-xl border border-border p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex items-center gap-2 font-semibold">
-                        {c.control}
-                        {c.active ? <Badge variant="success">active</Badge> : <Badge>no evidence yet</Badge>}
-                      </div>
-                      <p className="mt-1 text-sm text-muted-foreground">{c.description}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">Evidence: {c.evidence}</p>
-                    </div>
-                    <Link href={c.link} className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-primary hover:underline" title="View evidence">
-                      <span className="tabular-nums">{Number(c.evidenceCount).toLocaleString()}</span> <ArrowUpRight className="h-3.5 w-3.5" />
-                    </Link>
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
-                    {data.frameworks
-                      .filter((fw: any) => (c.frameworks[fw.id] || []).length)
-                      .map((fw: any) => (
-                        <div key={fw.id}>
-                          <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{fw.name}</div>
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {c.frameworks[fw.id].map((x: string) => <span key={x} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{x}</span>)}
-                          </div>
+            <CardContent className="p-0">
+              <Table>
+                <THead>
+                  <TR className="border-y bg-muted/30">
+                    <TH>Control</TH>
+                    <TH>Framework clauses</TH>
+                    <TH className="text-right">Evidence</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {data.controls.length === 0 && (
+                    <TR>
+                      <TD colSpan={3} className="py-10 text-center text-sm text-muted-foreground">No controls to show yet.</TD>
+                    </TR>
+                  )}
+                  {data.controls.map((c: any) => (
+                    <TR key={c.id} className="transition-colors hover:bg-muted/40">
+                      <TD className="align-top">
+                        <div className="flex items-center gap-2 font-semibold">
+                          {c.control}
+                          {c.active ? <Badge variant="success">active</Badge> : <Badge>no evidence yet</Badge>}
                         </div>
-                      ))}
-                  </div>
-                </div>
-              ))}
+                        <p className="mt-1 max-w-md text-sm text-muted-foreground">{c.description}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">Evidence: {c.evidence}</p>
+                      </TD>
+                      <TD className="align-top">
+                        <div className="flex flex-wrap gap-x-6 gap-y-2">
+                          {data.frameworks
+                            .filter((fw: any) => (c.frameworks[fw.id] || []).length)
+                            .map((fw: any) => (
+                              <div key={fw.id}>
+                                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{fw.name}</div>
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {c.frameworks[fw.id].map((x: string) => <span key={x} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{x}</span>)}
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      </TD>
+                      <TD className="align-top text-right">
+                        <Link href={c.link} className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-primary hover:underline" title="View evidence">
+                          <span className="tabular-nums">{Number(c.evidenceCount).toLocaleString()}</span> <ArrowUpRight className="h-3.5 w-3.5" />
+                        </Link>
+                      </TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
             </CardContent>
           </Card>
 
