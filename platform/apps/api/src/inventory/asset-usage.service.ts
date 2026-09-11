@@ -11,6 +11,7 @@ import { generateId } from "../common/crypto";
 const KINDS = new Set(["skill", "mcp", "subagent"]);
 // Usage kind → the `assets.type` it corresponds to, so the inventory join lines up.
 const KIND_TO_ASSET_TYPE: Record<string, string> = { skill: "skill", mcp: "mcp_server", subagent: "agent" };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class AssetUsageService {
@@ -44,7 +45,7 @@ export class AssetUsageService {
     const since = new Date(Date.now() - days * 86400000);
     // Validate the optional user scope is a UUID before trusting it in the comparison — an invalid value
     // is ignored (falls back to org-wide), never interpolated or allowed to 500 the uuid compare.
-    const uid = userId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(userId)) ? String(userId) : null;
+    const uid = userId && UUID_RE.test(String(userId)) ? String(userId) : null;
     const userAnd = uid ? "AND user_id=:uid" : ""; // scopes the usage rollups when a user is selected
     const seq = this.events.sequelize!;
     const q = (sql: string) => seq.query(sql, { replacements: { org: orgId, since, uid }, type: QueryTypes.SELECT }) as Promise<any[]>;
@@ -105,5 +106,56 @@ export class AssetUsageService {
         usedNotInstalled: (usedNotInstalled as any[]).map((r) => ({ kind: r.kind, name: r.name, invocations: r.invocations })),
       },
     };
+  }
+
+  // Drill-down detail behind the usage rollups — the rows a dashboard cell expands to. Two modes,
+  // org-scoped and fail-safe (best-effort analytics — never throws into the request path):
+  //   • asset mode (a `name`, optional `kind`): WHICH users ran that asset, ranked by invocations —
+  //     what the per-asset "Users"/"Runs" count expands to. An optional `userId` narrows it to one
+  //     employee (so it lines up with the page's scoped byAsset table).
+  //   • user mode (a `userId`, no name): WHAT that user runs, per asset — what a By-user row expands to.
+  // Every value is bound (validated at the boundary): `name` is length-capped and matched
+  // case-insensitively (same as the rollup/gap joins), `kind` is allow-listed, and any userId is
+  // UUID-validated before it reaches the uuid compare. No selector → an empty result, never an error.
+  async usageDetail(orgId: string, daysIn: number, sel: { name?: string | null; kind?: string | null; userId?: string | null }) {
+    const days = Math.min(365, Math.max(1, Number(daysIn) || 30));
+    const since = new Date(Date.now() - days * 86400000);
+    const name = sel?.name ? String(sel.name).trim().slice(0, 200) : "";
+    const kind = sel?.kind && KINDS.has(String(sel.kind).toLowerCase()) ? String(sel.kind).toLowerCase() : null;
+    const uid = sel?.userId && UUID_RE.test(String(sel.userId)) ? String(sel.userId) : null;
+    const seq = this.events.sequelize!;
+    const q = (sql: string, extra: Record<string, any> = {}) =>
+      seq.query(sql, { replacements: { org: orgId, since, name, kind, uid, ...extra }, type: QueryTypes.SELECT }) as Promise<any[]>;
+    const empty = (mode: string) => ({ mode, rows: [] as any[], total: 0 });
+
+    // Asset mode: a name identifies the asset. Who ran it, ranked by count.
+    if (name) {
+      const rows = await q(
+        `SELECT user_id, count(*)::int invocations, max(ts) last_used
+           FROM asset_usage_events
+          WHERE org_id=:org AND ts>=:since AND lower(name)=lower(:name) AND user_id IS NOT NULL
+            ${kind ? "AND kind=:kind" : ""} ${uid ? "AND user_id=:uid" : ""}
+          GROUP BY user_id ORDER BY invocations DESC, user_id LIMIT 200`,
+      );
+      const uids = [...new Set(rows.map((r) => r.user_id).filter(Boolean))];
+      const uRows = uids.length ? await this.users.findAll({ where: { id: uids as any }, attributes: ["id", "username", "email"] }) : [];
+      const nameOf = new Map(uRows.map((u) => [String(u.id), u.username || u.email || "unknown"]));
+      const out = rows.map((r) => ({ userId: r.user_id, user: nameOf.get(String(r.user_id)) || "unknown", invocations: r.invocations, lastUsed: r.last_used }));
+      return { mode: "asset", rows: out, total: out.length };
+    }
+
+    // User mode: a userId identifies the employee. What they run, per asset, ranked by count.
+    if (uid) {
+      const rows = await q(
+        `SELECT kind, name, count(*)::int invocations, max(ts) last_used
+           FROM asset_usage_events
+          WHERE org_id=:org AND ts>=:since AND user_id=:uid
+          GROUP BY kind, name ORDER BY invocations DESC, name LIMIT 200`,
+      );
+      const out = rows.map((r) => ({ kind: r.kind, name: r.name, invocations: r.invocations, lastUsed: r.last_used }));
+      return { mode: "user", rows: out, total: out.length };
+    }
+
+    return empty("none"); // no selector → nothing to expand
   }
 }

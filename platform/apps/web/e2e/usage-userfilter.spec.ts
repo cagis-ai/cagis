@@ -50,7 +50,9 @@ test.describe("inventory usage per-user filter", () => {
     await signIn(page);
     await page.goto("/dashboard/inventory");
 
-    await expect(page.getByText("Skill & plugin usage")).toBeVisible();
+    // Target the section heading specifically — the page now also carries an "On this page" nav chip with
+    // the same label, so a bare getByText would match two elements.
+    await expect(page.getByRole("heading", { name: "Skill & plugin usage" })).toBeVisible();
     // Both employees' data is present org-wide; bob's docx shows in the Top skills table.
     await expect(page.getByText("docx").first()).toBeVisible();
     // Org-wide gaps show in the unfiltered (all-employees) view.

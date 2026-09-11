@@ -55,6 +55,25 @@ export class InventoryController {
     return this.assetUsage.usage(orgId, Number(days) || 30, user || null);
   }
 
+  // Drill-down behind a usage rollup cell (org admin, scoped). Asset mode: `name` (+ optional `kind`,
+  // + optional `user` to narrow to one employee) → who ran it. User mode: `userId` → what they run.
+  @Get("inventory/usage/detail")
+  @UseGuards(JwtGuard)
+  usageDetail(
+    @Req() req: any,
+    @Query("days") days?: string,
+    @Query("org") org?: string,
+    @Query("name") name?: string,
+    @Query("kind") kind?: string,
+    @Query("userId") userId?: string,
+    @Query("user") user?: string,
+  ) {
+    const orgId = this.orgId(req, org);
+    // `user` (the page's employee filter, for asset mode) and `userId` (user mode) are distinct roles;
+    // in asset mode the selector is `user`, in user mode it's `userId`. Thread both through.
+    return this.assetUsage.usageDetail(orgId, Number(days) || 30, { name: name || null, kind: kind || null, userId: userId || user || null });
+  }
+
   private orgId(req: any, requested?: string): string {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
     const id = resolveOrg(req.user, requested);
