@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, setToken } from "@/lib/api";
+import { api, apiJson, setToken } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,6 +9,20 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Logo } from "@/components/brand/logo";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
+
+// Where to land after auth, by role: admins (tenant/super) get the Insights board; everyone else gets My
+// agent (/dashboard). Falls back to /dashboard on any error, and to /dashboard if a super-admin hid Insights
+// for this tenant. Runs after the token is set, so /auth/me is authenticated.
+async function landingPath(): Promise<string> {
+  try {
+    const me = await apiJson<{ role?: string; menuConfig?: Record<string, boolean> }>("/auth/me");
+    const isAdmin = me?.role === "tenant_admin" || me?.role === "super_admin";
+    const insightsHidden = me?.role !== "super_admin" && me?.menuConfig?.insights === false;
+    return isAdmin && !insightsHidden ? "/dashboard/insights" : "/dashboard";
+  } catch {
+    return "/dashboard";
+  }
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -27,7 +41,7 @@ export default function LoginPage() {
     if (window.location.hash.startsWith("#sso=")) {
       const t = decodeURIComponent(window.location.hash.slice(5));
       window.history.replaceState(null, "", window.location.pathname); // strip the token from the URL
-      if (t) { setToken(t); router.replace("/dashboard"); }
+      if (t) { setToken(t); landingPath().then((path) => router.replace(path)); }
     }
   }, [router]);
 
@@ -55,7 +69,7 @@ export default function LoginPage() {
       }
       const data = await res.json();
       setToken(data.token);
-      router.replace("/dashboard");
+      router.replace(await landingPath());
     } catch {
       setErr("Could not reach the server");
       setLoading(false);
