@@ -2,14 +2,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, HardDrive, Boxes, ShieldAlert, Search, X } from "lucide-react";
+import { RefreshCw, HardDrive, Boxes, ShieldAlert, Search, X, Laptop, Activity } from "lucide-react";
 
 const riskVariant = (r: string) => (r === "high" ? "destructive" : r === "medium" ? "warning" : "muted");
 const TYPE_LABEL: Record<string, string> = { skill: "Skill", agent: "Agent", hook: "Hook", mcp_server: "MCP server", plugin: "Plugin", ai_app: "AI app" };
@@ -120,11 +121,7 @@ export default function InventoryPage() {
   const activeFilters = (owner ? 1 : 0) + (risk !== "all" ? 1 : 0) + (source !== "all" ? 1 : 0) + (device !== "all" ? 1 : 0) + (needle ? 1 : 0);
   const shownDevices = owner ? devices.filter((d) => d.userEmail?.toLowerCase() === owner) : devices;
 
-  const STATS = [
-    { label: "Devices", value: devices.length, icon: HardDrive },
-    { label: "AI assets", value: active.length, icon: Boxes },
-    { label: "Need attention", value: attention, icon: ShieldAlert, accent: attention > 0 },
-  ];
+  const assetTypes = useMemo(() => new Set(active.map((a) => a.type)).size, [active]);
 
   return (
     <div className="space-y-6">
@@ -137,111 +134,104 @@ export default function InventoryPage() {
 
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
-      <div className="grid grid-cols-3 gap-4">
-        {STATS.map((s) => {
-          const Icon = s.icon;
-          return (
-            <Card key={s.label}>
-              <CardContent className="flex items-center gap-4 py-5">
-                <div className={cn("rounded-lg p-2.5", s.accent ? "bg-warning/10 text-amber-700" : "bg-secondary text-muted-foreground")}>
-                  <Icon className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-2xl font-bold tabular-nums">{s.value}</div>
-                  <div className="text-sm text-muted-foreground">{s.label}</div>
-                </div>
-              </CardContent>
-            </Card>
-          );
-        })}
+      {/* KPIs — the three numbers a security owner checks first. */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatTile label="Devices" icon={HardDrive} value={devices.length} sub={`${devices.length === 1 ? "machine" : "machines"} reporting`} />
+        <StatTile label="AI assets" icon={Boxes} value={active.length} sub={`${assetTypes} ${assetTypes === 1 ? "type" : "types"} installed`} />
+        <StatTile label="Need attention" icon={ShieldAlert} value={attention} tone={attention > 0 ? "warn" : "good"} sub={attention > 0 ? "medium + high risk" : "all clear"} />
       </div>
 
-      {/* Filters — search + employee + risk + source + device. The type tabs below narrow within these. */}
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs text-muted-foreground">Search
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="name…" className="h-9 pl-8" />
-          </div>
-        </label>
-        {owners.length > 0 && (
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
-            <Select value={owner} onChange={(e) => { setOwner(e.target.value); setType("all"); }} className="h-9 w-[200px]">
-              <option value="">All employees</option>
-              {owners.map(([email, label]) => <option key={email} value={email}>{label}</option>)}
-            </Select>
-          </label>
-        )}
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">Risk
-          <Select value={risk} onChange={(e) => setRisk(e.target.value)} className="h-9 w-[120px]">
-            {["all", "high", "medium", "low"].map((r) => <option key={r} value={r}>{r === "all" ? "All risk" : r}</option>)}
-          </Select>
-        </label>
-        {sources.length > 1 && (
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Source
-            <Select value={source} onChange={(e) => setSource(e.target.value)} className="h-9 w-[150px]">
-              <option value="all">All sources</option>
-              {sources.map((s) => <option key={s} value={s}>{s}</option>)}
-            </Select>
-          </label>
-        )}
-        {deviceOpts.length > 1 && (
-          <label className="flex flex-col gap-1 text-xs text-muted-foreground">Device
-            <Select value={device} onChange={(e) => setDevice(e.target.value)} className="h-9 w-[170px]">
-              <option value="all">All devices</option>
-              {deviceOpts.map(([id, host]) => <option key={id} value={id}>{host}</option>)}
-            </Select>
-          </label>
-        )}
-        {activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters} className="h-9"><X className="h-4 w-4" /> Clear ({activeFilters})</Button>}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex w-fit flex-wrap gap-1 rounded-lg border p-1">
-          {[["all", "All"], ...Object.keys(types).sort().map((t) => [t, TYPE_LABEL[t] || t])].map(([key, label]) => (
-            <button
-              key={key}
-              onClick={() => setType(key)}
-              className={cn(
-                "rounded-md px-3 py-1 text-sm font-medium transition-colors",
-                type === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
-              )}
-            >
-              {label} <span className="opacity-60">{key === "all" ? filtered.length : types[key] || 0}</span>
-            </button>
-          ))}
-        </div>
-        {removed.length > 0 && (
-          <button
-            onClick={() => setShowRemoved((v) => !v)}
-            className={cn("rounded-md border px-3 py-1.5 text-sm font-medium transition-colors", showRemoved ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary")}
-          >
-            {showRemoved ? "Hide" : "Show"} removed <span className="opacity-60">{removed.length}</span>
-          </button>
-        )}
-      </div>
-
+      {/* Assets — the filter toolbar + type tabs live INSIDE the card, directly above the table they scope,
+          so the controls and their result read as one unit instead of floating above a separate table. */}
       <Card>
+        <CardHeader className="gap-4">
+          <div>
+            <CardTitle className="text-base">Assets</CardTitle>
+            <CardDescription>AI agents, skills, hooks, MCP servers and plugins installed across your machines.</CardDescription>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">Search
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name…" className="h-9 pl-8" />
+              </div>
+            </label>
+            {owners.length > 0 && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Employee
+                <Select value={owner} onChange={(e) => { setOwner(e.target.value); setType("all"); }} className="h-9 w-[190px]">
+                  <option value="">All employees</option>
+                  {owners.map(([email, label]) => <option key={email} value={email}>{label}</option>)}
+                </Select>
+              </label>
+            )}
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Risk
+              <Select value={risk} onChange={(e) => setRisk(e.target.value)} className="h-9 w-[120px]">
+                {["all", "high", "medium", "low"].map((r) => <option key={r} value={r}>{r === "all" ? "All risk" : r}</option>)}
+              </Select>
+            </label>
+            {sources.length > 1 && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Source
+                <Select value={source} onChange={(e) => setSource(e.target.value)} className="h-9 w-[140px]">
+                  <option value="all">All sources</option>
+                  {sources.map((s) => <option key={s} value={s}>{s}</option>)}
+                </Select>
+              </label>
+            )}
+            {deviceOpts.length > 1 && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Device
+                <Select value={device} onChange={(e) => setDevice(e.target.value)} className="h-9 w-[160px]">
+                  <option value="all">All devices</option>
+                  {deviceOpts.map(([id, host]) => <option key={id} value={id}>{host}</option>)}
+                </Select>
+              </label>
+            )}
+            {activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters} className="h-9"><X className="h-4 w-4" /> Clear ({activeFilters})</Button>}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+            <div className="flex w-fit flex-wrap gap-1">
+              {[["all", "All"], ...Object.keys(types).sort().map((t) => [t, TYPE_LABEL[t] || t])].map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setType(key)}
+                  className={cn(
+                    "rounded-full px-3 py-1 text-sm font-medium transition-colors",
+                    type === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary",
+                  )}
+                >
+                  {label} <span className={cn("ml-0.5 tabular-nums", type === key ? "opacity-80" : "opacity-50")}>{key === "all" ? filtered.length : types[key] || 0}</span>
+                </button>
+              ))}
+            </div>
+            {removed.length > 0 && (
+              <button
+                onClick={() => setShowRemoved((v) => !v)}
+                className={cn("rounded-full border px-3 py-1 text-sm font-medium transition-colors", showRemoved ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary")}
+              >
+                {showRemoved ? "Hide" : "Show"} removed <span className="opacity-60">{removed.length}</span>
+              </button>
+            )}
+          </div>
+        </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Type</TH><TH>Name</TH><TH>Owner</TH><TH>Risk</TH><TH>Source</TH><TH>Device</TH><TH>Last seen</TH></TR></THead>
+              <THead><TR className="border-y bg-muted/30"><TH>Type</TH><TH>Name</TH><TH>Owner</TH><TH>Risk</TH><TH>Source</TH><TH>Device</TH><TH className="text-right">Last seen</TH></TR></THead>
               <TBody>
                 {shown.map((a) => (
-                  <TR key={a.id} className={cn(a.removedAt && "opacity-55")}>
+                  <TR key={a.id} className={cn("transition-colors hover:bg-muted/40", a.removedAt && "opacity-55")}>
                     <TD><Badge variant="muted">{TYPE_LABEL[a.type] || a.type}</Badge></TD>
-                    <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs text-muted-foreground">via {a.meta.plugin}</span>}{a.removedAt && <Badge variant="muted" className="ml-1.5 align-middle">Removed</Badge>}</TD>
+                    <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs font-normal text-muted-foreground">via {a.meta.plugin}</span>}{a.removedAt && <Badge variant="muted" className="ml-1.5 align-middle">Removed</Badge>}</TD>
                     <TD className="max-w-[180px] truncate text-muted-foreground" title={a.ownerEmail || a.ownerName || ""}>{a.ownerName || a.ownerEmail || "—"}</TD>
                     <TD><Badge variant={riskVariant(a.riskLevel)}>{a.riskLevel || "low"}</Badge></TD>
                     <TD className="text-muted-foreground">{a.source || "—"}</TD>
                     <TD className="text-muted-foreground">{hostById[a.deviceId] || "—"}</TD>
-                    <TD className="text-muted-foreground whitespace-nowrap">{a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleDateString() : "—"}</TD>
+                    <TD className="whitespace-nowrap text-right text-muted-foreground">{a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleDateString() : "—"}</TD>
                   </TR>
                 ))}
                 {shown.length === 0 && (
-                  <TR><TD colSpan={7} className="text-center text-muted-foreground py-8">
+                  <TR><TD colSpan={7} className="py-12 text-center text-sm text-muted-foreground">
                     {assets.length === 0
                       ? "No assets yet. Install the CAGIS plugin on a machine — it reports inventory on each session start."
                       : "No assets match the current filter."}
@@ -256,9 +246,12 @@ export default function InventoryPage() {
       {/* First-party skill / plugin / subagent usage — captured by the CAGIS hook on any plan (no
           Enterprise Analytics dependency). Shows per-asset + per-user rollups and the inventory gaps. */}
       <Card>
-        <CardContent className="py-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-sm font-semibold">Skill &amp; plugin usage <span className="font-normal text-muted-foreground">· who runs what, and how often</span></div>
+        <CardHeader>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2"><Activity className="h-4 w-4 text-muted-foreground" /> Skill &amp; plugin usage</CardTitle>
+              <CardDescription>Who runs what, and how often — captured first-party by the CAGIS hook.</CardDescription>
+            </div>
             <div className="flex items-center gap-2">
               <Select value={usageUser} onChange={(e) => setUsageUser(e.target.value)} className="h-8 w-[170px]" aria-label="Filter usage by employee">
                 <option value="">All employees</option>
@@ -269,6 +262,8 @@ export default function InventoryPage() {
               </Select>
             </div>
           </div>
+        </CardHeader>
+        <CardContent className="space-y-5">
           {!usage || (usage.totals?.events ?? 0) === 0 ? (
             usageUser ? (
               <p className="text-sm text-muted-foreground">No skill/plugin usage recorded for this employee in this window.</p>
@@ -280,64 +275,62 @@ export default function InventoryPage() {
             )
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+              {/* KPI strip — hairline-separated cells so the five metrics read as one banded unit. */}
+              <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-5">
                 {[["Invocations", usage.totals.events], ["Skills", usage.totals.skills], ["Plugins / MCP", usage.totals.mcp], ["Subagents", usage.totals.subagents], ["Active users", usage.totals.activeUsers]].map(([label, v]) => (
-                  <div key={label as string}><div className="text-2xl font-bold tabular-nums">{nf(v)}</div><div className="text-xs text-muted-foreground">{label}</div></div>
+                  <div key={label as string} className="bg-card px-4 py-3">
+                    <div className="text-xl font-bold tabular-nums">{nf(v)}</div>
+                    <div className="text-xs text-muted-foreground">{label}</div>
+                  </div>
                 ))}
               </div>
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div>
-                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">Top skills / plugins / subagents</div>
-                  <div className="overflow-x-auto rounded-md border">
-                    <Table>
-                      <THead><TR className="border-b"><TH>Kind</TH><TH>Name</TH><TH className="text-right">Runs</TH><TH className="text-right">Users</TH><TH>Last used</TH></TR></THead>
-                      <TBody>
-                        {(usage.byAsset || []).slice(0, 12).map((r: any, i: number) => (
-                          <TR key={i}>
-                            <TD><Badge variant="muted">{KIND_LABEL[r.kind] || r.kind}</Badge></TD>
-                            <TD className="font-medium max-w-[200px] truncate" title={r.name}>{r.name}</TD>
-                            <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
-                            <TD className="text-right tabular-nums">{nf(r.users)}</TD>
-                            <TD className="text-muted-foreground whitespace-nowrap">{r.lastUsed ? new Date(r.lastUsed).toLocaleDateString() : "—"}</TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </div>
+              <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
+                <div className="min-w-0 space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Top skills / plugins / subagents</div>
+                  <Table>
+                    <THead><TR className="border-b"><TH>Kind</TH><TH>Name</TH><TH className="text-right">Runs</TH><TH className="text-right">Users</TH><TH className="text-right">Last used</TH></TR></THead>
+                    <TBody>
+                      {(usage.byAsset || []).slice(0, 12).map((r: any, i: number) => (
+                        <TR key={i}>
+                          <TD><Badge variant="muted">{KIND_LABEL[r.kind] || r.kind}</Badge></TD>
+                          <TD className="max-w-[170px] truncate font-medium" title={r.name}>{r.name}</TD>
+                          <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
+                          <TD className="text-right tabular-nums">{nf(r.users)}</TD>
+                          <TD className="whitespace-nowrap text-right text-muted-foreground">{r.lastUsed ? new Date(r.lastUsed).toLocaleDateString() : "—"}</TD>
+                        </TR>
+                      ))}
+                    </TBody>
+                  </Table>
                 </div>
-                <div>
-                  <div className="mb-1.5 text-xs font-medium text-muted-foreground">By user</div>
-                  <div className="overflow-x-auto rounded-md border">
-                    <Table>
-                      <THead><TR className="border-b"><TH>User</TH><TH className="text-right">Runs</TH><TH className="text-right">Distinct</TH><TH>Top used</TH></TR></THead>
-                      <TBody>
-                        {(usage.byUser || []).slice(0, 12).map((r: any, i: number) => (
-                          <TR key={i}>
-                            <TD className="font-medium">{r.user}</TD>
-                            <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
-                            <TD className="text-right tabular-nums">{nf(r.distinctAssets)}</TD>
-                            <TD className="max-w-[220px] truncate text-muted-foreground" title={(r.topAssets || []).join(", ")}>{(r.topAssets || []).join(", ") || "—"}</TD>
-                          </TR>
-                        ))}
-                      </TBody>
-                    </Table>
-                  </div>
+                <div className="min-w-0 space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">By user</div>
+                  <Table>
+                    <THead><TR className="border-b"><TH>User</TH><TH className="text-right">Runs</TH><TH className="text-right">Distinct</TH><TH>Top used</TH></TR></THead>
+                    <TBody>
+                      {(usage.byUser || []).slice(0, 12).map((r: any, i: number) => (
+                        <TR key={i}>
+                          <TD className="font-medium">{r.user}</TD>
+                          <TD className="text-right tabular-nums">{nf(r.invocations)}</TD>
+                          <TD className="text-right tabular-nums">{nf(r.distinctAssets)}</TD>
+                          <TD className="max-w-[200px] truncate text-muted-foreground" title={(r.topAssets || []).join(", ")}>{(r.topAssets || []).join(", ") || "—"}</TD>
+                        </TR>
+                      ))}
+                    </TBody>
+                  </Table>
                 </div>
               </div>
               {!usageUser && ((usage.gaps?.installedNotUsed?.length ?? 0) > 0 || (usage.gaps?.usedNotInstalled?.length ?? 0) > 0) && (
                 <div className="grid gap-3 text-xs md:grid-cols-2">
                   {usage.gaps.installedNotUsed?.length > 0 && (
-                    <div className="rounded-md border bg-secondary/40 px-3 py-2">
-                      <span className="font-medium text-foreground">{usage.gaps.installedNotUsed.length} installed, never used</span>
-                      <span className="text-muted-foreground"> (reclaim candidates): </span>
-                      <span className="text-muted-foreground">{usage.gaps.installedNotUsed.slice(0, 8).map((g: any) => `${g.name}`).join(", ")}{usage.gaps.installedNotUsed.length > 8 ? " +more" : ""}.</span>
+                    <div className="rounded-lg border bg-secondary/40 px-3 py-2.5">
+                      <span className="font-semibold text-foreground">{usage.gaps.installedNotUsed.length} installed, never used</span>
+                      <span className="text-muted-foreground"> (reclaim candidates): {usage.gaps.installedNotUsed.slice(0, 8).map((g: any) => `${g.name}`).join(", ")}{usage.gaps.installedNotUsed.length > 8 ? " +more" : ""}.</span>
                     </div>
                   )}
                   {usage.gaps.usedNotInstalled?.length > 0 && (
-                    <div className="rounded-md border bg-warning/10 px-3 py-2">
-                      <span className="font-medium text-amber-700">{usage.gaps.usedNotInstalled.length} used but not inventoried</span>
-                      <span className="text-muted-foreground"> (running off-inventory): </span>
-                      <span className="text-muted-foreground">{usage.gaps.usedNotInstalled.slice(0, 8).map((g: any) => g.name).join(", ")}{usage.gaps.usedNotInstalled.length > 8 ? " +more" : ""}.</span>
+                    <div className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5">
+                      <span className="font-semibold text-amber-700">{usage.gaps.usedNotInstalled.length} used but not inventoried</span>
+                      <span className="text-muted-foreground"> (running off-inventory): {usage.gaps.usedNotInstalled.slice(0, 8).map((g: any) => g.name).join(", ")}{usage.gaps.usedNotInstalled.length > 8 ? " +more" : ""}.</span>
                     </div>
                   )}
                 </div>
@@ -349,20 +342,24 @@ export default function InventoryPage() {
 
       {devices.length > 0 && (
         <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Laptop className="h-4 w-4 text-muted-foreground" /> Devices</CardTitle>
+            <CardDescription>Machines reporting inventory to CAGIS{owner ? " for the selected employee" : ""}.</CardDescription>
+          </CardHeader>
           <CardContent className="p-0">
             <Table>
-              <THead><TR className="border-b"><TH>Device</TH><TH>OS</TH><TH>User</TH><TH>Last seen</TH></TR></THead>
+              <THead><TR className="border-y bg-muted/30"><TH>Device</TH><TH>OS</TH><TH>User</TH><TH className="text-right">Last seen</TH></TR></THead>
               <TBody>
                 {shownDevices.map((d) => (
-                  <TR key={d.id}>
+                  <TR key={d.id} className="transition-colors hover:bg-muted/40">
                     <TD className="font-medium">{d.hostname}</TD>
                     <TD className="text-muted-foreground">{[d.os, d.osVersion].filter(Boolean).join(" ") || "—"}</TD>
                     <TD className="text-muted-foreground" title={d.userEmail || ""}>{d.userName || d.userEmail || "—"}</TD>
-                    <TD className="text-muted-foreground whitespace-nowrap">{d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : "—"}</TD>
+                    <TD className="whitespace-nowrap text-right text-muted-foreground">{d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : "—"}</TD>
                   </TR>
                 ))}
                 {shownDevices.length === 0 && (
-                  <TR><TD colSpan={4} className="text-center text-muted-foreground py-8">No devices for this employee.</TD></TR>
+                  <TR><TD colSpan={4} className="py-10 text-center text-sm text-muted-foreground">No devices for this employee.</TD></TR>
                 )}
               </TBody>
             </Table>
