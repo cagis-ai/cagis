@@ -4,7 +4,9 @@ import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import { Wallet } from "lucide-react";
 
@@ -76,38 +78,64 @@ export default function BudgetsPage() {
           <CardTitle className="text-base">Editing budget for</CardTitle>
           <CardDescription>Budgets <b>stack</b>: the org cap is always enforced, and a team or developer budget adds a <b>tighter</b> sub-cap on top (it can&apos;t loosen the org ceiling). Each level is measured against its own spend; the tightest breach blocks first.</CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2">
-          <select className="h-9 rounded-md border bg-background px-2 text-sm" value={scope.kind}
-            onChange={(e) => { const k = e.target.value as Scope["kind"]; setScope(k === "org" ? { kind: "org" } : k === "team" ? { kind: "team", id: teams[0]?.id || "" } : { kind: "user", id: members[0]?.id || "" }); }}>
-            <option value="org">Whole org (default)</option>
-            <option value="team" disabled={!teams.length}>A team{teams.length ? "" : " — none yet"}</option>
-            <option value="user" disabled={!members.length}>A developer</option>
-          </select>
-          {scope.kind === "team" && (
-            <select className="h-9 rounded-md border bg-background px-2 text-sm max-w-[16rem]" value={scope.id} onChange={(e) => setScope({ kind: "team", id: e.target.value })}>
-              {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-          )}
-          {scope.kind === "user" && (
-            <select className="h-9 rounded-md border bg-background px-2 text-sm max-w-[20rem]" value={scope.id} onChange={(e) => setScope({ kind: "user", id: e.target.value })}>
-              {members.map((m) => <option key={m.id} value={m.id}>{m.username}{m.email ? ` (${m.email})` : ""}</option>)}
-            </select>
-          )}
-          {scope.kind !== "org" && <Badge variant={b.inherits ? "muted" : "primary"}>{b.inherits ? `inheriting ${inheritsFrom(scope)}` : "override active"}</Badge>}
-          {scope.kind !== "org" && !b.inherits && <Button size="sm" variant="outline" disabled={saving} onClick={resetInherit}>Reset to inherit</Button>}
+        <CardContent>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Scope
+              <Select className="h-9 w-[220px]" value={scope.kind}
+                onChange={(e) => { const k = e.target.value as Scope["kind"]; setScope(k === "org" ? { kind: "org" } : k === "team" ? { kind: "team", id: teams[0]?.id || "" } : { kind: "user", id: members[0]?.id || "" }); }}>
+                <option value="org">Whole org (default)</option>
+                <option value="team" disabled={!teams.length}>A team{teams.length ? "" : " — none yet"}</option>
+                <option value="user" disabled={!members.length}>A developer</option>
+              </Select>
+            </label>
+            {scope.kind === "team" && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Team
+                <Select className="h-9 w-[220px]" value={scope.id} onChange={(e) => setScope({ kind: "team", id: e.target.value })}>
+                  {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </Select>
+              </label>
+            )}
+            {scope.kind === "user" && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Developer
+                <Select className="h-9 w-[260px]" value={scope.id} onChange={(e) => setScope({ kind: "user", id: e.target.value })}>
+                  {members.map((m) => <option key={m.id} value={m.id}>{m.username}{m.email ? ` (${m.email})` : ""}</option>)}
+                </Select>
+              </label>
+            )}
+            {scope.kind !== "org" && (
+              <div className="flex items-center gap-2 pb-0.5">
+                <Badge variant={b.inherits ? "muted" : "primary"}>{b.inherits ? `inheriting ${inheritsFrom(scope)}` : "override active"}</Badge>
+                {!b.inherits && <Button size="sm" variant="outline" disabled={saving} onClick={resetInherit}>Reset to inherit</Button>}
+              </div>
+            )}
+          </div>
         </CardContent>
       </Card>
 
       {loading ? <div className="text-sm text-muted-foreground">Loading…</div> : (
         <>
           {scope.kind === "org" && status && status.enabled && status.orgLimitUsd != null && (
-            <Card>
-              <CardHeader><CardTitle className="text-base">This month {status.blocked ? <Badge variant="destructive">blocked</Badge> : status.over ? <Badge variant="warning">over</Badge> : <Badge variant="success">within budget</Badge>}</CardTitle></CardHeader>
-              <CardContent className="space-y-2">
-                <div className="text-sm">Org spend: <b>${status.orgSpendUsd.toFixed(2)}</b> / ${status.orgLimitUsd.toFixed(2)}{pct != null && <span className="text-muted-foreground"> ({pct}%)</span>}</div>
-                <div className="h-2 rounded bg-secondary overflow-hidden"><div className={`h-full ${status.over ? "bg-destructive" : "bg-primary"}`} style={{ width: `${pct ?? 0}%` }} /></div>
-              </CardContent>
-            </Card>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <StatTile
+                label="Org spend this month"
+                icon={Wallet}
+                value={`$${status.orgSpendUsd.toFixed(2)}`}
+                track={pct ?? 0}
+                tone={status.over ? "warn" : "good"}
+                sub={<>of ${status.orgLimitUsd.toFixed(2)}{pct != null ? ` (${pct}%)` : ""}</>}
+              />
+              <StatTile
+                label="Monthly limit"
+                value={`$${status.orgLimitUsd.toFixed(2)}`}
+                sub="Org-wide cap for this calendar month"
+              />
+              <StatTile
+                label="This month"
+                value={status.blocked ? <Badge variant="destructive">blocked</Badge> : status.over ? <Badge variant="warning">over</Badge> : <Badge variant="success">within budget</Badge>}
+                tone={status.over ? "warn" : "good"}
+                sub={status.blocked ? "further calls are refused" : status.over ? "over the monthly cap" : "spend is under the cap"}
+              />
+            </div>
           )}
 
           <Card>
@@ -118,21 +146,23 @@ export default function BudgetsPage() {
               </CardTitle>
               <CardDescription>Spend is summed per calendar month from metered gateway usage. Off → no limit is enforced.</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-1.5 max-w-xs">
-                <div className="text-sm font-medium">{limitLabel}</div>
-                <Input type="number" min="0" step="1" value={numField(b.monthlyUsdLimit)} placeholder="e.g. 500 (blank = none)" onChange={(e) => setB({ ...b, monthlyUsdLimit: e.target.value === "" ? null : Number(e.target.value) })} />
-              </div>
-              {scope.kind !== "user" && (
-                <div className="space-y-1.5 max-w-xs">
-                  <div className="text-sm font-medium">Per-user monthly limit (USD)</div>
-                  <Input type="number" min="0" step="1" value={numField(b.perUserMonthlyUsdLimit)} placeholder="e.g. 50 (blank = none)" onChange={(e) => setB({ ...b, perUserMonthlyUsdLimit: e.target.value === "" ? null : Number(e.target.value) })} />
-                  <p className="text-xs text-muted-foreground">A sub-cap applied to each developer within this {scopeLabel(scope)}.</p>
+            <CardContent className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="text-sm font-medium">{limitLabel}</div>
+                  <Input type="number" min="0" step="1" value={numField(b.monthlyUsdLimit)} placeholder="e.g. 500 (blank = none)" onChange={(e) => setB({ ...b, monthlyUsdLimit: e.target.value === "" ? null : Number(e.target.value) })} />
                 </div>
-              )}
-              <div className="space-y-1.5">
+                {scope.kind !== "user" && (
+                  <div className="space-y-1.5">
+                    <div className="text-sm font-medium">Per-user monthly limit (USD)</div>
+                    <Input type="number" min="0" step="1" value={numField(b.perUserMonthlyUsdLimit)} placeholder="e.g. 50 (blank = none)" onChange={(e) => setB({ ...b, perUserMonthlyUsdLimit: e.target.value === "" ? null : Number(e.target.value) })} />
+                    <p className="text-xs text-muted-foreground">A sub-cap applied to each developer within this {scopeLabel(scope)}.</p>
+                  </div>
+                )}
+              </div>
+              <div className="space-y-1.5 border-t pt-4">
                 <div className="text-sm font-medium">When a limit is reached</div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {(["block", "warn"] as const).map((m) => (
                     <Button key={m} size="sm" variant={b.onExceed === m ? "default" : "outline"} onClick={() => setB({ ...b, onExceed: m })}>
                       {m === "block" ? "Block calls (429)" : "Warn only (allow)"}
@@ -144,7 +174,7 @@ export default function BudgetsPage() {
             </CardContent>
           </Card>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button onClick={save} disabled={saving}>{saving ? "Saving…" : "Save budget"}</Button>
             <span className="text-xs text-muted-foreground">Enforcement is ~30s-eventual (the gateway caches policy). See <b>Usage &amp; cost</b> for the full spend breakdown.</span>
           </div>
