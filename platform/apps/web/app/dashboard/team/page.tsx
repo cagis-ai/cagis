@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -114,25 +114,27 @@ export default function TeamPage() {
       />
       {err && <div className="rounded-md bg-destructive/10 text-destructive text-sm px-3 py-2">{err}</div>}
 
+      {/* Plan — the org-level switch that unlocks the Enterprise-gated dashboards. */}
       <Card>
-        <CardContent className="py-5 flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-sm font-medium">Plan</div>
-            <p className="text-xs text-muted-foreground max-w-xl">Enterprise unlocks the Analytics &amp; Compliance connectors and the Adoption / Activity / Org governance dashboards (those Anthropic APIs require a Claude Enterprise plan). Set to Enterprise once your org is upgraded.</p>
+        <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between sm:space-y-0">
+          <div className="space-y-1.5">
+            <CardTitle className="text-base">Plan</CardTitle>
+            <CardDescription className="max-w-2xl">Enterprise unlocks the Analytics &amp; Compliance connectors and the Adoption / Activity / Org governance dashboards (those Anthropic APIs require a Claude Enterprise plan). Set to Enterprise once your org is upgraded.</CardDescription>
           </div>
-          <Select value={plan} onChange={(e) => changePlan(e.target.value)} className="h-9 w-[180px]">
+          <Select value={plan} onChange={(e) => changePlan(e.target.value)} className="h-9 w-full shrink-0 sm:w-[200px]">
             <option value="team">Team / Pro</option>
             <option value="enterprise">Enterprise</option>
           </Select>
-        </CardContent>
+        </CardHeader>
       </Card>
 
+      {/* Organization capabilities — the master switches applied to every employee. */}
       <Card>
-        <CardContent className="py-5 space-y-3">
-          <div>
-            <div className="text-sm font-medium">Organization capabilities</div>
-            <p className="text-xs text-muted-foreground">Off here = off for everyone, and hidden from the per-employee toggles below.</p>
-          </div>
+        <CardHeader>
+          <CardTitle className="text-base">Organization capabilities</CardTitle>
+          <CardDescription>Off here = off for everyone, and hidden from the per-employee toggles below.</CardDescription>
+        </CardHeader>
+        <CardContent>
           <span className="flex flex-wrap gap-1.5">
             {CAPS.map((c) => {
               const on = orgCaps[c.key] !== false;
@@ -154,16 +156,21 @@ export default function TeamPage() {
         </CardContent>
       </Card>
 
+      {/* People — everyone in the org, their role, capabilities and last activity. */}
       <Card>
+        <CardHeader>
+          <CardTitle className="text-base">People</CardTitle>
+          <CardDescription>Employees in your organization. Change a role inline, toggle per-employee capabilities, or manage credentials.</CardDescription>
+        </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <div className="p-6 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <Table>
-              <THead><TR className="border-b"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Token</TH><TH>Last active</TH><TH></TH></TR></THead>
+              <THead><TR className="border-y bg-muted/30"><TH>Username</TH><TH>Role</TH><TH>Capabilities <span className="font-normal text-muted-foreground">(click to toggle)</span></TH><TH>Token</TH><TH>Last active</TH><TH></TH></TR></THead>
               <TBody>
                 {users.map((u) => (
-                  <TR key={u.id}>
+                  <TR key={u.id} className="transition-colors hover:bg-muted/40">
                     <TD className="font-medium">{u.username}{u.email && <span className="text-muted-foreground font-normal"> · {u.email}</span>}</TD>
                     <TD>
                       <Select value={u.role} onChange={(e) => changeRole(u, e.target.value)} className="h-8 w-32">
@@ -209,7 +216,7 @@ export default function TeamPage() {
                     </TD>
                   </TR>
                 ))}
-                {users.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No employees yet.</TD></TR>}
+                {users.length === 0 && <TR><TD colSpan={6} className="py-10 text-center text-sm text-muted-foreground">No employees yet.</TD></TR>}
               </TBody>
             </Table>
           )}
