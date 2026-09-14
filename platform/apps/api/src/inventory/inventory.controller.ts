@@ -31,6 +31,17 @@ export class InventoryController {
     });
   }
 
+  // Failed-tool-call beacon from the CAGIS PostToolUse hook — metadata only (tool name + "error", never
+  // the error text). Same `inventory` capability gate as the usage beacon; best-effort, never blocks.
+  @Post("v1/tool-outcome")
+  @UseGuards(AgentTokenGuard)
+  toolOutcome(@Req() req: any, @Body() b: any) {
+    if (!req.agent.capabilities?.inventory) return { ok: false };
+    return this.assetUsage.recordOutcome(req.agent.orgId, req.agent.id || null, {
+      toolName: b?.toolName, outcome: b?.outcome, source: req.agent.source || b?.source, sessionId: b?.sessionId, cwd: b?.cwd,
+    });
+  }
+
   // Dashboard reads (org admin, scoped).
   @Get("inventory/devices")
   @UseGuards(JwtGuard)

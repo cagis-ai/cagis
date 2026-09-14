@@ -7,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { Dialog } from "@/components/ui/dialog";
-import { Lightbulb, RefreshCw, Users, Boxes, Lock, Sparkles, Ban, Wallet, Wand2, Copy, Check, Loader2, PackageX } from "lucide-react";
+import { Lightbulb, RefreshCw, Users, Boxes, Lock, Sparkles, Ban, Wallet, Wand2, Copy, Check, Loader2, PackageX, AlertTriangle } from "lucide-react";
 
 type Rec = {
   id: string;
-  kind: "team_skill" | "unused_install" | "used_not_inventoried" | "repeated_denial" | "costly_vs_peers";
+  kind: "team_skill" | "unused_install" | "used_not_inventoried" | "repeated_denial" | "repeated_failure" | "costly_vs_peers";
   priority: number;
   title: string;
   detail: string;
@@ -27,6 +27,7 @@ const KINDS: Record<Rec["kind"], { icon: any; tag: string; tone: string }> = {
   unused_install: { icon: Boxes, tag: "Installed, unused", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
   used_not_inventoried: { icon: PackageX, tag: "Not inventoried", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
   repeated_denial: { icon: Ban, tag: "Repeatedly blocked", tone: "text-destructive bg-destructive/10" },
+  repeated_failure: { icon: AlertTriangle, tag: "Repeated errors", tone: "text-destructive bg-destructive/10" },
   costly_vs_peers: { icon: Wallet, tag: "Cost signal", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
 };
 
@@ -133,6 +134,9 @@ export default function CoachPage() {
                         )}
                         {r.kind === "repeated_denial" && (
                           <span className="tabular-nums">{r.evidence.denials} block{r.evidence.denials === 1 ? "" : "s"} · {r.evidence.sessions} session{r.evidence.sessions === 1 ? "" : "s"}</span>
+                        )}
+                        {r.kind === "repeated_failure" && (
+                          <span className="tabular-nums">{r.evidence.failures} error{r.evidence.failures === 1 ? "" : "s"} · {r.evidence.sessions} session{r.evidence.sessions === 1 ? "" : "s"}</span>
                         )}
                         {r.kind === "costly_vs_peers" && (
                           <span className="tabular-nums">{r.evidence.multiple}× team median · {r.evidence.peers} peers</span>

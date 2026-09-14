@@ -54,6 +54,11 @@ async function spend(orgId, user, teamId, costUsd) {
   await ctx.seq.query("INSERT INTO usage_events (id,org_id,ts,source,user_email,user_id,team_id,cost_usd) VALUES (:id,:o,now(),'gateway',:e,:uid,:t,:c)",
     { replacements: { id: randomUUID(), o: orgId, e: user.email, uid: user.id, t: teamId, c: costUsd } });
 }
+async function fail(orgId, user, tool, n = 1) {
+  for (let i = 0; i < n; i++)
+    await ctx.seq.query("INSERT INTO tool_outcomes (id,org_id,user_id,tool_name,outcome,session_id,ts) VALUES (:id,:o,:uid,:t,'error',:sid,now())",
+      { replacements: { id: randomUUID(), o: orgId, uid: user.id, t: tool, sid: `s-${randomBytes(2).toString("hex")}` } });
+}
 
 test("team_skill: recommends what teammates use that I haven't; excludes what I already use", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
@@ -143,6 +148,33 @@ test("repeated_denial: flags a tool the user is repeatedly blocked on (>=3), not
   assert.equal(denials[0].asset.name, "Bash");
   assert.equal(denials[0].evidence.denials, 3);
   assert.ok(denials[0].priority > 40 && denials[0].priority < 80, "friction ranks between team nudges and unused-install");
+});
+
+test("repeated_failure: flags a tool whose calls errored >=3 times", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const dave = await member(orgId, "dave");
+  await fail(orgId, dave, "WebFetch", 4);   // repeated errors → flagged
+  await fail(orgId, dave, "Bash", 1);        // one-off → not flagged
+
+  const r = await svc.forUser(orgId, dave.id, 30);
+  const fails = r.recommendations.filter((x) => x.kind === "repeated_failure");
+  assert.equal(fails.length, 1, "only the repeatedly-failing tool");
+  assert.equal(fails[0].asset.name, "WebFetch");
+  assert.equal(fails[0].evidence.failures, 4);
+});
+
+test("recordOutcome persists only real errors, and only feeds the signal for them", async () => {
+  const require2 = createRequire(import.meta.url);
+  const { AssetUsageService } = require2(join(API_DIR, "dist", "inventory", "asset-usage.service.js"));
+  const usage = ctx.app.get(AssetUsageService);
+  const { orgId } = await seedOrgAdmin(ctx);
+  const dave = await member(orgId, "dave");
+  for (let i = 0; i < 3; i++) assert.deepEqual(await usage.recordOutcome(orgId, dave.id, { toolName: "Bash", outcome: "error" }), { ok: true });
+  assert.deepEqual(await usage.recordOutcome(orgId, dave.id, { toolName: "Bash", outcome: "success" }), { ok: false }, "non-errors are not recorded");
+  assert.deepEqual(await usage.recordOutcome(orgId, dave.id, { toolName: "", outcome: "error" }), { ok: false }, "needs a tool name");
+
+  const r = await svc.forUser(orgId, dave.id, 30);
+  assert.ok(r.recommendations.some((x) => x.kind === "repeated_failure" && x.asset.name === "Bash"), "recorded errors feed the signal");
 });
 
 test("costly_vs_peers: fires when I spend >=2x team median, and is k-anonymized (>=3 peers)", async () => {

@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { processOutput, setCustomDetectors } from "./detectors.mjs";
 import { scanInjection, topInjection } from "./injection.mjs";
 import { mergeVault, readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
+import { isToolError } from "./tool-outcome.mjs";
 import { log } from "./log.mjs";
 
 function loadCfg() {
@@ -24,6 +25,7 @@ const CFG = loadCfg();
 const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
 const DLP_URL = process.env.CAGIS_DLP_URL || (BASE && `${BASE}/v1/dlp/event`) || "http://127.0.0.1:8091/v1/dlp/event";
 const SECURITY_URL = process.env.CAGIS_SECURITY_URL || (BASE && `${BASE}/v1/security/injection`) || "http://127.0.0.1:8091/v1/security/injection";
+const FAILURE_URL = process.env.CAGIS_TOOL_OUTCOME_URL || (BASE && `${BASE}/v1/tool-outcome`) || "http://127.0.0.1:8091/v1/tool-outcome";
 const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
 const SECRET_BASELINE = process.env.CAGIS_DLP_TOKENIZE === "0" ? "redact" : "tokenize";
 
@@ -63,8 +65,11 @@ async function main() {
   const caps = readCapabilities();
   const dlpOn = capEnabled(caps, "dlp");
   const gateOn = capEnabled(caps, "gate");
-  if (!dlpOn && !gateOn) process.exit(0); // nothing enabled → leave output untouched
   const toolName = payload.tool_name || "tool";
+  // Tool-failure telemetry — fire-and-forget, BEFORE the dlp/gate early-exit so it flows whenever CAGIS is
+  // installed. Metadata only (tool name + "error", never the error text); the server gates on `inventory`.
+  if (isToolError(payload)) await postJson(FAILURE_URL, { toolName, outcome: "error", sessionId: payload.session_id, cwd: payload.cwd || null });
+  if (!dlpOn && !gateOn) process.exit(0); // nothing enabled → leave output untouched
   const raw = outputText(payload.tool_output ?? payload.tool_response);
 
   // --- DLP on the tool result (rewrite/suppress) ---
