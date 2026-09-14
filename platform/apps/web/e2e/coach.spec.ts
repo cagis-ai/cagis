@@ -1,0 +1,41 @@
+import { test, expect, type Page } from "@playwright/test";
+
+// e2e — the personal "Coach" surface (/dashboard/coach). It reads GET /recommendations (self-scoped)
+// and renders the interaction-advisor nudges, with a privacy line making clear it's metadata-only.
+
+const RECS = {
+  window: { days: 30 },
+  generatedAt: "2026-09-14T00:00:00Z",
+  recommendations: [
+    { id: "team_skill:skill:pptx", kind: "team_skill", priority: 82, title: "Try “pptx”", detail: "2 of your teammates use this skill — you haven't yet.", asset: { kind: "skill", name: "pptx" }, evidence: { adopters: 2, runs: 5, scope: "team" } },
+    { id: "unused_install:skill:code-reviewer", kind: "unused_install", priority: 40, title: "You installed “code-reviewer” but haven't used it", detail: "Installed on 1 of your machines with no runs in the last 30 days.", asset: { kind: "skill", name: "code-reviewer" }, evidence: { devices: 1 } },
+  ],
+};
+
+async function signIn(page: Page, recs: any) {
+  await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
+  const me = { username: "dev", role: "member", plan: "enterprise", leadsTeams: false, leadsTeamIds: [], menuConfig: {} };
+  await page.route("**/auth/me", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(me) }));
+  await page.route("**/recommendations**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(recs) }));
+}
+
+test.describe("coach", () => {
+  test("shows the member's personalized suggestions with a privacy note", async ({ page }) => {
+    await signIn(page, RECS);
+    await page.goto("/dashboard/coach");
+
+    await expect(page.getByRole("heading", { name: "Coach" })).toBeVisible();
+    // Privacy framing is required on this surface.
+    await expect(page.getByText(/never your prompts/i)).toBeVisible();
+    // Both nudges render with their evidence.
+    await expect(page.getByText("Try “pptx”")).toBeVisible();
+    await expect(page.getByText(/2 teammates · 5 runs/)).toBeVisible();
+    await expect(page.getByText(/You installed “code-reviewer”/)).toBeVisible();
+  });
+
+  test("shows an all-clear empty state when there is nothing to suggest", async ({ page }) => {
+    await signIn(page, { window: { days: 30 }, generatedAt: "2026-09-14T00:00:00Z", recommendations: [] });
+    await page.goto("/dashboard/coach");
+    await expect(page.getByText("Nothing to suggest right now")).toBeVisible();
+  });
+});

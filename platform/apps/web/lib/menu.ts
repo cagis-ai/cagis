@@ -19,6 +19,7 @@ export const MENU_GROUPS: MenuGroup[] = [
   { label: "You", items: [
     { key: "my-agent", href: "/dashboard", label: "My agent", min: "member" },
     { key: "my-usage", href: "/dashboard/my-usage", label: "My usage", min: "member" },
+    { key: "coach", href: "/dashboard/coach", label: "Coach", min: "member" },
   ] },
   { label: "My team", items: [
     { key: "my-team", href: "/dashboard/my-team", label: "Team overview", teamLead: true },

@@ -4,13 +4,13 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { api, getToken, clearToken } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { ShieldCheck, User, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge, Contact, UsersRound, Sparkles } from "lucide-react";
+import { ShieldCheck, User, ScrollText, ClipboardList, Building2, LogOut, Boxes, BarChart3, Eye, Cable, Activity, Terminal, TrendingUp, Landmark, Route, Wallet, History, Network, LineChart, FileCheck2, Webhook, ShieldAlert, Gauge, Contact, UsersRound, Sparkles, Lightbulb } from "lucide-react";
 import { MENU_GROUPS, isMenuHidden } from "@/lib/menu";
 
 // key → icon. The menu DATA (keys, labels, gates) lives in lib/menu so the super-admin per-tenant
 // visibility editor shares one source of truth; icons stay here to keep that catalog plain data.
 const ICONS: Record<string, any> = {
-  "my-agent": User, "my-usage": LineChart, "my-team": UsersRound,
+  "my-agent": User, "my-usage": LineChart, coach: Lightbulb, "my-team": UsersRound,
   insights: Sparkles, "security-overview": Gauge, threats: ShieldAlert, dlp: Eye, "agent-inventory": Boxes,
   "hosted-governance": ShieldCheck, activity: Activity,
   usage: BarChart3, "cc-analytics": Terminal, adoption: TrendingUp, routing: Route, budgets: Wallet, connectors: Cable,
