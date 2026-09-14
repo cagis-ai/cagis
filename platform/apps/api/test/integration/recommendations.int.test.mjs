@@ -45,6 +45,15 @@ async function install(orgId, ownerEmail, type, name) {
     "INSERT INTO assets (id,org_id,device_id,type,name,owner_email,source,risk_level,first_seen_at,last_seen_at,created_at) VALUES (:id,:o,'d1',:ty,:n,:oe,'plugin','low',now(),now(),now())",
     { replacements: { id: randomUUID(), o: orgId, ty: type, n: name, oe: ownerEmail } });
 }
+async function deny(orgId, user, tool, n = 1) {
+  for (let i = 0; i < n; i++)
+    await ctx.seq.query("INSERT INTO approvals (id,org_id,user_id,tool_name,status,session_id,created_at) VALUES (:id,:o,:uid,:t,'deny',:sid,now())",
+      { replacements: { id: randomUUID(), o: orgId, uid: user.id, t: tool, sid: `s-${randomBytes(2).toString("hex")}` } });
+}
+async function spend(orgId, user, teamId, costUsd) {
+  await ctx.seq.query("INSERT INTO usage_events (id,org_id,ts,source,user_email,user_id,team_id,cost_usd) VALUES (:id,:o,now(),'gateway',:e,:uid,:t,:c)",
+    { replacements: { id: randomUUID(), o: orgId, e: user.email, uid: user.id, t: teamId, c: costUsd } });
+}
 
 test("team_skill: recommends what teammates use that I haven't; excludes what I already use", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
@@ -105,6 +114,43 @@ test("org-popular fallback when I'm on no team; and tenant isolation", async () 
   for (const u of [o1, o2, o3]) await use(other.orgId, u, "skill", "secretskill", 1);
   const r2 = await svc.forUser(orgId, solo.id, 30);
   assert.ok(!r2.recommendations.some((x) => x.asset && x.asset.name === "secretskill"), "no cross-org leakage");
+});
+
+test("repeated_denial: flags a tool the user is repeatedly blocked on (>=3), not one-offs", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const dave = await member(orgId, "dave");
+  await deny(orgId, dave, "Bash", 3);       // repeated → flagged
+  await deny(orgId, dave, "WebFetch", 1);   // one-off → not flagged
+
+  const r = await svc.forUser(orgId, dave.id, 30);
+  const denials = r.recommendations.filter((x) => x.kind === "repeated_denial");
+  assert.equal(denials.length, 1, "only the repeatedly-blocked tool");
+  assert.equal(denials[0].asset.name, "Bash");
+  assert.equal(denials[0].evidence.denials, 3);
+  assert.ok(denials[0].priority > 40 && denials[0].priority < 80, "friction ranks between team nudges and unused-install");
+});
+
+test("costly_vs_peers: fires when I spend >=2x team median, and is k-anonymized (>=3 peers)", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const team = await seedTeam(orgId, "Platform");
+  const dave = await member(orgId, "dave", team);
+  const alice = await member(orgId, "alice", team);
+  const bob = await member(orgId, "bob", team);
+  await spend(orgId, alice, team, 10); await spend(orgId, bob, team, 10); await spend(orgId, dave, team, 50); // median 10, dave 50 = 5x
+
+  const r = await svc.forUser(orgId, dave.id, 30);
+  const cost = r.recommendations.find((x) => x.kind === "costly_vs_peers");
+  assert.ok(cost, "fires when well above the team median");
+  assert.ok(cost.evidence.multiple >= 2, "reports the multiple");
+  assert.equal(cost.evidence.peers, 3);
+
+  // Below the k-anonymity floor (only 2 peers with cost) → suppressed.
+  const org2 = await seedOrgAdmin(ctx);
+  const t2 = await seedTeam(org2.orgId, "Tiny");
+  const x = await member(org2.orgId, "x", t2); const y = await member(org2.orgId, "y", t2);
+  await spend(org2.orgId, x, t2, 10); await spend(org2.orgId, y, t2, 90);
+  const r2 = await svc.forUser(org2.orgId, y.id, 30);
+  assert.ok(!r2.recommendations.some((z) => z.kind === "costly_vs_peers"), "suppressed under 3 peers (k-anon)");
 });
 
 test("fail-safe: junk / unknown user id returns an empty list, never throws", async () => {

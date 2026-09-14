@@ -6,11 +6,11 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
-import { Lightbulb, RefreshCw, Users, Boxes, Lock, ArrowRight, Sparkles } from "lucide-react";
+import { Lightbulb, RefreshCw, Users, Boxes, Lock, ArrowRight, Sparkles, Ban, Wallet } from "lucide-react";
 
 type Rec = {
   id: string;
-  kind: "team_skill" | "unused_install";
+  kind: "team_skill" | "unused_install" | "repeated_denial" | "costly_vs_peers";
   priority: number;
   title: string;
   detail: string;
@@ -19,11 +19,13 @@ type Rec = {
 };
 type Data = { window: { days: number }; generatedAt: string; recommendations: Rec[] };
 
-const KIND_LABEL: Record<string, string> = { skill: "Skill", mcp: "Plugin / MCP", subagent: "Subagent" };
+const KIND_LABEL: Record<string, string> = { skill: "Skill", mcp: "Plugin / MCP", subagent: "Subagent", tool: "Tool", cost: "Cost" };
 // Per-kind presentation — an icon chip + a short tag, so the type of nudge reads at a glance.
 const KINDS: Record<Rec["kind"], { icon: any; tag: string; tone: string }> = {
   team_skill: { icon: Users, tag: "Popular with your team", tone: "text-primary bg-primary/10" },
   unused_install: { icon: Boxes, tag: "Installed, unused", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
+  repeated_denial: { icon: Ban, tag: "Repeatedly blocked", tone: "text-destructive bg-destructive/10" },
+  costly_vs_peers: { icon: Wallet, tag: "Cost signal", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
 };
 
 export default function CoachPage() {
@@ -99,6 +101,12 @@ export default function CoachPage() {
                         )}
                         {r.kind === "unused_install" && (
                           <span className="tabular-nums">on {r.evidence.devices} machine{r.evidence.devices === 1 ? "" : "s"}</span>
+                        )}
+                        {r.kind === "repeated_denial" && (
+                          <span className="tabular-nums">{r.evidence.denials} block{r.evidence.denials === 1 ? "" : "s"} · {r.evidence.sessions} session{r.evidence.sessions === 1 ? "" : "s"}</span>
+                        )}
+                        {r.kind === "costly_vs_peers" && (
+                          <span className="tabular-nums">{r.evidence.multiple}× team median · {r.evidence.peers} peers</span>
                         )}
                       </div>
                     </div>

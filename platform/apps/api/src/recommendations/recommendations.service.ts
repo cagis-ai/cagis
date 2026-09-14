@@ -21,7 +21,7 @@ const TYPE_TO_KIND: Record<string, string> = { skill: "skill", mcp_server: "mcp"
 
 export type Recommendation = {
   id: string;
-  kind: "team_skill" | "unused_install";
+  kind: "team_skill" | "unused_install" | "repeated_denial" | "costly_vs_peers";
   priority: number;
   title: string;
   detail: string;
@@ -112,6 +112,65 @@ export class RecommendationsService {
           detail: `Installed on ${r.devices} of your machine${r.devices === 1 ? "" : "s"} with no runs in the last ${days} days. Give it a try — or remove it to shrink your agent's surface area.`,
           asset: { kind: TYPE_TO_KIND[r.type] || r.type, name: r.name },
           evidence: { devices: r.devices },
+        });
+      }
+    } catch { /* best-effort */ }
+
+    try {
+      // repeated_denial — a friction signal: a tool the gate blocked >=3 times for this user. Metadata
+      // only (tool name + counts); the redacted `subject`/`reason` are never surfaced. Being repeatedly
+      // walled off is annoying and actionable — either the policy needs a tweak or there's a better path.
+      const denialRows = await q(
+        `SELECT tool_name, count(*)::int AS denials, count(DISTINCT session_id)::int AS sessions, max(created_at) AS last_denied_at
+           FROM approvals
+          WHERE org_id = :org AND user_id = :uid AND status = 'deny' AND created_at >= :since AND tool_name IS NOT NULL
+          GROUP BY tool_name HAVING count(*) >= :k
+          ORDER BY denials DESC, last_denied_at DESC LIMIT 5`,
+        { k: 3 },
+      );
+      for (const r of denialRows) {
+        recs.push({
+          id: `repeated_denial:${String(r.tool_name).toLowerCase()}`,
+          kind: "repeated_denial",
+          priority: 70, // friction ranks below team adoption but above reclaim/cost nudges
+          title: `Repeatedly blocked on ${r.tool_name}`,
+          detail: `Your agent was blocked ${r.denials} time${r.denials === 1 ? "" : "s"} on ${r.tool_name} in the last ${days} days. If this is legitimate work, ask an admin to adjust the policy — or switch to a governed alternative so you stop hitting the wall.`,
+          asset: { kind: "tool", name: r.tool_name },
+          evidence: { denials: r.denials, sessions: r.sessions },
+        });
+      }
+    } catch { /* best-effort */ }
+
+    try {
+      // costly_vs_peers — an AI-FinOps nudge: this user's authoritative (gateway/admin-API) spend is well
+      // above their team's median. K-anonymized (>=3 peers with cost) so it never singles out a tiny team,
+      // and framed as a helpful lever (routing / reuse), not a scorecard. Absent gateway cost → no signal.
+      const costRows = await q(
+        `WITH me AS (SELECT team_id FROM users WHERE id = :uid AND org_id = :org),
+           per_user AS (
+             SELECT e.user_id, SUM(e.cost_usd)::numeric AS cost
+               FROM usage_events e JOIN users u ON u.id = e.user_id AND u.org_id = :org
+              WHERE e.org_id = :org AND e.ts >= :since AND e.source IN ('gateway','admin_api')
+                AND (SELECT team_id FROM me) IS NOT NULL AND u.team_id = (SELECT team_id FROM me)
+              GROUP BY e.user_id)
+         SELECT (SELECT cost FROM per_user WHERE user_id = :uid) AS my_cost,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY cost) AS team_median,
+                count(*)::int AS peer_n
+           FROM per_user`,
+      );
+      const c = costRows[0];
+      const myCost = c && c.my_cost != null ? Number(c.my_cost) : null;
+      const median = c && c.team_median != null ? Number(c.team_median) : 0;
+      if (c && c.peer_n >= 3 && myCost != null && median > 0 && myCost >= median * 2) {
+        const mult = Math.round((myCost / median) * 10) / 10;
+        recs.push({
+          id: "costly_vs_peers",
+          kind: "costly_vs_peers",
+          priority: 55,
+          title: "You're spending well above your team's typical",
+          detail: `Your agent spend is about ${mult}× your team's median over the last ${days} days. Routing routine work to a cheaper model, or reusing a skill instead of re-prompting from scratch, can cut this quickly.`,
+          asset: { kind: "cost", name: "agent spend" },
+          evidence: { multiple: mult, peers: c.peer_n },
         });
       }
     } catch { /* best-effort */ }
