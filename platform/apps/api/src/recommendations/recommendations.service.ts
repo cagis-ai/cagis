@@ -21,7 +21,7 @@ const TYPE_TO_KIND: Record<string, string> = { skill: "skill", mcp_server: "mcp"
 
 export type Recommendation = {
   id: string;
-  kind: "team_skill" | "unused_install" | "repeated_denial" | "costly_vs_peers";
+  kind: "team_skill" | "unused_install" | "used_not_inventoried" | "repeated_denial" | "costly_vs_peers";
   priority: number;
   title: string;
   detail: string;
@@ -112,6 +112,34 @@ export class RecommendationsService {
           detail: `Installed on ${r.devices} of your machine${r.devices === 1 ? "" : "s"} with no runs in the last ${days} days. Give it a try — or remove it to shrink your agent's surface area.`,
           asset: { kind: TYPE_TO_KIND[r.type] || r.type, name: r.name },
           evidence: { devices: r.devices },
+        });
+      }
+    } catch { /* best-effort */ }
+
+    try {
+      // used_not_inventoried — the reverse gap: a skill/plugin/subagent the user RUNS that has no matching
+      // entry in the governed inventory (running off-inventory). A hygiene nudge — install it the standard
+      // way so it's covered by policy. Metadata only; mirrors the org-level gap, scoped to what THIS user runs.
+      const offRows = await q(
+        `SELECT u.kind, u.name, count(*)::int AS invocations
+           FROM asset_usage_events u
+          WHERE u.org_id = :org AND u.user_id = :uid AND u.ts >= :since
+            AND NOT EXISTS (
+              SELECT 1 FROM assets a
+               WHERE a.org_id = u.org_id AND a.removed_at IS NULL AND lower(a.name) = lower(u.name)
+                 AND a.type = CASE u.kind WHEN 'mcp' THEN 'mcp_server' WHEN 'subagent' THEN 'agent' ELSE 'skill' END)
+          GROUP BY u.kind, u.name ORDER BY invocations DESC, u.name LIMIT 5`,
+      );
+      for (const r of offRows) {
+        const label = KIND_LABEL[r.kind] || r.kind;
+        recs.push({
+          id: `used_not_inventoried:${r.kind}:${String(r.name).toLowerCase()}`,
+          kind: "used_not_inventoried",
+          priority: 45,
+          title: `“${r.name}” isn't in your inventory`,
+          detail: `You've run this ${label} ${r.invocations} time${r.invocations === 1 ? "" : "s"}, but it isn't tracked in your governed inventory — it may be running off-inventory. Installing it the standard way keeps it covered by policy and visible to your team.`,
+          asset: { kind: r.kind, name: r.name },
+          evidence: { invocations: r.invocations },
         });
       }
     } catch { /* best-effort */ }
