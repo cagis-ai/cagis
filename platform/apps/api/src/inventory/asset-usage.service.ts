@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { QueryTypes } from "sequelize";
-import { AssetUsageEvent, User } from "../models";
+import { AssetUsageEvent, ToolOutcome, User } from "../models";
 import { generateId } from "../common/crypto";
 
 // First-party skill / plugin(MCP) / subagent usage analytics. The CAGIS PostToolUse hook emits one
@@ -17,8 +17,26 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export class AssetUsageService {
   constructor(
     @InjectModel(AssetUsageEvent) private readonly events: typeof AssetUsageEvent,
+    @InjectModel(ToolOutcome) private readonly outcomes: typeof ToolOutcome,
     @InjectModel(User) private readonly users: typeof User,
   ) {}
+
+  // One FAILED tool call → one row. Best-effort (fire-and-forget from the PostToolUse hook); never throws.
+  // Metadata only — the tool name + coarse outcome, never the error text.
+  async recordOutcome(orgId: string, userId: string | null, d: { toolName?: string; outcome?: string; source?: string; sessionId?: string; cwd?: string }) {
+    const tool = String(d?.toolName || "").trim().slice(0, 200);
+    const outcome = String(d?.outcome || "").toLowerCase();
+    if (!orgId || !tool || outcome !== "error") return { ok: false };
+    try {
+      await this.outcomes.create({
+        id: generateId(), orgId, userId: userId || null, toolName: tool, outcome: "error",
+        source: String(d.source || "claude-code").slice(0, 40),
+        sessionId: d.sessionId ? String(d.sessionId).slice(0, 200) : null,
+        cwd: d.cwd ? String(d.cwd).slice(0, 500) : null, ts: new Date(),
+      } as any);
+      return { ok: true };
+    } catch { return { ok: false }; }
+  }
 
   // One invocation → one row. Best-effort (fire-and-forget from the ingest controller); never throws.
   async record(orgId: string, userId: string | null, userEmail: string | null, d: { kind?: string; name?: string; toolName?: string; source?: string; sessionId?: string; cwd?: string }) {

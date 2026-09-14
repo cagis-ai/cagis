@@ -21,7 +21,7 @@ const TYPE_TO_KIND: Record<string, string> = { skill: "skill", mcp_server: "mcp"
 
 export type Recommendation = {
   id: string;
-  kind: "team_skill" | "unused_install" | "used_not_inventoried" | "repeated_denial" | "costly_vs_peers";
+  kind: "team_skill" | "unused_install" | "used_not_inventoried" | "repeated_denial" | "repeated_failure" | "costly_vs_peers";
   priority: number;
   title: string;
   detail: string;
@@ -165,6 +165,31 @@ export class RecommendationsService {
           detail: `Your agent was blocked ${r.denials} time${r.denials === 1 ? "" : "s"} on ${r.tool_name} in the last ${days} days. If this is legitimate work, ask an admin to adjust the policy — or switch to a governed alternative so you stop hitting the wall.`,
           asset: { kind: "tool", name: r.tool_name },
           evidence: { denials: r.denials, sessions: r.sessions },
+        });
+      }
+    } catch { /* best-effort */ }
+
+    try {
+      // repeated_failure — a "suggest a better path" signal: a tool whose calls errored >=3 times for this
+      // user (from the PostToolUse failure beacon). Metadata only (tool name + counts, never error text). A
+      // recurring failure usually means a better tool, a skill, or a more specific approach exists.
+      const failRows = await q(
+        `SELECT tool_name, count(*)::int AS failures, count(DISTINCT session_id)::int AS sessions, max(ts) AS last_failed_at
+           FROM tool_outcomes
+          WHERE org_id = :org AND user_id = :uid AND outcome = 'error' AND ts >= :since AND tool_name IS NOT NULL
+          GROUP BY tool_name HAVING count(*) >= :k
+          ORDER BY failures DESC, last_failed_at DESC LIMIT 5`,
+        { k: 3 },
+      );
+      for (const r of failRows) {
+        recs.push({
+          id: `repeated_failure:${String(r.tool_name).toLowerCase()}`,
+          kind: "repeated_failure",
+          priority: 68, // sits with the other friction signals
+          title: `Repeated errors on ${r.tool_name}`,
+          detail: `Your ${r.tool_name} calls errored ${r.failures} time${r.failures === 1 ? "" : "s"} in the last ${days} days. A recurring failure usually means a better tool, a saved skill, or a more specific approach would get you there faster — worth a look.`,
+          asset: { kind: "tool", name: r.tool_name },
+          evidence: { failures: r.failures, sessions: r.sessions },
         });
       }
     } catch { /* best-effort */ }

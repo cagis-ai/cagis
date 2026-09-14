@@ -9,6 +9,7 @@ const RECS = {
   recommendations: [
     { id: "team_skill:skill:pptx", kind: "team_skill", priority: 82, title: "Try “pptx”", detail: "2 of your teammates use this skill — you haven't yet.", asset: { kind: "skill", name: "pptx" }, evidence: { adopters: 2, runs: 5, scope: "team" } },
     { id: "repeated_denial:bash", kind: "repeated_denial", priority: 70, title: "Repeatedly blocked on Bash", detail: "Your agent was blocked 4 times on Bash in the last 30 days.", asset: { kind: "tool", name: "Bash" }, evidence: { denials: 4, sessions: 2 } },
+    { id: "repeated_failure:webfetch", kind: "repeated_failure", priority: 68, title: "Repeated errors on WebFetch", detail: "Your WebFetch calls errored 5 times in the last 30 days.", asset: { kind: "tool", name: "WebFetch" }, evidence: { failures: 5, sessions: 3 } },
     { id: "costly_vs_peers", kind: "costly_vs_peers", priority: 55, title: "You're spending well above your team's typical", detail: "Your agent spend is about 3.2× your team's median.", asset: { kind: "cost", name: "agent spend" }, evidence: { multiple: 3.2, peers: 4 } },
     { id: "unused_install:skill:code-reviewer", kind: "unused_install", priority: 40, title: "You installed “code-reviewer” but haven't used it", detail: "Installed on 1 of your machines with no runs in the last 30 days.", asset: { kind: "skill", name: "code-reviewer" }, evidence: { devices: 1 } },
   ],
@@ -46,6 +47,8 @@ test.describe("coach", () => {
     // Efficiency signals (phase 2): a friction nudge and an AI-FinOps nudge.
     await expect(page.getByText("Repeatedly blocked on Bash")).toBeVisible();
     await expect(page.getByText(/4 blocks · 2 sessions/)).toBeVisible();
+    await expect(page.getByText("Repeated errors on WebFetch")).toBeVisible();
+    await expect(page.getByText(/5 errors · 3 sessions/)).toBeVisible();
     await expect(page.getByText(/spending well above your team/)).toBeVisible();
     await expect(page.getByText(/3\.2× team median · 4 peers/)).toBeVisible();
   });

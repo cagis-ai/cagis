@@ -501,4 +501,19 @@ export class AssetUsageEvent extends Model {
   @Column(DataType.DATE) ts: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent, Package];
+// Tool-outcome telemetry — one row per FAILED governed tool call (PostToolUse hook). Metadata only: the
+// tool name + a coarse outcome, never the error text. Feeds the Coach "repeated errors on X" nudge.
+@Table({ tableName: "tool_outcomes", timestamps: false, underscored: true })
+export class ToolOutcome extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.UUID) userId: string;
+  @Column(DataType.TEXT) toolName: string;  // raw tool name (Bash, WebFetch, mcp__github__…)
+  @Column(DataType.TEXT) outcome: string;   // "error" (only failures are recorded, for now)
+  @Column(DataType.TEXT) source: string;    // claude-code | codex
+  @Column(DataType.TEXT) sessionId: string;
+  @Column(DataType.TEXT) cwd: string;
+  @Column(DataType.DATE) ts: Date;
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent, ToolOutcome, Package];

@@ -554,6 +554,21 @@ CREATE TABLE IF NOT EXISTS asset_usage_events (
 CREATE INDEX IF NOT EXISTS asset_usage_org_ts   ON asset_usage_events(org_id, ts);
 CREATE INDEX IF NOT EXISTS asset_usage_org_name ON asset_usage_events(org_id, kind, name);
 
+-- Tool-outcome telemetry — failed governed tool calls (metadata only; feeds the Coach failure nudge).
+CREATE TABLE IF NOT EXISTS tool_outcomes (
+  id          text PRIMARY KEY,
+  org_id      uuid NOT NULL,
+  user_id     uuid,
+  tool_name   text,
+  outcome     text,                     -- error (failures only, for now)
+  source      text,                     -- claude-code | codex
+  session_id  text,
+  cwd         text,
+  ts          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tool_outcomes_org_ts      ON tool_outcomes(org_id, ts);
+CREATE INDEX IF NOT EXISTS tool_outcomes_org_user_ts ON tool_outcomes(org_id, user_id, ts);
+
 -- Per-team + per-user LLM routing/budget overrides (hierarchy: user > team > org, most-specific level
 -- wins WHOLESALE). Same JSONB shape as the org columns; null = inherit from the level above. Provider
 -- keys inside routing_policy are AES-encrypted at rest, exactly like orgs.routing_policy.
