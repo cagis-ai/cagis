@@ -6,7 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
-import { Lightbulb, RefreshCw, Users, Boxes, Lock, ArrowRight, Sparkles, Ban, Wallet } from "lucide-react";
+import { Dialog } from "@/components/ui/dialog";
+import { Lightbulb, RefreshCw, Users, Boxes, Lock, Sparkles, Ban, Wallet, Wand2, Copy, Check, Loader2 } from "lucide-react";
 
 type Rec = {
   id: string;
@@ -28,10 +29,34 @@ const KINDS: Record<Rec["kind"], { icon: any; tag: string; tone: string }> = {
   costly_vs_peers: { icon: Wallet, tag: "Cost signal", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
 };
 
+type DraftResult =
+  | { detected: false; reason?: string }
+  | { detected: true; task: { label: string; count: number; sample: string }; draft: { slug: string; name: string; description: string; body: string } };
+
 export default function CoachPage() {
   const [data, setData] = useState<Data | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+  // Recurring-task → skill: an explicit, self-initiated action (it reads the user's own redacted prompts),
+  // kept separate from the passive metadata feed above.
+  const [drafting, setDrafting] = useState(false);
+  const [draft, setDraft] = useState<DraftResult | null>(null);
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  function findSkill() {
+    setDrafting(true);
+    setDraft(null);
+    apiJson<DraftResult>("/recommendations/skill-draft")
+      .then((d) => { setDraft(d); setDraftOpen(true); })
+      .catch((e) => { setDraft({ detected: false, reason: e.message }); setDraftOpen(true); })
+      .finally(() => setDrafting(false));
+  }
+  function copyBody() {
+    const body = draft && draft.detected ? draft.draft.body : "";
+    if (!body) return;
+    navigator.clipboard?.writeText(body).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); }).catch(() => {});
+  }
 
   function load() {
     setLoading(true);
@@ -118,15 +143,54 @@ export default function CoachPage() {
         </Card>
       )}
 
-      {/* Forward-looking: what this surface becomes. Honest that the auto-create loop is coming. */}
-      <Card className="border-dashed">
-        <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
-          <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
-            <ArrowRight className="h-4 w-4 text-primary" />
-            <span>Coming soon: spot a task you repeat and turn it into a one-click <b className="font-medium text-foreground">skill</b> — with an optional schedule — right from here.</span>
+      {/* Recurring-task → skill. This is the one action that looks at prompt text, so it's explicit
+          (click), self-only, and reads the redacted forensic tier — the copy says so plainly. */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><Wand2 className="h-4 w-4 text-primary" /> Turn a task you repeat into a skill</CardTitle>
+          <CardDescription>Find a request you make over and over and draft a reusable skill for it — so you trigger it in one line instead of re-explaining it each time.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2 text-xs text-muted-foreground max-w-xl">
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>Only when you click, and only yours: this looks at <b className="font-medium text-foreground">your own recent prompts</b> (redacted — secrets and personal data already masked) to spot the pattern. Nothing is shared.</span>
           </div>
+          <Button onClick={findSkill} disabled={drafting}>
+            {drafting ? <><Loader2 className="h-4 w-4 animate-spin" /> Looking…</> : <><Sparkles className="h-4 w-4" /> Find a repeatable task</>}
+          </Button>
         </CardContent>
       </Card>
+
+      <Dialog open={draftOpen} onClose={() => setDraftOpen(false)}
+        title={draft?.detected ? "Draft skill ready" : "No repeatable task found yet"}
+        description={draft?.detected ? `Built from ${draft.task.count} similar requests of your own.` : undefined}
+        className="max-w-2xl">
+        {draft?.detected ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-muted-foreground">Detected task:</span>
+              <Badge variant="muted" className="font-normal">{draft.task.label}</Badge>
+              <span className="text-xs text-muted-foreground">· seen {draft.task.count} times</span>
+            </div>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{draft.draft.slug}/SKILL.md</span>
+                <Button variant="outline" size="sm" onClick={copyBody}>{copied ? <><Check className="h-3.5 w-3.5" /> Copied</> : <><Copy className="h-3.5 w-3.5" /> Copy</>}</Button>
+              </div>
+              <pre className="max-h-[42vh] overflow-auto rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed whitespace-pre-wrap font-mono">{draft.draft.body}</pre>
+            </div>
+            <div className="rounded-lg border bg-secondary/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+              To use it now, save this to <code className="rounded bg-background px-1 py-0.5 font-mono">~/.claude/skills/{draft.draft.slug}/SKILL.md</code> — Claude Code picks it up next session. One-click install &amp; scheduling are coming.
+            </div>
+          </div>
+        ) : (
+          <p className="py-2 text-sm text-muted-foreground">
+            {draft && "reason" in draft && draft.reason === "no-transcripts"
+              ? "We don't have enough of your recent prompts captured to analyze yet — this needs forensic capture turned on for your workspace."
+              : "No clearly repeated task stood out yet. Keep working with your agent and check back — once you ask for something similar a few times, we'll draft a skill for it."}
+          </p>
+        )}
+      </Dialog>
     </div>
   );
 }

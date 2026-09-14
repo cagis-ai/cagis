@@ -14,11 +14,21 @@ const RECS = {
   ],
 };
 
-async function signIn(page: Page, recs: any) {
+const DRAFT = {
+  detected: true,
+  task: { label: "weekly sales report", count: 4, sample: "Generate the weekly sales report from postgres" },
+  draft: { slug: "my-weekly-sales-report", name: "my-weekly-sales-report", description: "Use this when you want to generate the weekly sales report", body: "---\nname: my-weekly-sales-report\ndescription: Use this when you want to generate the weekly sales report\n---\n\n# Weekly Sales Report\n\nYou've made this request about 4 times.\n" },
+};
+
+async function signIn(page: Page, recs: any, draft: any = DRAFT) {
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
   const me = { username: "dev", role: "member", plan: "enterprise", leadsTeams: false, leadsTeamIds: [], menuConfig: {} };
   await page.route("**/auth/me", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(me) }));
-  await page.route("**/recommendations**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(recs) }));
+  await page.route("**/recommendations**", (r) => {
+    const url = r.request().url();
+    const body = url.includes("/skill-draft") ? draft : recs;
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  });
 }
 
 test.describe("coach", () => {
@@ -44,5 +54,26 @@ test.describe("coach", () => {
     await signIn(page, { window: { days: 30 }, generatedAt: "2026-09-14T00:00:00Z", recommendations: [] });
     await page.goto("/dashboard/coach");
     await expect(page.getByText("Nothing to suggest right now")).toBeVisible();
+  });
+
+  test("recurring-task → skill: drafts a SKILL.md on demand, with explicit consent copy", async ({ page }) => {
+    await signIn(page, RECS);
+    await page.goto("/dashboard/coach");
+    // The action carries its own explicit, self-only framing.
+    await expect(page.getByText("Turn a task you repeat into a skill")).toBeVisible();
+    await expect(page.getByText(/your own recent prompts/)).toBeVisible();
+
+    await page.getByRole("button", { name: /Find a repeatable task/ }).click();
+    // Dialog shows the drafted skill.
+    await expect(page.getByRole("heading", { name: "Draft skill ready" })).toBeVisible();
+    await expect(page.getByText("my-weekly-sales-report/SKILL.md", { exact: true })).toBeVisible();
+    await expect(page.getByText(/save this to/)).toBeVisible();
+  });
+
+  test("recurring-task: friendly message when nothing repeats", async ({ page }) => {
+    await signIn(page, RECS, { detected: false, reason: "no-recurring" });
+    await page.goto("/dashboard/coach");
+    await page.getByRole("button", { name: /Find a repeatable task/ }).click();
+    await expect(page.getByRole("heading", { name: "No repeatable task found yet" })).toBeVisible();
   });
 });
