@@ -21,6 +21,7 @@ import { SamlModule } from "./auth/saml.module";
 import { WebhooksModule } from "./webhooks/webhooks.module";
 import { SecurityModule } from "./security/security.module";
 import { PackagesModule } from "./packages/packages.module";
+import { RecommendationsModule } from "./recommendations/recommendations.module";
 
 @Module({
   imports: [
@@ -51,6 +52,7 @@ import { PackagesModule } from "./packages/packages.module";
     WebhooksModule,
     SecurityModule,
     PackagesModule,
+    RecommendationsModule,
   ],
   controllers: [HealthController, DownloadController, ReleaseAssetsController, ContactController],
 })

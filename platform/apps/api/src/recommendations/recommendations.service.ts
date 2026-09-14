@@ -1,0 +1,122 @@
+import { Injectable } from "@nestjs/common";
+import { InjectModel } from "@nestjs/sequelize";
+import { QueryTypes } from "sequelize";
+import { AssetUsageEvent, User } from "../models";
+
+// The interaction advisor ("Coach"). Turns the first-party telemetry CAGIS already collects into
+// personal, self-scoped, metadata-only suggestions for working better with an AI agent — never prompt
+// content, never a manager surveillance surface. Best-effort like the rest of the analytics tier: it
+// wraps every query and returns an empty list rather than throwing into the request path.
+//
+// Phase 1 signals (this file): two capability nudges computed purely from asset_usage_events + the
+// inventory —
+//   • team_skill     — a skill/plugin/subagent adopted by the user's teammates (or, with no team, by
+//                      enough of the org) that the user hasn't run. Falls back org-wide.
+//   • unused_install — something installed under the user's own email that they've never run in the
+//                      window (learn-it or reclaim-it).
+// Later phases add efficiency signals (metadata-only) and the recurring-task → skill loop.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const KIND_LABEL: Record<string, string> = { skill: "skill", mcp: "plugin", subagent: "subagent" };
+const TYPE_TO_KIND: Record<string, string> = { skill: "skill", mcp_server: "mcp", agent: "subagent" };
+
+export type Recommendation = {
+  id: string;
+  kind: "team_skill" | "unused_install";
+  priority: number;
+  title: string;
+  detail: string;
+  asset: { kind: string; name: string };
+  evidence: Record<string, any>;
+};
+
+@Injectable()
+export class RecommendationsService {
+  constructor(
+    @InjectModel(AssetUsageEvent) private readonly events: typeof AssetUsageEvent,
+    @InjectModel(User) private readonly users: typeof User,
+  ) {}
+
+  async forUser(orgId: string, userId: string, daysIn = 30): Promise<{ window: { days: number }; generatedAt: string; recommendations: Recommendation[] }> {
+    const days = Math.min(365, Math.max(1, Number(daysIn) || 30));
+    const empty = { window: { days }, generatedAt: new Date().toISOString(), recommendations: [] as Recommendation[] };
+    // Validate the identity at the boundary — an invalid/unknown user resolves to no recommendations,
+    // never a 500 (the uuid compare would otherwise throw on a non-uuid).
+    if (!orgId || !UUID_RE.test(String(userId))) return empty;
+    let me: any;
+    try {
+      me = await this.users.findOne({ where: { id: userId, orgId } as any, attributes: ["id", "email", "teamId"] });
+    } catch { return empty; }
+    if (!me) return empty;
+
+    const seq = this.events.sequelize!;
+    const hasTeam = !!me.teamId;
+    const q = (sql: string, extra: Record<string, any> = {}) =>
+      seq.query(sql, { replacements: { org: orgId, uid: userId, since: new Date(Date.now() - days * 86400000), email: me.email || "", ...extra }, type: QueryTypes.SELECT }) as Promise<any[]>;
+
+    const recs: Recommendation[] = [];
+    try {
+      // team_skill — adopted by peers (same team, else the whole org) but not by me. A team peer set of
+      // one is weak signal, so require >=2 adopters on a team and >=3 org-wide for the fallback.
+      const peerFilter = hasTeam ? "team_id = :team" : "TRUE";
+      const teamRows = await q(
+        `WITH mine AS (
+             SELECT DISTINCT kind, lower(name) AS name FROM asset_usage_events
+             WHERE org_id = :org AND user_id = :uid AND ts >= :since),
+           peers AS (SELECT id FROM users WHERE org_id = :org AND id <> :uid AND ${peerFilter})
+         SELECT e.kind, e.name, count(DISTINCT e.user_id)::int AS adopters, count(*)::int AS runs
+           FROM asset_usage_events e
+          WHERE e.org_id = :org AND e.ts >= :since AND e.user_id IN (SELECT id FROM peers)
+          GROUP BY e.kind, e.name
+         HAVING count(DISTINCT e.user_id) >= :minAdopters
+            AND NOT EXISTS (SELECT 1 FROM mine m WHERE m.kind = e.kind AND m.name = lower(e.name))
+          ORDER BY adopters DESC, runs DESC, e.name LIMIT 5`,
+        { team: me.teamId || null, minAdopters: hasTeam ? 2 : 3 },
+      );
+      for (const r of teamRows) {
+        const label = KIND_LABEL[r.kind] || r.kind;
+        recs.push({
+          id: `team_skill:${r.kind}:${String(r.name).toLowerCase()}`,
+          kind: "team_skill",
+          priority: 80 + Math.min(19, r.adopters), // team/org adoption is the strongest phase-1 signal
+          title: `Try “${r.name}”`,
+          detail: hasTeam
+            ? `${r.adopters} of your teammates use this ${label} — you haven't yet. Adopting what your team already relies on is the fastest win.`
+            : `${r.adopters} people in your org use this ${label} — you haven't yet.`,
+          asset: { kind: r.kind, name: r.name },
+          evidence: { adopters: r.adopters, runs: r.runs, scope: hasTeam ? "team" : "org" },
+        });
+      }
+    } catch { /* best-effort: skip this signal */ }
+
+    try {
+      // unused_install — installed under my email, governed type, never run by me in the window.
+      const unusedRows = await q(
+        `SELECT a.type, a.name, count(DISTINCT a.device_id)::int AS devices
+           FROM assets a
+          WHERE a.org_id = :org AND a.removed_at IS NULL AND a.owner_email IS NOT NULL
+            AND lower(a.owner_email) = lower(:email)
+            AND a.type IN ('skill','mcp_server','agent')
+            AND NOT EXISTS (
+              SELECT 1 FROM asset_usage_events u
+               WHERE u.org_id = a.org_id AND u.user_id = :uid AND u.ts >= :since
+                 AND lower(u.name) = lower(a.name)
+                 AND u.kind = CASE a.type WHEN 'mcp_server' THEN 'mcp' WHEN 'agent' THEN 'subagent' ELSE 'skill' END)
+          GROUP BY a.type, a.name ORDER BY a.type, a.name LIMIT 5`,
+      );
+      for (const r of unusedRows) {
+        recs.push({
+          id: `unused_install:${r.type}:${String(r.name).toLowerCase()}`,
+          kind: "unused_install",
+          priority: 40,
+          title: `You installed “${r.name}” but haven't used it`,
+          detail: `Installed on ${r.devices} of your machine${r.devices === 1 ? "" : "s"} with no runs in the last ${days} days. Give it a try — or remove it to shrink your agent's surface area.`,
+          asset: { kind: TYPE_TO_KIND[r.type] || r.type, name: r.name },
+          evidence: { devices: r.devices },
+        });
+      }
+    } catch { /* best-effort */ }
+
+    recs.sort((a, b) => b.priority - a.priority);
+    return { window: { days }, generatedAt: new Date().toISOString(), recommendations: recs };
+  }
+}
