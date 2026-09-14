@@ -7,11 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/ui/page-header";
 import { Dialog } from "@/components/ui/dialog";
-import { Lightbulb, RefreshCw, Users, Boxes, Lock, Sparkles, Ban, Wallet, Wand2, Copy, Check, Loader2 } from "lucide-react";
+import { Lightbulb, RefreshCw, Users, Boxes, Lock, Sparkles, Ban, Wallet, Wand2, Copy, Check, Loader2, PackageX } from "lucide-react";
 
 type Rec = {
   id: string;
-  kind: "team_skill" | "unused_install" | "repeated_denial" | "costly_vs_peers";
+  kind: "team_skill" | "unused_install" | "used_not_inventoried" | "repeated_denial" | "costly_vs_peers";
   priority: number;
   title: string;
   detail: string;
@@ -25,6 +25,7 @@ const KIND_LABEL: Record<string, string> = { skill: "Skill", mcp: "Plugin / MCP"
 const KINDS: Record<Rec["kind"], { icon: any; tag: string; tone: string }> = {
   team_skill: { icon: Users, tag: "Popular with your team", tone: "text-primary bg-primary/10" },
   unused_install: { icon: Boxes, tag: "Installed, unused", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
+  used_not_inventoried: { icon: PackageX, tag: "Not inventoried", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
   repeated_denial: { icon: Ban, tag: "Repeatedly blocked", tone: "text-destructive bg-destructive/10" },
   costly_vs_peers: { icon: Wallet, tag: "Cost signal", tone: "text-amber-700 bg-warning/10 dark:text-amber-400" },
 };
@@ -126,6 +127,9 @@ export default function CoachPage() {
                         )}
                         {r.kind === "unused_install" && (
                           <span className="tabular-nums">on {r.evidence.devices} machine{r.evidence.devices === 1 ? "" : "s"}</span>
+                        )}
+                        {r.kind === "used_not_inventoried" && (
+                          <span className="tabular-nums">{r.evidence.invocations} run{r.evidence.invocations === 1 ? "" : "s"} · off-inventory</span>
                         )}
                         {r.kind === "repeated_denial" && (
                           <span className="tabular-nums">{r.evidence.denials} block{r.evidence.denials === 1 ? "" : "s"} · {r.evidence.sessions} session{r.evidence.sessions === 1 ? "" : "s"}</span>

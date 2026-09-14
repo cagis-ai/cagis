@@ -116,6 +116,21 @@ test("org-popular fallback when I'm on no team; and tenant isolation", async () 
   assert.ok(!r2.recommendations.some((x) => x.asset && x.asset.name === "secretskill"), "no cross-org leakage");
 });
 
+test("used_not_inventoried: flags a skill/plugin the user runs that isn't in the governed inventory", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const dave = await member(orgId, "dave");
+  await use(orgId, dave, "skill", "rogue-skill", 4);   // used, NOT inventoried → flagged
+  await use(orgId, dave, "skill", "pptx", 2);           // used AND inventoried → not flagged
+  await install(orgId, dave.email, "skill", "pptx");
+
+  const r = await svc.forUser(orgId, dave.id, 30);
+  const off = r.recommendations.filter((x) => x.kind === "used_not_inventoried");
+  const names = off.map((x) => x.asset.name);
+  assert.ok(names.includes("rogue-skill"), "flags the off-inventory asset");
+  assert.ok(!names.includes("pptx"), "does not flag an inventoried asset the user runs");
+  assert.equal(off.find((x) => x.asset.name === "rogue-skill").evidence.invocations, 4);
+});
+
 test("repeated_denial: flags a tool the user is repeatedly blocked on (>=3), not one-offs", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
   const dave = await member(orgId, "dave");
