@@ -223,6 +223,50 @@ export function buildHooksConfig({ cliDir, binaryPath = null }) {
   return { hooks };
 }
 
+// --- version-skew guard (used by the SessionStart hook) --------------------------------------------
+// The whole point: an install written before a hook existed silently drops that capability (that's how
+// desktop-app forensic capture was off — no Stop→forensic hook). These pure helpers let SessionStart
+// compare what's wired against what the current CLI expects and say so loudly, instead of failing silent.
+
+// The managed hook NAMES the current CLI wires, derived from buildHooksConfig — the single source of truth.
+export function expectedHookNames() {
+  const { hooks } = buildHooksConfig({ cliDir: "" });
+  const names = new Set();
+  for (const groups of Object.values(hooks)) for (const g of (groups || [])) for (const h of (g.hooks || [])) {
+    const m = String(h.command || "").match(/(?:^|\s)hook\s+([a-z][a-z0-9-]*)/i);
+    if (m) names.add(m[1]);
+  }
+  return [...names].sort();
+}
+// The managed hook NAMES actually wired in a settings.json `hooks` object — ours only (a foreign hook on
+// the same event must not mask a missing CAGIS one).
+export function wiredHookNames(settingsHooks) {
+  const names = new Set();
+  for (const groups of Object.values(settingsHooks || {})) {
+    if (!Array.isArray(groups)) continue;
+    for (const g of groups) for (const h of (g?.hooks || [])) {
+      const c = String(h?.command || "");
+      const m = c.match(/(?:^|\s)hook\s+([a-z][a-z0-9-]*)/i);
+      if (m && /cagis/i.test(c)) names.add(m[1]);
+    }
+  }
+  return [...names].sort();
+}
+// Managed hooks the current CLI expects but that aren't wired → version skew (fix: re-run `cagis install`).
+export function missingManagedHooks(settingsHooks) {
+  const wired = new Set(wiredHookNames(settingsHooks));
+  return expectedHookNames().filter((n) => !wired.has(n));
+}
+// A one-line SessionStart notice for skew (empty when nothing's missing). Names what each missing hook enables.
+const HOOK_ROLE = { forensic: "desktop-app forensic capture (Stop)", approval: "the approval gate", prompt: "prompt DLP / injection scanning", output: "output DLP", usage: "usage capture", inventory: "inventory / sync", "session-end": "session close" };
+export function hookSkewNotice(missing) {
+  if (!missing || !missing.length) return "";
+  const roles = missing.map((n) => HOOK_ROLE[n] || n).join(", ");
+  return `CAGIS: your governance hooks are out of date — not wired: ${roles}. ` +
+    "Fix: run `cagis install` from your CAGIS checkout, then fully restart Claude Code. " +
+    "Surface this to the user; until then those capabilities are inactive (they fail silently).";
+}
+
 // Register CAGIS' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
 // self-loading scripts (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes
 // governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the

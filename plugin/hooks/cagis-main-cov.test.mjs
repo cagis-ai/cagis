@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSy
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildHooksConfig } from "./cagis.mjs";
+import { buildHooksConfig, expectedHookNames, wiredHookNames, missingManagedHooks, hookSkewNotice } from "./cagis.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HOOKS_DIR, "cagis-bin.mjs");
@@ -543,4 +543,47 @@ test("config against a server that returns 5xx warns and exits 1 (non-interactiv
     await stop(server);
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// ---- version-skew guard: SessionStart flags a stale install missing a managed hook ----------------
+// Simulate a settings.json `hooks` block that wires only the given hook NAMES (a stale install drops the
+// newer ones), built from the real buildHooksConfig so it mirrors production shape.
+function wiredHooksFor(names) {
+  const { hooks } = buildHooksConfig({ cliDir: "/x/.cagis/cli" });
+  const out = {};
+  for (const [ev, groups] of Object.entries(hooks)) {
+    const kept = groups
+      .map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => { const m = h.command.match(/hook\s+([a-z-]+)/); return m && names.includes(m[1]); }) }))
+      .filter((g) => g.hooks.length);
+    if (kept.length) out[ev] = kept;
+  }
+  return out;
+}
+
+test("skew: expectedHookNames reflects the current managed hooks (incl. forensic/Stop)", () => {
+  const names = expectedHookNames();
+  for (const n of ["prompt", "approval", "output", "usage", "inventory", "session-end", "forensic"]) assert.ok(names.includes(n), `expected ${n}`);
+});
+
+test("skew: no drift when every managed hook is wired", () => {
+  assert.deepEqual(missingManagedHooks(wiredHooksFor(expectedHookNames())), []);
+});
+
+test("skew: detects a stale install missing the Stop->forensic hook, with an actionable notice", () => {
+  const stale = wiredHooksFor(["prompt", "approval", "output", "usage", "inventory", "session-end"]);
+  assert.deepEqual(missingManagedHooks(stale), ["forensic"]);
+  const notice = hookSkewNotice(missingManagedHooks(stale));
+  assert.match(notice, /forensic/i);
+  assert.match(notice, /cagis install/);
+});
+
+test("skew: wiredHookNames counts only CAGIS commands — a foreign hook can't mask a missing one", () => {
+  const foreign = { Stop: [{ hooks: [{ type: "command", command: "node /some/other-tool.mjs run" }] }] };
+  assert.deepEqual(wiredHookNames(foreign), []);
+  assert.ok(missingManagedHooks(foreign).includes("forensic"));
+});
+
+test("skew: empty hooks → every managed hook missing; notice empty when nothing is missing", () => {
+  assert.deepEqual(missingManagedHooks({}), expectedHookNames());
+  assert.equal(hookSkewNotice([]), "");
 });

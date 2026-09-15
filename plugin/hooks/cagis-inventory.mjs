@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
+import { missingManagedHooks, hookSkewNotice } from "./cagis.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -264,6 +265,15 @@ function main() {
 
   if (TOKEN) {
     safe(versionCheck); // nudge if a newer plugin is available
+
+    // Version-skew guard: if a managed hook the current CLI expects isn't wired in settings.json (a stale
+    // install — exactly how the Stop→forensic hook was silently missing), say so LOUDLY instead of failing
+    // silent. One SessionStart additionalContext line telling the user to re-run `cagis install`.
+    safe(() => {
+      const wiredHooks = readJson(join(HOME, ".claude", "settings.json"))?.hooks || {};
+      const notice = hookSkewNotice(missingManagedHooks(wiredHooks));
+      if (notice) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: notice } }));
+    });
 
     // 1) Fetch the per-user capability toggles FIRST — they gate everything below. Cache them so
     //    the prompt/output/approval hooks self-disable this session; fall back to the last cache.
