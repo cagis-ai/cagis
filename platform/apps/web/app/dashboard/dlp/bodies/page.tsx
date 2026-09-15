@@ -97,7 +97,8 @@ export default function ForensicBodiesPage() {
   }
   async function openSession(s: SessionRow) {
     setSessSel(s); setThread(null); setThreadLoading(true);
-    try { setThread(await apiJson(withOrg(`/audit-bodies/session/${encodeURIComponent(s.sessionId)}`))); }
+    // bodies=1 → the whole conversation decrypted inline, so it reads as a chat without clicking each turn.
+    try { setThread(await apiJson(withOrg(`/audit-bodies/session/${encodeURIComponent(s.sessionId)}?bodies=1`))); }
     catch (e: any) { setThread({ turns: [], error: e.message }); } finally { setThreadLoading(false); }
   }
   const hasFilters = Object.values(f).some(Boolean);
@@ -275,24 +276,29 @@ export default function ForensicBodiesPage() {
             <div className="text-xs text-muted-foreground font-mono break-all">session {sessSel.sessionId}</div>
             {threadLoading ? (
               <div className="text-sm text-muted-foreground">Loading conversation…</div>
+            ) : (thread?.turns || []).length === 0 ? (
+              <div className="text-sm text-muted-foreground py-2">No turns retained for this session.</div>
             ) : (
-              <ol className="space-y-1.5 max-h-[60vh] overflow-auto">
-                {(thread?.turns || []).map((r: any) => (
-                  <li key={r.id}>
-                    <button onClick={() => openRow(r)} className="w-full text-left rounded-md border px-3 py-2 hover:bg-secondary/50 flex flex-wrap items-center gap-2">
-                      <Badge variant={turnRole(r.surface) === "assistant" ? "primary" : "muted"}>{turnRole(r.surface)}</Badge>
-                      <span className="text-xs text-muted-foreground whitespace-nowrap">{new Date(r.ts).toLocaleTimeString()}</span>
-                      <span className="flex flex-wrap gap-1">
-                        {(r.detections || []).map((d: any, i: number) => <Badge key={i} variant={d.category === "secret" ? "destructive" : "muted"}>{d.detector}</Badge>)}
-                      </span>
-                      <span className="ml-auto text-xs text-muted-foreground">view →</span>
-                    </button>
-                  </li>
-                ))}
-                {(thread?.turns || []).length === 0 && <li className="text-sm text-muted-foreground py-2">No turns retained for this session.</li>}
-              </ol>
+              // Chat window — the whole conversation inline; user prompts right, assistant responses left.
+              <div className="space-y-2.5 max-h-[62vh] overflow-auto pr-1">
+                {(thread?.turns || []).map((r: any) => {
+                  const mine = turnRole(r.surface) === "user";
+                  return (
+                    <div key={r.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+                      <div className={`max-w-[82%] rounded-2xl border px-3.5 py-2 ${mine ? "bg-primary/10 border-primary/20" : "bg-secondary border-transparent"}`}>
+                        <div className="mb-1 flex flex-wrap items-center gap-2">
+                          <span className={`text-[11px] font-semibold uppercase tracking-wide ${mine ? "text-primary" : "text-muted-foreground"}`}>{mine ? "User" : "Assistant"}</span>
+                          <span className="text-[11px] text-muted-foreground">{new Date(r.ts).toLocaleTimeString()}</span>
+                          {(r.detections || []).map((d: any, i: number) => <Badge key={i} variant={d.category === "secret" ? "destructive" : "muted"}>{d.detector}</Badge>)}
+                        </div>
+                        <div className="whitespace-pre-wrap break-words text-sm">{r.body || <span className="italic text-muted-foreground">(no content retained)</span>}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
-            <p className="text-xs text-muted-foreground">Bodies are redacted (secrets tokenized, PII masked). Real values are recoverable only on the employee&apos;s machine via <code>cagis reveal</code>.</p>
+            <p className="text-xs text-muted-foreground">Redacted — secrets tokenized, PII masked. Real values are recoverable only on the employee&apos;s machine via <code>cagis reveal</code>.</p>
           </div>
         )}
       </Dialog>

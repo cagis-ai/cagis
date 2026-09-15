@@ -99,10 +99,11 @@ export class DlpController {
     });
   }
 
-  // One conversation as an ordered thread (metadata only; decrypt a turn via audit-bodies/:id).
+  // One conversation as an ordered thread. Default = metadata only; ?bodies=1 decrypts each (redacted) turn
+  // inline so the UI can render the whole conversation as a chat in one request.
   @Get("audit-bodies/session/:sessionId")
-  getSessionThread(@Req() req: any, @Param("sessionId") sessionId: string, @Query("org") org?: string) {
-    return this.dlp.getSessionThread(this.orgId(req, org), sessionId);
+  getSessionThread(@Req() req: any, @Param("sessionId") sessionId: string, @Query() q: any) {
+    return this.dlp.getSessionThread(this.orgId(req, q?.org), sessionId, { withBodies: q?.bodies === "1" || q?.bodies === "true" });
   }
 
   @Get("audit-bodies/:id")
