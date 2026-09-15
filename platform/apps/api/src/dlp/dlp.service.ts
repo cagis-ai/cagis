@@ -5,7 +5,7 @@ import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { DETECTORS, scanText, scanWith, redactForStorage } from "./detectors";
 import { compileSafe } from "./threats";
 import { WebhooksService } from "../webhooks/webhooks.service";
-import { Op } from "sequelize";
+import { Op, fn, col } from "sequelize";
 
 const slug = (s: string) => "cd_" + String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
 
@@ -66,8 +66,9 @@ export class DlpService {
     else await this.auditBodies.create(row as any);
   }
 
-  // Paginated list (metadata only — never the encrypted body) of non-expired bodies + facets.
-  async listBodies(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; surface?: string } = {}) {
+  // Paginated list (metadata only — never the encrypted body) of non-expired bodies + facets. Pass `session`
+  // to narrow to one conversation (the thread view links here with a sessionId).
+  async listBodies(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; surface?: string; session?: string } = {}) {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 25));
     const where: any = { orgId, expiresAt: { [Op.gt]: new Date() } };
@@ -77,6 +78,7 @@ export class DlpService {
     if (Object.keys(ts).length) where.ts = ts;
     if (opts.employee) where.userEmail = opts.employee;
     if (opts.surface) where.surface = opts.surface;
+    if (opts.session) where.sessionId = String(opts.session).slice(0, 200);
     const { rows, count } = await this.auditBodies.findAndCountAll({
       where, order: [["ts", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize,
       attributes: { exclude: ["bodyEncrypted"] },
@@ -86,13 +88,58 @@ export class DlpService {
     return { rows, total: count, page, pageSize, facets: { employees: await distinct("userEmail"), surfaces: await distinct("surface") } };
   }
 
+  // Group retained bodies into conversations by sessionId — one row per session with its turn count and time
+  // span, newest conversation first. Rows with no sessionId (e.g. some OTEL bodies) and expired rows are
+  // excluded; a session belongs to one user, so employee is that user's email. Org-scoped.
+  async listSessions(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string } = {}) {
+    const page = Math.max(1, Number(opts.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 25));
+    const where: any = { orgId, expiresAt: { [Op.gt]: new Date() }, sessionId: { [Op.ne]: null } };
+    const ts: any = {};
+    if (opts.from) ts[Op.gte] = new Date(opts.from);
+    if (opts.to) ts[Op.lte] = new Date(opts.to);
+    if (Object.keys(ts).length) where.ts = ts;
+    if (opts.employee) where.userEmail = opts.employee;
+    const grouped: any[] = await this.auditBodies.findAll({
+      where,
+      attributes: [
+        "sessionId",
+        [fn("COUNT", col("id")), "turns"],
+        [fn("MIN", col("ts")), "firstTs"],
+        [fn("MAX", col("ts")), "lastTs"],
+        [fn("MIN", col("user_email")), "employee"],
+      ],
+      group: ["sessionId"],
+      order: [[fn("MAX", col("ts")), "DESC"]],
+      limit: pageSize, offset: (page - 1) * pageSize,
+      raw: true,
+    });
+    const total = await this.auditBodies.count({ where, distinct: true, col: "sessionId" });
+    const rows = grouped.map((r) => ({ sessionId: r.sessionId, turns: Number(r.turns), firstTs: r.firstTs, lastTs: r.lastTs, employee: r.employee }));
+    return { rows, total, page, pageSize };
+  }
+
+  // One conversation as an ordered thread (oldest→newest) — metadata only, never the ciphertext. The UI
+  // decrypts a chosen turn on demand via getBody(). Org-scoped; blank/expired sessions read as empty.
+  async getSessionThread(orgId: string, sessionId: string) {
+    const sid = String(sessionId || "").slice(0, 200);
+    const turns = sid
+      ? await this.auditBodies.findAll({
+          where: { orgId, sessionId: sid, expiresAt: { [Op.gt]: new Date() } },
+          order: [["ts", "ASC"]], limit: 500,
+          attributes: { exclude: ["bodyEncrypted"] },
+        })
+      : [];
+    return { sessionId: sid, turns };
+  }
+
   // Decrypt + return one body (org-scoped). The redacted content carries no live secrets.
   async getBody(orgId: string, id: string) {
     const b = await this.auditBodies.findOne({ where: { id, orgId } });
     if (!b) return null;
     let body = "";
     try { body = decryptSecret(b.bodyEncrypted); } catch { body = "(unable to decrypt)"; }
-    return { id: b.id, ts: b.ts, userEmail: b.userEmail, surface: b.surface, form: b.form, detections: b.detections, body };
+    return { id: b.id, ts: b.ts, userEmail: b.userEmail, surface: b.surface, form: b.form, detections: b.detections, sessionId: b.sessionId, body };
   }
 
   async purgeExpiredBodies(): Promise<number> {

@@ -37,6 +37,7 @@ export async function startTestApp() {
   // not the partial index, which the dedup — ON CONFLICT DO NOTHING — needs to actually fire).
   await seq.query("ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text").catch(() => {});
   await seq.query("CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL").catch(() => {});
+  await seq.query("CREATE INDEX IF NOT EXISTS audit_bodies_org_session ON audit_bodies(org_id, session_id) WHERE session_id IS NOT NULL").catch(() => {});
   return { app, url, jwt, seq, close: () => app.close() };
 }
 
