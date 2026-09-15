@@ -29,7 +29,13 @@ const CAGIS = join(HOME, ".cagis");
 // hooks are wired as `<binary> hook <name>` instead of `node <path>`. Under plain Node both are
 // false/unchanged, so every existing install behaves exactly as before.
 const RUNNING_AS_BINARY = typeof globalThis.Bun !== "undefined";
-const SELF_EXE = process.execPath;
+const SELF_EXE = process.env.CAGIS_SELF_EXE || process.execPath;
+// Where `cagis install` places the PATH shim / self-contained binary. Overridable (CAGIS_BIN_DIRS,
+// colon-separated) so packaging and tests can target a sandbox instead of the real /usr/local/bin.
+const BIN_DIRS = process.env.CAGIS_BIN_DIRS ? process.env.CAGIS_BIN_DIRS.split(":").filter(Boolean) : ["/usr/local/bin", join(HOME, ".local", "bin")];
+// Whether to prompt interactively. Normally a real TTY; CAGIS_FORCE_TTY=1 lets a non-TTY caller (a test,
+// or a wrapper feeding answers on stdin) exercise the prompt path deterministically.
+const isInteractive = () => process.env.CAGIS_FORCE_TTY === "1" || Boolean(process.stdin.isTTY);
 
 const loadJson = (p, dflt) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return dflt; } };
 const green = (s) => (process.stdout.isTTY ? `\x1b[32m${s}\x1b[0m` : s);
@@ -113,7 +119,7 @@ async function install(args = []) {
     const target = join(cli, "cagis-bin.mjs");
     const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;
     let shimmed = false;
-    for (const dir of ["/usr/local/bin", join(HOME, ".local", "bin")]) {
+    for (const dir of BIN_DIRS) {
       try {
         mkdirSync(dir, { recursive: true });
         const sp = join(dir, "cagis");
@@ -164,7 +170,7 @@ async function install(args = []) {
   }
   // No inline creds: keep an existing token, else prompt (or defer when non-interactive).
   if (cfg.token) { console.log(`\nAlready configured (server ${cfg.apiBase || "?"}). Run 'cagis config' to change it.`); return; }
-  if (args.includes("--no-config") || !process.stdin.isTTY) { console.log("\nNext: run 'cagis config' to set your server URL + agent token."); return; }
+  if (args.includes("--no-config") || !isInteractive()) { console.log("\nNext: run 'cagis config' to set your server URL + agent token."); return; }
   console.log("\nNot configured yet — let's set it up now (Ctrl-C to skip):");
   await configCmd(args.includes("--no-otel") ? ["--no-otel"] : []); // prompts, writes config, verifies, exits
 }
@@ -296,7 +302,7 @@ function writeSettingsHooks(binaryPath = null) {
 // silently fails open. Returns the stable path (SELF_EXE if already stable, or if no dir is writable
 // — with a loud warning). Binary-mode only.
 function stabilizeBinary() {
-  const dests = ["/usr/local/bin", join(HOME, ".local", "bin")];
+  const dests = BIN_DIRS;
   if (dests.some((d) => SELF_EXE === join(d, "cagis"))) return SELF_EXE; // already on PATH
   for (const d of dests) {
     try {
@@ -332,7 +338,7 @@ async function configCmd(args) {
   // prompt: fall back to the default/existing URL, and require the token to be supplied inline.
   let interactive = false;
   if (url === undefined || token === undefined) {
-    if (process.stdin.isTTY) {
+    if (isInteractive()) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       if (url === undefined) url = (await rl.question(`CAGIS server URL [${defaultUrl}]: `)).trim() || defaultUrl;
       if (token === undefined) token = (await rl.question("CAGIS agent token (Dashboard → My Agent → Generate token): ")).trim();

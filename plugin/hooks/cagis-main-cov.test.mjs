@@ -19,9 +19,9 @@ const BIN = join(HOOKS_DIR, "cagis-bin.mjs");
 function makeHome() {
   return mkdtempSync(join(tmpdir(), "cagis-main-"));
 }
-function cli(argv, home, extraEnv = {}) {
+function cli(argv, home, extraEnv = {}, input = "") {
   const r = spawnSync(process.execPath, [BIN, ...argv], {
-    input: "", // pipe stdin → not a TTY → the non-interactive branches run (no prompt blocking)
+    input, // "" → stdin closes immediately (non-interactive); pass answers to drive a forced prompt
     env: { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv },
     encoding: "utf8",
   });
@@ -33,7 +33,7 @@ const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 // in-process loopback server: with the synchronous spawnSync the parent's event loop is blocked while
 // the child runs, so the server could never answer the child's fetch (deadlock). spawn keeps the parent
 // loop live to serve the request. Kept alongside the sync cli() above because its behavior differs.
-function cliAsync(argv, home, extraEnv = {}) {
+function cliAsync(argv, home, extraEnv = {}, input = "") {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [BIN, ...argv], {
       env: { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv },
@@ -42,7 +42,7 @@ function cliAsync(argv, home, extraEnv = {}) {
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
-    child.stdin.end(""); // stdin is a pipe, closed → NOT a TTY → non-interactive branches run
+    child.stdin.end(input); // live pipe → readline sees the lines (a forced prompt reads them), then EOF
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
@@ -586,4 +586,89 @@ test("skew: wiredHookNames counts only CAGIS commands — a foreign hook can't m
 test("skew: empty hooks → every managed hook missing; notice empty when nothing is missing", () => {
   assert.deepEqual(missingManagedHooks({}), expectedHookNames());
   assert.equal(hookSkewNotice([]), "");
+});
+
+// ---- binary-mode install + the interactive config prompt --------------------------------------------
+// These exercise paths a plain node / non-TTY harness can't reach on its own: RUNNING_AS_BINARY (the Bun
+// build) and the isTTY config prompt. Two small production seams make them testable without a compiled
+// binary or a PTY: globalThis.Bun (faked via a --require preload) flips binary mode; CAGIS_SELF_EXE +
+// CAGIS_BIN_DIRS redirect the binary/self path into a sandbox (never the real /usr/local/bin); and
+// CAGIS_FORCE_TTY lets piped stdin drive the prompt.
+
+test("install (interactive): CAGIS_FORCE_TTY drives the config prompt, answering each question as it appears", async () => {
+  const home = makeHome();
+  const child = spawn(process.execPath, [BIN, "install"], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, CAGIS_FORCE_TTY: "1", CAGIS_BIN_DIRS: join(home, ".local", "bin") },
+  });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (out += d));
+  // Answer each prompt only once it has printed — sidesteps the readline race where two piped lines
+  // arrive together and the second question misses its line.
+  const waitFor = (re) => new Promise((res) => { const t = () => (re.test(out) ? res() : setTimeout(t, 15)); t(); });
+  try {
+    await waitFor(/server URL/);
+    child.stdin.write("http://127.0.0.1:1/api\n");
+    await waitFor(/agent token/);
+    child.stdin.write("cagis_interactive_token_0001\n");
+    child.stdin.end();
+    const code = await new Promise((res) => child.on("close", res));
+    assert.equal(code, 0, out);
+    const cfg = readJson(join(home, ".cagis", "config.json"));
+    assert.equal(cfg.apiBase, "http://127.0.0.1:1/api", "answered URL saved");
+    assert.equal(cfg.token, "cagis_interactive_token_0001", "answered token saved");
+    assert.match(out, /couldn.t reach the server|HTTP/i); // dead port → verify catch, config still saved
+  } finally { try { child.kill(); } catch { /* already gone */ } rmSync(home, { recursive: true, force: true }); }
+});
+
+// A --require preload that flips on binary mode (globalThis.Bun) before cagis.mjs loads.
+function bunPreload(home) {
+  const p = join(home, "fake-bun.cjs");
+  writeFileSync(p, "globalThis.Bun = { version: 'test' };\n");
+  return p;
+}
+
+test("install (binary mode): stabilizes the binary into a PATH dir and wires binary-mode commands", () => {
+  const home = makeHome();
+  try {
+    const fakeBin = join(home, "cagis-fake-binary");
+    writeFileSync(fakeBin, "#!/bin/sh\necho fake\n", { mode: 0o755 });
+    const binDir = join(home, ".local", "bin"); // includes ".local" → also covers the PATH-hint branch
+    const r = cli(["install", "--no-config"], home, {
+      NODE_OPTIONS: `--require ${bunPreload(home)}`, CAGIS_SELF_EXE: fakeBin, CAGIS_BIN_DIRS: binDir,
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(existsSync(join(binDir, "cagis")), "binary staged on PATH");
+    assert.match(r.stdout, /CAGIS binary:/);
+    const cmd = readJson(join(home, ".claude", "settings.json")).hooks.SessionStart[0].hooks[0].command;
+    assert.match(cmd, /cagis" hook inventory$/); // binary-mode command form
+    assert.doesNotMatch(cmd, /^node /);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("install (binary mode): un-writable PATH dirs + a permanent self path → wire the current binary with a note", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--no-config"], home, {
+      NODE_OPTIONS: `--require ${bunPreload(home)}`,
+      CAGIS_SELF_EXE: "/opt/cagis/bin/cagis", // permanent (non-temp) → wire it, with a note
+      CAGIS_BIN_DIRS: "/dev/null/nope",        // mkdir under a device → always fails
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr + r.stdout, /leaving the binary at \/opt\/cagis\/bin\/cagis/);
+    assert.match(readJson(join(home, ".claude", "settings.json")).hooks.SessionStart[0].hooks[0].command, /^"\/opt\/cagis\/bin\/cagis" hook inventory$/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("install (binary mode): running from a temp dir with no writable PATH dir → refuses to wire (fails closed)", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--no-config"], home, {
+      NODE_OPTIONS: `--require ${bunPreload(home)}`,
+      CAGIS_SELF_EXE: "/tmp/cagis-install.abcd/cagis", // looks like the installer's temp dir
+      CAGIS_BIN_DIRS: "/dev/null/nope",
+    });
+    assert.equal(r.code, 1, "aborts rather than wire a temp path");
+    assert.match(r.stderr, /could not place the 'cagis' binary|Governance was NOT wired/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
