@@ -280,6 +280,8 @@ CREATE INDEX IF NOT EXISTS audit_bodies_expires ON audit_bodies(expires_at);
 -- the same turn dedups (partial unique — OTEL rows leave ext_id NULL and are unaffected).
 ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL;
+-- Group a whole conversation by session (Forensic Review "Sessions" view): list sessions + read one thread.
+CREATE INDEX IF NOT EXISTS audit_bodies_org_session ON audit_bodies(org_id, session_id) WHERE session_id IS NOT NULL;
 
 -- Admin-action audit trail: config changes (policy/routing/budget/capabilities/plan/permissions/
 -- token reveals/DLP/enforcement mode). detail = redacted metadata, never secret values.

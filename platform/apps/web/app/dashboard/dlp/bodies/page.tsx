@@ -10,17 +10,24 @@ import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, FileSearch, Building2 } from "lucide-react";
+import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, FileSearch, Building2, MessagesSquare, List } from "lucide-react";
 
 type Policy = { mode: string; form: string; retentionDays: number };
 type Facets = { employees: string[]; surfaces: string[] };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; facets: Facets };
+type SessionRow = { sessionId: string; turns: number; firstTs: string; lastTs: string; employee: string };
+type Sessions = { rows: SessionRow[]; total: number; page: number; pageSize: number };
 type Org = { id: string; name: string };
 const EMPTY: Data = { rows: [], total: 0, page: 1, pageSize: 25, facets: { employees: [], surfaces: [] } };
+const EMPTY_S: Sessions = { rows: [], total: 0, page: 1, pageSize: 25 };
 const EMPTY_F = { from: "", to: "", employee: "", surface: "" };
+// A prompt/response surface reads as one side of the conversation.
+const turnRole = (surface?: string) => (String(surface || "").includes("response") ? "assistant" : "user");
 
 export default function ForensicBodiesPage() {
   const [data, setData] = useState<Data>(EMPTY);
+  const [sessions, setSessions] = useState<Sessions>(EMPTY_S);
+  const [view, setView] = useState<"turns" | "sessions">("turns");
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [f, setF] = useState(EMPTY_F);
@@ -28,6 +35,10 @@ export default function ForensicBodiesPage() {
   const [selected, setSelected] = useState<any>(null);
   const [body, setBody] = useState<any>(null);
   const [bodyLoading, setBodyLoading] = useState(false);
+  // Session thread (grouped conversation) — one session's turns, oldest→newest.
+  const [sessSel, setSessSel] = useState<SessionRow | null>(null);
+  const [thread, setThread] = useState<any>(null);
+  const [threadLoading, setThreadLoading] = useState(false);
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
   // A super-admin has no org of their own, so forensics (policy + bodies) is scoped to a chosen tenant.
@@ -47,9 +58,13 @@ export default function ForensicBodiesPage() {
     if (f.from) qs.set("from", new Date(f.from + "T00:00:00").toISOString());
     if (f.to) qs.set("to", new Date(f.to + "T23:59:59.999").toISOString());
     if (f.employee) qs.set("employee", f.employee);
-    if (f.surface) qs.set("surface", f.surface);
     if (orgParam) qs.set("org", orgParam);
-    apiJson<Data>(`/audit-bodies?${qs.toString()}`).then((d) => setData({ ...EMPTY, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    if (view === "sessions") {
+      apiJson<Sessions>(`/audit-bodies/sessions?${qs.toString()}`).then((d) => setSessions({ ...EMPTY_S, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    } else {
+      if (f.surface) qs.set("surface", f.surface);
+      apiJson<Data>(`/audit-bodies?${qs.toString()}`).then((d) => setData({ ...EMPTY, ...d })).catch((e) => setErr(e.message)).finally(() => setLoading(false));
+    }
   }
   // Who am I? Drives whether a tenant must be chosen. Super-admins also load the org list for the picker.
   useEffect(() => {
@@ -60,7 +75,7 @@ export default function ForensicBodiesPage() {
       })
       .catch(() => {});
   }, []);
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [page, f, orgId, ready]);
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [page, f, orgId, ready, view]);
   // Capture/retention policy — scoped to the chosen tenant for a super-admin. Surface the error instead of
   // swallowing it: before, a failed load silently hid the whole Capture control (the super-admin's exact bug).
   useEffect(() => {
@@ -75,13 +90,24 @@ export default function ForensicBodiesPage() {
     catch (e: any) { setErr(e.message); } finally { setSavingPolicy(false); }
   }
   function set(k: string, v: string) { setPage(1); setF((p) => ({ ...p, [k]: v })); }
+  function switchView(v: "turns" | "sessions") { setPage(1); setView(v); }
   async function openRow(r: any) {
     setSelected(r); setBody(null); setBodyLoading(true);
     try { setBody(await apiJson(withOrg(`/audit-bodies/${r.id}`))); } catch (e: any) { setBody({ body: `(error: ${e.message})` }); } finally { setBodyLoading(false); }
   }
+  async function openSession(s: SessionRow) {
+    setSessSel(s); setThread(null); setThreadLoading(true);
+    try { setThread(await apiJson(withOrg(`/audit-bodies/session/${encodeURIComponent(s.sessionId)}`))); }
+    catch (e: any) { setThread({ turns: [], error: e.message }); } finally { setThreadLoading(false); }
+  }
   const hasFilters = Object.values(f).some(Boolean);
-  const totalPages = Math.max(1, Math.ceil(data.total / data.pageSize));
+  const total = view === "sessions" ? sessions.total : data.total;
+  const pageSize = view === "sessions" ? sessions.pageSize : data.pageSize;
+  const curPage = view === "sessions" ? sessions.page : data.page;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const needsTenant = superMode && !orgId; // pick-a-tenant gate
+  // Employee options: union of the flat-list facets and the sessions currently shown, so the filter works in either view.
+  const employeeOpts = Array.from(new Set([...(data.facets.employees || []), ...sessions.rows.map((s) => s.employee)])).filter(Boolean).sort();
 
   return (
     <div className="space-y-6">
@@ -139,27 +165,42 @@ export default function ForensicBodiesPage() {
             </CardContent></Card>
           )}
 
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
-              <Input type="date" value={f.from} onChange={(e) => set("from", e.target.value)} className="h-9 w-[150px]" />
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
-              <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
-              <Select value={f.employee} onChange={(e) => set("employee", e.target.value)} className="h-9 w-[160px]"><option value="">All</option>{data.facets.employees.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">Surface
-              <Select value={f.surface} onChange={(e) => set("surface", e.target.value)} className="h-9 w-[160px]"><option value="">All</option>{data.facets.surfaces.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
-            </label>
-            {hasFilters && <Button variant="ghost" size="sm" onClick={() => { setPage(1); setF(EMPTY_F); }}>Clear</Button>}
+          {/* View toggle — flat turns vs. conversations grouped by session. */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border bg-secondary/40 p-0.5">
+              <button aria-pressed={view === "sessions"} onClick={() => switchView("sessions")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${view === "sessions" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                <MessagesSquare className="h-4 w-4" /> Sessions
+              </button>
+              <button aria-pressed={view === "turns"} onClick={() => switchView("turns")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${view === "turns" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                <List className="h-4 w-4" /> All turns
+              </button>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">From
+                <Input type="date" value={f.from} onChange={(e) => set("from", e.target.value)} className="h-9 w-[150px]" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">To
+                <Input type="date" value={f.to} onChange={(e) => set("to", e.target.value)} className="h-9 w-[150px]" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">Employee
+                <Select value={f.employee} onChange={(e) => set("employee", e.target.value)} className="h-9 w-[160px]"><option value="">All</option>{employeeOpts.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
+              </label>
+              {view === "turns" && (
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">Surface
+                  <Select value={f.surface} onChange={(e) => set("surface", e.target.value)} className="h-9 w-[160px]"><option value="">All</option>{data.facets.surfaces.map((x) => <option key={x} value={x}>{x}</option>)}</Select>
+                </label>
+              )}
+              {hasFilters && <Button variant="ghost" size="sm" onClick={() => { setPage(1); setF(EMPTY_F); }}>Clear</Button>}
+            </div>
           </div>
 
           <Card>
             <CardContent className="p-0">
               {loading ? (
                 <div className="p-6 text-sm text-muted-foreground">Loading…</div>
-              ) : data.rows.length === 0 && !hasFilters ? (
+              ) : view === "turns" && data.rows.length === 0 && !hasFilters ? (
                 <div className="px-6 py-10">
                   <div className="mx-auto max-w-xl space-y-4">
                     <div className="flex items-center gap-2 font-medium"><FileSearch className="h-4 w-4 text-muted-foreground" /> No forensic bodies retained yet</div>
@@ -172,6 +213,22 @@ export default function ForensicBodiesPage() {
                     <p className="text-xs text-muted-foreground">Quickest way to confirm it works: set Capture to <b>All bodies</b> above, restart Claude Code (so it picks up the telemetry the plugin configured on install), run one agent session, then Refresh. No LLM gateway or routing required — bodies flow straight from the agent via OTLP.</p>
                   </div>
                 </div>
+              ) : view === "sessions" ? (
+                <Table>
+                  <THead><TR className="border-b"><TH>Last activity</TH><TH>Employee</TH><TH>Turns</TH><TH>Session</TH><TH></TH></TR></THead>
+                  <TBody>
+                    {sessions.rows.map((s) => (
+                      <TR key={s.sessionId} onClick={() => openSession(s)} className="cursor-pointer hover:bg-secondary/50">
+                        <TD className="text-muted-foreground whitespace-nowrap">{new Date(s.lastTs).toLocaleString()}</TD>
+                        <TD>{s.employee || "—"}</TD>
+                        <TD><Badge variant="muted">{s.turns} turn{s.turns === 1 ? "" : "s"}</Badge></TD>
+                        <TD className="font-mono text-xs text-muted-foreground">{s.sessionId.length > 28 ? s.sessionId.slice(0, 28) + "…" : s.sessionId}</TD>
+                        <TD className="text-right text-xs text-muted-foreground">open →</TD>
+                      </TR>
+                    ))}
+                    {sessions.rows.length === 0 && <TR><TD colSpan={5} className="text-center text-muted-foreground py-8">No conversations {hasFilters ? "match these filters" : "captured yet"}.</TD></TR>}
+                  </TBody>
+                </Table>
               ) : (
                 <Table>
                   <THead><TR className="border-b"><TH>When</TH><TH>Employee</TH><TH>Surface</TH><TH>Detections</TH><TH>Form</TH><TH></TH></TR></THead>
@@ -200,15 +257,45 @@ export default function ForensicBodiesPage() {
           </Card>
 
           <div className="flex items-center justify-between text-sm text-muted-foreground">
-            <span>{data.total} body{data.total === 1 ? "" : "ies"}</span>
+            <span>{total} {view === "sessions" ? `conversation${total === 1 ? "" : "s"}` : `body${total === 1 ? "" : "ies"}`}</span>
             <span className="flex items-center gap-3">
-              <Button variant="outline" size="sm" disabled={data.page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft className="h-4 w-4" /> Prev</Button>
-              Page {data.page} / {totalPages}
-              <Button variant="outline" size="sm" disabled={data.page >= totalPages || loading} onClick={() => setPage((p) => p + 1)}>Next <ChevronRight className="h-4 w-4" /></Button>
+              <Button variant="outline" size="sm" disabled={curPage <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}><ChevronLeft className="h-4 w-4" /> Prev</Button>
+              Page {curPage} / {totalPages}
+              <Button variant="outline" size="sm" disabled={curPage >= totalPages || loading} onClick={() => setPage((p) => p + 1)}>Next <ChevronRight className="h-4 w-4" /></Button>
             </span>
           </div>
         </>
       )}
+
+      {/* Session thread — the whole conversation, oldest→newest; click a turn to decrypt it. */}
+      <Dialog open={!!sessSel} onClose={() => setSessSel(null)} title="Conversation"
+        description={sessSel ? `${sessSel.turns} turn${sessSel.turns === 1 ? "" : "s"} · ${sessSel.employee || "—"}` : ""} className="max-w-2xl">
+        {sessSel && (
+          <div className="space-y-3">
+            <div className="text-xs text-muted-foreground font-mono break-all">session {sessSel.sessionId}</div>
+            {threadLoading ? (
+              <div className="text-sm text-muted-foreground">Loading conversation…</div>
+            ) : (
+              <ol className="space-y-1.5 max-h-[60vh] overflow-auto">
+                {(thread?.turns || []).map((r: any) => (
+                  <li key={r.id}>
+                    <button onClick={() => openRow(r)} className="w-full text-left rounded-md border px-3 py-2 hover:bg-secondary/50 flex flex-wrap items-center gap-2">
+                      <Badge variant={turnRole(r.surface) === "assistant" ? "primary" : "muted"}>{turnRole(r.surface)}</Badge>
+                      <span className="text-xs text-muted-foreground whitespace-nowrap">{new Date(r.ts).toLocaleTimeString()}</span>
+                      <span className="flex flex-wrap gap-1">
+                        {(r.detections || []).map((d: any, i: number) => <Badge key={i} variant={d.category === "secret" ? "destructive" : "muted"}>{d.detector}</Badge>)}
+                      </span>
+                      <span className="ml-auto text-xs text-muted-foreground">view →</span>
+                    </button>
+                  </li>
+                ))}
+                {(thread?.turns || []).length === 0 && <li className="text-sm text-muted-foreground py-2">No turns retained for this session.</li>}
+              </ol>
+            )}
+            <p className="text-xs text-muted-foreground">Bodies are redacted (secrets tokenized, PII masked). Real values are recoverable only on the employee&apos;s machine via <code>cagis reveal</code>.</p>
+          </div>
+        )}
+      </Dialog>
 
       <Dialog open={!!selected} onClose={() => setSelected(null)} title="Retained body" description={selected ? `${selected.surface} · ${new Date(selected.ts).toLocaleString()}` : ""} className="max-w-2xl">
         {selected && (

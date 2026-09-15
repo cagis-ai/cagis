@@ -81,7 +81,28 @@ export class DlpController {
       to: q?.to || undefined,
       employee: q?.employee || undefined,
       surface: q?.surface || undefined,
+      session: q?.session || undefined,
     });
+  }
+
+  // Conversations grouped by session (turn counts + time range). Declared BEFORE audit-bodies/:id so the
+  // literal "sessions" segment isn't swallowed by the :id param route.
+  @Get("audit-bodies/sessions")
+  listSessions(@Req() req: any, @Query() q: any) {
+    const orgId = this.orgId(req, q?.org);
+    return this.dlp.listSessions(orgId, {
+      page: Number(q?.page) || 1,
+      pageSize: Number(q?.pageSize) || 25,
+      from: q?.from || undefined,
+      to: q?.to || undefined,
+      employee: q?.employee || undefined,
+    });
+  }
+
+  // One conversation as an ordered thread (metadata only; decrypt a turn via audit-bodies/:id).
+  @Get("audit-bodies/session/:sessionId")
+  getSessionThread(@Req() req: any, @Param("sessionId") sessionId: string, @Query("org") org?: string) {
+    return this.dlp.getSessionThread(this.orgId(req, org), sessionId);
   }
 
   @Get("audit-bodies/:id")
