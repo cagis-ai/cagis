@@ -119,17 +119,22 @@ export class DlpService {
     return { rows, total, page, pageSize };
   }
 
-  // One conversation as an ordered thread (oldest→newest) — metadata only, never the ciphertext. The UI
-  // decrypts a chosen turn on demand via getBody(). Org-scoped; blank/expired sessions read as empty.
-  async getSessionThread(orgId: string, sessionId: string) {
+  // One conversation as an ordered thread (oldest→newest). Metadata only by default; withBodies decrypts each
+  // turn's (redacted) content inline so the UI can render it as a chat — the redacted body carries no live
+  // secrets. Never ships the ciphertext. Org-scoped; blank/expired sessions read as empty.
+  async getSessionThread(orgId: string, sessionId: string, opts: { withBodies?: boolean } = {}) {
     const sid = String(sessionId || "").slice(0, 200);
-    const turns = sid
-      ? await this.auditBodies.findAll({
-          where: { orgId, sessionId: sid, expiresAt: { [Op.gt]: new Date() } },
-          order: [["ts", "ASC"]], limit: 500,
-          attributes: { exclude: ["bodyEncrypted"] },
-        })
-      : [];
+    if (!sid) return { sessionId: sid, turns: [] };
+    const rows = await this.auditBodies.findAll({
+      where: { orgId, sessionId: sid, expiresAt: { [Op.gt]: new Date() } },
+      order: [["ts", "ASC"]], limit: 500,
+      attributes: opts.withBodies ? undefined : { exclude: ["bodyEncrypted"] },
+    });
+    const turns = rows.map((b) => {
+      const t: any = { id: b.id, ts: b.ts, userEmail: b.userEmail, surface: b.surface, form: b.form, detections: b.detections, sessionId: b.sessionId };
+      if (opts.withBodies) { try { t.body = decryptSecret(b.bodyEncrypted); } catch { t.body = "(unable to decrypt)"; } }
+      return t;
+    });
     return { sessionId: sid, turns };
   }
 

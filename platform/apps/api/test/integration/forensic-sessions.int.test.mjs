@@ -9,12 +9,24 @@
 //   TEST_DATABASE_URL=postgres://cagis:cagis@127.0.0.1:55432/cagis node --test test/integration/forensic-sessions.int.test.mjs
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { startTestApp, seedOrgAdmin, token, api } from "../helpers/harness.mjs";
 
 let ctx;
 before(async () => { ctx = await startTestApp(); });
 after(async () => { await ctx?.close(); });
+
+// A provisioned agent (has an api token) so we can drive the real capture path — the only way to store a
+// genuinely-encrypted body, which the chat view then decrypts back.
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+async function seedAgent(orgId, key) {
+  const raw = "cagis_" + randomBytes(24).toString("hex");
+  await ctx.seq.query(
+    "INSERT INTO users (id,username,email,role,org_id,api_token_hash,created_at) VALUES (:id,:u,:e,'member',:o,:h,now())",
+    { replacements: { id: randomUUID(), u: key, e: `${key}@int.test`, o: orgId, h: sha256(raw) } },
+  );
+  return raw;
+}
 
 const FUTURE = () => new Date(Date.now() + 86_400_000);
 const PAST = () => new Date(Date.now() - 60_000);
@@ -100,4 +112,32 @@ test("session views require org-admin — a member is forbidden", async () => {
   const memberTok = token(ctx, { userId: "00000000-0000-0000-0000-0000000000aa", orgId: o1.orgId, role: "member", username: "m" });
   assert.equal((await api(ctx, "/audit-bodies/sessions", { token: memberTok })).status, 403);
   assert.equal((await api(ctx, "/audit-bodies/session/sessA", { token: memberTok })).status, 403);
+});
+
+test("thread with ?bodies=1 returns the decrypted (redacted) content inline — the chat view", async () => {
+  const { orgId, adminToken } = await seedOrgAdmin(ctx);
+  const agentTok = await seedAgent(orgId, "cagent");
+  await ctx.seq.query("UPDATE orgs SET forensics_policy=CAST(:p AS jsonb) WHERE id=:o", { replacements: { p: '{"mode":"all"}', o: orgId } });
+  const ingest = await api(ctx, "/v1/forensic/transcript", { token: agentTok, method: "POST", body: {
+    sessionId: "sChat",
+    records: [
+      { kind: "request", text: "deploy the payments service", uuid: "u1" },
+      { kind: "response", text: "done, deployed to prod", uuid: "a1" },
+    ],
+  } });
+  assert.equal(ingest.status, 201);
+
+  // Default thread stays metadata-only (no body).
+  const meta = await api(ctx, "/audit-bodies/session/sChat", { token: adminToken });
+  assert.equal(meta.status, 200);
+  assert.ok(meta.body.turns.every((t) => !("body" in t)), "metadata thread carries no decrypted body");
+
+  // ?bodies=1 decrypts each turn inline, in order.
+  const chat = await api(ctx, "/audit-bodies/session/sChat?bodies=1", { token: adminToken });
+  assert.equal(chat.status, 200);
+  assert.equal(chat.body.turns.length, 2);
+  assert.deepEqual(chat.body.turns.map((t) => t.surface), ["transcript:request", "transcript:response"]);
+  assert.equal(chat.body.turns[0].body, "deploy the payments service");
+  assert.equal(chat.body.turns[1].body, "done, deployed to prod");
+  assert.ok(chat.body.turns.every((t) => !("bodyEncrypted" in t)), "never ship the ciphertext");
 });

@@ -12,15 +12,15 @@ const SESSIONS = {
   ],
   total: 2, page: 1, pageSize: 25,
 };
+// The thread is fetched with ?bodies=1, so each turn carries its decrypted (redacted) content inline.
 const THREAD_A = {
   sessionId: "sessA",
   turns: [
-    { id: "t1", ts: "2026-09-15T09:00:00Z", userEmail: "alice@int.test", surface: "transcript:request", detections: [] },
-    { id: "t2", ts: "2026-09-15T09:01:00Z", userEmail: "alice@int.test", surface: "transcript:response", detections: [] },
-    { id: "t3", ts: "2026-09-15T09:05:00Z", userEmail: "alice@int.test", surface: "transcript:request", detections: [] },
+    { id: "t1", ts: "2026-09-15T09:00:00Z", userEmail: "alice@int.test", surface: "transcript:request", detections: [], body: "deploy the payments service" },
+    { id: "t2", ts: "2026-09-15T09:01:00Z", userEmail: "alice@int.test", surface: "transcript:response", detections: [], body: "done, deployed to prod" },
+    { id: "t3", ts: "2026-09-15T09:05:00Z", userEmail: "alice@int.test", surface: "transcript:request", detections: [], body: "now run the smoke tests" },
   ],
 };
-const BODY_T1 = { id: "t1", ts: "2026-09-15T09:00:00Z", userEmail: "alice@int.test", surface: "transcript:request", form: "redacted", sessionId: "sessA", body: "deploy the payments service" };
 const EMPTY_BODIES = { rows: [], total: 0, page: 1, pageSize: 25, facets: { employees: [], surfaces: [] } };
 
 async function mount(page: Page) {
@@ -34,7 +34,6 @@ async function mount(page: Page) {
     if (url.includes("/forensics/policy")) return ok({ mode: "all", form: "redacted", retentionDays: 30 });
     if (url.includes("/audit-bodies/sessions")) return ok(SESSIONS);
     if (url.includes("/audit-bodies/session/")) return ok(THREAD_A);
-    if (/\/audit-bodies\/t1(\?|$)/.test(url)) return ok(BODY_T1);
     if (url.includes("/audit-bodies")) return ok(EMPTY_BODIES);
     return ok({});
   });
@@ -54,18 +53,16 @@ test.describe("forensic review — sessions", () => {
     await expect(page.getByText("2 turns")).toBeVisible();
     await expect(page.getByRole("cell", { name: "alice@int.test" })).toBeVisible();
 
-    // Open sessA's conversation → the ordered thread dialog.
+    // Open sessA's conversation → a chat window with every turn's content inline (no click-to-decrypt).
     await page.getByText("3 turns").click();
     await expect(page.getByRole("heading", { name: "Conversation" })).toBeVisible();
     await expect(page.getByText("session sessA")).toBeVisible();
-    // The thread renders user/assistant turns.
-    await expect(page.getByText("assistant")).toBeVisible();
-    expect(await page.getByText("user", { exact: true }).count()).toBeGreaterThan(0);
-
-    // Click the first turn → decrypt that body.
-    await page.getByRole("button", { name: /user/ }).first().click();
-    await expect(page.getByRole("heading", { name: "Retained body" })).toBeVisible();
     await expect(page.getByText("deploy the payments service")).toBeVisible();
+    await expect(page.getByText("done, deployed to prod")).toBeVisible();
+    await expect(page.getByText("now run the smoke tests")).toBeVisible();
+    // Rendered as chat roles.
+    await expect(page.getByText("Assistant")).toBeVisible();
+    expect(await page.getByText("User", { exact: true }).count()).toBeGreaterThan(0);
   });
 
   test("empty state when no conversations are captured", async ({ page }) => {
