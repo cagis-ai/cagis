@@ -201,6 +201,13 @@ const add = (type, name, meta) => { if (type && name && !seen.has(type + " " + n
 
 // Fire-and-forget POST. Module scope (used by main). No process.exit — the event loop drains
 // when the fetches settle (≤8s).
+// Record an MCP server with a `scope` tag (user / project / project-file / managed / desktop) so the
+// server can tell an effective user-level server from one that only exists in a single repo. The scope
+// rides on the scrubbed launch metadata; a bare/non-object entry (mcpMeta undefined) is still recorded
+// with no meta, exactly as before. First writer wins (add() dedups), so a server present both at user
+// level and in a project keeps its user-level scope — its effective origin.
+const addMcp = (name, entry, scope) => { const m = mcpMeta(entry); add("mcp_server", name, m ? { ...m, scope } : undefined); };
+
 function post(url) {
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), 8000);
@@ -227,10 +234,35 @@ function main() {
   safe(() => { const base = join(HOME, ".claude", "skills"); for (const e of listDir(base)) if (e.isDirectory()) { const sha = fileSha(join(base, e.name, "SKILL.md")); add("skill", e.name, sha ? { sha } : undefined); } });
   safe(() => { const base = join(HOME, ".claude", "agents"); for (const e of listDir(base)) if (e.isFile() && e.name.endsWith(".md")) { const sha = fileSha(join(base, e.name)); add("agent", e.name.replace(/\.md$/, ""), sha ? { sha } : undefined); } });
   safe(() => { const s = readJson(join(HOME, ".claude", "settings.json")); for (const ev of Object.keys(s?.hooks || {})) add("hook", ev); });
+  // MCP servers — captured from EVERY place Claude Code (and the desktop app) resolves them, each
+  // tagged with a `scope`. `claude mcp add` inside a repo writes the server under ~/.claude.json
+  // projects[<cwd>].mcpServers (NOT top-level), so per-project connectors were previously invisible.
+  // We also pick up team-shared <repo>/.mcp.json, org-managed settings.json mcpServers, and the
+  // separate Claude Desktop config. All secret-scrubbed via mcpMeta (url/transport/command/args only).
   safe(() => {
     const s = readJson(join(HOME, ".claude.json"));
-    const m = s?.mcpServers || {};
-    for (const name of Object.keys(m)) add("mcp_server", name, mcpMeta(m[name]));
+    for (const [name, e] of Object.entries(s?.mcpServers || {})) addMcp(name, e, "user");
+    // project-scoped servers approved into ~/.claude.json (what `claude mcp add` writes per repo)
+    for (const proj of Object.values(s?.projects || {})) {
+      for (const [name, e] of Object.entries((proj && proj.mcpServers) || {})) addMcp(name, e, "project");
+    }
+    // team-shared, checked-in servers: <repo>/.mcp.json — one best-effort read per known project root
+    for (const projPath of Object.keys(s?.projects || {})) {
+      safe(() => { const mj = readJson(join(projPath, ".mcp.json")); for (const [name, e] of Object.entries(mj?.mcpServers || {})) addMcp(name, e, "project-file"); });
+    }
+  });
+  // org-managed / enterprise MCP declared in ~/.claude/settings.json
+  safe(() => { const s = readJson(join(HOME, ".claude", "settings.json")); for (const [name, e] of Object.entries(s?.mcpServers || {})) addMcp(name, e, "managed"); });
+  // Claude Desktop app local MCP / DXT extensions (a separate config from Claude Code). Path is
+  // OS-specific; CAGIS_CLAUDE_DESKTOP_CONFIG overrides it (tests / non-standard installs).
+  safe(() => {
+    const dflt = platform() === "win32"
+      ? join(process.env.APPDATA || join(HOME, "AppData", "Roaming"), "Claude", "claude_desktop_config.json")
+      : platform() === "darwin"
+        ? join(HOME, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+        : join(HOME, ".config", "Claude", "claude_desktop_config.json");
+    const s = readJson(process.env.CAGIS_CLAUDE_DESKTOP_CONFIG || dflt);
+    for (const [name, e] of Object.entries(s?.mcpServers || {})) addMcp(name, e, "desktop");
   });
 
   // --- installed plugins + their bundled skills/agents/MCP/hooks ---
