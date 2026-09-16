@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Detection, Org, AuditBody } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
-import { DETECTORS, scanText, scanWith, redactForStorage } from "./detectors";
+import { DETECTORS, scanText, scanWith, redactForStorage, compileEmailAllowlist, EmailAllow } from "./detectors";
 import { compileSafe } from "./threats";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { Op, fn, col } from "sequelize";
@@ -233,8 +233,51 @@ export class DlpService {
     return [...DETECTORS, ...(orgId ? this.compile(await this.customDetectors(orgId)) : [])];
   }
 
+  // --- email allowlist (admin-defined, per org): internal domains / specific addresses whose emails are
+  // NOT flagged as PII, while external addresses still are. Stored on the org; served to hooks via the
+  // agent policy and applied server-side in scan()/retainAndScan. ---
+  async getEmailAllowlist(orgId: string): Promise<{ domains: string[]; addresses: string[] }> {
+    const org = await this.orgs.findByPk(orgId);
+    const a = (org?.dlpAllowlist as any) || {};
+    const arr = (v: any) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+    return { domains: arr(a.domains), addresses: arr(a.addresses) };
+  }
+
+  // Compiled (Set-based) allowlist for threading into scanWith — null when the org allowlists nothing.
+  async emailAllowlistRx(orgId?: string): Promise<EmailAllow> {
+    return orgId ? compileEmailAllowlist(await this.getEmailAllowlist(orgId)) : null;
+  }
+
+  // Replace the org's email allowlist. Normalizes (trim/lowercase/strip leading @), validates shape, and
+  // bounds the list — every entry runs on each scan, and a bad entry must never widen the flag surface.
+  async setEmailAllowlist(orgId: string, list: { domains?: any; addresses?: any }): Promise<{ domains: string[]; addresses: string[] }> {
+    const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+    const ADDR_RE = /^[^\s@]+@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+    const norm = (v: any) => String(v ?? "").trim().toLowerCase();
+    const dedupe = (xs: string[]) => Array.from(new Set(xs)).slice(0, 200); // cap: every entry scans
+    const rawDomains = Array.isArray(list?.domains) ? list!.domains : [];
+    const rawAddrs = Array.isArray(list?.addresses) ? list!.addresses : [];
+    const domains: string[] = [];
+    for (const d of rawDomains) {
+      const s = norm(d).replace(/^@/, "");
+      if (!s) continue;
+      if (!DOMAIN_RE.test(s)) throw new BadRequestException(`invalid domain: "${String(d).slice(0, 60)}" — use a bare domain like acme.com (no @, no path)`);
+      domains.push(s);
+    }
+    const addresses: string[] = [];
+    for (const a of rawAddrs) {
+      const s = norm(a);
+      if (!s) continue;
+      if (!ADDR_RE.test(s)) throw new BadRequestException(`invalid email address: "${String(a).slice(0, 60)}" — use a full address like ceo@acme.com`);
+      addresses.push(s);
+    }
+    const next = { domains: dedupe(domains), addresses: dedupe(addresses) };
+    await this.orgs.update({ dlpAllowlist: next }, { where: { id: orgId } });
+    return next;
+  }
+
   async scan(text: string, orgId?: string) {
-    return scanWith(text, await this.allDetectorRx(orgId));
+    return scanWith(text, await this.allDetectorRx(orgId), await this.emailAllowlistRx(orgId));
   }
 
   async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged", sample: string | null = null) {

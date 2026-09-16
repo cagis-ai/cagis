@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -138,4 +138,50 @@ test("API_KEY= / apikey: assignments are caught and tokenized (never leak)", () 
 
 test("hyphenated English is not mis-flagged as an API key", () => {
   assert.equal(find(scanText("a task-oriented, risk-averse workflow"), "api_key"), undefined);
+});
+
+// --- Email allowlist: an org can whitelist its own internal domains / specific addresses so a user's
+// own / internal email isn't flagged as PII, while EXTERNAL addresses still are. The allowlist is set
+// from the org DLP policy by each hook via setEmailAllowlist(). ---
+test("email allowlist: internal domain not flagged, external still flagged", () => {
+  setEmailAllowlist({ domains: ["astrolabs.com"] });
+  try {
+    assert.equal(find(scanText("mail dinesh@astrolabs.com"), "email"), undefined, "allowlisted internal domain not flagged");
+    assert.ok(find(scanText("mail someone@gmail.com"), "email"), "external email still flagged");
+    // subdomain of an allowlisted domain is covered
+    assert.equal(find(scanText("dev@eng.astrolabs.com"), "email"), undefined, "subdomain of allowlisted domain not flagged");
+    // mixed text: only the external one counts
+    assert.equal(find(scanText("us dinesh@astrolabs.com them a@b.com"), "email").count, 1, "only the external address counts");
+  } finally {
+    setEmailAllowlist(null); // reset module state for later tests
+  }
+});
+
+test("email allowlist: specific-address entry, case-insensitive; @-prefixed & messy domains normalized", () => {
+  setEmailAllowlist({ addresses: ["Ceo@Partner.com"], domains: ["  @Astrolabs.COM "] });
+  try {
+    assert.equal(find(scanText("to CEO@partner.com now"), "email"), undefined, "exact allowlisted address (case-insensitive) not flagged");
+    assert.ok(find(scanText("to intern@partner.com"), "email"), "a different address on that domain is still flagged");
+    assert.equal(find(scanText("to a@astrolabs.com"), "email"), undefined, "domain normalized (trim/@/case) still matches");
+  } finally {
+    setEmailAllowlist(null);
+  }
+});
+
+test("email allowlist: empty/reset means everything is flagged again", () => {
+  setEmailAllowlist(null);
+  assert.ok(find(scanText("mail dinesh@astrolabs.com"), "email"), "with no allowlist, internal email is flagged like any PII");
+  setEmailAllowlist({});
+  assert.ok(find(scanText("mail dinesh@astrolabs.com"), "email"), "empty allowlist flags everything");
+});
+
+test("email allowlist never suppresses the raw value from redaction of OTHER detectors", () => {
+  // Guard against the allowlist accidentally widening: allowlisting a domain must not change secret handling.
+  setEmailAllowlist({ domains: ["astrolabs.com"] });
+  try {
+    const { text } = redact(`from dinesh@astrolabs.com key ${AWS}`);
+    assert.ok(text.includes("[REDACTED:aws_key]"), "secret still redacted regardless of email allowlist");
+  } finally {
+    setEmailAllowlist(null);
+  }
 });

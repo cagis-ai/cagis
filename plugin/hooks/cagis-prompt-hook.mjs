@@ -11,9 +11,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { processPrompt, setCustomDetectors } from "./detectors.mjs";
+import { processPrompt, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
 import { scanInjection, topInjection } from "./injection.mjs";
-import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
+import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { log } from "./log.mjs";
 
 function loadCfg() {
@@ -66,7 +66,7 @@ async function main() {
   // --- DLP ---
   let dlpBlock = false, dlpBlocked = [];
   if (dlpOn) {
-    setCustomDetectors(readCustomDetectors());
+    setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
     const { hits, block } = processPrompt(prompt, readDlpPolicy());
     dlpBlock = block;
     if (hits.length) {

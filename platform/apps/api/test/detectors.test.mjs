@@ -15,6 +15,7 @@ import {
   tokenFor,
   redactForStorage,
   redactedSample,
+  compileEmailAllowlist,
 } from "../dist/dlp/detectors.js";
 import { compileSafe } from "../dist/dlp/threats.js";
 
@@ -155,4 +156,41 @@ test("RE2 replace skips overlapping/zero-width matches without looping", () => {
   const out = redactForStorage("banana", dets);
   assert.equal(typeof out, "string");
   assert.ok(out.length > 0, "returns a bounded string, no infinite loop");
+});
+
+// ---- email allowlist (per-scan, tenancy-safe) ------------------------------
+// An org can whitelist its internal domains / specific addresses so a user's own email isn't flagged as
+// PII, while EXTERNAL addresses still are. The server threads the compiled allowlist PER SCAN (never
+// module state) so one org's allowlist can't leak into another org's concurrent scan.
+
+test("compileEmailAllowlist normalizes and returns null when empty", () => {
+  assert.equal(compileEmailAllowlist(null), null, "no config → null (no allowlisting)");
+  assert.equal(compileEmailAllowlist({ domains: [], addresses: [] }), null, "empty → null");
+  const a = compileEmailAllowlist({ domains: ["  @Astrolabs.COM "], addresses: ["Ceo@Partner.com"] });
+  assert.ok(a.domains.has("astrolabs.com"), "domain trimmed, @-stripped, lowercased");
+  assert.ok(a.addrs.has("ceo@partner.com"), "address lowercased");
+});
+
+test("scanWith honors the per-scan email allowlist; external still flagged", () => {
+  const allow = compileEmailAllowlist({ domains: ["astrolabs.com"] });
+  const internal = scanWith("mail dinesh@astrolabs.com", DETECTORS, allow).find((h) => h.detector === "email");
+  assert.equal(internal, undefined, "allowlisted internal domain not flagged");
+  const sub = scanWith("dev@eng.astrolabs.com", DETECTORS, allow).find((h) => h.detector === "email");
+  assert.equal(sub, undefined, "subdomain of an allowlisted domain not flagged");
+  const external = scanWith("mail someone@gmail.com", DETECTORS, allow).find((h) => h.detector === "email");
+  assert.ok(external, "external email still flagged");
+  // mixed input: only the external one counts
+  assert.equal(scanWith("us dinesh@astrolabs.com them a@b.com", DETECTORS, allow).find((h) => h.detector === "email").count, 1);
+});
+
+test("scanWith with NO allowlist flags every email (default behavior unchanged)", () => {
+  const hit = scanWith("mail dinesh@astrolabs.com", DETECTORS).find((h) => h.detector === "email");
+  assert.ok(hit, "without an allowlist, internal email is flagged like any PII");
+});
+
+test("redactForStorage still masks internal emails at rest (defense in depth, allowlist does not widen storage)", () => {
+  // The allowlist changes DETECTION (what we alarm on), never at-rest redaction — a stored body must not
+  // start leaking raw internal emails just because the org allowlisted its domain.
+  const out = redactForStorage("from dinesh@astrolabs.com", DETECTORS);
+  assert.ok(!out.includes("dinesh@astrolabs.com"), "raw internal email is never stored raw");
 });

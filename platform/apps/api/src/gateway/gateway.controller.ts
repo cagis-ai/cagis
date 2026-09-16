@@ -273,10 +273,15 @@ export class GatewayController {
     return { ok: true, recorded: hits.length };
   }
 
-  // Per-detector action overrides + custom detectors for the hooks (prompt/output enforcement).
+  // Per-detector action overrides + custom detectors + the email allowlist for the hooks (prompt/output
+  // enforcement). `allowlist` lets the endpoint skip flagging the org's own internal emails as PII.
   @Post("dlp/policy")
   async dlpPolicy(@Req() req: any) {
-    return { overrides: await this.dlp.getPolicy(req.agent.orgId), customDetectors: await this.dlp.customDetectors(req.agent.orgId) };
+    return {
+      overrides: await this.dlp.getPolicy(req.agent.orgId),
+      customDetectors: await this.dlp.customDetectors(req.agent.orgId),
+      allowlist: await this.dlp.getEmailAllowlist(req.agent.orgId),
+    };
   }
 
   // OTEL raw-body audit ingest (direct/egress mode). Claude Code with OTEL_LOG_RAW_API_BODIES=1
@@ -343,12 +348,13 @@ export class GatewayController {
     items: { surface: string; text: string; bodyEligible: boolean; extId?: string | null; sessionId?: string | null }[],
   ) {
     const keepBodies = !!agent.capabilities?.forensics;
+    const allow = await this.dlp.emailAllowlistRx(agent.orgId); // org's internal-email allowlist → not flagged
     const agg: Record<string, Record<string, number>> = {};
     const samples: Record<string, string> = {};
     for (const it of items) {
       const text = String(it.text || "").slice(0, 1_000_000);
       if (!text) continue;
-      const hits = scanWith(text, dets);
+      const hits = scanWith(text, dets, allow);
       if (keepBodies && pol && (hits.length || (pol.mode === "all" && it.bodyEligible))) {
         await this.dlp.storeBody(agent.orgId, agent.username || null, it.surface, text, hits, dets, pol.retentionDays, it.extId || null, it.sessionId || null);
       }

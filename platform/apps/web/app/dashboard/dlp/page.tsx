@@ -11,7 +11,7 @@ import { Select } from "@/components/ui/select";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
 import Link from "next/link";
-import { RefreshCw, ShieldCheck, Play, Plus, Trash2, ArrowRight, KeyRound, EyeOff, Wrench } from "lucide-react";
+import { RefreshCw, ShieldCheck, Play, Plus, Trash2, ArrowRight, KeyRound, EyeOff, Wrench, AtSign } from "lucide-react";
 
 type DetectorPolicy = { id: string; name: string; category: string; action: string; custom?: boolean };
 type Hit = { detector: string; category: string; count: number };
@@ -36,14 +36,39 @@ export default function DlpPage() {
   const [err, setErr] = useState("");
   const [cd, setCd] = useState({ name: "", category: "pii", pattern: "" });
   const [adding, setAdding] = useState(false);
+  // Email allowlist — internal domains / specific addresses whose emails are NOT flagged as PII. Edited as
+  // free text (one per line, or comma/space separated); parsed to arrays on save.
+  const [allowDomains, setAllowDomains] = useState("");
+  const [allowAddrs, setAllowAddrs] = useState("");
+  const [savingAllow, setSavingAllow] = useState(false);
+  const [allowMsg, setAllowMsg] = useState("");
 
   function load() {
     setErr("");
     apiJson<{ actions: string[]; detectors: DetectorPolicy[] }>("/dlp/policy")
       .then((p) => { setDetectors(p.detectors); setActions(p.actions); })
       .catch((e) => setErr(e.message));
+    apiJson<{ domains: string[]; addresses: string[] }>("/dlp/allowlist")
+      .then((a) => { setAllowDomains((a.domains || []).join("\n")); setAllowAddrs((a.addresses || []).join("\n")); })
+      .catch((e) => setErr(e.message));
   }
   useEffect(() => { load(); }, []);
+
+  // Split a textarea into tokens on newlines/commas/semicolons/whitespace, dropping blanks.
+  const tokens = (s: string) => s.split(/[\s,;]+/).map((t) => t.trim()).filter(Boolean);
+
+  async function saveAllowlist() {
+    setSavingAllow(true); setErr(""); setAllowMsg("");
+    try {
+      const r = await apiJson<{ allowlist: { domains: string[]; addresses: string[] } }>("/dlp/allowlist", {
+        method: "PUT", body: JSON.stringify({ domains: tokens(allowDomains), addresses: tokens(allowAddrs) }),
+      });
+      setAllowDomains((r.allowlist.domains || []).join("\n"));
+      setAllowAddrs((r.allowlist.addresses || []).join("\n"));
+      setAllowMsg("Saved — applies to each machine on its next session.");
+    } catch (e: any) { setErr(e.message); }
+    finally { setSavingAllow(false); }
+  }
 
   async function setAction(detector: string, action: string) {
     setSaving(detector);
@@ -146,6 +171,36 @@ export default function DlpPage() {
           <p className="border-t px-4 py-3 text-xs text-muted-foreground">
             Prompts can only be blocked or allowed (Claude Code can't rewrite a prompt) — so mask/redact/tokenize apply to <strong>tool output</strong>; on a prompt they log. Changes apply to each machine on its next session.
           </p>
+        </CardContent>
+      </Card>
+
+      {/* Email allowlist — internal/own emails an org whitelists so they aren't flagged as PII. External
+          addresses are still caught. Kills the "my own email was flagged" false positives. */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2"><AtSign className="h-4 w-4" /> Email allowlist</CardTitle>
+          <CardDescription>
+            Emails on these internal domains or exact addresses are <strong>not flagged</strong> as PII — external
+            addresses still are. Use it to stop your own / colleagues&apos; work emails triggering detections.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              Internal domains
+              <Textarea aria-label="Internal domains" rows={4} className="font-mono" placeholder={"astrolabs.com\nacme.io"} value={allowDomains} onChange={(e) => setAllowDomains(e.target.value)} />
+              <span className="font-normal">Bare domains, one per line. Subdomains are covered (e.g. <code>eng.astrolabs.com</code>).</span>
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              Specific addresses
+              <Textarea aria-label="Specific addresses" rows={4} className="font-mono" placeholder={"ceo@partner.com"} value={allowAddrs} onChange={(e) => setAllowAddrs(e.target.value)} />
+              <span className="font-normal">Full addresses, one per line — for whitelisting an external contact you trust.</span>
+            </label>
+          </div>
+          <div className="flex items-center gap-3">
+            <Button size="sm" onClick={saveAllowlist} disabled={savingAllow}><ShieldCheck className="h-4 w-4" /> {savingAllow ? "Saving…" : "Save allowlist"}</Button>
+            {allowMsg && <span className="text-sm text-muted-foreground">{allowMsg}</span>}
+          </div>
         </CardContent>
       </Card>
 

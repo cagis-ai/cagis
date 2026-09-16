@@ -51,6 +51,19 @@ export class DlpController {
     return { ok: true, overrides };
   }
 
+  // Email allowlist (org-admin): internal domains / specific addresses whose emails are NOT flagged as
+  // PII. GET → the current lists; PUT { domains, addresses } replaces them (validated + normalized).
+  @Get("dlp/allowlist")
+  async getAllowlist(@Req() req: any, @Query("org") org?: string) {
+    return this.dlp.getEmailAllowlist(this.orgId(req, org));
+  }
+
+  @Put("dlp/allowlist")
+  async setAllowlist(@Req() req: any, @Body() b: any) {
+    const allowlist = await this.dlp.setEmailAllowlist(this.orgId(req, b?.org), { domains: b?.domains, addresses: b?.addresses });
+    return { ok: true, allowlist };
+  }
+
   @Get("detections")
   list(@Req() req: any, @Query() q: any) {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
