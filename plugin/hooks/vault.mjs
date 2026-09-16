@@ -57,3 +57,18 @@ export function readCustomDetectors() {
 export function writeCustomDetectors(list) {
   try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(DETECTORS_FILE, JSON.stringify(Array.isArray(list) ? list : [])); } catch { /* best-effort */ }
 }
+
+// Email allowlist { domains: [], addresses: [] } — the org's internal/own emails that must NOT be flagged
+// as PII. Cached by SessionStart from the DLP policy and loaded by the scanning hooks (setEmailAllowlist).
+const ALLOWLIST_FILE = join(homedir(), ".cagis", "dlp-allowlist.json");
+export function readEmailAllowlist() {
+  try {
+    const a = JSON.parse(readFileSync(ALLOWLIST_FILE, "utf8")) || {};
+    return { domains: Array.isArray(a.domains) ? a.domains : [], addresses: Array.isArray(a.addresses) ? a.addresses : [] };
+  } catch { return { domains: [], addresses: [] }; }
+}
+export function writeEmailAllowlist(list) {
+  const a = list && typeof list === "object" ? list : {};
+  const clean = { domains: Array.isArray(a.domains) ? a.domains : [], addresses: Array.isArray(a.addresses) ? a.addresses : [] };
+  try { mkdirSync(DIR, { recursive: true, mode: 0o700 }); writeFileSync(ALLOWLIST_FILE, JSON.stringify(clean)); } catch { /* best-effort */ }
+}

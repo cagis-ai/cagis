@@ -67,25 +67,51 @@ function luhnValid(value: string): boolean {
   return sum % 10 === 0;
 }
 const VALIDATORS: Record<string, (m: string) => boolean> = { credit_card: luhnValid };
-const passes = (id: string, m: string): boolean => !VALIDATORS[id] || VALIDATORS[id](m);
+
+// Email allowlist (org DLP policy): internal domains / specific addresses that an org whitelists so a
+// user's own / internal email isn't flagged as PII — while EXTERNAL addresses still are. Unlike the
+// single-tenant endpoint (which sets it once per session, plugin/hooks/detectors.mjs::setEmailAllowlist),
+// the server scans many orgs concurrently, so the allowlist is threaded PER SCAN as an argument — never
+// module state, which would leak one org's allowlist into another org's concurrent scan.
+export type EmailAllow = { domains: Set<string>; addrs: Set<string> } | null;
+export function compileEmailAllowlist(list: { domains?: string[]; addresses?: string[] } | null | undefined): EmailAllow {
+  const domains = new Set((list?.domains || []).map((d) => String(d).trim().toLowerCase().replace(/^@/, "")).filter(Boolean));
+  const addrs = new Set((list?.addresses || []).map((a) => String(a).trim().toLowerCase()).filter(Boolean));
+  return domains.size || addrs.size ? { domains, addrs } : null;
+}
+function emailAllowed(m: string, allow: EmailAllow): boolean {
+  if (!allow) return false;
+  const e = String(m).trim().toLowerCase();
+  if (allow.addrs.has(e)) return true;
+  const at = e.lastIndexOf("@");
+  if (at < 0) return false;
+  const dom = e.slice(at + 1);
+  for (const d of allow.domains) if (dom === d || dom.endsWith("." + d)) return true; // domain + subdomains
+  return false;
+}
+const passes = (id: string, m: string, allow: EmailAllow = null): boolean => {
+  if (VALIDATORS[id] && !VALIDATORS[id](m)) return false;        // e.g. credit_card needs a valid Luhn checksum
+  if (id === "email" && emailAllowed(m, allow)) return false;    // allowlisted internal email → not flagged
+  return true;
+};
 
 // Count matches of one detector in one view (native rx or linear-time RE2). Never throws.
-function detectorCount(d: CompiledDetector, s: string): number {
+function detectorCount(d: CompiledDetector, s: string, allow: EmailAllow = null): number {
   try {
-    if (d.rx) { const m = s.match(d.rx); return m ? m.filter((x) => passes(d.id, x)).length : 0; }
+    if (d.rx) { const m = s.match(d.rx); return m ? m.filter((x) => passes(d.id, x, allow)).length : 0; }
     if (d.re2) { const m = d.re2.matcher(s); let n = 0; while (m.find()) { if (++n > 10000) break; } return n; }
   } catch { /* a bad custom rule must never crash the scan */ }
   return 0;
 }
 
-export function scanWith(text: string, detectors: CompiledDetector[]): { detector: string; category: string; count: number }[] {
+export function scanWith(text: string, detectors: CompiledDetector[], allow: EmailAllow = null): { detector: string; category: string; count: number }[] {
   const raw = String(text || "");
   const stripped = stripInvisible(raw);
   const views = stripped !== raw ? [raw, stripped] : [raw]; // scan both so zero-width splits can't hide
   const out: { detector: string; category: string; count: number }[] = [];
   for (const d of detectors) {
     let count = 0;
-    for (const v of views) count = Math.max(count, detectorCount(d, v));
+    for (const v of views) count = Math.max(count, detectorCount(d, v, allow));
     if (count) out.push({ detector: d.id, category: d.category, count });
   }
   return out;

@@ -9,7 +9,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
+import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors, writeEmailAllowlist } from "./vault.mjs";
 import { missingManagedHooks, hookSkewNotice, selfHeal } from "./cagis.mjs";
 import { runSelfUpdate } from "./cagis-selfupdate.mjs";
 
@@ -368,7 +368,7 @@ function main() {
         }
 
         // 3) DLP policy cache (only matters if dlp is on; harmless otherwise).
-        if (capEnabled(caps, "dlp")) post(POLICY_URL).then((d) => { if (d) { safe(() => writeDlpPolicy(d.overrides || {})); safe(() => writeCustomDetectors(d.customDetectors || [])); } }).catch(() => {});
+        if (capEnabled(caps, "dlp")) post(POLICY_URL).then((d) => { if (d) { safe(() => writeDlpPolicy(d.overrides || {})); safe(() => writeCustomDetectors(d.customDetectors || [])); safe(() => writeEmailAllowlist(d.allowlist || {})); } }).catch(() => {});
       })
       .catch(() => {});
   } else {

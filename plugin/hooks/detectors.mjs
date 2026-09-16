@@ -46,7 +46,31 @@ function luhnValid(value) {
   return sum % 10 === 0;
 }
 const VALIDATORS = { credit_card: luhnValid };
-const passes = (id, m) => !VALIDATORS[id] || VALIDATORS[id](m);
+
+// Email allowlist (org DLP policy): internal domains / specific addresses that should NOT be flagged as
+// PII — kills the "my own / internal email" noise while STILL catching external addresses. Set from the
+// cached policy by each hook via setEmailAllowlist(), same path as custom detectors. Keep IDENTICAL to
+// the server side (platform/apps/api/src/dlp/detectors.ts).
+let EMAIL_ALLOW_DOMAINS = new Set();
+let EMAIL_ALLOW_ADDRS = new Set();
+export function setEmailAllowlist(list) {
+  EMAIL_ALLOW_DOMAINS = new Set((list?.domains || []).map((d) => String(d).trim().toLowerCase().replace(/^@/, "")).filter(Boolean));
+  EMAIL_ALLOW_ADDRS = new Set((list?.addresses || []).map((a) => String(a).trim().toLowerCase()).filter(Boolean));
+}
+function emailAllowed(m) {
+  const e = String(m).trim().toLowerCase();
+  if (EMAIL_ALLOW_ADDRS.has(e)) return true;
+  const at = e.lastIndexOf("@");
+  if (at < 0) return false;
+  const dom = e.slice(at + 1);
+  for (const d of EMAIL_ALLOW_DOMAINS) if (dom === d || dom.endsWith("." + d)) return true; // domain + subdomains
+  return false;
+}
+const passes = (id, m) => {
+  if (VALIDATORS[id] && !VALIDATORS[id](m)) return false; // e.g. credit_card needs a valid Luhn checksum
+  if (id === "email" && emailAllowed(m)) return false;    // allowlisted internal email → not flagged
+  return true;
+};
 const validMatches = (s, d) => { const m = s.match(d.rx); return m ? m.filter((x) => passes(d.id, x)) : []; };
 
 // Admin-defined custom detectors, loaded from the cache by each hook before scanning.

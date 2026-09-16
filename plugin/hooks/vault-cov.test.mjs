@@ -14,6 +14,7 @@ const {
   readDlpPolicy, writeDlpPolicy,
   readCapabilities, writeCapabilities, capEnabled,
   readCustomDetectors, writeCustomDetectors,
+  readEmailAllowlist, writeEmailAllowlist,
 } = await import("./vault.mjs");
 
 const CAGIS = join(HOME, ".cagis");
@@ -129,4 +130,20 @@ test("writeDlpPolicy persists valid JSON to the expected path", () => {
   writeDlpPolicy({ token: "hash" });
   const raw = readFileSync(join(CAGIS, "dlp-policy.json"), "utf8");
   assert.deepEqual(JSON.parse(raw), { token: "hash" });
+});
+
+test("email allowlist: write/read; missing/corrupt/partial → normalized {domains:[],addresses:[]}", () => {
+  assert.deepEqual(readEmailAllowlist(), { domains: [], addresses: [] }); // missing file
+  writeEmailAllowlist({ domains: ["astrolabs.com"], addresses: ["ceo@partner.com"] });
+  assert.deepEqual(readEmailAllowlist(), { domains: ["astrolabs.com"], addresses: ["ceo@partner.com"] });
+  // partial / junk input is coerced to the canonical shape on write
+  writeEmailAllowlist({ domains: ["only.com"] });
+  assert.deepEqual(readEmailAllowlist(), { domains: ["only.com"], addresses: [] });
+  writeEmailAllowlist(null);
+  assert.deepEqual(readEmailAllowlist(), { domains: [], addresses: [] });
+  writeEmailAllowlist({ domains: "not-an-array", addresses: 5 });
+  assert.deepEqual(readEmailAllowlist(), { domains: [], addresses: [] });
+  // corrupt file → canonical empty shape (never throws into the scan path)
+  writeFileSync(join(CAGIS, "dlp-allowlist.json"), "{bad", "utf8");
+  assert.deepEqual(readEmailAllowlist(), { domains: [], addresses: [] });
 });

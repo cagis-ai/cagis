@@ -16,8 +16,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { scanText, setCustomDetectors } from "./detectors.mjs";
-import { readVault, readCustomDetectors } from "./vault.mjs";
+import { scanText, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
+import { readVault, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { tagAction, scanChains, recordAction } from "./chains.mjs";
 import { scanThreats, worstThreatRisk } from "./threats.mjs";
 import { readKillSwitch, writeKillSwitch } from "./killswitch.mjs";
@@ -239,7 +239,7 @@ async function main() {
 
   // Action-level DLP: scan the tool input LOCALLY for PII/secrets (built-in + org custom). Only match
   // metadata (detector + count, never the value) is sent on / logged.
-  setCustomDetectors(readCustomDetectors());
+  setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
   const dlpHits = scanText(scannableText(toolName, scanInput));
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
   CTX.dlp = dlpHits.length;

@@ -12,9 +12,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { processOutput, setCustomDetectors } from "./detectors.mjs";
+import { processOutput, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
 import { scanInjection, topInjection } from "./injection.mjs";
-import { mergeVault, readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors } from "./vault.mjs";
+import { mergeVault, readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { isToolError } from "./tool-outcome.mjs";
 import { log } from "./log.mjs";
 
@@ -75,7 +75,7 @@ async function main() {
   // --- DLP on the tool result (rewrite/suppress) ---
   let text = raw, hits = [], map = {}, block = false;
   if (dlpOn) {
-    setCustomDetectors(readCustomDetectors());
+    setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
     ({ text, hits, map, block } = processOutput(raw, readDlpPolicy(), SECRET_BASELINE));
     if (Object.keys(map).length) mergeVault(payload.session_id, map); // tokenized values → local vault
     if (hits.length) {

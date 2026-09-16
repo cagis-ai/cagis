@@ -227,6 +227,8 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS capabilities jsonb;
 
 -- Admin-defined custom DLP detectors (per org).
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_detectors jsonb;
+-- Email DLP allowlist (per org): { domains: [], addresses: [] } — internal/own emails not flagged as PII.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS dlp_allowlist jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS custom_threats jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS sso_config jsonb;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS saml_config jsonb; -- SAML 2.0 SP: IdP entityID/SSO URL/signing cert + allowed domains
