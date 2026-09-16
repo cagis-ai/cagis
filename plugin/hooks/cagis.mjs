@@ -314,6 +314,24 @@ function writeSettingsHooks(binaryPath = null) {
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
 }
 
+// Zero-touch enrollment: bring governance fully wired WITHOUT a manual `cagis install`. Called from the
+// plugin's SessionStart hook when the org opts in (config `autoEnroll` / env CAGIS_AUTO_ENROLL). Only acts
+// when running from the PLUGIN source (not the staged ~/.cagis/cli copy — restaging stale code from itself
+// would be wrong) and the machine is under-wired (a managed hook missing from settings.json, or the verifier
+// key not yet pinned). Idempotent + best-effort. Result: settings.json hooks wired (CLI + desktop) + the
+// self-update key pinned — so a marketplace-delivered plugin auto-enrolls and signed self-update takes over,
+// and `cagis install` never has to run per machine. (`stageCli` in the SessionStart hook has already copied
+// this plugin's code into ~/.cagis/cli before we point settings.json at it.)
+export function selfHeal(binaryPath = null) {
+  if (DIR === join(CAGIS, "cli")) return { ranFromPlugin: false, enrolled: false, keyPinned: existsSync(join(CAGIS, "update-key.pub")) };
+  const wired = loadJson(join(HOME, ".claude", "settings.json"), {}).hooks || {};
+  const needHooks = missingManagedHooks(wired).length > 0;
+  const needKey = !existsSync(join(CAGIS, "update-key.pub"));
+  if (needHooks) { try { writeSettingsHooks(binaryPath); } catch { /* best-effort — a session is never blocked on enrollment */ } }
+  if (needKey) { try { pinUpdateKey(); } catch { /* best-effort — auto-update simply stays inactive */ } }
+  return { ranFromPlugin: true, enrolled: needHooks, keyPinned: existsSync(join(CAGIS, "update-key.pub")) };
+}
+
 // Ensure the running binary is at a STABLE PATH location (not the installer's temp dir) before we
 // wire `<binary> hook …` into settings.json — otherwise tmp cleanup/reboot removes it and the gate
 // silently fails open. Returns the stable path (SELF_EXE if already stable, or if no dir is writable

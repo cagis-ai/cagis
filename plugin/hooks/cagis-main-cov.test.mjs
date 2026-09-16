@@ -708,3 +708,59 @@ test("install pins NOTHING when the key is unparseable → auto-update stays ina
     assert.ok(!existsSync(join(home, ".cagis", "update-key.pub")), "nothing pinned from an unparseable key");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+// ---- zero-touch enrollment: selfHeal() from the marketplace-delivered plugin ------------------------
+// selfHeal() reads module-scope HOME/CAGIS/DIR fixed at import time, so drive it in a CHILD process with
+// HOME=temp (the module loads fresh there, DIR = the real plugin/hooks → "running from the plugin").
+function runSelfHeal(home) {
+  // writeSettingsHooks/pinUpdateKey console.log to stdout, so marker-delimit the result JSON and slice it out.
+  const code = `import(${JSON.stringify(join(HOOKS_DIR, "cagis.mjs"))}).then((m) => process.stdout.write("@@R@@" + JSON.stringify(m.selfHeal())))`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+  const out = r.stdout || "";
+  const i = out.indexOf("@@R@@");
+  return { code: r.status, res: i >= 0 ? JSON.parse(out.slice(i + 5)) : null, err: r.stderr || "", raw: out };
+}
+
+test("selfHeal() from the plugin auto-wires settings.json + pins the key (idempotent)", () => {
+  const home = makeHome();
+  try {
+    const r = runSelfHeal(home);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.res, `no result parsed; raw=${r.raw} err=${r.err}`);
+    assert.equal(r.res.ranFromPlugin, true);
+    assert.equal(r.res.enrolled, true, "wired settings.json on first run");
+    assert.equal(r.res.keyPinned, true, "pinned the verifier key");
+    const s = readJson(join(home, ".claude", "settings.json"));
+    assert.ok(s.hooks && s.hooks.PreToolUse, "governance hooks auto-wired (CLI + desktop)");
+    assert.equal(s.enabledPlugins["cagis@cagis"], false, "plugin disabled → single hook source");
+    assert.ok(existsSync(join(home, ".cagis", "update-key.pub")), "verifier key pinned outside the bundle");
+    // idempotent: a second run finds it already wired + pinned → no re-enroll
+    const r2 = runSelfHeal(home).res;
+    assert.equal(r2.enrolled, false, "already wired → no-op");
+    assert.equal(r2.keyPinned, true);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("SessionStart hook auto-enrolls when CAGIS_AUTO_ENROLL=1 (no manual `cagis install`)", () => {
+  const home = makeHome();
+  try {
+    // Drive the real SessionStart hook via cagis-bin dispatch with a token + auto-enroll on. The API base
+    // points at a dead port so the fire-and-forget network calls fail fast (best-effort; never block the hook).
+    cli(["hook", "inventory"], home, { CAGIS_AUTO_ENROLL: "1", CAGIS_TOKEN: "cagis_x", CAGIS_API_BASE: "http://127.0.0.1:1/api" });
+    const s = readJson(join(home, ".claude", "settings.json"));
+    assert.ok(s.hooks && s.hooks.PreToolUse, "governance hooks auto-wired by the SessionStart hook");
+    assert.equal(s.enabledPlugins["cagis@cagis"], false);
+    assert.ok(existsSync(join(home, ".cagis", "update-key.pub")), "verifier key auto-pinned");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("SessionStart hook does NOT auto-modify settings when auto-enroll is off (opt-in only)", () => {
+  const home = makeHome();
+  try {
+    cli(["hook", "inventory"], home, { CAGIS_TOKEN: "cagis_x", CAGIS_API_BASE: "http://127.0.0.1:1/api" }); // no CAGIS_AUTO_ENROLL
+    const sp = join(home, ".claude", "settings.json");
+    const s = existsSync(sp) ? readJson(sp) : {};
+    assert.ok(!s.hooks || !s.hooks.PreToolUse, "no governance hooks auto-wired when auto-enroll is off");
+    assert.ok(!existsSync(join(home, ".cagis", "update-key.pub")), "no key pinned when auto-enroll is off");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
