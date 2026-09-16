@@ -94,6 +94,18 @@ test("phone does NOT swallow SSN / credit card / IPv4 / dates", () => {
   assert.equal(find(scanText("released 2026-07-21"), "phone"), undefined, "a date is not a phone");
 });
 
+// credit_card must require a valid Luhn checksum — a bare 13-19 digit run (order / tracking / reference
+// IDs) is NOT a card. This kills the "credit card" false positives on non-card numbers.
+test("credit_card requires a valid Luhn checksum (no false positives on long IDs)", () => {
+  // Real, Luhn-valid cards still detected (contiguous / spaced).
+  assert.ok(find(scanText("4111111111111111"), "credit_card"), "valid Visa test card detected");
+  assert.ok(find(scanText("card 5555 5555 5555 4444"), "credit_card"), "valid spaced MasterCard detected");
+  // NON-card digit runs are NOT flagged.
+  assert.equal(find(scanText("order 1111 1111 1111 1111"), "credit_card"), undefined, "non-Luhn 16-digit run is not a card");
+  assert.equal(find(scanText("ref 1234567890123456"), "credit_card"), undefined, "non-Luhn contiguous id is not a card");
+  assert.equal(find(scanText("ticket 12345678901234567890"), "credit_card"), undefined, "20-digit run (too long) is not a card");
+});
+
 test("phone still detects real, formatted numbers", () => {
   for (const p of ["call 415-555-0132", "(415) 555-0132", "+1 415 555 0132", "+1-415-555-0132", "ring +14155550132", "fax 415.555.0132"]) {
     assert.ok(find(scanText(p), "phone"), `should detect phone in: ${p}`);

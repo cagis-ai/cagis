@@ -34,6 +34,21 @@ export const DETECTORS = [
   { id: "secret_assignment", category: "secret", rx: /(?<=(?:secret_access_key|password|passwd|pwd|client_secret|api_secret|api[_-]?key|apikey|secret|access_token|auth_token|private_token)["']?\s*[:=]\s*["']?)[^\s"']{6,}/gi },
 ];
 
+// Post-match validation for detectors whose regex is deliberately permissive because a regex alone can't
+// express the rule (a credit card needs a Luhn checksum). A regex match is only a real hit when the
+// validator passes — this stops long IDs / order numbers being flagged as cards. Keep IDENTICAL to the
+// server side (platform/apps/api/src/dlp/detectors.ts).
+function luhnValid(value) {
+  const d = String(value).replace(/\D/g, "");
+  if (d.length < 13 || d.length > 19) return false;
+  let sum = 0, dbl = false;
+  for (let i = d.length - 1; i >= 0; i--) { let n = d.charCodeAt(i) - 48; if (dbl) { n *= 2; if (n > 9) n -= 9; } sum += n; dbl = !dbl; }
+  return sum % 10 === 0;
+}
+const VALIDATORS = { credit_card: luhnValid };
+const passes = (id, m) => !VALIDATORS[id] || VALIDATORS[id](m);
+const validMatches = (s, d) => { const m = s.match(d.rx); return m ? m.filter((x) => passes(d.id, x)) : []; };
+
 // Admin-defined custom detectors, loaded from the cache by each hook before scanning.
 let CUSTOM = [];
 export function setCustomDetectors(list) {
@@ -50,8 +65,8 @@ export function scanText(text) {
   const s = String(text || "");
   const out = [];
   for (const d of allDetectors()) {
-    const m = s.match(d.rx);
-    if (m && m.length) out.push({ detector: d.id, category: d.category, count: m.length });
+    const m = validMatches(s, d);
+    if (m.length) out.push({ detector: d.id, category: d.category, count: m.length });
   }
   return out;
 }
@@ -65,6 +80,7 @@ export function redact(text, redactCategories = ["secret"]) {
   for (const d of allDetectors()) {
     let count = 0;
     s = s.replace(d.rx, (m) => {
+      if (!passes(d.id, m)) return m;
       count++;
       return redactCategories.includes(d.category) ? `[REDACTED:${d.id}]` : m;
     });
@@ -100,10 +116,10 @@ export function processOutput(text, overrides = {}, secretBaseline = "tokenize")
     const action = overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
     if (action === "allow") continue;
     let count = 0;
-    if (action === "mask") s = s.replace(d.rx, (m) => { count++; return maskValue(m); });
-    else if (action === "redact") s = s.replace(d.rx, () => { count++; return `[REDACTED:${d.id}]`; });
-    else if (action === "tokenize") s = s.replace(d.rx, (m) => { count++; const t = tokenFor(m); map[t] = m; return t; });
-    else { const mm = s.match(d.rx); count = mm ? mm.length : 0; if (action === "block" && count) block = true; }
+    if (action === "mask") s = s.replace(d.rx, (m) => { if (!passes(d.id, m)) return m; count++; return maskValue(m); });
+    else if (action === "redact") s = s.replace(d.rx, (m) => { if (!passes(d.id, m)) return m; count++; return `[REDACTED:${d.id}]`; });
+    else if (action === "tokenize") s = s.replace(d.rx, (m) => { if (!passes(d.id, m)) return m; count++; const t = tokenFor(m); map[t] = m; return t; });
+    else { const mm = validMatches(s, d); count = mm.length; if (action === "block" && count) block = true; }
     if (count) hits.push({ detector: d.id, category: d.category, count, action });
   }
   return { text: s, hits, map, block };
@@ -118,8 +134,8 @@ export function processPrompt(text, overrides = {}) {
   for (const d of allDetectors()) {
     const action = overrides[d.id] || (d.category === "secret" ? "block" : "log");
     if (action === "allow") continue;
-    const mm = s.match(d.rx);
-    if (!mm || !mm.length) continue;
+    const mm = validMatches(s, d);
+    if (!mm.length) continue;
     const blocks = action === "block";
     if (blocks) block = true;
     hits.push({ detector: d.id, category: d.category, count: mm.length, action: blocks ? "blocked" : "logged" });
@@ -136,6 +152,7 @@ export function tokenizeSecrets(text) {
   for (const d of allDetectors()) {
     let count = 0;
     s = s.replace(d.rx, (m) => {
+      if (!passes(d.id, m)) return m;
       count++;
       if (d.category !== "secret") return m;
       const tok = tokenFor(m);
