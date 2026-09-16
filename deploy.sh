@@ -61,11 +61,21 @@ else
   cat "$_stamp_tmp" > "$API_ENV"; rm -f "$_stamp_tmp"
 fi
 
-# 1c) Signed self-update artifacts dir — recreate it if CAGIS_UPDATE_DIR is set (opt-in), so enabling it
-# after the initial setup works on a plain `./deploy.sh`. Absent ⇒ the endpoints offer no update, so this
-# never breaks a deploy. Best-effort.
+# 1c) Signed self-update: publish the COMMITTED release artifacts into CAGIS_UPDATE_DIR so a plain
+# `git pull && ./deploy.sh` distributes plugin updates — no manual copy. release/update/{manifest,bundle}.json
+# are PUBLIC signed bytes (the ed25519 private signing key never touches git or the server). Absent ⇒ nothing
+# to publish; the endpoints simply offer no update (never breaks a deploy).
 UPD_DIR="$(grep -aE '^[[:space:]]*CAGIS_UPDATE_DIR=' "$API_ENV" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
-[ -n "$UPD_DIR" ] && { mkdir -p "$UPD_DIR" 2>/dev/null && say "self-update artifacts dir: $UPD_DIR" || say "note: create CAGIS_UPDATE_DIR ($UPD_DIR) manually"; }
+if [ -n "$UPD_DIR" ]; then
+  run "$SUDO mkdir -p '$UPD_DIR'"
+  if [ -f "$ROOT/release/update/manifest.json" ] && [ -f "$ROOT/release/update/bundle.json" ]; then
+    run "$SUDO cp -f '$ROOT/release/update/manifest.json' '$ROOT/release/update/bundle.json' '$UPD_DIR/'"
+    run "$SUDO chown -R '$SERVICE_USER' '$UPD_DIR' 2>/dev/null || true"
+    say "published signed self-update → $UPD_DIR"
+  else
+    say "CAGIS_UPDATE_DIR ready ($UPD_DIR) — no committed release/update artifacts yet, so no update is offered"
+  fi
+fi
 
 # 2) deps (auto on lockfile change, or forced with --deps) + migrate -----------------------------------
 # A dependency change ships in platform/package-lock.json — e.g. #75's TypeScript 5→6 bump, which the

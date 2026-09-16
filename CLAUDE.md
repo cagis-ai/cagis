@@ -206,10 +206,12 @@ not-newer / unsafe filename).
 
 **After ANY change to `plugin/hooks/*.mjs`, per release:**
 1. **Bump the version** in `plugin/.claude-plugin/plugin.json` (the API advertises it via `/v1/plugin/version`).
-2. **On the offline signing machine**, run `node scripts/sign-update.mjs` with the private key → the signed
-   **manifest** (version + sha256 + ed25519 signature) and the **bundle** (the plugin files).
-3. **Publish** both artifacts into the prod API's `CAGIS_UPDATE_DIR`.
-4. Done — no user action; each machine self-updates on its next SessionStart.
+2. **On the offline signing machine**, run `node scripts/sign-update.mjs --key <private.pem> --out release/update`
+   → the signed **manifest** (version + sha256 + ed25519 signature) and **bundle** (the plugin files).
+3. **Commit `release/update/` and push** — they are PUBLIC signed bytes (the private key never leaves the offline
+   machine), so they distribute via git. No manual scp.
+4. **On the server:** `git pull && sudo ./deploy.sh` copies the committed artifacts into `CAGIS_UPDATE_DIR`
+   and restarts. Done — machines self-update on their next SessionStart.
 
 The public verifier key ships in `plugin/hooks/update-key.pub` and is pinned by `cagis install`. Bootstrap: the
 first key-carrying plugin version must reach machines once via the normal install channel (marketplace update /

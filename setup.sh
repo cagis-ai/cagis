@@ -75,8 +75,13 @@ fi
 # never breaks a deploy. Best-effort.
 UPD_DIR="$(grep -aE '^[[:space:]]*CAGIS_UPDATE_DIR=' "$API_ENV" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
 if [ -n "$UPD_DIR" ]; then
-  mkdir -p "$UPD_DIR" 2>/dev/null && ok "self-update artifacts dir ready: $UPD_DIR" \
-    || say "note: create CAGIS_UPDATE_DIR ($UPD_DIR) manually so the API can serve signed updates"
+  mkdir -p "$UPD_DIR" 2>/dev/null || say "note: create CAGIS_UPDATE_DIR ($UPD_DIR) manually"
+  if [ -f "$ROOT/release/update/manifest.json" ] && [ -f "$ROOT/release/update/bundle.json" ]; then
+    cp -f "$ROOT/release/update/manifest.json" "$ROOT/release/update/bundle.json" "$UPD_DIR/" 2>/dev/null \
+      && ok "published signed self-update → $UPD_DIR" || say "note: could not publish into $UPD_DIR"
+  else
+    ok "self-update artifacts dir ready: $UPD_DIR (no committed release artifacts yet)"
+  fi
 fi
 
 # 3) web .env.local ----------------------------------------------------------
