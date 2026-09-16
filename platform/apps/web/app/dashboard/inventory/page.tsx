@@ -16,6 +16,10 @@ import { RefreshCw, HardDrive, Boxes, ShieldAlert, Search, X, Laptop, Activity, 
 
 const riskVariant = (r: string) => (r === "high" ? "destructive" : r === "medium" ? "warning" : "muted");
 const TYPE_LABEL: Record<string, string> = { skill: "Skill", agent: "Agent", hook: "Hook", mcp_server: "MCP server", plugin: "Plugin", ai_app: "AI app" };
+// Where a captured MCP server was resolved from (CAGIS inventory hook). user = ~/.claude.json top-level;
+// project = ~/.claude.json projects[*] (per-repo `claude mcp add`); project-file = a checked-in .mcp.json;
+// managed = ~/.claude/settings.json; desktop = Claude Desktop; plugin = a bundled plugin server.
+const SCOPE_LABEL: Record<string, string> = { user: "User", project: "Project", "project-file": "Project file", managed: "Managed", desktop: "Desktop", plugin: "Plugin" };
 const KIND_LABEL: Record<string, string> = { skill: "Skill", mcp: "Plugin/MCP", subagent: "Subagent" };
 const nf = (n: any) => Number(n || 0).toLocaleString();
 const dt = (v: any) => (v ? new Date(v).toLocaleDateString() : "—");
@@ -58,6 +62,7 @@ export default function InventoryPage() {
   const [owner, setOwner] = useState(""); // "" = all employees; otherwise an ownerEmail
   const [risk, setRisk] = useState("all"); // all | low | medium | high
   const [source, setSource] = useState("all"); // all | a distinct asset source
+  const [scope, setScope] = useState("all"); // all | an MCP-server scope (user/project/project-file/managed/desktop)
   const [device, setDevice] = useState("all"); // all | a deviceId
   const [q, setQ] = useState(""); // free-text name search
   const [showRemoved, setShowRemoved] = useState(false); // include reconciled-removed (uninstalled/disabled) assets
@@ -121,6 +126,9 @@ export default function InventoryPage() {
   }, [owners, owner]);
   // Distinct source + device options for the filter dropdowns (scoped to the owner-filtered set).
   const sources = useMemo(() => [...new Set(byOwner.map((a) => a.source).filter(Boolean))].sort() as string[], [byOwner]);
+  // Distinct MCP-server scopes present — populates the scope filter (shown only when scoped MCP servers
+  // exist). This is what lets a security owner isolate the per-repo connectors from the user-level ones.
+  const scopes = useMemo(() => [...new Set(byOwner.filter((a) => a.type === "mcp_server").map((a) => a.meta?.scope).filter(Boolean))].sort() as string[], [byOwner]);
   const deviceOpts = useMemo(() => {
     const ids = [...new Set(byOwner.map((a) => a.deviceId).filter(Boolean))] as string[];
     return ids.map((id) => [id, hostById[id] || id] as [string, string]).sort((x, y) => x[1].localeCompare(y[1]));
@@ -131,10 +139,11 @@ export default function InventoryPage() {
   const matchExtra = (a: any) =>
     (risk === "all" || (a.riskLevel || "low") === risk) &&
     (source === "all" || a.source === source) &&
+    (scope === "all" || a.meta?.scope === scope) &&
     (device === "all" || a.deviceId === device) &&
     (!needle || String(a.name || "").toLowerCase().includes(needle));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const filtered = useMemo(() => byOwner.filter(matchExtra), [byOwner, risk, source, device, needle]);
+  const filtered = useMemo(() => byOwner.filter(matchExtra), [byOwner, risk, source, scope, device, needle]);
   const types = useMemo(() => {
     const c: Record<string, number> = {};
     for (const a of filtered) c[a.type] = (c[a.type] || 0) + 1;
@@ -144,10 +153,10 @@ export default function InventoryPage() {
   const base = type === "all" ? filtered : filtered.filter((a) => a.type === type);
   // Removed rows matching the current filters, appended only when "Show removed" is on.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const removedShown = useMemo(() => (showRemoved ? removed.filter((a) => (!owner || a.ownerEmail?.toLowerCase() === owner) && matchExtra(a) && (type === "all" || a.type === type)) : []), [showRemoved, removed, owner, type, risk, source, device, needle]);
+  const removedShown = useMemo(() => (showRemoved ? removed.filter((a) => (!owner || a.ownerEmail?.toLowerCase() === owner) && matchExtra(a) && (type === "all" || a.type === type)) : []), [showRemoved, removed, owner, type, risk, source, scope, device, needle]);
   const shown = [...base, ...removedShown];
-  const clearFilters = () => { setOwner(""); setType("all"); setRisk("all"); setSource("all"); setDevice("all"); setQ(""); };
-  const activeFilters = (owner ? 1 : 0) + (risk !== "all" ? 1 : 0) + (source !== "all" ? 1 : 0) + (device !== "all" ? 1 : 0) + (needle ? 1 : 0);
+  const clearFilters = () => { setOwner(""); setType("all"); setRisk("all"); setSource("all"); setScope("all"); setDevice("all"); setQ(""); };
+  const activeFilters = (owner ? 1 : 0) + (risk !== "all" ? 1 : 0) + (source !== "all" ? 1 : 0) + (scope !== "all" ? 1 : 0) + (device !== "all" ? 1 : 0) + (needle ? 1 : 0);
   const shownDevices = owner ? devices.filter((d) => d.userEmail?.toLowerCase() === owner) : devices;
 
   const assetTypes = useMemo(() => new Set(active.map((a) => a.type)).size, [active]);
@@ -217,6 +226,14 @@ export default function InventoryPage() {
                 </Select>
               </label>
             )}
+            {scopes.length > 0 && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">MCP scope
+                <Select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="MCP scope" className="h-9 w-[150px]">
+                  <option value="all">All scopes</option>
+                  {scopes.map((s) => <option key={s} value={s}>{SCOPE_LABEL[s] || s}</option>)}
+                </Select>
+              </label>
+            )}
             {deviceOpts.length > 1 && (
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Device
                 <Select value={device} onChange={(e) => setDevice(e.target.value)} className="h-9 w-[160px]">
@@ -262,7 +279,7 @@ export default function InventoryPage() {
                 {shown.map((a) => (
                   <TR key={a.id} className={cn("transition-colors hover:bg-muted/40", a.removedAt && "opacity-55")}>
                     <TD><Badge variant="muted">{TYPE_LABEL[a.type] || a.type}</Badge></TD>
-                    <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs font-normal text-muted-foreground">via {a.meta.plugin}</span>}{a.removedAt && <Badge variant="muted" className="ml-1.5 align-middle">Removed</Badge>}</TD>
+                    <TD className="font-medium">{a.name}{a.meta?.plugin && <span className="ml-1 text-xs font-normal text-muted-foreground">via {a.meta.plugin}</span>}{a.type === "mcp_server" && a.meta?.scope && <Badge variant="outline" className="ml-1.5 align-middle font-normal" title="Where this MCP server is configured">{SCOPE_LABEL[a.meta.scope] || a.meta.scope}</Badge>}{a.removedAt && <Badge variant="muted" className="ml-1.5 align-middle">Removed</Badge>}</TD>
                     <TD className="max-w-[180px] truncate text-muted-foreground" title={a.ownerEmail || a.ownerName || ""}>{a.ownerName || a.ownerEmail || "—"}</TD>
                     <TD><Badge variant={riskVariant(a.riskLevel)}>{a.riskLevel || "low"}</Badge></TD>
                     <TD className="text-muted-foreground">{a.source || "—"}</TD>
