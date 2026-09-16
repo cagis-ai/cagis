@@ -126,6 +126,54 @@ export class AssetUsageService {
     };
   }
 
+  // Team-lead usage analytics over a window, scoped to a set of member EMAILS (the caller resolves the
+  // team → members and enforces authz). Returns the team-wide daily trend + a day-of-week × hour activity
+  // heatmap, plus a PER-MEMBER breakdown that includes members with ZERO usage (LEFT-joined against the
+  // roster) so the dashboard can flag low/idle users. Metadata only; org-scoped by construction (emails are
+  // the caller's own team). Emails compared lower-cased (stored case isn't normalized).
+  async teamUsage(orgId: string, daysIn: number, emails: string[]) {
+    const days = Math.min(365, Math.max(1, Number(daysIn) || 30));
+    const since = new Date(Date.now() - days * 86400000);
+    const mails = [...new Set((emails || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean))];
+    const empty = { window: { days, members: 0 }, totals: { events: 0, activeUsers: 0, members: 0 }, daily: [] as any[], heatmap: [] as any[], byKind: { skill: 0, mcp: 0, subagent: 0 }, byAsset: [] as any[], members: [] as any[] };
+    if (!mails.length) return empty;
+    const seq = this.events.sequelize!;
+    const q = (sql: string) => seq.query(sql, { replacements: { org: orgId, since, mails }, type: QueryTypes.SELECT }) as Promise<any[]>;
+    // Constant predicate (no user input interpolated — org/since/mails are all bound replacements).
+    const W = "WHERE org_id=:org AND ts>=:since AND lower(user_email) IN (:mails)";
+    const [totals, daily, heat, kinds, byAsset, perUser, perUserDaily] = await Promise.all([
+      q(`SELECT count(*)::int events, count(DISTINCT lower(user_email))::int active_users FROM asset_usage_events ${W}`),
+      q(`SELECT to_char(date_trunc('day', ts),'YYYY-MM-DD') AS ymd, count(*)::int c FROM asset_usage_events ${W} GROUP BY 1 ORDER BY 1`),
+      q(`SELECT EXTRACT(dow FROM ts)::int AS dow, EXTRACT(hour FROM ts)::int AS hr, count(*)::int c FROM asset_usage_events ${W} GROUP BY 1,2`),
+      q(`SELECT kind, count(*)::int c FROM asset_usage_events ${W} GROUP BY kind`),
+      q(`SELECT kind, name, count(*)::int invocations, count(DISTINCT lower(user_email))::int users FROM asset_usage_events ${W} GROUP BY kind,name ORDER BY invocations DESC, users DESC LIMIT 20`),
+      q(`SELECT lower(user_email) email, count(*)::int invocations, count(DISTINCT date_trunc('day',ts))::int active_days, max(ts) last_used FROM asset_usage_events ${W} GROUP BY 1`),
+      q(`SELECT lower(user_email) email, to_char(date_trunc('day',ts),'YYYY-MM-DD') AS ymd, count(*)::int c FROM asset_usage_events ${W} GROUP BY 1,2 ORDER BY 2`),
+    ]);
+    // Resolve email → display name for the whole org (small count; one query).
+    const uRows = await this.users.findAll({ where: { orgId }, attributes: ["username", "email"] });
+    const nameOf = new Map(uRows.filter((u) => u.email).map((u) => [String(u.email).toLowerCase(), u.username || u.email]));
+    const dailyByEmail = new Map<string, { date: string; value: number }[]>();
+    for (const r of perUserDaily as any[]) { const a = dailyByEmail.get(r.email) || []; a.push({ date: r.ymd, value: r.c }); dailyByEmail.set(r.email, a); }
+    const usageByEmail = new Map((perUser as any[]).map((r) => [r.email, r]));
+    // Every member (0 for unused) → per-user trend + low-user flagging on the client. Busiest first.
+    const members = mails
+      .map((email) => { const u: any = usageByEmail.get(email) || {}; return { email, user: nameOf.get(email) || email, invocations: u.invocations || 0, activeDays: u.active_days || 0, lastUsed: u.last_used || null, daily: dailyByEmail.get(email) || [] }; })
+      .sort((a, b) => b.invocations - a.invocations);
+    const t: any = (totals as any[])[0] || {};
+    const byKind: any = { skill: 0, mcp: 0, subagent: 0 };
+    for (const r of kinds as any[]) byKind[r.kind] = r.c;
+    return {
+      window: { days, members: mails.length },
+      totals: { events: t.events || 0, activeUsers: t.active_users || 0, members: mails.length },
+      daily: (daily as any[]).map((r) => ({ date: r.ymd, value: r.c })),
+      heatmap: (heat as any[]).map((r) => ({ dow: r.dow, hour: r.hr, value: r.c })),
+      byKind,
+      byAsset: (byAsset as any[]).map((r) => ({ kind: r.kind, name: r.name, invocations: r.invocations, users: r.users })),
+      members,
+    };
+  }
+
   // Drill-down detail behind the usage rollups — the rows a dashboard cell expands to. Two modes,
   // org-scoped and fail-safe (best-effort analytics — never throws into the request path):
   //   • asset mode (a `name`, optional `kind`): WHICH users ran that asset, ranked by invocations —

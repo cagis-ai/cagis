@@ -23,6 +23,7 @@ export const MENU_GROUPS: MenuGroup[] = [
   ] },
   { label: "My team", items: [
     { key: "my-team", href: "/dashboard/my-team", label: "Team overview", teamLead: true },
+    { key: "team-usage", href: "/dashboard/team-usage", label: "Team usage", teamLead: true },
   ] },
   { label: "Security", items: [
     { key: "insights", href: "/dashboard/insights", label: "Insights" },

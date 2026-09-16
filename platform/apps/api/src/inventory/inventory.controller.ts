@@ -3,11 +3,12 @@ import { JwtGuard } from "../auth/jwt.guard";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { InventoryService } from "./inventory.service";
 import { AssetUsageService } from "./asset-usage.service";
-import { isOrgAdmin, resolveOrg } from "../common/scope";
+import { UsersService } from "../users/users.service";
+import { isOrgAdmin, resolveOrg, resolveTeamScope } from "../common/scope";
 
 @Controller()
 export class InventoryController {
-  constructor(private readonly inventory: InventoryService, private readonly assetUsage: AssetUsageService) {}
+  constructor(private readonly inventory: InventoryService, private readonly assetUsage: AssetUsageService, private readonly users: UsersService) {}
 
   // Ingest from the CAGIS plugin (agent token → org + user).
   @Post("v1/inventory")
@@ -83,6 +84,20 @@ export class InventoryController {
     // `user` (the page's employee filter, for asset mode) and `userId` (user mode) are distinct roles;
     // in asset mode the selector is `user`, in user mode it's `userId`. Thread both through.
     return this.assetUsage.usageDetail(orgId, Number(days) || 30, { name: name || null, kind: kind || null, userId: userId || user || null });
+  }
+
+  // Team-lead usage analytics: per-day trend + day×hour activity heatmap + a per-member breakdown (incl.
+  // idle/low members) over a window, for a team the caller LEADS (or all their teams). Uses the shared
+  // team-scope authz: org admin → any team / whole org; team lead → only teams they lead; else 403.
+  // `team` = a teamId, or omit / "all" for the union of the caller's teams.
+  @Get("inventory/team-usage")
+  @UseGuards(JwtGuard)
+  async teamUsage(@Req() req: any, @Query("days") days?: string, @Query("team") team?: string, @Query("org") org?: string) {
+    const teamId = team && team !== "all" ? team : null;
+    const sc = await resolveTeamScope(req.user, this.users, org, teamId);
+    // Admin with no team filter → whole org (emails === null): resolve the org roster's emails for that case.
+    const emails = sc.emails ?? (await this.users.listByOrg(sc.orgId)).map((u: any) => u.email).filter(Boolean);
+    return this.assetUsage.teamUsage(sc.orgId, Number(days) || 30, emails);
   }
 
   private orgId(req: any, requested?: string): string {
