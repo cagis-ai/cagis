@@ -55,10 +55,24 @@ export function stripInvisible(s: string): string {
   return String(s || "").replace(INVISIBLE, "");
 }
 
+// Post-match validation for detectors whose regex is deliberately permissive because a regex alone can't
+// express the rule (a credit card needs a Luhn checksum). A regex match is only a real hit when the
+// validator passes — this stops long IDs / order numbers being flagged as cards. Keep IDENTICAL to the
+// endpoint side (plugin/hooks/detectors.mjs).
+function luhnValid(value: string): boolean {
+  const d = String(value).replace(/\D/g, "");
+  if (d.length < 13 || d.length > 19) return false;
+  let sum = 0, dbl = false;
+  for (let i = d.length - 1; i >= 0; i--) { let n = d.charCodeAt(i) - 48; if (dbl) { n *= 2; if (n > 9) n -= 9; } sum += n; dbl = !dbl; }
+  return sum % 10 === 0;
+}
+const VALIDATORS: Record<string, (m: string) => boolean> = { credit_card: luhnValid };
+const passes = (id: string, m: string): boolean => !VALIDATORS[id] || VALIDATORS[id](m);
+
 // Count matches of one detector in one view (native rx or linear-time RE2). Never throws.
 function detectorCount(d: CompiledDetector, s: string): number {
   try {
-    if (d.rx) { const m = s.match(d.rx); return m ? m.length : 0; }
+    if (d.rx) { const m = s.match(d.rx); return m ? m.filter((x) => passes(d.id, x)).length : 0; }
     if (d.re2) { const m = d.re2.matcher(s); let n = 0; while (m.find()) { if (++n > 10000) break; } return n; }
   } catch { /* a bad custom rule must never crash the scan */ }
   return 0;
@@ -119,7 +133,7 @@ export function redactForStorage(text: string, detectors: CompiledDetector[]): s
   let s = stripInvisible(String(text || ""));
   for (const d of detectors) {
     try {
-      if (d.rx) s = s.replace(d.rx, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m)));
+      if (d.rx) s = s.replace(d.rx, (m) => (!passes(d.id, m) ? m : d.category === "secret" ? tokenFor(m) : maskValue(m)));
       else if (d.re2) s = re2ReplaceAll(d.re2, s, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m)));
     } catch { /* skip a bad rule */ }
   }
