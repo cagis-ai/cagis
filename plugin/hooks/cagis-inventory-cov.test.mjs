@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 
 // cagis-inventory.mjs discovers local AI assets (skills/agents/hooks/MCP/plugins/desktop apps) and
 // fire-and-forget POSTs the inventory to the server. It reads TOKEN / BASE / URLs into MODULE-SCOPE
@@ -24,7 +24,7 @@ const resp = (obj) => ({ ok: true, status: 200, json: async () => obj, text: asy
 function mkEnv({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}, perms = null, policy = null, version = {}, otelAuto = "0", permsAuto = "0", env = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), "cagis-inv-test-"));
   const savedEnv = {};
-  const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL"];
+  const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG"];
   for (const k of KEYS) savedEnv[k] = process.env[k];
   for (const k of KEYS) delete process.env[k];
   process.env.HOME = home;
@@ -154,6 +154,58 @@ test("MCP launch metadata is value-scrubbed — no secret ever leaves the machin
     assert.ok(!JSON.stringify(keyed.meta.args).includes("ghp_"), "github-style token scrubbed from KEY=val arg");
     assert.ok(keyed.meta.args.includes("9000"), "benign args retained");
   } finally { t.restore(); }
+});
+
+test("captures MCP from every scope: project-scoped, checked-in .mcp.json, settings.json managed, and Claude Desktop", async () => {
+  // The gap this closes: `claude mcp add` in a repo writes the server under ~/.claude.json
+  // projects[<cwd>].mcpServers — NOT top-level — so a fleet's ticketing/hubspot/etc. connectors were
+  // invisible to inventory. Also pick up team-shared <repo>/.mcp.json, org-managed settings.json
+  // mcpServers, and the separate Claude Desktop config. Each source is tagged with a `scope`.
+  const desktopDir = mkdtempSync(join(tmpdir(), "cagis-desktop-"));
+  const desktopPath = join(desktopDir, "claude_desktop_config.json");
+  const t = mkEnv({ env: { CAGIS_CLAUDE_DESKTOP_CONFIG: desktopPath } });
+  try {
+    // a real project dir with a checked-in .mcp.json (team-shared, supply-chain relevant)
+    const projA = join(t.home, "repos", "alpha");
+    mkdirSync(projA, { recursive: true });
+    writeFileSync(join(projA, ".mcp.json"), JSON.stringify({ mcpServers: { teamshared: { command: "team", args: ["run"] } } }));
+
+    claudeJson(t.home, {
+      mcpServers: { userlevel: { command: "u", type: "stdio" } },
+      projects: {
+        [projA]: { mcpServers: { ticketing: { url: "https://tickets.example.com/mcp", type: "http" } } },
+        // a project path that no longer exists on disk: its project-scoped server is still captured
+        // from ~/.claude.json, and the missing .mcp.json read is swallowed (best-effort, per-project).
+        "/gone/repo/b": { mcpServers: { hubspot: { command: "hub", args: ["--api-key", "sk-livesecretvalue123456"] } } },
+        "/gone/repo/c": {}, // project with no mcpServers → skipped cleanly
+      },
+    });
+    settings(t.home, { mcpServers: { orgmanaged: { command: "m" } } });
+    mkdirSync(dirname(desktopPath), { recursive: true });
+    writeFileSync(desktopPath, JSON.stringify({ mcpServers: { desktoplocal: { command: "d" } } }));
+
+    const main = await t.load();
+    main();
+    await flush();
+    const a = t.inventoryBody().assets;
+    const by = (name) => a.find((x) => x.type === "mcp_server" && x.name === name);
+
+    assert.equal(by("userlevel")?.meta.scope, "user", "top-level server tagged user scope");
+    const tk = by("ticketing");
+    assert.ok(tk, "project-scoped server (claude mcp add) is now captured");
+    assert.equal(tk.meta.scope, "project");
+    assert.equal(tk.meta.url, "https://tickets.example.com/mcp", "project-scoped launch metadata preserved");
+    const hub = by("hubspot");
+    assert.ok(hub, "project-scoped server under a now-missing repo path still captured");
+    assert.equal(hub.meta.scope, "project");
+    assert.equal(hub.meta.args[1], "***", "project-scoped server's secret is scrubbed like any other");
+    assert.equal(by("teamshared")?.meta.scope, "project-file", "checked-in .mcp.json server captured");
+    assert.equal(by("orgmanaged")?.meta.scope, "managed", "settings.json mcpServers captured");
+    assert.equal(by("desktoplocal")?.meta.scope, "desktop", "Claude Desktop local MCP captured");
+  } finally {
+    try { rmSync(desktopDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    t.restore();
+  }
 });
 
 test("installed plugins contribute the plugin + its bundled skills/agents/mcp/hooks", async () => {
@@ -337,9 +389,9 @@ test("org permission rules are merged into ~/.claude/settings.json (managed + em
 function mkEnv2({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}, perms = null, policy = null, version = {}, otelAuto = "0", permsAuto = "0", env = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), "cagis-inv2-test-"));
   const savedEnv = {};
-  const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "PATH"];
+  const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG", "PATH"];
   for (const k of KEYS) savedEnv[k] = process.env[k];
-  for (const k of ["CAGIS_TOKEN", "CAGIS_API_BASE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL"]) delete process.env[k];
+  for (const k of ["CAGIS_TOKEN", "CAGIS_API_BASE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG"]) delete process.env[k];
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   if (base) process.env.CAGIS_API_BASE = base;
