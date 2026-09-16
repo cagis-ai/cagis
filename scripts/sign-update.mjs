@@ -11,9 +11,10 @@
 //     f.writeFileSync('update-key.pub',k.publicKey.export({type:'spki',format:'pem'}));\
 //     f.writeFileSync('update-key.pem',k.privateKey.export({type:'pkcs8',format:'pem'}))"
 //
-// Each release (offline):
-//   node scripts/sign-update.mjs --key /secure/update-key.pem --out ./update-dist
-// then copy ./update-dist/{manifest.json,bundle.json} to the server's CAGIS_UPDATE_DIR (via your deploy).
+// Each release (offline): sign into the committed release dir, then commit + push — deploy distributes it.
+//   node scripts/sign-update.mjs --key /secure/update-key.pem --out release/update
+//   git add release/update && git commit -m "release: sign vX.Y.Z" && git push
+// On the server, `git pull && ./deploy.sh` copies release/update/{manifest,bundle}.json into CAGIS_UPDATE_DIR.
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
