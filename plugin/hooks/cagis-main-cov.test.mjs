@@ -687,11 +687,24 @@ test("install pins the self-update key when a real ed25519 public key ships (via
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("install pins NOTHING when only the placeholder ships → auto-update stays inactive (fail-closed)", () => {
+test("install pins the SHIPPED real key by default (no env) → self-update active out of the box", () => {
   const home = makeHome();
   try {
-    const r = cli(["install", "--no-config"], home); // no env key → reads the shipped placeholder update-key.pub
+    const shipped = readFileSync(join(HOOKS_DIR, "update-key.pub"), "utf8"); // the real ed25519 key we now ship
+    const r = cli(["install", "--no-config"], home); // no env → pinUpdateKey reads the shipped update-key.pub
     assert.equal(r.code, 0, r.stderr);
-    assert.ok(!existsSync(join(home, ".cagis", "update-key.pub")), "nothing pinned from a placeholder");
+    assert.equal(readFileSync(join(home, ".cagis", "update-key.pub"), "utf8"), shipped, "shipped real key pinned outside the CLI bundle");
+    assert.match(r.stdout, /pinned the self-update verification key/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("install pins NOTHING when the key is unparseable → auto-update stays inactive (fail-closed)", () => {
+  const home = makeHome();
+  try {
+    // A comment-only / non-key value (the old placeholder shape) → pinUpdateKey's createPublicKey() throws,
+    // so it refuses to pin and ~/.cagis/update-key.pub is never written — self-update stays inactive.
+    const r = cli(["install", "--no-config"], home, { CAGIS_UPDATE_PUBKEY: "# not a public key\n" });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!existsSync(join(home, ".cagis", "update-key.pub")), "nothing pinned from an unparseable key");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
