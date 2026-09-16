@@ -69,6 +69,16 @@ else
   ok "wrote $API_ENV (chmod 600)${DB_URL_LINE:+ — DATABASE_URL → native Postgres on :5432}"
 fi
 
+# 2b) Signed self-update artifacts dir — if CAGIS_UPDATE_DIR is set in the API .env (opt-in), create it so
+# a release-signed manifest.json + bundle.json (produced OFFLINE by scripts/sign-update.mjs) can be dropped
+# in for the /v1/plugin/manifest + /bundle endpoints. Absent ⇒ the endpoints simply offer no update, so this
+# never breaks a deploy. Best-effort.
+UPD_DIR="$(grep -aE '^[[:space:]]*CAGIS_UPDATE_DIR=' "$API_ENV" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
+if [ -n "$UPD_DIR" ]; then
+  mkdir -p "$UPD_DIR" 2>/dev/null && ok "self-update artifacts dir ready: $UPD_DIR" \
+    || say "note: create CAGIS_UPDATE_DIR ($UPD_DIR) manually so the API can serve signed updates"
+fi
+
 # 3) web .env.local ----------------------------------------------------------
 if [ -f "$WEB_ENV" ]; then
   ok "Keeping existing $WEB_ENV"

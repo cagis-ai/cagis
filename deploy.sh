@@ -61,6 +61,12 @@ else
   cat "$_stamp_tmp" > "$API_ENV"; rm -f "$_stamp_tmp"
 fi
 
+# 1c) Signed self-update artifacts dir — recreate it if CAGIS_UPDATE_DIR is set (opt-in), so enabling it
+# after the initial setup works on a plain `./deploy.sh`. Absent ⇒ the endpoints offer no update, so this
+# never breaks a deploy. Best-effort.
+UPD_DIR="$(grep -aE '^[[:space:]]*CAGIS_UPDATE_DIR=' "$API_ENV" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
+[ -n "$UPD_DIR" ] && { mkdir -p "$UPD_DIR" 2>/dev/null && say "self-update artifacts dir: $UPD_DIR" || say "note: create CAGIS_UPDATE_DIR ($UPD_DIR) manually"; }
+
 # 2) deps (auto on lockfile change, or forced with --deps) + migrate -----------------------------------
 # A dependency change ships in platform/package-lock.json — e.g. #75's TypeScript 5→6 bump, which the
 # TS6-only tsconfig ("ignoreDeprecations": "6.0") REQUIRES: a stale TS 5 fails the build with TS5103. A
