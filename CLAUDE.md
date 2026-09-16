@@ -110,6 +110,10 @@ Instrument so a failure can be diagnosed from logs alone, without a repro.
   are **best-effort and must never block a session**. Three parity points must stay in sync for any hook
   change: `cagis-bin.mjs` (dispatch), `plugin/.claude-plugin/plugin.json` (Claude Code config), and
   `buildHooksConfig()` in `cagis.mjs` (what `cagis install` writes). There is a parity test — keep it green.
+- **Shipping a plugin change to users** — plugin code runs from each user's `~/.cagis/cli`, so a change reaches
+  installed users ONLY through the **signed self-update** release, never by merging to `main` on its own. After
+  ANY change to `plugin/hooks/*.mjs`: **bump `plugin/.claude-plugin/plugin.json` version, sign a release offline,
+  and publish it to `CAGIS_UPDATE_DIR`** — full steps in §7 → *Shipping a plugin update to users*.
 - **First-party instrumentation** — usage/adoption features are built on CAGIS's own hooks + OTLP, NOT the
   claude.ai Enterprise Analytics connector (most customers aren't on Enterprise plans). Keep the connector
   as optional enrichment, never a dependency.
@@ -192,6 +196,26 @@ tag into `platform/deploy/k8s/kustomization.yaml`; ArgoCD reconciles that. **A d
 `curl -s https://cagisai.aiatscale.dev/api/healthz | jq .commit` returns the merged short SHA — never claim
 "deployed" without that check.
 
+### Shipping a plugin update to users (signed self-update)
+
+Plugin code (`plugin/hooks/*.mjs`) reaches installed users through the **signed self-update** channel, NOT the
+image deploy — the operative hooks run from each user's `~/.cagis/cli`. The private signing key is
+**offline / hardware only** (never in CI or on the server); the server serves pre-signed bytes and each client
+verifies them against the public key pinned at `~/.cagis/update-key.pub` (fail-closed on bad sig / sha mismatch /
+not-newer / unsafe filename).
+
+**After ANY change to `plugin/hooks/*.mjs`, per release:**
+1. **Bump the version** in `plugin/.claude-plugin/plugin.json` (the API advertises it via `/v1/plugin/version`).
+2. **On the offline signing machine**, run `node scripts/sign-update.mjs` with the private key → the signed
+   **manifest** (version + sha256 + ed25519 signature) and the **bundle** (the plugin files).
+3. **Publish** both artifacts into the prod API's `CAGIS_UPDATE_DIR`.
+4. Done — no user action; each machine self-updates on its next SessionStart.
+
+The public verifier key ships in `plugin/hooks/update-key.pub` and is pinned by `cagis install`. Bootstrap: the
+first key-carrying plugin version must reach machines once via the normal install channel (marketplace update /
+`cagis install` from the updated source / MDM) before self-update takes over. Bare `cagis install` run from the
+stale `~/.cagis/cli` is a self-copy no-op — install from a source that has the new code.
+
 ### Env matrix (mandatory unless noted)
 
 | Var | API | Gateways | Notes |
@@ -205,3 +229,5 @@ tag into `platform/deploy/k8s/kustomization.yaml`; ArgoCD reconciles that. **A d
 | `NEXT_PUBLIC_API_URL` | web build | — | public API URL **baked into the web at build time** — rebuild web after changing (`setup-nginx.sh` sets it) |
 | `SSO_REDIRECT_BASE` / `SSO_WEB_BASE` | if SSO | — | public API + web base for OIDC/SAML redirects (`setup-nginx.sh` sets them) |
 | `DB_SYNC=1` | opt | — | fresh-DB/compose schema bootstrap only; prod uses `migrate.sql` |
+| `CAGIS_UPDATE_DIR` | opt | — | dir of signed self-update artifacts the API serves (`/v1/plugin/manifest` + `/bundle`); empty ⇒ no update offered. Sign offline (`scripts/sign-update.mjs`) — the key never lives on the server |
+| `CAGIS_UPDATE_PUBKEY` | opt | — | override the shipped `plugin/hooks/update-key.pub` that `cagis install` pins as the self-update verifier (must parse as an ed25519 public key, else nothing is pinned and self-update stays inactive) |
