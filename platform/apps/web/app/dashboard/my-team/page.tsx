@@ -76,6 +76,10 @@ export default function MyTeamPage() {
   const routingOn = !!(t?.routing?.enabled || t?.orgRoutingEnabled);
   const costGovOn = routingOn || !!(t?.budget?.enabled || t?.orgBudgetEnabled);
   const showSpend = costGovOn || (t?.spendUsd || 0) > 0;
+  // Per-member $ cost is only meaningful when the LLM gateway is metering spend — hide the column when
+  // the gateway is off (routing disabled at both team and org level). Same signal as the LLM-routing tile;
+  // otherwise every row reads $0.00 and implies cost governance that isn't actually running.
+  const showCost = routingOn;
   const tileCount = 1 + (showSpend ? 1 : 0) + (routingOn ? 1 : 0); // Members is always shown
 
   return (
@@ -125,13 +129,13 @@ export default function MyTeamPage() {
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Members</CardTitle>
-              <CardDescription>Each developer&apos;s metered cost + activity over the last 30 days and their governance capability overrides. Sorted by spend.</CardDescription>
+              <CardDescription>{showCost ? "Each developer's metered cost + activity over the last 30 days and their governance capability overrides. Sorted by spend." : "Each developer's activity over the last 30 days and their governance capability overrides."}</CardDescription>
             </CardHeader>
             <CardContent className="px-0">
               <Table>
                 <THead>
                   <TR>
-                    <TH>Developer</TH><TH>Role</TH><TH className="text-right">Cost (30d)</TH>
+                    <TH>Developer</TH><TH>Role</TH>{showCost && <TH className="text-right">Cost (30d)</TH>}
                     <TH className="text-right">Active days</TH><TH>Last seen</TH><TH>Governance</TH>
                   </TR>
                 </THead>
@@ -145,7 +149,7 @@ export default function MyTeamPage() {
                           {m.email && <div className="text-xs text-muted-foreground">{m.email}</div>}
                         </TD>
                         <TD><Badge variant={m.role === "tenant_admin" ? "primary" : "muted"}>{m.role === "tenant_admin" ? "admin" : m.role}</Badge></TD>
-                        <TD className="text-right tabular-nums font-medium">{usd(m.costUsd)}</TD>
+                        {showCost && <TD className="text-right tabular-nums font-medium">{usd(m.costUsd)}</TD>}
                         <TD className="text-right tabular-nums">{m.events > 0 ? m.activeDays : <span className="text-muted-foreground">idle</span>}</TD>
                         <TD className="text-sm text-muted-foreground">{fmtDate(m.lastSeen)}</TD>
                         <TD>
@@ -157,7 +161,7 @@ export default function MyTeamPage() {
                     );
                   })}
                   {data!.members.length === 0 && (
-                    <TR><TD colSpan={6} className="py-6 text-center text-sm text-muted-foreground">No members assigned to this team yet.</TD></TR>
+                    <TR><TD colSpan={showCost ? 6 : 5} className="py-6 text-center text-sm text-muted-foreground">No members assigned to this team yet.</TD></TR>
                   )}
                 </TBody>
               </Table>
