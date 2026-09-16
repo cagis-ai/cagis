@@ -218,6 +218,18 @@ first key-carrying plugin version must reach machines once via the normal instal
 `cagis install` from the updated source / MDM) before self-update takes over. Bare `cagis install` run from the
 stale `~/.cagis/cli` is a self-copy no-op — install from a source that has the new code.
 
+**Zero-touch fleet enrollment** (no `cagis install` per machine): push managed settings that add the marketplace,
+enable the plugin, and turn on auto-enroll — then the plugin's SessionStart hook self-heals on first run (wire
+settings.json for CLI+desktop, pin the key), and signed self-update carries every release after that.
+```json
+{ "extraKnownMarketplaces": { "cagis": { "source": { "source": "github", "repo": "<owner>/CAGIS-ai" }, "autoUpdate": true } },
+  "enabledPlugins": { "cagis@cagis": true },
+  "env": { "CAGIS_AUTO_ENROLL": "1" } }
+```
+Note: `cagis install` disables the plugin (`enabledPlugins:false`) so settings.json is the single hook source
+(plugin hooks don't run in the desktop app; settings.json hooks do) — the marketplace delivers the FIRST version
+that self-heals, then the settings.json/`~/.cagis/cli` path + self-update take over.
+
 ### Env matrix (mandatory unless noted)
 
 | Var | API | Gateways | Notes |
@@ -233,3 +245,4 @@ stale `~/.cagis/cli` is a self-copy no-op — install from a source that has the
 | `DB_SYNC=1` | opt | — | fresh-DB/compose schema bootstrap only; prod uses `migrate.sql` |
 | `CAGIS_UPDATE_DIR` | opt | — | dir of signed self-update artifacts the API serves (`/v1/plugin/manifest` + `/bundle`); empty ⇒ no update offered. Sign offline (`scripts/sign-update.mjs`) — the key never lives on the server |
 | `CAGIS_UPDATE_PUBKEY` | opt | — | override the shipped `plugin/hooks/update-key.pub` that `cagis install` pins as the self-update verifier (must parse as an ed25519 public key, else nothing is pinned and self-update stays inactive) |
+| `CAGIS_AUTO_ENROLL` | opt | — | `1` → the SessionStart hook self-heals governance from the marketplace-delivered plugin (wire settings.json + pin the key) WITHOUT a manual `cagis install`. Off by default (auto-modifying a user's settings is opt-in). Set fleet-wide via managed settings for hands-off enrollment; also settable as config `autoEnroll: true` |

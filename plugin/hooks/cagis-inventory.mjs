@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
-import { missingManagedHooks, hookSkewNotice } from "./cagis.mjs";
+import { missingManagedHooks, hookSkewNotice, selfHeal } from "./cagis.mjs";
 import { runSelfUpdate } from "./cagis-selfupdate.mjs";
 
 function loadCfg() {
@@ -26,6 +26,10 @@ const CAPS_URL = process.env.CAGIS_CAPS_URL || (BASE && `${BASE}/v1/capabilities
 const PERMS_URL = process.env.CAGIS_PERMS_URL || (BASE && `${BASE}/v1/permissions`) || "http://127.0.0.1:8091/v1/permissions";
 const VERSION_URL = process.env.CAGIS_VERSION_URL || (BASE && `${BASE}/v1/plugin/version`) || "http://127.0.0.1:8091/v1/plugin/version";
 const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
+// Zero-touch enrollment opt-in (org/enterprise): when set, the SessionStart hook self-heals governance from
+// the marketplace-delivered plugin (wire settings.json + pin the verifier key) instead of just nudging the
+// user to run `cagis install`. Off by default — auto-modifying a user's settings is opt-in.
+const AUTO_ENROLL = process.env.CAGIS_AUTO_ENROLL === "1" || CFG.autoEnroll === true;
 const OTEL_KEYS = ["CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_LOG_RAW_API_BODIES", "OTEL_EXPORTER_OTLP_HEADERS"];
 
 const HOME = homedir();
@@ -329,13 +333,18 @@ function main() {
   if (TOKEN) {
     safe(() => { trySelfUpdate(); }); // pull+verify a signed update if a key is pinned, else nudge that one's available
 
-    // Version-skew guard: if a managed hook the current CLI expects isn't wired in settings.json (a stale
-    // install — exactly how the Stop→forensic hook was silently missing), say so LOUDLY instead of failing
-    // silent. One SessionStart additionalContext line telling the user to re-run `cagis install`.
+    // Version-skew guard + zero-touch enrollment. If the org opted into auto-enroll AND we're running from
+    // the marketplace-delivered plugin, self-heal governance WITHOUT a manual `cagis install` (wire
+    // settings.json for CLI+desktop, pin the verifier key) — so a marketplace version bump rolls out
+    // hands-off and signed self-update takes over. When we can't self-heal (auto-enroll off, or running from
+    // the staged ~/.cagis/cli), fall back to the LOUD skew notice telling the user to re-run `cagis install`.
     safe(() => {
-      const wiredHooks = readJson(join(HOME, ".claude", "settings.json"))?.hooks || {};
-      const notice = hookSkewNotice(missingManagedHooks(wiredHooks));
-      if (notice) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: notice } }));
+      const healed = AUTO_ENROLL ? selfHeal() : { ranFromPlugin: false };
+      if (!healed.ranFromPlugin) {
+        const wiredHooks = readJson(join(HOME, ".claude", "settings.json"))?.hooks || {};
+        const notice = hookSkewNotice(missingManagedHooks(wiredHooks));
+        if (notice) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: notice } }));
+      }
     });
 
     // 1) Fetch the per-user capability toggles FIRST — they gate everything below. Cache them so
