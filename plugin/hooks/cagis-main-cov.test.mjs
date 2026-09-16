@@ -672,3 +672,26 @@ test("install (binary mode): running from a temp dir with no writable PATH dir �
     assert.match(r.stderr, /could not place the 'cagis' binary|Governance was NOT wired/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+// ---- signed self-update: install pins the verifier key (bootstraps trust) --------------------------
+import { generateKeyPairSync } from "node:crypto";
+
+test("install pins the self-update key when a real ed25519 public key ships (via CAGIS_UPDATE_PUBKEY)", () => {
+  const home = makeHome();
+  try {
+    const pub = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" });
+    const r = cli(["install", "--no-config"], home, { CAGIS_UPDATE_PUBKEY: pub });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readFileSync(join(home, ".cagis", "update-key.pub"), "utf8"), pub, "public key pinned outside the CLI bundle");
+    assert.match(r.stdout, /pinned the self-update verification key/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("install pins NOTHING when only the placeholder ships → auto-update stays inactive (fail-closed)", () => {
+  const home = makeHome();
+  try {
+    const r = cli(["install", "--no-config"], home); // no env key → reads the shipped placeholder update-key.pub
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!existsSync(join(home, ".cagis", "update-key.pub")), "nothing pinned from a placeholder");
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
