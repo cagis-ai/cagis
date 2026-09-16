@@ -44,6 +44,9 @@ services:
       API_PORT: "8091"
       API_HOST: 0.0.0.0        # containers reach the API by service DNS, not loopback
       DB_SYNC: "1"             # bootstrap the schema on a fresh DB (prod uses migrate.sql instead)
+      # Signed self-update artifacts dir (opt-in): set CAGIS_UPDATE_DIR in a root .env and bind-mount a
+      # host dir holding the release-signed manifest.json + bundle.json; empty ⇒ no update offered (safe).
+      CAGIS_UPDATE_DIR: ${CAGIS_UPDATE_DIR:-}
       NODE_ENV: production
     depends_on:
       db: { condition: service_healthy }

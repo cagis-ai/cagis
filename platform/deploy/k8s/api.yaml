@@ -74,6 +74,11 @@ spec:
             # (matches the ingress); SSO_WEB_BASE = the dashboard root = <host>.
             # - { name: SSO_REDIRECT_BASE, value: "https://cagis.example.com/api" }
             # - { name: SSO_WEB_BASE, value: "https://cagis.example.com" }
+            # Signed self-update (opt-in): point at a mounted READ-ONLY volume holding the release-signed
+            # manifest.json + bundle.json (produced OFFLINE by scripts/sign-update.mjs); the API serves them
+            # from /v1/plugin/manifest + /bundle. Unset/absent ⇒ no update offered (safe). Add the matching
+            # volume + volumeMount (a PVC or a synced ConfigMap) when you enable it.
+            # - { name: CAGIS_UPDATE_DIR, value: "/srv/updates" }
           # readiness = DB-coupled /healthz (pull the pod from the Service if the DB is unreachable).
           readinessProbe:
             httpGet: { path: /healthz, port: 8091 }
