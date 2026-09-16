@@ -12,6 +12,7 @@
 
 import { spawn, execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync, existsSync } from "node:fs";
+import { createPublicKey } from "node:crypto";
 import { homedir, hostname, platform, release, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,6 +89,19 @@ function status() {
 // requested surfaces (Claude CLI + desktop always; Codex with --codex) and, unless already
 // configured or opted out, set the URL + token — inline via --token/--url (for the one-command
 // install.sh and MDM) or interactively. One command instead of the old plugin + config dance.
+// Pin the signed self-update verifier key OUTSIDE the updatable bundle (~/.cagis/update-key.pub) so a
+// malicious update can never rotate the key it will be checked against. Source: env (tests / MDM push)
+// or the key shipped next to the CLI. A placeholder / absent / malformed key leaves auto-update INACTIVE
+// (fail-closed) — nothing is pinned, so the endpoint never applies an update.
+function pinUpdateKey() {
+  let pem = process.env.CAGIS_UPDATE_PUBKEY || "";
+  if (!pem) { try { pem = readFileSync(join(DIR, "update-key.pub"), "utf8"); } catch { return; } }
+  try { createPublicKey(pem); } catch { return; } // must actually parse as a public key (a placeholder/comment doesn't)
+  mkdirSync(CAGIS, { recursive: true });
+  writeFileSync(join(CAGIS, "update-key.pub"), pem, { mode: 0o644 });
+  console.log("  → pinned the self-update verification key (~/.cagis/update-key.pub)");
+}
+
 async function install(args = []) {
   // Token via env (CAGIS_INSTALL_TOKEN) is preferred over --token so install.sh doesn't expose the
   // secret in this process's argv (visible to other local users via `ps`); --token still works.
@@ -137,6 +151,9 @@ async function install(args = []) {
 
   // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
   try { writeSettingsHooks(wiredBin); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
+
+  // Pin the self-update verifier key (bootstraps signed auto-update; no-op/fail-closed if no real key ships).
+  try { pinUpdateKey(); } catch { /* best-effort — auto-update simply stays inactive */ }
 
   // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/{config.toml,hooks.json}.
   if (wantCodex) {

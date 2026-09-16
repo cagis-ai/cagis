@@ -7,10 +7,11 @@ import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFil
 import { homedir, hostname, platform, release } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors } from "./vault.mjs";
 import { missingManagedHooks, hookSkewNotice } from "./cagis.mjs";
+import { runSelfUpdate } from "./cagis-selfupdate.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -82,7 +83,15 @@ const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 // Version check: compare the installed plugin version to the server's latest and nudge once
 // per new version (macOS notification). Best-effort; never blocks.
 function installedVersion() {
-  try { return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".claude-plugin", "plugin.json"), "utf8")).version || ""; } catch { return ""; }
+  // Read the version from the staged CLI's own plugin.json first (that's the layout `cagis install` writes,
+  // and what self-update replaces) so the version reflects what's actually running; fall back to the
+  // marketplace-plugin layout (../.claude-plugin/plugin.json). Getting this right is what stops self-update
+  // from re-applying the same version every session.
+  const dir = dirname(fileURLToPath(import.meta.url));
+  for (const p of [join(dir, "plugin.json"), join(dir, "..", ".claude-plugin", "plugin.json")]) {
+    try { return JSON.parse(readFileSync(p, "utf8")).version || ""; } catch { /* try next */ }
+  }
+  return "";
 }
 function semverLt(a, b) {
   const pa = String(a).split("."), pb = String(b).split(".");
@@ -108,6 +117,28 @@ function versionCheck() {
     .then((d) => { if (d && d.latest && semverLt(installed, d.latest)) nudge(installed, d.latest); })
     .catch(() => {})
     .finally(() => clearTimeout(t));
+}
+
+// If a signed-update key is pinned (~/.cagis/update-key.pub, written by `cagis install`), pull + VERIFY +
+// stage a newer signed release and re-wire, then notify to restart. No key ⇒ fall back to the version nudge.
+// Best-effort and fail-open — never blocks the session; verification lives in cagis-selfupdate.mjs.
+async function trySelfUpdate() {
+  let pinnedKeyPem = "";
+  try { pinnedKeyPem = readFileSync(join(HOME, ".cagis", "update-key.pub"), "utf8"); } catch { /* not pinned */ }
+  if (!pinnedKeyPem) { versionCheck(); return; }
+  const cliDir = join(HOME, ".cagis", "cli");
+  const r = await runSelfUpdate({
+    base: BASE, token: TOKEN, pinnedKeyPem, currentVersion: installedVersion(), cliDir,
+    // Re-wire on the TRUSTED plugin path (not a governed shell call): the freshly-staged CLI re-writes its
+    // own settings.json hooks (so a newly-added hook event lands), reusing the existing token.
+    spawnFn: (dir) => { try { const ch = spawn(process.execPath, [join(dir, "cagis-bin.mjs"), "install", "--no-config"], { detached: true, stdio: "ignore" }); ch.unref(); } catch { /* re-wire best-effort */ } },
+  }).catch(() => null);
+  if (r && r.ok) selfUpdateNudge(r.version);
+}
+function selfUpdateNudge(version) {
+  if (platform() !== "darwin") return;
+  const msg = `Updated to v${version}. Restart Claude Code to apply.`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  execFile("osascript", ["-e", `display notification "${msg}" with title "CAGIS updated"`], () => {});
 }
 
 // Sync the org's Claude Code permission rules into ~/.claude/settings.json so the org controls
@@ -264,7 +295,7 @@ function main() {
   safe(stageCli); // make `cagis` available on PATH (so config/status work without a bootstrap)
 
   if (TOKEN) {
-    safe(versionCheck); // nudge if a newer plugin is available
+    safe(() => { trySelfUpdate(); }); // pull+verify a signed update if a key is pinned, else nudge that one's available
 
     // Version-skew guard: if a managed hook the current CLI expects isn't wired in settings.json (a stale
     // install — exactly how the Stop→forensic hook was silently missing), say so LOUDLY instead of failing

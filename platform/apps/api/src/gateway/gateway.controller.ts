@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Post, Req, Res, UseGuards } from "@nestjs/common";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { assertGatewayService } from "../common/gateway-secret";
 import { PolicyService } from "../policy/policy.service";
@@ -31,6 +31,18 @@ function latestPluginVersion(): string {
     try { return (_latest = JSON.parse(readFileSync(p, "utf8")).version); } catch { /* try next */ }
   }
   return (_latest = "0.0.0");
+}
+
+// Read a pre-signed self-update artifact ("manifest.json" / "bundle.json") from CAGIS_UPDATE_DIR. The name
+// is always a fixed literal (never user input), but we still resolve + prefix-check it. Returns the raw
+// bytes, or null when auto-update isn't configured / the file is missing. Never throws.
+function updateArtifact(name: string): Buffer | null {
+  const dir = process.env.CAGIS_UPDATE_DIR;
+  if (!dir) return null;
+  const base = resolve(dir);
+  const p = resolve(base, name);
+  if (p !== resolve(base, name.replace(/[^a-zA-Z0-9._-]/g, "")) || !p.startsWith(base + "/")) return null;
+  try { return readFileSync(p); } catch { return null; }
 }
 
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
@@ -99,6 +111,25 @@ export class GatewayController {
   @Post("plugin/version")
   pluginVersion() {
     return { latest: latestPluginVersion() };
+  }
+
+  // Signed self-update. The signed manifest + bundle are produced OFFLINE at release time and dropped in
+  // CAGIS_UPDATE_DIR; the server only SERVES the pre-signed bytes — it never holds the signing key, so a
+  // server compromise can serve old signed bundles but can't forge one. Absent dir/files → no update.
+  @Post("plugin/manifest")
+  pluginManifest() {
+    const b = updateArtifact("manifest.json");
+    if (!b) return {}; // no signed release available → the client sees no update
+    try { return JSON.parse(b.toString("utf8")); } catch { return {}; }
+  }
+
+  // The bundle is returned BYTE-FOR-BYTE (the client hashes these exact bytes against the manifest's
+  // sha256) — never parse+re-serialize it, or the hash won't match.
+  @Post("plugin/bundle")
+  pluginBundle(@Res() res: any) {
+    const b = updateArtifact("bundle.json");
+    if (!b) { res.status(404).end(); return; }
+    res.type("application/json").send(b);
   }
 
   // Org-managed Claude Code permission rules ({ allow, deny, ask }) for the SessionStart hook to

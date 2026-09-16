@@ -1,0 +1,11 @@
+# CAGIS signed self-update — verification public key (ed25519, SPKI PEM).
+#
+# PLACEHOLDER. Replace this whole file with your real ed25519 PUBLIC key when you set up release
+# signing (the private key is generated OFFLINE and never lives on the API server).
+#
+# Until a real public-key PEM block is present here, signed self-update stays INACTIVE (fail-closed):
+# `cagis install` pins nothing (the file must parse as a public key), so the endpoint never applies an
+# update. Generate a keypair on a secure/offline machine and keep the private key safe:
+#   node -e "const c=require('crypto'),f=require('fs');const k=c.generateKeyPairSync('ed25519');\
+#     f.writeFileSync('update-key.pub',k.publicKey.export({type:'spki',format:'pem'}));\
+#     f.writeFileSync('update-key.pem',k.privateKey.export({type:'pkcs8',format:'pem'}))"
