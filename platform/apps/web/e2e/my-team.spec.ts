@@ -81,6 +81,9 @@ test.describe("my team", () => {
     await expect(page.getByText("Members", { exact: true }).first()).toBeVisible(); // Members tile still shows
     await expect(page.getByText("LLM routing")).toHaveCount(0);            // gateway feature hidden when off
     await expect(page.getByText("Team spend (this month)")).toHaveCount(0); // no cost governance, no spend → hidden
+    // ...and the per-member Cost column is gone too — cost is only meaningful when the gateway meters it.
+    await expect(page.getByText("Cost (30d)")).toHaveCount(0);
+    await expect(page.getByText("$7.00")).toHaveCount(0); // alice's costUsd is not surfaced with the gateway off
   });
 
   test("still shows Team spend when the team inherits an org that HAS the gateway on", async ({ page }) => {
@@ -99,5 +102,7 @@ test.describe("my team", () => {
     await expect(page.getByText("Team spend (this month)")).toBeVisible();
     await expect(page.getByText("LLM routing")).toBeVisible();
     await expect(page.getByText("Inherited")).toBeVisible(); // uses the org's routing
+    await expect(page.getByText("Cost (30d)")).toBeVisible(); // gateway on (inherited) → the Cost column is shown
+    await expect(page.getByText("$7.00")).toBeVisible();      // alice's metered cost is surfaced
   });
 });
