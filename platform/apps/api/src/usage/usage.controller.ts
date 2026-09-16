@@ -3,7 +3,7 @@ import { JwtGuard } from "../auth/jwt.guard";
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { UsageService } from "./usage.service";
 import { UsersService } from "../users/users.service";
-import { isOrgAdmin, resolveOrg } from "../common/scope";
+import { isOrgAdmin, resolveOrg, resolveTeamScope } from "../common/scope";
 
 const KMIN = 3; // k-anonymity: suppress per-developer rows for a team smaller than this
 
@@ -13,19 +13,8 @@ export class UsageController {
 
   // Analytics access tiers: org admin → all (or ?teamId= drill-down); team lead → their team(s)
   // only (manager scope); everyone else is rejected here and uses GET /usage/me (self) instead.
-  private async scope(req: any, org?: string, teamId?: string): Promise<{ orgId: string; emails: string[] | null; team: boolean }> {
-    if (isOrgAdmin(req.user)) {
-      const orgId = resolveOrg(req.user, org);
-      if (!orgId) throw new BadRequestException("org required");
-      if (teamId) return { orgId, emails: await this.users.teamMemberEmails(orgId, [teamId]), team: true };
-      return { orgId, emails: null, team: false };
-    }
-    const orgId = req.user.orgId;
-    if (!orgId) throw new ForbiddenException();
-    const led = await this.users.teamsLedBy(orgId, req.user.sub);
-    const scoped = teamId ? led.filter((t) => t === teamId) : led;
-    if (!scoped.length) throw new ForbiddenException(); // not an admin and leads no team → self only
-    return { orgId, emails: await this.users.teamMemberEmails(orgId, scoped), team: true };
+  private scope(req: any, org?: string, teamId?: string): Promise<{ orgId: string; emails: string[] | null; team: boolean }> {
+    return resolveTeamScope(req.user, this.users, org, teamId);
   }
 
   // Claude Code OTLP telemetry (agent token in the OTEL headers → org). Never fails the client.
