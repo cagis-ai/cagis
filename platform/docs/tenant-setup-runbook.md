@@ -5,7 +5,7 @@ Audience: **tenant admin** (org creation needs **super-admin**). Each step names
 
 ## 0. Prerequisites
 - Server deployed + healthy (`…/cagis/api/healthz` → ok); see `platform/deploy/deploy-staging.sh`.
-- For hosted-surface preventive governance: the MCP gateway live behind nginx at `/cagis/mcp`
+- For hosted-surface preventive governance: the MCP gateway live behind nginx at `/mcp`
   (see `platform/services/mcp-gateway/README.md`).
 
 ## 1. Create the tenant org  *(super-admin → Tenants)*
@@ -54,8 +54,12 @@ These have no client hook. Two levers:
 - **Detective (visibility)** — the Compliance/Analytics connectors above feed the Hosted governance
   dashboard (prompts, actions, cost, DLP findings). Available on Enterprise with no per-user action.
 - **Preventive (MCP gateway)** — add the **CAGIS connector** in claude.ai (Org → Settings →
-  Connectors → Add custom connector → `https://<host>/cagis/mcp`). Each user authorizes via OAuth
-  (pastes their agent token). Then tools routed through the gateway are policy-gated. Decide scope:
+  Connectors → Add custom connector → `https://<host>/mcp`). The path is whatever your nginx routes to
+  the gateway: the canonical single-origin config (`platform/deploy/nginx/cagis.conf`, used by cagis.ai)
+  serves it at **`/mcp`**; a reverse proxy that prefixes everything under `/cagis` uses `/cagis/mcp`.
+  Confirm with `curl https://<host>/mcp/healthz` → `ok (...)` before adding the connector. Each user
+  authorizes via OAuth (pastes their agent token). Then tools routed through the gateway are policy-gated.
+  Decide scope:
   wire the customer's real tools (inline `INLINE_TOOLS` or `CAGIS_UPSTREAM_CMD`), or start
   visibility-only and add the connector later. Built-in tools (web search, code-exec) are
   observe-only on these surfaces — a platform limit.
