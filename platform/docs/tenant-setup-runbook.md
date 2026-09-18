@@ -45,9 +45,14 @@ Add the Anthropic keys for usage/audit/visibility ingestion (each is a different
 - **anthropic_admin** (Admin key) → usage + cost.
 - **claude_code_analytics** (Admin key) → Claude Code analytics.
 - **enterprise_analytics** (Analytics key, Enterprise) → per-user activity/cost/adoption.
-- **compliance_anthropic** (Compliance Access key, Enterprise) → claude.ai/Chat conversations →
-  DLP-scanned for the **Hosted governance** + **DLP → Detections** dashboards. Per-employee opt-out
-  via the disabled-employee block-list. Run a manual **Sync** after adding.
+- **compliance_anthropic** (Compliance Access key, Enterprise) → hosted-surface **metadata activity**
+  (members added/removed, API keys created/revoked, role changes, file/skill create/download/delete) on
+  the **Activity / Hosted governance** dashboards. Per-employee opt-out via the disabled-employee
+  block-list (enforced server-side — disabled users' data is never fetched). Run a manual **Sync** after
+  adding. **Hard limit (Anthropic platform):** the Compliance API returns **metadata only — NOT prompt/
+  completion content**, and **excludes Cowork entirely**. So there is **no conversation view, no content
+  DLP, and no tokenization on hosted surfaces** — those exist only on Claude Code (endpoint hooks +
+  OTEL + Forensic capture). See `platform/docs/hosted-surface-capability-matrix.md`.
 
 ## 7. Hosted surfaces — claude.ai / Chat / Cowork  *(Hosted governance)*
 These have no client hook. Two levers:
