@@ -5,9 +5,12 @@ import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { assertPublicHttps } from "../common/ssrf";
 import { syncAnthropic, syncWindow } from "./anthropic.poller";
 import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity, listOrgs, fetchOrgGovernance } from "./compliance.poller";
+import { coworkWindow, fetchCoworkSessions, fetchSessionMessages, mapCoworkSession, renderTurnText, localSessionAllowed, remoteSessionAllowed } from "./cowork-sessions.poller";
 import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
 import { engagementStart, syncEngagement, syncUserActivity, fetchUserCostMap, fetchAdoptionBreakdowns } from "./enterprise.poller";
 import { effectiveCaps } from "../users/users.service";
+import { DlpService } from "../dlp/dlp.service";
+import { scanWith } from "../dlp/detectors";
 import { Op, fn, col } from "sequelize";
 
 // Provider connectors. Credentials encrypted at rest (configEncrypted).
@@ -22,12 +25,22 @@ import { Op, fn, col } from "sequelize";
 const TYPES: Record<string, { provider: string; label: string }> = {
   anthropic_admin: { provider: "anthropic", label: "Claude (Anthropic Admin API)" },
   compliance_anthropic: { provider: "anthropic", label: "Claude activity (Compliance API)" },
+  cowork_transcripts: { provider: "anthropic", label: "Claude Cowork transcripts (Compliance API)" },
   claude_code_analytics: { provider: "anthropic", label: "Claude Code analytics (Admin API)" },
   enterprise_analytics: { provider: "anthropic", label: "Claude Enterprise analytics (Analytics API)" },
 };
 
 // Connector types that require a Claude Enterprise plan (their APIs are Enterprise-only).
-const ENTERPRISE_TYPES = new Set(["enterprise_analytics", "compliance_anthropic"]);
+const ENTERPRISE_TYPES = new Set(["enterprise_analytics", "compliance_anthropic", "cowork_transcripts"]);
+
+// The Cowork poller's network functions, injectable so the per-user-exclusion + store wiring can be
+// unit-tested deterministically (stub the fetchers; assert storeBody is called ONLY for allowed actors).
+export type CoworkDeps = {
+  fetchCoworkSessions: typeof fetchCoworkSessions;
+  fetchSessionMessages: typeof fetchSessionMessages;
+  resolveOrgMembers: typeof resolveOrgMembers;
+};
+const REAL_COWORK_DEPS: CoworkDeps = { fetchCoworkSessions, fetchSessionMessages, resolveOrgMembers };
 
 @Injectable()
 export class ConnectorsService {
@@ -40,6 +53,7 @@ export class ConnectorsService {
     @InjectModel(UserActivityDay) private readonly userActivity: typeof UserActivityDay,
     @InjectModel(Org) private readonly orgs: typeof Org,
     @InjectModel(User) private readonly users: typeof User,
+    private readonly dlp: DlpService,
   ) {}
 
   private view(c: Connector) {
@@ -96,6 +110,8 @@ export class ConnectorsService {
     try {
       const result = c.type === "compliance_anthropic"
         ? await this.syncCompliance(orgId, c, cfg, full)
+        : c.type === "cowork_transcripts"
+        ? await this.syncCoworkTranscripts(orgId, c, cfg, full)
         : c.type === "claude_code_analytics"
         ? await this.syncCcAnalytics(orgId, c, cfg, full)
         : c.type === "enterprise_analytics"
@@ -115,6 +131,7 @@ export class ConnectorsService {
     if (!/Missing required scopes|permission_error|read:analytics|read:compliance/i.test(err)) return "";
     if (type === "enterprise_analytics") return "  → Requires a Claude ENTERPRISE plan + an Analytics API key (read:analytics) from claude.ai → Org settings → API (primary owner). Not available on Team/Pro, and an Admin key (api:admin) can't call it.";
     if (type === "compliance_anthropic") return "  → Requires a Claude ENTERPRISE plan + a Compliance Access key (sk-ant-api01-…) from claude.ai. Not available on Team/Pro, and an Admin key (api:admin) can't call it.";
+    if (type === "cowork_transcripts") return "  → Requires a Claude ENTERPRISE plan + a Compliance Access key (sk-ant-api01-…) with read:compliance_user_data. Not available on Team/Pro, and an Admin key (api:admin) can't call it.";
     return "";
   }
 
@@ -182,6 +199,77 @@ export class ConnectorsService {
       );
     }
     return { end, summary: { events: rows.length, fetched: raw.length, employees: allowIds.length, window: { from: start, to: end } } };
+  }
+
+  // Cowork transcript path (CONTENT). Pulls Cowork session transcripts from the Compliance API session
+  // endpoints and stores each turn DLP-REDACTED + encrypted in the forensic tier (audit_bodies, surface
+  // cowork:remote|cowork:local). Gated by the org coworkPolicy (opt-in) AND the existing hosted_visibility
+  // capability. WHO is captured:
+  //   • remote (cloud) — the server-side user_ids[] allow-list from enabled employees ⇒ excluded users
+  //     (e.g. the CEO) are NEVER fetched; fail-closed on an empty list; belt-and-suspenders in-memory filter.
+  //   • local (desktop) — no server-side filter ⇒ drop-before-store any session whose actor isn't an
+  //     enabled employee (localSessionAllowed, fail-closed on an unresolvable actor). Off unless captureLocal.
+  private async syncCoworkTranscripts(orgId: string, c: Connector, cfg: any, full = false, deps: CoworkDeps = REAL_COWORK_DEPS) {
+    const pol = await this.dlp.getCoworkPolicy(orgId);
+    if (!pol.enabled) throw new Error("Cowork transcript capture is disabled for this org — enable it on the PII / DLP page (Cowork capture).");
+    const { sinceISO, end } = coworkWindow(full ? null : c.lastSyncAt || null);
+    const dets = await this.dlp.allDetectorRx(orgId);
+    const allow = await this.dlp.emailAllowlistRx(orgId);
+
+    // Enabled-employee allow-list (fail-closed): org- or user-level hosted_visibility gates who is captured.
+    const enabledEmails = await this.enabledEmployeeEmails(orgId);
+    if (!enabledEmails.length) throw new Error("No employees have Hosted visibility enabled (org- or user-level), so no Cowork sessions are fetched.");
+    const members = await deps.resolveOrgMembers(cfg.apiKey, cfg.baseUrl);
+    const allowIds = enabledEmails.map((e) => members[e]).filter(Boolean) as string[];
+    if (!allowIds.length) throw new Error("Could not resolve any enabled employee to an Anthropic user (check employee emails match their Claude accounts).");
+    const allowIdSet = new Set(allowIds);
+
+    let sessions = 0, turns = 0;
+
+    // REMOTE (claude.ai web/mobile Cowork): never-fetch excluded users via user_ids[].
+    const remote = await deps.fetchCoworkSessions(cfg.apiKey, cfg.baseUrl, { scope: "remote", userIds: allowIds, sinceISO });
+    for (const s of remote) {
+      const m = mapCoworkSession(s);
+      if (!m.sessionId || !remoteSessionAllowed(m.actorUserId, allowIdSet)) continue; // belt-and-suspenders
+      turns += await this.storeCoworkSession(orgId, cfg, "remote", m, dets, allow, pol.retentionDays, deps);
+      sessions++;
+    }
+
+    // LOCAL (Claude Desktop Cowork): no user filter — drop-before-store anyone not enabled.
+    if (pol.captureLocal) {
+      const { orgOff, emails: disabled } = await this.disabledEmployeeEmails(orgId);
+      const enabledSet = new Set(enabledEmails);
+      if (!orgOff) {
+        const local = await deps.fetchCoworkSessions(cfg.apiKey, cfg.baseUrl, { scope: "local", sinceISO });
+        for (const s of local) {
+          const m = mapCoworkSession(s);
+          if (!m.sessionId || !localSessionAllowed(m.actorEmail, enabledSet, disabled)) continue; // fail-closed
+          turns += await this.storeCoworkSession(orgId, cfg, "local", m, dets, allow, pol.retentionDays, deps);
+          sessions++;
+        }
+      }
+    }
+
+    await this.dlp.purgeExpiredBodies(); // enforce the retention horizon (hard-delete expired bodies)
+    return { end, summary: { sessions, turns, employees: allowIds.length, window: { since: sinceISO, to: end } } };
+  }
+
+  // Fetch one Cowork session's transcript and store each turn redacted+encrypted in the forensic tier.
+  // Reuses DlpService.storeBody (redactForStorage → encryptSecret → retention + ext_id dedup). Returns
+  // the number of turns stored.
+  private async storeCoworkSession(orgId: string, cfg: any, scope: "remote" | "local", m: { sessionId: string; actorEmail: string | null }, dets: any[], allow: any, retentionDays: number, deps: CoworkDeps = REAL_COWORK_DEPS): Promise<number> {
+    const msgs = await deps.fetchSessionMessages(cfg.apiKey, cfg.baseUrl, scope, m.sessionId);
+    let n = 0;
+    for (const msg of msgs) {
+      const messageId = String(msg?.id || "");
+      if (!messageId) continue;
+      const text = renderTurnText(msg);
+      if (!text) continue;
+      const hits = scanWith(text, dets, allow);
+      await this.dlp.storeBody(orgId, m.actorEmail, `cowork:${scope}`, text, hits, dets, retentionDays, `${m.sessionId}:${messageId}`, m.sessionId);
+      n++;
+    }
+    return n;
   }
 
   // Paginated + filtered hosted-activity view (org-admin). Only stored (= enabled-employee) events.

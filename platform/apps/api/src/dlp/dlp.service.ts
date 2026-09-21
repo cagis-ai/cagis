@@ -43,6 +43,28 @@ export class DlpService {
     return this.getForensicsPolicy(orgId);
   }
 
+  // Cowork transcript ingestion policy (Anthropic Compliance API session endpoints). OFF by default —
+  // enabling it opts the org into retaining redacted Cowork conversation transcripts. `captureLocal`
+  // additionally pulls Claude-Desktop (local) Cowork sessions, which have no server-side user filter,
+  // so those are dropped-before-store for users without hosted_visibility. WHO is captured is governed
+  // by the existing hosted_visibility capability (org + per-user); this policy is only the org on/off +
+  // retention. Bodies are stored redacted + encrypted in the shared forensic tier (audit_bodies).
+  async getCoworkPolicy(orgId: string): Promise<{ enabled: boolean; retentionDays: number; captureLocal: boolean }> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.coworkPolicy as any) || {};
+    return { enabled: p.enabled === true, retentionDays: Number(p.retentionDays) || 30, captureLocal: p.captureLocal === true };
+  }
+
+  async setCoworkPolicy(orgId: string, p: { enabled?: boolean; retentionDays?: number; captureLocal?: boolean }) {
+    const org = await this.orgs.findByPk(orgId);
+    const next: any = { ...((org?.coworkPolicy as any) || {}) };
+    if (p?.enabled !== undefined) next.enabled = !!p.enabled;
+    if (p?.captureLocal !== undefined) next.captureLocal = !!p.captureLocal;
+    if (p?.retentionDays !== undefined) next.retentionDays = Math.min(365, Math.max(1, Number(p.retentionDays) || 30));
+    await this.orgs.update({ coworkPolicy: next }, { where: { id: orgId } });
+    return this.getCoworkPolicy(orgId);
+  }
+
   // Redact + encrypt + store one body. Called from the OTLP ingest (extId null) and the transcript-forensic
   // ingest (extId = sessionId:messageUuid). When extId is set, dedup via the partial unique index on
   // (org_id, ext_id) — ON CONFLICT DO NOTHING — so a Stop hook re-sending the same turn never double-stores.

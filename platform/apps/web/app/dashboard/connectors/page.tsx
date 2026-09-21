@@ -24,6 +24,10 @@ const TYPES: Record<string, { name: string; keyLabel: string; placeholder: strin
     name: "Claude activity (Compliance API)", keyLabel: "Compliance Access key", placeholder: "sk-ant-api01-…",
     help: "⚠️ Requires a Claude ENTERPRISE plan (not Team/Pro). Compliance Access key (read:compliance_org_data + user_data + activities) from claude.ai. Pulls hosted-surface activity (claude.ai/Chat) → Activity. Fetches ONLY employees with Hosted AI enabled; manual sync.",
   },
+  cowork_transcripts: {
+    name: "Claude Cowork transcripts", keyLabel: "Compliance Access key", placeholder: "sk-ant-api01-…",
+    help: "⚠️ Requires a Claude ENTERPRISE plan + a Compliance Access key with read:compliance_user_data. Pulls Cowork session TRANSCRIPTS (prompts + responses) → stored redacted + encrypted under PII/DLP → Forensic review. OFF until enabled on the PII/DLP page; fetches ONLY employees with Hosted AI enabled (excluded users like the CEO are never fetched); manual sync.",
+  },
   claude_code_analytics: {
     name: "Claude Code analytics", keyLabel: "Anthropic Admin API key", placeholder: "sk-ant-admin01-…",
     help: "Admin key (Anthropic Console → Admin keys). Pulls daily Claude Code productivity metrics → appears in Claude Code. Stores ONLY employees with Hosted AI enabled.",
@@ -132,6 +136,7 @@ export default function ConnectorsPage() {
                   <option value="claude_code_analytics">Claude Code — analytics</option>
                   {enterprise && <option value="enterprise_analytics">Claude Enterprise — adoption</option>}
                   {enterprise && <option value="compliance_anthropic">Claude — activity / Compliance</option>}
+                  {enterprise && <option value="cowork_transcripts">Claude Cowork — transcripts</option>}
                 </Select>
               </div>
               <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="h-9" /></div>
@@ -141,7 +146,7 @@ export default function ConnectorsPage() {
             {!enterprise && <p className="text-xs text-muted-foreground">Enterprise connectors (Adoption, Compliance/Activity) are hidden on the Team plan. An admin can switch the tenant to Enterprise on the <Link href="/dashboard/team" className="underline">Team</Link> page once your org is upgraded.</p>}
             <div className="flex items-center gap-2 border-t pt-3">
               <Button type="submit" size="sm" disabled={adding || !form.apiKey.trim()}><Plus className="h-4 w-4" /> {adding ? "Adding…" : "Add connector"}</Button>
-              {(() => { const dest = form.type === "compliance_anthropic" ? { href: "/dashboard/activity", label: "Activity" } : form.type === "claude_code_analytics" ? { href: "/dashboard/cc-analytics", label: "Claude Code" } : form.type === "enterprise_analytics" ? { href: "/dashboard/adoption", label: "Adoption" } : { href: "/dashboard/usage", label: "Usage & cost" };
+              {(() => { const dest = form.type === "compliance_anthropic" ? { href: "/dashboard/activity", label: "Activity" } : form.type === "cowork_transcripts" ? { href: "/dashboard/dlp/bodies", label: "Forensic review" } : form.type === "claude_code_analytics" ? { href: "/dashboard/cc-analytics", label: "Claude Code" } : form.type === "enterprise_analytics" ? { href: "/dashboard/adoption", label: "Adoption" } : { href: "/dashboard/usage", label: "Usage & cost" };
                 return <Link href={dest.href} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">View {dest.label} <ArrowRight className="h-3.5 w-3.5" /></Link>; })()}
             </div>
           </form>
