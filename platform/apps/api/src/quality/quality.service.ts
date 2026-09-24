@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { QueryTypes } from "sequelize";
 import { AssetUsageEvent, QualityScore, Org, User } from "../models";
@@ -102,10 +102,14 @@ function finalizeLb<T extends { sessions: number; clean: number; denials: number
       avgDenials: r.sessions ? Number((r.denials / r.sessions).toFixed(2)) : 0,
       avgErrors: r.sessions ? Number((r.errors / r.sessions).toFixed(2)) : 0,
     }))
-    .sort((a, b) => {
-      // Worst first: lowest score leads (a null score — no sessions — sorts last), then most sessions.
+    .sort((a: any, b: any) => {
+      // Worst first: lowest score leads (a null score — no sessions — sorts last), then most sessions,
+      // then label as a STABLE tiebreaker so equal rows have a deterministic order (Postgres row order is
+      // otherwise arbitrary — a flaky leaderboard for both the UI and tests).
       const sa = a.score == null ? 101 : a.score, sb = b.score == null ? 101 : b.score;
-      return sa !== sb ? sa - sb : b.sessions - a.sessions;
+      if (sa !== sb) return sa - sb;
+      if (a.sessions !== b.sessions) return b.sessions - a.sessions;
+      return String(a.label).localeCompare(String(b.label));
     });
 }
 
@@ -152,6 +156,8 @@ export class QualityService {
     @InjectModel(User) private readonly users: typeof User,
     private readonly dlp: DlpService,
   ) {}
+
+  private readonly logger = new Logger(QualityService.name);
 
   private get db() {
     return this.assetUsage.sequelize!;
@@ -307,6 +313,7 @@ export class QualityService {
     const sample = Math.min(1, Math.max(0, pol.sampleRate));
 
     let judged = 0;
+    let lastError = ""; // surfaced only if NOTHING judged — so a TypeSafe outage / bad key is actionable, not a silent judged:0
     for (let i = 0; i < (list.rows || []).length; i++) {
       // Deterministic sampling by index (no RNG) so a sampleRate<1 still covers a stable subset.
       if (sample < 1 && (i + 1) / (list.rows as any[]).length > sample) continue;
@@ -334,8 +341,15 @@ export class QualityService {
           expiresAt: pol.retentionDays ? new Date(Date.now() + pol.retentionDays * 86400000) : null,
         });
         judged++;
-      } catch { /* best-effort: one bad session never blocks the batch */ }
+      } catch (e: any) {
+        // Best-effort: one bad session never blocks the batch — but record why (§4: diagnosable from logs).
+        lastError = String(e?.message || "judge failed").slice(0, 200);
+        this.logger.debug(`judge session failed org=${orgId} session=${sid}: ${lastError}`);
+      }
     }
+    // If not a single session was judged but sessions errored, surface an actionable reason (e.g.
+    // "error: HTTP 401" = bad key, "HTTP 500" = TypeSafe down) instead of a silent, undiagnosable judged:0.
+    if (judged === 0 && lastError) return { judged: 0, skipped: `error: ${lastError}` };
     return { judged, skipped: (list.rows || []).length - judged };
   }
 
@@ -445,9 +459,13 @@ export class QualityService {
   // Per-user session-health aggregates (deterministic, zero-egress). Attributed by user_id across the
   // three session tables; `emails` (team scope) narrows to a member set (null = whole org).
   private async leaderboardRows(orgId: string, since: string, emails: string[] | null): Promise<any[]> {
-    // `emails` (team scope) narrows to a member set. Sequelize expands an array replacement as an IN-list
-    // (an empty set renders as IN (NULL) → matches nobody, the correct fail-closed result for an empty team).
-    const emailFilter = emails ? "AND u.email IN (:emails)" : "";
+    // Team scope: emails === null → whole org (admin, no team filter). A NON-null but EMPTY set is a real,
+    // member-less team — it must match NOBODY (fail-closed), so short-circuit before touching SQL (an
+    // `IN ()` would otherwise be a Postgres syntax error). Non-empty → a real WHERE row filter. This filter
+    // MUST be a WHERE, not appended after the LEFT JOINs: a predicate in the err/den LEFT JOIN ON clause
+    // only gates whether the optional row matches and never removes a preserved (in-scope) user row.
+    if (emails && emails.length === 0) return [];
+    const emailFilter = emails ? "WHERE u.email IN (:emails)" : "";
     return (await this.db.query(
       `WITH sess AS (
          SELECT user_id, session_id FROM approvals         WHERE org_id=:org AND created_at>=:since AND session_id IS NOT NULL AND session_id<>'' AND user_id IS NOT NULL
