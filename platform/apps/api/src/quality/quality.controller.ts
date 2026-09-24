@@ -98,4 +98,12 @@ export class QualityController {
   runAll(@Req() req: any, @Body() b: any) {
     return this.quality.runAll(this.orgId(req, b?.org), { days: Number(b?.days) || 30 });
   }
+
+  // Exec-facing ROI/value summary — real governance + quality counts, a session-health trend vs the prior
+  // window, and a DIRECTIONAL hours-saved estimate. Deterministic; org-scoped. Complements usage/roi
+  // (cost/productivity) with the risk + quality story. Org-admin.
+  @Get("quality/roi")
+  roi(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
+    return this.quality.roi(this.orgId(req, org), { days: Number(days) || 30 });
+  }
 }

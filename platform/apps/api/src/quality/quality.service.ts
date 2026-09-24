@@ -7,6 +7,7 @@ import { DlpService } from "../dlp/dlp.service";
 import { Evaluator, SESSION_QUALITY_RUBRIC } from "./evaluator";
 import { JevEvaluator } from "./jev.evaluator";
 import { GithubConfig, FetchLike, collectRepo, scorePr, tallyReviewers, finalizeReviewer } from "./github.poller";
+import { buildRoi, RoiAssumptions, RoiCounts } from "./roi";
 
 // One derived quality judgement to persist. Produced by any evaluator (rule / LLM-judge / human) — the
 // rule scorer below is the first caller; the Jev per-session judge (Phase 1b) and the GitHub PR scorer
@@ -466,6 +467,77 @@ export class QualityService {
     try { out.judge = await this.judgeSessions(orgId, { days }); } catch (e: any) { out.errors.push(`judge: ${String(e?.message || e).slice(0, 200)}`); this.logger.debug(`runAll judge failed org=${orgId}: ${String(e?.message || e)}`); }
     try { out.github = await this.syncGithubScores(orgId, { days }); } catch (e: any) { out.errors.push(`github: ${String(e?.message || e).slice(0, 200)}`); this.logger.debug(`runAll github failed org=${orgId}: ${String(e?.message || e)}`); }
     return out;
+  }
+
+  // ── ROI / value (exec-facing) ───────────────────────────────────────────────────────────────────
+  // Deterministic governance + quality counts for ONE window [since, until). All org-scoped; mirrors the
+  // existing posture()/leaderboard aggregates. Feeds the pure buildRoi transform. The detections and
+  // security_findings tables are core models (always present), so their counts are real 0s, not null.
+  private async roiCounts(orgId: string, since: string, until: string): Promise<RoiCounts> {
+    const repl = { org: orgId, since, until };
+    // Session health: distinct sessions, how many ran clean (0 denials AND 0 errors), how many hit ≥1 error.
+    const [health] = (await this.db.query(
+      `WITH sess AS (
+         SELECT session_id FROM approvals         WHERE org_id=:org AND created_at>=:since AND created_at< :until AND session_id IS NOT NULL AND session_id<>''
+         UNION SELECT session_id FROM tool_outcomes      WHERE org_id=:org AND ts        >=:since AND ts        < :until AND session_id IS NOT NULL AND session_id<>''
+         UNION SELECT session_id FROM asset_usage_events WHERE org_id=:org AND ts        >=:since AND ts        < :until AND session_id IS NOT NULL AND session_id<>''
+       ),
+       den AS (SELECT session_id, count(*) n FROM approvals     WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='deny' AND session_id IS NOT NULL AND session_id<>'' GROUP BY session_id),
+       err AS (SELECT session_id, count(*) n FROM tool_outcomes WHERE org_id=:org AND ts        >=:since AND ts        < :until                    AND session_id IS NOT NULL AND session_id<>'' GROUP BY session_id)
+       SELECT count(*) AS sessions,
+              count(*) FILTER (WHERE COALESCE(den.n,0)=0 AND COALESCE(err.n,0)=0) AS clean,
+              count(*) FILTER (WHERE COALESCE(err.n,0)>0)                          AS error_sessions
+       FROM sess s LEFT JOIN den USING (session_id) LEFT JOIN err USING (session_id)`,
+      { replacements: repl, type: QueryTypes.SELECT },
+    )) as any[];
+    // Governance scalars: risky actions blocked (deny) / escalated to a human (ask); DLP detections
+    // (SUM of per-row match counts) split into ALL caught vs the AUTO-REDACTED subset (mask/redact/
+    // tokenize/block — a 'logged' detection is report-only, not auto-handled); threat findings (injection+mcp).
+    const [gov] = (await this.db.query(
+      `SELECT
+         (SELECT count(*)               FROM approvals        WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='deny') AS denied,
+         (SELECT count(*)               FROM approvals        WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='ask')  AS escalated,
+         (SELECT COALESCE(SUM(count),0)  FROM detections       WHERE org_id=:org AND ts        >=:since AND ts        < :until)                   AS dlp_detections,
+         (SELECT COALESCE(SUM(count),0)  FROM detections       WHERE org_id=:org AND ts        >=:since AND ts        < :until
+                                              AND lower(action) IN ('mask','masked','redact','tokenize','block','blocked'))                       AS dlp_redactions,
+         (SELECT count(*)               FROM security_findings WHERE org_id=:org AND ts        >=:since AND ts        < :until)                   AS threats`,
+      { replacements: repl, type: QueryTypes.SELECT },
+    )) as any[];
+    // PR review coverage from the Phase-2 scores (latest per PR in the window).
+    const [pr] = (await this.db.query(
+      `WITH latest AS (
+         SELECT DISTINCT ON (subject_id) subject_id, evidence FROM quality_scores
+         WHERE org_id=:org AND subject_type='pr' AND ts>=:since AND ts< :until
+         ORDER BY subject_id, ts DESC
+       )
+       SELECT count(*) AS prs,
+              count(*) FILTER (WHERE (evidence->>'reviewed')::boolean)           AS reviewed,
+              count(*) FILTER (WHERE (evidence->>'coderabbitReviewed')::boolean)  AS coderabbit
+       FROM latest`,
+      { replacements: repl, type: QueryTypes.SELECT },
+    )) as any[];
+    const n = (x: any) => Number(x) || 0;
+    return {
+      sessions: n(health?.sessions), cleanSessions: n(health?.clean), errorSessions: n(health?.error_sessions),
+      deniedActions: n(gov?.denied), escalatedActions: n(gov?.escalated),
+      dlpDetections: n(gov?.dlp_detections), dlpRedactions: n(gov?.dlp_redactions), threats: n(gov?.threats),
+      prs: n(pr?.prs), reviewedPrs: n(pr?.reviewed), coderabbitPrs: n(pr?.coderabbit),
+    };
+  }
+
+  // Exec-facing ROI/value summary: real governance + quality counts for the window, a session-health trend
+  // vs the PRIOR equal window, and a DIRECTIONAL hours-saved estimate (real counts × explicit assumptions).
+  // Deterministic, zero-egress, org-scoped. Complements usage/roi (cost/productivity) with the risk+quality story.
+  async roi(orgId: string, opts: { days?: number; assumptions?: Partial<RoiAssumptions> } = {}) {
+    const days = Math.min(365, Math.max(1, Number(opts.days) || 30));
+    const now = Date.now();
+    const since = new Date(now - days * 86400000).toISOString();
+    const prevSince = new Date(now - 2 * days * 86400000).toISOString();
+    const [cur, prev] = await Promise.all([
+      this.roiCounts(orgId, since, new Date(now).toISOString()),
+      this.roiCounts(orgId, prevSince, since),
+    ]);
+    return buildRoi({ days, since }, cur, prev, opts.assumptions as RoiAssumptions);
   }
 
   // ── Phase 3 surfacing — team-lead leaderboard + per-person Coach ────────────────────────────────
