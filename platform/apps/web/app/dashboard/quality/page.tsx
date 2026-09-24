@@ -94,13 +94,24 @@ export default function QualityPage() {
   const [sessMin, setSessMin] = useState(0);
   const [sessSort, setSessSort] = useState<"worst" | "best" | "recent">("worst");
   const [sessTrend, setSessTrend] = useState<Record<string, ScoreRow[]>>({});
+  const [sessErr, setSessErr] = useState<Record<string, boolean>>({});
   // Leaderboard drill-down: filter the session table to one developer and scroll to it.
   const showDevSessions = (email: string) => { setSessDev(email); setSessMin(0); setTimeout(() => document.getElementById("session-quality")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); };
-  // Open a session row and lazily load its full score history (append-only → the trend across re-judges).
+  // Fetch one session's full append-only history into the trend cache (marks an error on failure).
+  const fetchTrend = (sid: string) => apiJson<ScoreRow[]>(`/quality/scores?subjectType=session&subjectId=${encodeURIComponent(sid)}&limit=50`)
+    .then((rows) => setSessTrend((t) => ({ ...t, [sid]: rows })))
+    .catch(() => setSessErr((e) => ({ ...e, [sid]: true })));
+  // Open a session row and lazily load its score history (append-only → the trend across re-judges).
   const openSession = (sid: string, key: string) => {
     const opening = !expanded.has(key);
     toggleRow(key);
-    if (opening && !sessTrend[sid]) apiJson<ScoreRow[]>(`/quality/scores?subjectType=session&subjectId=${encodeURIComponent(sid)}&limit=50`).then((rows) => setSessTrend((t) => ({ ...t, [sid]: rows }))).catch(() => {});
+    if (opening && !sessTrend[sid]) { setSessErr((e) => { const n = { ...e }; delete n[sid]; return n; }); fetchTrend(sid); }
+  };
+  // After a re-judge the history changed — drop the cache and refresh any rows the user has open in place.
+  const refreshSessionTrends = () => {
+    const openSids = Array.from(expanded).filter((k) => k.startsWith("sess:")).map((k) => k.slice(5));
+    setSessTrend({}); setSessErr({});
+    openSids.forEach(fetchTrend);
   };
   // Phase 3 surfacing: per-person Coach (self) + team-lead Leaderboard (manager-scoped; 403 for others → hidden).
   type Nudge = { id: string; severity: "info" | "warn" | "good"; title: string; detail: string };
@@ -147,7 +158,7 @@ export default function QualityPage() {
   }
   async function runJudge() {
     setSavingP(true); setErr(""); setJudgeMsg("Running…");
-    try { const r = await apiJson<{ judged: number; skipped: string | number }>("/quality/judge", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setJudgeMsg(`Judged ${r.judged} session(s)${r.skipped ? ` (skipped ${r.skipped})` : ""}.`); loadScoreboards(); }
+    try { const r = await apiJson<{ judged: number; skipped: string | number }>("/quality/judge", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setJudgeMsg(`Judged ${r.judged} session(s)${r.skipped ? ` (skipped ${r.skipped})` : ""}.`); loadScoreboards(); refreshSessionTrends(); }
     catch (e: any) { setErr(e.message); setJudgeMsg(""); } finally { setSavingP(false); }
   }
   async function saveGh(patch: Record<string, unknown>) {
@@ -391,6 +402,8 @@ export default function QualityPage() {
                             </div>
                           ) : sessTrend[s.subjectId] ? (
                             <div className="mt-2 text-xs text-muted-foreground">Judged once — re-run the judge to build a trend.</div>
+                          ) : sessErr[s.subjectId] ? (
+                            <div className="mt-2 text-xs text-warning">Couldn&apos;t load history — reopen the row to retry.</div>
                           ) : (
                             <div className="mt-2 text-xs text-muted-foreground">Loading history…</div>
                           )}

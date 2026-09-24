@@ -18,7 +18,7 @@ const OVERVIEW = {
   agentAcceptance: { available: false },
 };
 
-async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[]; sessionHistory?: any[]; prScores?: any[]; gh?: any; leaderboard?: any[] } = {}) {
+async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[]; sessionHistory?: any[]; sessionHistoryFail?: boolean; prScores?: any[]; gh?: any; leaderboard?: any[] } = {}) {
   const policy = { ...BASE_POLICY, ...(opts.policy || {}) };
   const gh = { ...GH, ...(opts.gh || {}) };
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
@@ -41,7 +41,10 @@ async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any)
     if (url.includes("/quality/coach")) return ok({ subject: "admin", sessions: 0, score: null, avgDenials: 0, avgErrors: 0, aiQuality: null, nudges: [] });
     if (url.includes("/quality/leaderboard")) return ok({ window: OVERVIEW.window, groupBy: "user", rows: opts.leaderboard || [] });
     if (url.includes("/quality/scores")) {
-      if (url.includes("subjectType=session")) return ok(url.includes("subjectId=") ? (opts.sessionHistory || []) : (opts.sessionScores || []));
+      if (url.includes("subjectType=session")) {
+        if (url.includes("subjectId=")) return opts.sessionHistoryFail ? ok({ error: "boom" }, 500) : ok(opts.sessionHistory || []);
+        return ok(opts.sessionScores || []);
+      }
       if (url.includes("subjectType=pr")) return ok(opts.prScores || []);
       return ok([]);
     }
@@ -115,6 +118,17 @@ test.describe("Quality judge provider + endpoint", () => {
     await page.goto("/dashboard/quality");
     await page.locator("tr", { hasText: "sess-abc" }).first().click();
     await expect(page.getByText(/Score trend across re-judges/i)).toBeVisible();
+  });
+
+  test("a failed history fetch shows a retry message, not a permanent spinner", async ({ page }) => {
+    await mount(page, {
+      sessionScores: [{ subjectId: "sess-abc", value: 85, confidence: 0.9, evaluator: "jev:systemone", evidence: { turns: 6, employee: "dev@x.test" }, ts: "" }],
+      sessionHistoryFail: true,
+    });
+    await page.goto("/dashboard/quality");
+    await page.locator("tr", { hasText: "sess-abc" }).first().click();
+    await expect(page.getByText(/Couldn't load history/i)).toBeVisible();
+    await expect(page.getByText(/Loading history/i)).toHaveCount(0);
   });
 
   test("clicking a leaderboard developer filters the session table to their sessions", async ({ page }) => {
