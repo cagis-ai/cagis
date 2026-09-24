@@ -1,8 +1,11 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { QueryTypes } from "sequelize";
-import { AssetUsageEvent, QualityScore } from "../models";
-import { generateId } from "../common/crypto";
+import { AssetUsageEvent, QualityScore, Org } from "../models";
+import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
+import { DlpService } from "../dlp/dlp.service";
+import { Evaluator, SESSION_QUALITY_RUBRIC } from "./evaluator";
+import { JevEvaluator } from "./jev.evaluator";
 
 // One derived quality judgement to persist. Produced by any evaluator (rule / LLM-judge / human) — the
 // rule scorer below is the first caller; the Jev per-session judge (Phase 1b) and the GitHub PR scorer
@@ -89,6 +92,8 @@ export class QualityService {
   constructor(
     @InjectModel(AssetUsageEvent) private readonly assetUsage: typeof AssetUsageEvent,
     @InjectModel(QualityScore) private readonly scores: typeof QualityScore,
+    @InjectModel(Org) private readonly orgs: typeof Org,
+    private readonly dlp: DlpService,
   ) {}
 
   private get db() {
@@ -184,6 +189,97 @@ export class QualityService {
     }
     const rows = (await this.db.query(sql, { replacements: where, type: QueryTypes.SELECT })) as any[];
     return rows.map((r) => ({ ...r, value: r.value == null ? null : Number(r.value), confidence: r.confidence == null ? null : Number(r.confidence) }));
+  }
+
+  // ---- Phase 1b: Jev/TypeSafe LLM-judge over REDACTED transcripts (opt-in, OFF by default) ----
+
+  // Org config for the judge. The API key is WRITE-ONLY — never returned (only `hasKey`). Contracted
+  // directly with TypeSafe under a DPA; scores redacted transcripts only.
+  async getQualityPolicy(orgId: string): Promise<{ enabled: boolean; endpoint: string; sampleRate: number; retentionDays: number; hasKey: boolean }> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.qualityPolicy as any) || {};
+    return {
+      enabled: p.enabled === true,
+      endpoint: typeof p.endpoint === "string" ? p.endpoint : "",
+      sampleRate: p.sampleRate != null ? Math.min(1, Math.max(0, Number(p.sampleRate))) : 1,
+      retentionDays: Number(p.retentionDays) || 0,
+      hasKey: !!p.apiKeyEnc,
+    };
+  }
+
+  async setQualityPolicy(orgId: string, p: { enabled?: boolean; endpoint?: string; apiKey?: string; sampleRate?: number; retentionDays?: number }) {
+    const org = await this.orgs.findByPk(orgId);
+    const next: any = { ...((org?.qualityPolicy as any) || {}) };
+    if (p?.enabled !== undefined) next.enabled = !!p.enabled;
+    if (p?.endpoint !== undefined) {
+      const url = String(p.endpoint || "").trim();
+      if (url && !/^https:\/\//i.test(url)) throw new BadRequestException("endpoint must be an https:// URL");
+      next.endpoint = url;
+    }
+    if (p?.apiKey) next.apiKeyEnc = encryptSecret(String(p.apiKey)); // store encrypted; never round-tripped
+    if (p?.sampleRate !== undefined) next.sampleRate = Math.min(1, Math.max(0, Number(p.sampleRate) || 0));
+    if (p?.retentionDays !== undefined) next.retentionDays = Math.min(365, Math.max(0, Number(p.retentionDays) || 0));
+    await this.orgs.update({ qualityPolicy: next }, { where: { id: orgId } });
+    return this.getQualityPolicy(orgId);
+  }
+
+  // Build the configured Jev evaluator from the org policy (decrypts the key). Null when not enabled/keyed.
+  private async evaluatorFromPolicy(orgId: string): Promise<Evaluator | null> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.qualityPolicy as any) || {};
+    if (p.enabled !== true || !p.endpoint || !p.apiKeyEnc) return null;
+    let apiKey = "";
+    try { apiKey = decryptSecret(p.apiKeyEnc); } catch { return null; }
+    return new JevEvaluator({ endpoint: String(p.endpoint), apiKey });
+  }
+
+  // Judge recent REDACTED sessions for overall quality and persist one session score each. Opt-in (policy
+  // .enabled); the transcripts only exist for users whose forensic/hosted-visibility capture was on, so the
+  // judge inherits that per-user gating. `evaluator` can be injected (tests); otherwise the org's Jev config
+  // is used. Fail-safe: a session that can't be judged is skipped, never blocks the rest.
+  async judgeSessions(orgId: string, opts: { days?: number; limit?: number } = {}, evaluator?: Evaluator): Promise<{ judged: number; skipped: string | number }> {
+    const pol = await this.getQualityPolicy(orgId);
+    if (!pol.enabled) return { judged: 0, skipped: "disabled" };
+    const ev = evaluator || (await this.evaluatorFromPolicy(orgId));
+    if (!ev) return { judged: 0, skipped: "not-configured" };
+
+    const days = Math.min(365, Math.max(1, Number(opts.days) || 30));
+    const from = new Date(Date.now() - days * 86400000).toISOString();
+    const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
+    const list = await this.dlp.listSessions(orgId, { from, pageSize: limit });
+    const sample = Math.min(1, Math.max(0, pol.sampleRate));
+
+    let judged = 0;
+    for (let i = 0; i < (list.rows || []).length; i++) {
+      // Deterministic sampling by index (no RNG) so a sampleRate<1 still covers a stable subset.
+      if (sample < 1 && (i + 1) / (list.rows as any[]).length > sample) continue;
+      const s: any = list.rows[i];
+      const sid = s?.sessionId;
+      if (!sid) continue;
+      try {
+        const thread = await this.dlp.getSessionThread(orgId, sid, { withBodies: true });
+        const text = (thread.turns || []).map((t: any) => `${t.surface || "turn"}: ${t.body || ""}`).join("\n").slice(0, 200_000);
+        if (!text.trim()) continue;
+        const r = await ev.evaluate(text, SESSION_QUALITY_RUBRIC);
+        await this.record(orgId, {
+          subjectType: "session",
+          subjectId: sid,
+          sessionId: sid,
+          scoreType: SESSION_QUALITY_RUBRIC.scoreType,
+          value: r.value,
+          valueText: r.valueText,
+          confidence: r.confidence,
+          rubricId: SESSION_QUALITY_RUBRIC.id,
+          rubricVersion: SESSION_QUALITY_RUBRIC.version,
+          rationale: r.rationale, // null for Jev (no prose) — never model content
+          evaluator: r.evaluator,
+          evidence: { turns: (thread.turns || []).length, employee: s?.employee || null },
+          expiresAt: pol.retentionDays ? new Date(Date.now() + pol.retentionDays * 86400000) : null,
+        });
+        judged++;
+      } catch { /* best-effort: one bad session never blocks the batch */ }
+    }
+    return { judged, skipped: (list.rows || []).length - judged };
   }
 
   // Org-scoped quality overview over the last `days` (clamped 1..365). Deterministic; read-only.

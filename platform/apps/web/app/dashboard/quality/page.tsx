@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, Gauge, ShieldCheck, AlertTriangle, ThumbsUp } from "lucide-react";
+import { RefreshCw, Gauge, ShieldCheck, AlertTriangle, ThumbsUp, Sparkles, Play } from "lucide-react";
 
 type Asset = { kind: string; name: string; sessions: number; errorSessions: number; errorRate: number; score: number };
 type Overview = {
@@ -28,6 +29,12 @@ export default function QualityPage() {
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+  // Jev/TypeSafe LLM-judge config (opt-in). The API key is write-only — the server returns only hasKey.
+  type Policy = { enabled: boolean; endpoint: string; sampleRate: number; retentionDays: number; hasKey: boolean };
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [keyInput, setKeyInput] = useState("");
+  const [savingP, setSavingP] = useState(false);
+  const [judgeMsg, setJudgeMsg] = useState("");
 
   function load() {
     setLoading(true); setErr("");
@@ -37,6 +44,18 @@ export default function QualityPage() {
       .finally(() => setLoading(false));
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [days]);
+  useEffect(() => { apiJson<Policy>("/quality/policy").then(setPolicy).catch(() => setPolicy(null)); }, []);
+
+  async function savePolicy(patch: Record<string, unknown>) {
+    setSavingP(true); setErr(""); setJudgeMsg("");
+    try { const p = await apiJson<Policy>("/quality/policy", { method: "PUT", body: JSON.stringify(patch) }); setPolicy(p); if ("apiKey" in patch) setKeyInput(""); }
+    catch (e: any) { setErr(e.message); } finally { setSavingP(false); }
+  }
+  async function runJudge() {
+    setSavingP(true); setErr(""); setJudgeMsg("Running…");
+    try { const r = await apiJson<{ judged: number; skipped: string | number }>("/quality/judge", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setJudgeMsg(`Judged ${r.judged} session(s)${r.skipped ? ` (skipped ${r.skipped})` : ""}.`); }
+    catch (e: any) { setErr(e.message); setJudgeMsg(""); } finally { setSavingP(false); }
+  }
 
   const sh = data?.sessionHealth;
   const acc = data?.agentAcceptance;
@@ -82,6 +101,46 @@ export default function QualityPage() {
           sub={acc && acc.available ? `${acc.accepted} accepted / ${acc.rejected} rejected` : "needs Claude Code analytics"}
         />
       </div>
+
+      {/* Jev/TypeSafe LLM-judge (opt-in) — scores REDACTED session transcripts for overall quality. Off by
+          default; contracted directly with TypeSafe under a DPA. The API key is write-only (never returned). */}
+      {policy && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4" /> Quality judge (Jev / TypeSafe)</CardTitle>
+            <CardDescription>
+              Optionally score <strong>redacted</strong> session transcripts for overall quality with TypeSafe&apos;s calibrated
+              model (contract directly under a DPA — not the reseller). <strong>Off by default.</strong> Only sessions already
+              retained in Forensic review are judged; Jev returns a number + confidence, never prose.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-4">
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Judge
+                <Select aria-label="Quality judge" value={policy.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => savePolicy({ enabled: e.target.value === "on" })} className="h-9">
+                  <option value="off">Off</option>
+                  <option value="on">On</option>
+                </Select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground sm:col-span-2">TypeSafe endpoint (https)
+                <Input value={policy.endpoint} disabled={savingP} placeholder="https://api.typesafe.ai/v1/systemone" onChange={(e) => setPolicy({ ...policy, endpoint: e.target.value })} onBlur={(e) => { if (e.target.value !== policy.endpoint) savePolicy({ endpoint: e.target.value }); }} className="h-9 font-mono" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Sample rate
+                <Input type="number" min={0} max={1} step={0.1} value={policy.sampleRate} disabled={savingP} onChange={(e) => setPolicy({ ...policy, sampleRate: Number(e.target.value) })} onBlur={(e) => { const v = Number(e.target.value); if (v !== policy.sampleRate) savePolicy({ sampleRate: v }); }} className="h-9" />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">API key {policy.hasKey && <span className="font-normal text-success">(set)</span>}
+                <Input type="password" value={keyInput} disabled={savingP} placeholder={policy.hasKey ? "•••••••• (leave blank to keep)" : "sk-ant-api01-…"} onChange={(e) => setKeyInput(e.target.value)} className="h-9 font-mono" />
+              </label>
+              <Button size="sm" variant="outline" disabled={savingP || !keyInput.trim()} onClick={() => savePolicy({ apiKey: keyInput.trim() })}>Save key</Button>
+              <Button size="sm" disabled={savingP || !policy.enabled} onClick={runJudge}><Play className="h-4 w-4" /> Run judge</Button>
+              {judgeMsg && <span className="text-sm text-muted-foreground self-center">{judgeMsg}</span>}
+            </div>
+            <p className="text-xs text-amber-700">Enabling sends redacted transcript text to TypeSafe for scoring — ensure your DPA is in place. Per-user capture still follows Forensic review / Hosted-AI settings.</p>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

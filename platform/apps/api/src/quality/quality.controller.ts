@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { QualityService } from "./quality.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
@@ -34,5 +34,24 @@ export class QualityController {
   @Post("quality/rescore")
   rescore(@Req() req: any, @Body() b: any) {
     return this.quality.rescore(this.orgId(req, b?.org), Number(b?.days) || 30);
+  }
+
+  // Jev/TypeSafe LLM-judge config (org-admin). GET returns the config with the API key REDACTED (hasKey
+  // only). PUT sets enable/endpoint/apiKey(write-only)/sampleRate/retentionDays. OFF by default.
+  @Get("quality/policy")
+  getPolicy(@Req() req: any, @Query("org") org?: string) {
+    return this.quality.getQualityPolicy(this.orgId(req, org));
+  }
+
+  @Put("quality/policy")
+  setPolicy(@Req() req: any, @Body() b: any) {
+    return this.quality.setQualityPolicy(this.orgId(req, b?.org), b || {});
+  }
+
+  // Run the Jev judge over recent REDACTED sessions and persist a session-quality score each. Opt-in;
+  // no-op with {skipped:"disabled"} until configured + enabled. Manual trigger. Org-admin.
+  @Post("quality/judge")
+  judge(@Req() req: any, @Body() b: any) {
+    return this.quality.judgeSessions(this.orgId(req, b?.org), { days: Number(b?.days) || 30, limit: Number(b?.limit) || 50 });
   }
 }
