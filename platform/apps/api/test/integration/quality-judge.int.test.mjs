@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { startTestApp, seedOrgAdmin, api, token } from "../helpers/harness.mjs";
 import { QualityService } from "../../dist/quality/quality.service.js";
 import { DlpService } from "../../dist/dlp/dlp.service.js";
+import { DETECTORS } from "../../dist/dlp/detectors.js";
 
 let ctx;
 before(async () => {
@@ -89,4 +90,20 @@ test("when the judge errors on every session, the result is an actionable skip r
   const res = await quality.judgeSessions(orgId, { days: 30 }, throwing);
   assert.equal(res.judged, 0);
   assert.match(String(res.skipped), /error: HTTP 401/, "the failure is surfaced, not swallowed into a bare count");
+});
+
+test("the transcript the judge sends to Jev has PII + secrets fully TOKENIZED — no raw value or fragment egresses", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const dlp = ctx.app.get(DlpService);
+  // Capture a body with real PII + a secret, using the built-in detector set (as production does).
+  await dlp.storeBody(orgId, "dev@x.test", "transcript:request",
+    "email the report to john.smith@acme.com and use key sk-abcdef0123456789XY", [], DETECTORS, 30, "sessPII:m1", "sessPII");
+  // The judge assembles its Jev payload from exactly this — getSessionThread(withBodies).
+  const thread = await dlp.getSessionThread(orgId, "sessPII", { withBodies: true });
+  const egress = (thread.turns || []).map((t) => t.body || "").join("\n");
+  assert.ok(!egress.includes("john.smith@acme.com"), "raw email never leaves");
+  assert.ok(!egress.includes("john"), "not even a partial-mask PII fragment leaves");
+  assert.ok(!egress.includes("sk-abcdef0123456789XY"), "raw secret never leaves");
+  assert.ok(!egress.includes("***"), "no partial mask — PII is tokenized, not masked");
+  assert.match(egress, /CGS_[0-9a-f]{10}/, "PII + secret are stable CGS_ tokens");
 });

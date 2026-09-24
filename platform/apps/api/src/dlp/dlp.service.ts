@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { Detection, Org, AuditBody } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
-import { DETECTORS, scanText, scanWith, redactForStorage, compileEmailAllowlist, EmailAllow } from "./detectors";
+import { DETECTORS, scanText, scanWith, redactForStorage, redactForLLM, compileEmailAllowlist, EmailAllow } from "./detectors";
 import { compileSafe } from "./threats";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { Op, fn, col } from "sequelize";
@@ -55,7 +55,11 @@ export class DlpService {
       ts: now,
       surface,
       form: "redacted",
-      bodyEncrypted: encryptSecret(redactForStorage(rawText, dets)),
+      // Store the body fully TOKENIZED (secrets + PII → CGS_ tokens), not partial-masked: this is the single
+      // choke point for anything that later leaves the box — the Jev/TypeSafe judge reads this exact body — so
+      // no PII value (not even a first-4/last-2 fragment) can egress. Detection-row samples keep the partial
+      // mask (redactedSample) for operator confirmation.
+      bodyEncrypted: encryptSecret(redactForLLM(rawText, dets)),
       detections: hits,
       sessionId: sessionId || null,
       extId: extId || null,
