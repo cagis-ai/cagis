@@ -1,13 +1,15 @@
 import { test, expect, type Page } from "@playwright/test";
 
-// e2e regression — the Quality judge config card on /dashboard/quality. The endpoint (and sample-rate)
-// fields must PERSIST on blur. A prior bug guarded the onBlur save with `e.target.value !== policy.endpoint`
-// while onChange had already updated policy.endpoint, so the guard was always false and the endpoint was
-// NEVER saved — leaving the server with an empty endpoint and the judge returning "not-configured" despite
-// the panel showing the value. This test types the endpoint, blurs, and asserts the PUT actually fires with it.
+// e2e — the Quality judge config card on /dashboard/quality. Covers: the provider preset (direct vs
+// jev-ai.pro reseller vs custom) that fills the correct endpoint URL, the reseller no-DPA warning, that a
+// custom endpoint PERSISTS on blur (the original onBlur-guard regression), and the self-heal that repairs a
+// legacy {enabled:true, endpoint:""} org on load (persisting the derived preset so Run judge works).
+
+const DIRECT = "https://api.typesafe.ai/v1/systemone";
+const RESELLER = "https://jev-ai.pro/api/v1/systemone";
 
 const ME = { username: "admin", role: "tenant_admin", plan: "enterprise", leadsTeams: false, leadsTeamIds: [] };
-const POLICY = { enabled: true, endpoint: "", sampleRate: 1, retentionDays: 0, hasKey: true };
+const BASE_POLICY = { enabled: false, endpoint: "", sampleRate: 1, retentionDays: 0, hasKey: true };
 const GH = { enabled: false, baseUrl: "https://api.github.com", repos: [], lookbackDays: 30, hasToken: false };
 const OVERVIEW = {
   window: { days: 30, since: "" },
@@ -16,7 +18,8 @@ const OVERVIEW = {
   agentAcceptance: { available: false },
 };
 
-async function mount(page: Page, onPolicyPut?: (sent: any) => void) {
+async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void } = {}) {
+  const policy = { ...BASE_POLICY, ...(opts.policy || {}) };
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
   await page.route(/127\.0\.0\.1:8091\//, (r) => {
     const url = r.request().url();
@@ -27,10 +30,10 @@ async function mount(page: Page, onPolicyPut?: (sent: any) => void) {
     if (url.includes("/quality/policy")) {
       if (method === "PUT") {
         const sent = JSON.parse(r.request().postData() || "{}");
-        onPolicyPut?.(sent);
-        return ok({ ...POLICY, ...sent, endpoint: sent.endpoint ?? POLICY.endpoint }); // echo the saved patch
+        opts.onPolicyPut?.(sent);
+        return ok({ ...policy, ...sent, endpoint: sent.endpoint ?? policy.endpoint });
       }
-      return ok(POLICY);
+      return ok(policy);
     }
     if (url.includes("/quality/github")) return ok(GH);
     if (url.includes("/quality/overview")) return ok(OVERVIEW);
@@ -41,22 +44,41 @@ async function mount(page: Page, onPolicyPut?: (sent: any) => void) {
   });
 }
 
-test.describe("Quality judge config persistence", () => {
-  test("typing the TypeSafe endpoint and blurring PUTs it (regression: endpoint was never saved)", async ({ page }) => {
-    let saved: any = null;
-    await mount(page, (sent) => { if ("endpoint" in sent) saved = sent; });
+test.describe("Quality judge provider + endpoint", () => {
+  test("provider dropdown fills the reseller URL and shows the no-DPA warning", async ({ page }) => {
+    await mount(page);
     await page.goto("/dashboard/quality");
+    const provider = page.getByLabel("Jev provider");
+    await expect(provider).toBeVisible();
+    await expect(page.getByText(DIRECT)).toBeVisible();               // default resolves to direct
+    await expect(page.getByText(/Reseller — no DPA/i)).toHaveCount(0);
 
-    const endpoint = page.getByPlaceholder("https://api.typesafe.ai/v1/systemone");
+    const put = page.waitForRequest((req) => req.url().includes("/quality/policy") && req.method() === "PUT");
+    await provider.selectOption("reseller");
+    expect(JSON.parse((await put).postData() || "{}").endpoint).toBe(RESELLER);
+    await expect(page.getByText(/Reseller — no DPA/i)).toBeVisible();
+  });
+
+  test("custom provider reveals an editable endpoint that PERSISTS on blur (regression)", async ({ page }) => {
+    let saved: any = null;
+    await mount(page, { onPolicyPut: (sent) => { if ("endpoint" in sent) saved = sent; } });
+    await page.goto("/dashboard/quality");
+    await page.getByLabel("Jev provider").selectOption("custom");
+    const endpoint = page.getByPlaceholder("https://your-typesafe-host/v1/systemone");
     await expect(endpoint).toBeVisible();
 
-    // A PUT carrying the endpoint MUST fire when the field blurs.
-    const putReq = page.waitForRequest((req) => req.url().includes("/quality/policy") && req.method() === "PUT");
-    await endpoint.fill("https://api.typesafe.ai/v1/systemone");
+    const put = page.waitForRequest((req) => req.url().includes("/quality/policy") && req.method() === "PUT");
+    await endpoint.fill("https://ghe.example.com/v1/systemone");
     await endpoint.blur();
+    expect(JSON.parse((await put).postData() || "{}").endpoint).toBe("https://ghe.example.com/v1/systemone");
+    expect(saved?.endpoint).toBe("https://ghe.example.com/v1/systemone");
+  });
 
-    const body = JSON.parse((await putReq).postData() || "{}");
-    expect(body.endpoint).toBe("https://api.typesafe.ai/v1/systemone");
-    expect(saved?.endpoint).toBe("https://api.typesafe.ai/v1/systemone");
+  test("self-heals a legacy enabled-but-no-endpoint org on load (persists the direct preset)", async ({ page }) => {
+    // The exact broken state from the endpoint-not-saved bug: enabled with an empty endpoint.
+    const put = page.waitForRequest((req) => req.url().includes("/quality/policy") && req.method() === "PUT");
+    await mount(page, { policy: { enabled: true, endpoint: "" } });
+    await page.goto("/dashboard/quality");
+    expect(JSON.parse((await put).postData() || "{}").endpoint).toBe(DIRECT); // auto-saved on load
   });
 });

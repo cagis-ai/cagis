@@ -43,6 +43,20 @@ test("quality/policy: defaults OFF; sets enable/endpoint/sampleRate; API key is 
   assert.equal(bad.status, 400, "endpoint must be https");
 });
 
+test("fail-closed: cannot enable the judge with no endpoint (no silent 'not-configured')", async () => {
+  const { adminToken } = await seedOrgAdmin(ctx);
+  // Enabling alone, with no endpoint ever set, must be rejected — not persisted as enabled+empty.
+  const bad = await api(ctx, "/quality/policy", { token: adminToken, method: "PUT", body: { enabled: true } });
+  assert.equal(bad.status, 400, "enabling without an endpoint is rejected");
+  // Enabling WITH an endpoint in the same request is fine.
+  const okRes = await api(ctx, "/quality/policy", { token: adminToken, method: "PUT", body: { enabled: true, endpoint: "https://api.typesafe.ai/v1/systemone" } });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.body.enabled, true);
+  // …and you can't then clear the endpoint while still enabled.
+  const clear = await api(ctx, "/quality/policy", { token: adminToken, method: "PUT", body: { endpoint: "" } });
+  assert.equal(clear.status, 400, "cannot clear the endpoint while enabled");
+});
+
 test("quality/policy + /quality/judge are org-admin only (member 403)", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
   const memberTok = token(ctx, { userId: randomUUID(), orgId, role: "member", username: "member" });
