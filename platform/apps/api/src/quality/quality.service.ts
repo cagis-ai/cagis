@@ -1,7 +1,27 @@
 import { Injectable } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { QueryTypes } from "sequelize";
-import { AssetUsageEvent } from "../models";
+import { AssetUsageEvent, QualityScore } from "../models";
+import { generateId } from "../common/crypto";
+
+// One derived quality judgement to persist. Produced by any evaluator (rule / LLM-judge / human) — the
+// rule scorer below is the first caller; the Jev per-session judge (Phase 1b) and the GitHub PR scorer
+// (Phase 2) write through the same record() path. `rationale` MUST already be redacted by the caller.
+export type ScoreInput = {
+  subjectType: string;
+  subjectId: string;
+  sessionId?: string | null;
+  scoreType?: "score" | "yes_no" | "choice";
+  value?: number | null;
+  valueText?: string | null;
+  confidence?: number | null;
+  rubricId: string;
+  rubricVersion?: number;
+  rationale?: string | null;
+  evaluator: string;
+  evidence?: any;
+  expiresAt?: Date | null;
+};
 
 // Quality-evaluation layer — Phase 0: DETERMINISTIC, first-party quality signals derived from the
 // governance/usage data CAGIS already captures (approvals, tool_outcomes, asset_usage_events, and the
@@ -66,10 +86,104 @@ export function buildOverview(
 
 @Injectable()
 export class QualityService {
-  constructor(@InjectModel(AssetUsageEvent) private readonly assetUsage: typeof AssetUsageEvent) {}
+  constructor(
+    @InjectModel(AssetUsageEvent) private readonly assetUsage: typeof AssetUsageEvent,
+    @InjectModel(QualityScore) private readonly scores: typeof QualityScore,
+  ) {}
 
   private get db() {
     return this.assetUsage.sequelize!;
+  }
+
+  // Per-asset reliability rows (distinct sessions used vs. how many hit a tool error). Shared by the live
+  // overview and the persisted rescore so both compute the same thing.
+  private async assetRows(orgId: string, since: string): Promise<any[]> {
+    return (await this.db.query(
+      `WITH asset_sess AS (
+         SELECT DISTINCT kind, name, session_id FROM asset_usage_events
+         WHERE org_id = :org AND ts >= :since AND session_id IS NOT NULL AND session_id <> ''
+       ),
+       err_sess AS (
+         SELECT DISTINCT session_id FROM tool_outcomes
+         WHERE org_id = :org AND ts >= :since AND session_id IS NOT NULL AND session_id <> ''
+       )
+       SELECT a.kind, a.name,
+              count(*)                                          AS sessions,
+              count(*) FILTER (WHERE e.session_id IS NOT NULL)  AS error_sessions
+       FROM asset_sess a LEFT JOIN err_sess e USING (session_id)
+       GROUP BY a.kind, a.name
+       ORDER BY (count(*) FILTER (WHERE e.session_id IS NOT NULL))::float / NULLIF(count(*),0) DESC, sessions DESC
+       LIMIT 200`,
+      { replacements: { org: orgId, since }, type: QueryTypes.SELECT },
+    )) as any[];
+  }
+
+  // Generic write — every evaluator persists through here. Append-only (a subject's scores form a trend).
+  async record(orgId: string, s: ScoreInput): Promise<void> {
+    await this.scores.create({
+      id: generateId(),
+      orgId,
+      subjectType: s.subjectType,
+      subjectId: String(s.subjectId).slice(0, 300),
+      sessionId: s.sessionId || null,
+      scoreType: s.scoreType || "score",
+      value: s.value ?? null,
+      valueText: s.valueText || null,
+      confidence: s.confidence ?? null,
+      rubricId: s.rubricId,
+      rubricVersion: s.rubricVersion ?? 1,
+      rationale: s.rationale || null,
+      evaluator: s.evaluator,
+      evidence: s.evidence ?? null,
+      ts: new Date(),
+      expiresAt: s.expiresAt || null,
+    } as any);
+  }
+
+  // Rule scorer (deterministic, model-free): persist the current per-asset reliability score for each
+  // skill/plugin/subagent. Append-only snapshot → an asset's reliability is trendable over time.
+  async rescore(orgId: string, days = 30): Promise<{ scored: number; windowDays: number }> {
+    const d = Math.min(365, Math.max(1, Number(days) || 30));
+    const since = new Date(Date.now() - d * 86400000).toISOString();
+    const assets = await this.assetRows(orgId, since);
+    for (const a of assets) {
+      const ses = Number(a.sessions) || 0;
+      const es = Number(a.error_sessions) || 0;
+      const errorRate = ses ? es / ses : 0;
+      await this.record(orgId, {
+        subjectType: "asset",
+        subjectId: `${a.kind}:${a.name}`,
+        scoreType: "score",
+        value: Math.round((1 - errorRate) * 100),
+        rubricId: "asset_reliability",
+        rubricVersion: 1,
+        evaluator: "rule:reliability@v1",
+        evidence: { sessions: ses, errorSessions: es, errorRate: Number(errorRate.toFixed(3)), windowDays: d },
+      });
+    }
+    return { scored: assets.length, windowDays: d };
+  }
+
+  // Read persisted scores. With no subjectId → the LATEST score per subject (a scoreboard); with a
+  // subjectId → that subject's full trend (newest first). Org-scoped.
+  async listScores(orgId: string, opts: { subjectType?: string; subjectId?: string; limit?: number } = {}) {
+    const limit = Math.min(500, Math.max(1, Number(opts.limit) || 100));
+    const where: any = { org: orgId, limit };
+    const cols = "subject_type AS \"subjectType\", subject_id AS \"subjectId\", session_id AS \"sessionId\", score_type AS \"scoreType\", value, value_text AS \"valueText\", confidence, rubric_id AS \"rubricId\", rubric_version AS \"rubricVersion\", evaluator, evidence, ts";
+    let sql: string;
+    if (opts.subjectId) {
+      where.st = opts.subjectType || "asset";
+      where.sid = String(opts.subjectId).slice(0, 300);
+      sql = `SELECT ${cols} FROM quality_scores WHERE org_id = :org AND subject_type = :st AND subject_id = :sid ORDER BY ts DESC LIMIT :limit`;
+    } else {
+      const stFilter = opts.subjectType ? "AND subject_type = :st" : "";
+      if (opts.subjectType) where.st = opts.subjectType;
+      sql = `SELECT DISTINCT ON (subject_type, subject_id) ${cols}
+             FROM quality_scores WHERE org_id = :org ${stFilter}
+             ORDER BY subject_type, subject_id, ts DESC LIMIT :limit`;
+    }
+    const rows = (await this.db.query(sql, { replacements: where, type: QueryTypes.SELECT })) as any[];
+    return rows.map((r) => ({ ...r, value: r.value == null ? null : Number(r.value), confidence: r.confidence == null ? null : Number(r.confidence) }));
   }
 
   // Org-scoped quality overview over the last `days` (clamped 1..365). Deterministic; read-only.
@@ -102,24 +216,7 @@ export class QualityService {
     );
 
     // Asset reliability: per skill/mcp/subagent, distinct sessions used vs. how many hit a tool error.
-    const assets = (await this.db.query(
-      `WITH asset_sess AS (
-         SELECT DISTINCT kind, name, session_id FROM asset_usage_events
-         WHERE org_id = :org AND ts >= :since AND session_id IS NOT NULL AND session_id <> ''
-       ),
-       err_sess AS (
-         SELECT DISTINCT session_id FROM tool_outcomes
-         WHERE org_id = :org AND ts >= :since AND session_id IS NOT NULL AND session_id <> ''
-       )
-       SELECT a.kind, a.name,
-              count(*)                                          AS sessions,
-              count(*) FILTER (WHERE e.session_id IS NOT NULL)  AS error_sessions
-       FROM asset_sess a LEFT JOIN err_sess e USING (session_id)
-       GROUP BY a.kind, a.name
-       ORDER BY (count(*) FILTER (WHERE e.session_id IS NOT NULL))::float / NULLIF(count(*),0) DESC, sessions DESC
-       LIMIT 50`,
-      { replacements: repl, type: QueryTypes.SELECT },
-    )) as any[];
+    const assets = (await this.assetRows(orgId, since)).slice(0, 50);
 
     // Agent-output acceptance (Enterprise enrichment — cc_analytics; absent on Team plans).
     const [accept] = await this.db.query(

@@ -517,4 +517,28 @@ export class ToolOutcome extends Model {
   @Column(DataType.DATE) ts: Date;
 }
 
-export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent, ToolOutcome, Package];
+// Quality-evaluation scores — DERIVED judgements about a subject (a session, an asset, a coding-agent
+// output, a PR, or a PR comment), keyed back to the raw capture rows. Append-only time series so a
+// subject's score is trendable; scores are produced by a pluggable evaluator (rule / LLM-judge / human).
+// rationale is REDACTED before storage (reuse the DLP redaction) — never raw content.
+@Table({ tableName: "quality_scores", timestamps: false, underscored: true })
+export class QualityScore extends Model {
+  @PrimaryKey @Column(DataType.TEXT) id: string;
+  @Column(DataType.UUID) orgId: string;
+  @Column(DataType.TEXT) subjectType: string; // session | asset | tool | agent_output | pr | pr_comment | org
+  @Column(DataType.TEXT) subjectId: string;   // the subject key (session_id, `${kind}:${name}`, pr id, …)
+  @Column(DataType.TEXT) sessionId: string;   // join key when the subject belongs to a session (nullable)
+  @Column(DataType.TEXT) scoreType: string;   // score (0-100) | yes_no (0/1) | choice
+  @Column(DataType.DECIMAL(6, 2)) value: number;   // numeric score / probability
+  @Column(DataType.TEXT) valueText: string;   // chosen label for scoreType=choice (nullable)
+  @Column(DataType.DECIMAL(5, 4)) confidence: number; // 0..1 calibrated confidence (nullable)
+  @Column(DataType.TEXT) rubricId: string;    // which rubric produced it
+  @Column(DataType.INTEGER) rubricVersion: number;
+  @Column(DataType.TEXT) rationale: string;   // REDACTED short justification (nullable)
+  @Column(DataType.TEXT) evaluator: string;   // e.g. "rule:reliability@v1" | "jev:1.13" | "human:<email>"
+  @Column(DataType.JSONB) evidence: any;       // non-sensitive derivation inputs { sessions, errorSessions, … }
+  @Column(DataType.DATE) ts: Date;
+  @Column(DataType.DATE) expiresAt: Date;      // retention horizon (nullable)
+}
+
+export const ALL_MODELS = [Org, User, PolicyRule, Approval, Device, Asset, UsageEvent, Team, Seat, Connector, DlpPolicy, Detection, AuditBody, ComplianceEvent, CcAnalyticsDay, EngagementDay, UserActivityDay, AuditLog, McpOauthCode, DemoRequest, Webhook, SecurityFinding, ChainHead, AuditChainHead, PolicySnapshot, AgentSession, AssetUsageEvent, ToolOutcome, QualityScore, Package];

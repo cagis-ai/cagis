@@ -573,6 +573,31 @@ CREATE TABLE IF NOT EXISTS tool_outcomes (
 CREATE INDEX IF NOT EXISTS tool_outcomes_org_ts      ON tool_outcomes(org_id, ts);
 CREATE INDEX IF NOT EXISTS tool_outcomes_org_user_ts ON tool_outcomes(org_id, user_id, ts);
 
+-- Quality-evaluation scores — DERIVED judgements about a subject (session/asset/agent_output/pr/pr_comment/org),
+-- keyed back to the raw rows. Append-only time series; produced by a pluggable evaluator (rule/LLM-judge/human).
+-- rationale is REDACTED before storage — never raw content.
+CREATE TABLE IF NOT EXISTS quality_scores (
+  id             text PRIMARY KEY,
+  org_id         uuid NOT NULL,
+  subject_type   text NOT NULL,          -- session | asset | tool | agent_output | pr | pr_comment | org
+  subject_id     text NOT NULL,          -- session_id | `${kind}:${name}` | pr id …
+  session_id     text,                   -- join key when the subject belongs to a session
+  score_type     text NOT NULL,          -- score (0-100) | yes_no (0/1) | choice
+  value          numeric(6,2),           -- numeric score / probability
+  value_text     text,                   -- chosen label for score_type=choice
+  confidence     numeric(5,4),           -- 0..1 calibrated confidence
+  rubric_id      text,
+  rubric_version integer,
+  rationale      text,                   -- REDACTED short justification
+  evaluator      text,                   -- rule:reliability@v1 | jev:1.13 | human:<email>
+  evidence       jsonb,                  -- non-sensitive derivation inputs
+  ts             timestamptz NOT NULL DEFAULT now(),
+  expires_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS quality_scores_org_ts      ON quality_scores(org_id, ts);
+CREATE INDEX IF NOT EXISTS quality_scores_org_subject ON quality_scores(org_id, subject_type, subject_id, ts);
+CREATE INDEX IF NOT EXISTS quality_scores_org_session ON quality_scores(org_id, session_id) WHERE session_id IS NOT NULL;
+
 -- Per-team + per-user LLM routing/budget overrides (hierarchy: user > team > org, most-specific level
 -- wins WHOLESALE). Same JSONB shape as the org columns; null = inherit from the level above. Provider
 -- keys inside routing_policy are AES-encrypted at rest, exactly like orgs.routing_policy.

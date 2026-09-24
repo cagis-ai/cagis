@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, ForbiddenException, Get, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { QualityService } from "./quality.service";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
@@ -20,5 +20,19 @@ export class QualityController {
   @Get("quality/overview")
   overview(@Req() req: any, @Query("days") days?: string, @Query("org") org?: string) {
     return this.quality.overview(this.orgId(req, org), Number(days) || 30);
+  }
+
+  // Persisted quality scores (append-only trend). No subjectId → latest score per subject (scoreboard);
+  // with subjectId → that subject's history. Org-admin, org-scoped.
+  @Get("quality/scores")
+  scores(@Req() req: any, @Query("subjectType") subjectType?: string, @Query("subjectId") subjectId?: string, @Query("limit") limit?: string, @Query("org") org?: string) {
+    return this.quality.listScores(this.orgId(req, org), { subjectType, subjectId, limit: Number(limit) || undefined });
+  }
+
+  // Compute + persist the deterministic (rule) scores for the window — a snapshot for the trend. Manual
+  // trigger (no scheduler yet), mirroring connector sync. Org-admin.
+  @Post("quality/rescore")
+  rescore(@Req() req: any, @Body() b: any) {
+    return this.quality.rescore(this.orgId(req, b?.org), Number(b?.days) || 30);
   }
 }
