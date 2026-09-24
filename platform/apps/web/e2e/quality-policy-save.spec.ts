@@ -18,7 +18,7 @@ const OVERVIEW = {
   agentAcceptance: { available: false },
 };
 
-async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void } = {}) {
+async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[] } = {}) {
   const policy = { ...BASE_POLICY, ...(opts.policy || {}) };
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
   await page.route(/127\.0\.0\.1:8091\//, (r) => {
@@ -39,7 +39,7 @@ async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any)
     if (url.includes("/quality/overview")) return ok(OVERVIEW);
     if (url.includes("/quality/coach")) return ok({ subject: "admin", sessions: 0, score: null, avgDenials: 0, avgErrors: 0, aiQuality: null, nudges: [] });
     if (url.includes("/quality/leaderboard")) return ok({ window: OVERVIEW.window, groupBy: "user", rows: [] });
-    if (url.includes("/quality/scores")) return ok([]);
+    if (url.includes("/quality/scores")) return ok(url.includes("subjectType=session") ? (opts.sessionScores || []) : []);
     return ok({});
   });
 }
@@ -72,6 +72,20 @@ test.describe("Quality judge provider + endpoint", () => {
     await endpoint.blur();
     expect(JSON.parse((await put).postData() || "{}").endpoint).toBe("https://ghe.example.com/v1/systemone");
     expect(saved?.endpoint).toBe("https://ghe.example.com/v1/systemone");
+  });
+
+  test("renders the judged-session scores in the Session quality table", async ({ page }) => {
+    await mount(page, { sessionScores: [
+      { subjectId: "sess-abc", value: 40, confidence: 0.8, evaluator: "jev:systemone", evidence: { turns: 12, employee: "dev@x.test" }, ts: "" },
+      { subjectId: "sess-xyz", value: 90, confidence: 0.9, evaluator: "jev:systemone", evidence: { turns: 4, employee: "dev2@x.test" }, ts: "" },
+    ] });
+    await page.goto("/dashboard/quality");
+    await expect(page.getByRole("heading", { name: /Session quality/i })).toBeVisible();
+    await expect(page.getByText("sess-abc")).toBeVisible();
+    await expect(page.getByText("dev@x.test")).toBeVisible();
+    // Worst-first: the 40 sits above the 90.
+    const rows = page.locator("tr", { hasText: /sess-/ });
+    await expect(rows.first()).toContainText("sess-abc");
   });
 
   test("self-heals a legacy enabled-but-no-endpoint org on load (persists the direct preset)", async ({ page }) => {
