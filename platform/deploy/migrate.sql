@@ -263,6 +263,10 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS permission_policy jsonb;
 
 -- Forensic content-review tier: org policy + retained (redacted, encrypted) flagged LLM bodies.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS forensics_policy jsonb;
+-- Cowork transcript ingestion (Anthropic Compliance API): org enable/disable + retention. OFF by default.
+-- Transcripts land in audit_bodies (surface 'cowork:remote'/'cowork:local'); per-user capture is governed
+-- by the existing hosted_visibility capability (excluded users are never fetched / dropped before store).
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS cowork_policy jsonb;
 CREATE TABLE IF NOT EXISTS audit_bodies (
   id             text PRIMARY KEY,
   org_id         uuid NOT NULL,

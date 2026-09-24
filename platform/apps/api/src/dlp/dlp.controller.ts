@@ -137,4 +137,17 @@ export class DlpController {
   setForensics(@Req() req: any, @Body() b: any) {
     return this.dlp.setForensicsPolicy(this.orgId(req, b?.org), b || {});
   }
+
+  // Cowork transcript-capture policy (org-admin): enable/disable + retentionDays + captureLocal.
+  // OFF by default; enabling opts the org into retaining redacted Cowork transcripts. Per-user capture
+  // is governed separately by the hosted_visibility toggle on the Team page.
+  @Get("cowork/policy")
+  getCowork(@Req() req: any, @Query("org") org?: string) {
+    return this.dlp.getCoworkPolicy(this.orgId(req, org));
+  }
+
+  @Put("cowork/policy")
+  setCowork(@Req() req: any, @Body() b: any) {
+    return this.dlp.setCoworkPolicy(this.orgId(req, b?.org), b || {});
+  }
 }

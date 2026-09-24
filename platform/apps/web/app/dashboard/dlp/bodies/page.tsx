@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { RefreshCw, ChevronLeft, ChevronRight, ArrowLeft, FileSearch, Building2, MessagesSquare, List } from "lucide-react";
 
 type Policy = { mode: string; form: string; retentionDays: number };
+type Cowork = { enabled: boolean; retentionDays: number; captureLocal: boolean };
 type Facets = { employees: string[]; surfaces: string[] };
 type Data = { rows: any[]; total: number; page: number; pageSize: number; facets: Facets };
 type SessionRow = { sessionId: string; turns: number; firstTs: string; lastTs: string; employee: string };
@@ -41,6 +42,8 @@ export default function ForensicBodiesPage() {
   const [threadLoading, setThreadLoading] = useState(false);
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [cowork, setCowork] = useState<Cowork | null>(null);
+  const [savingCowork, setSavingCowork] = useState(false);
   // A super-admin has no org of their own, so forensics (policy + bodies) is scoped to a chosen tenant.
   // A tenant-admin's org comes from their token → no picker, no `org` param.
   const [role, setRole] = useState<string>("");
@@ -79,10 +82,17 @@ export default function ForensicBodiesPage() {
   // Capture/retention policy — scoped to the chosen tenant for a super-admin. Surface the error instead of
   // swallowing it: before, a failed load silently hid the whole Capture control (the super-admin's exact bug).
   useEffect(() => {
-    if (!ready) { setPolicy(null); return; }
+    if (!ready) { setPolicy(null); setCowork(null); return; }
     apiJson<Policy>(withOrg("/forensics/policy")).then(setPolicy).catch((e) => { setPolicy(null); setErr(e?.message || "couldn't load the capture policy"); });
+    apiJson<Cowork>(withOrg("/cowork/policy")).then(setCowork).catch(() => setCowork(null));
     /* eslint-disable-next-line */
   }, [orgId, ready]);
+
+  async function saveCowork(patch: Partial<Cowork>) {
+    setSavingCowork(true);
+    try { setCowork(await apiJson<Cowork>("/cowork/policy", { method: "PUT", body: JSON.stringify({ ...patch, ...(orgParam ? { org: orgParam } : {}) }) })); }
+    catch (e: any) { setErr(e.message); } finally { setSavingCowork(false); }
+  }
 
   async function savePolicy(patch: Partial<Policy>) {
     setSavingPolicy(true);
@@ -163,6 +173,41 @@ export default function ForensicBodiesPage() {
                   onBlur={(e) => { const v = Number(e.target.value); if (v && v !== policy.retentionDays) savePolicy({ retentionDays: v }); }} className="h-9 w-[120px]" />
               </label>
               {policy.mode === "all" && <span className="text-xs text-amber-700 self-center">Storing every body — higher volume.</span>}
+            </CardContent></Card>
+          )}
+
+          {/* Cowork transcript capture (Anthropic Compliance API). OFF by default. Per-user capture is
+              governed by the Hosted AI toggle on the Team page — turning it off for someone (e.g. the CEO)
+              excludes them entirely (never fetched for cloud sessions, dropped before store for desktop). */}
+          {cowork && (
+            <Card><CardContent className="py-4 flex flex-wrap items-end gap-4">
+              <div className="space-y-1">
+                <div className="text-sm font-medium">Cowork transcript capture</div>
+                <p className="text-xs text-muted-foreground max-w-xl">
+                  Retain redacted <b>Claude Cowork</b> session transcripts via the Compliance API (Enterprise; add the
+                  <b> Cowork transcripts</b> connector, then Sync). Per-user exclusion uses the <b>Hosted AI</b> toggle on the
+                  <b> Team</b> page — turn it off for someone (e.g. the CEO) and they are never captured. Cloud (remote)
+                  Cowork is always covered when enabled; <b>desktop (local)</b> Cowork requires the toggle below.
+                </p>
+              </div>
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">Capture
+                <Select aria-label="Cowork capture" value={cowork.enabled ? "on" : "off"} disabled={savingCowork} onChange={(e) => saveCowork({ enabled: e.target.value === "on" })} className="h-9 w-[140px]">
+                  <option value="off">Off</option>
+                  <option value="on">On</option>
+                </Select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">Desktop (local)
+                <Select aria-label="Cowork capture local" value={cowork.captureLocal ? "on" : "off"} disabled={savingCowork || !cowork.enabled} onChange={(e) => saveCowork({ captureLocal: e.target.value === "on" })} className="h-9 w-[140px]">
+                  <option value="off">Off</option>
+                  <option value="on">On</option>
+                </Select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">Retention (days)
+                <Input type="number" min={1} max={365} value={cowork.retentionDays} disabled={savingCowork || !cowork.enabled}
+                  onChange={(e) => setCowork({ ...cowork, retentionDays: Number(e.target.value) })}
+                  onBlur={(e) => { const v = Number(e.target.value); if (v && v !== cowork.retentionDays) saveCowork({ retentionDays: v }); }} className="h-9 w-[120px]" />
+              </label>
+              {cowork.enabled && <span className="text-xs text-amber-700 self-center">Storing conversation content — redacted + encrypted; sensitive.</span>}
             </CardContent></Card>
           )}
 
