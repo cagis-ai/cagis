@@ -35,6 +35,12 @@ export default function QualityPage() {
   const [keyInput, setKeyInput] = useState("");
   const [savingP, setSavingP] = useState(false);
   const [judgeMsg, setJudgeMsg] = useState("");
+  // Provider preset for the Jev endpoint so the direct-vs-reseller URLs can't be mistyped. The endpoint
+  // string stays the source of truth (server-side); the dropdown just fills the correct URL.
+  const JEV_DIRECT = "https://api.typesafe.ai/v1/systemone";
+  const JEV_RESELLER = "https://jev-ai.pro/api/v1/systemone";
+  const jevProviderOf = (ep: string): "direct" | "reseller" | "custom" => (ep === JEV_DIRECT ? "direct" : ep === JEV_RESELLER ? "reseller" : ep ? "custom" : "direct");
+  const [jevProvider, setJevProvider] = useState<"direct" | "reseller" | "custom">("direct");
   // GitHub / CodeRabbit PR-review scoring (opt-in). The token is write-only — the server returns only hasToken.
   type GhPolicy = { enabled: boolean; baseUrl: string; repos: string[]; lookbackDays: number; hasToken: boolean };
   type ScoreRow = { subjectId: string; value: number | null; evaluator: string; evidence: any; ts: string };
@@ -60,7 +66,7 @@ export default function QualityPage() {
       .finally(() => setLoading(false));
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [days]);
-  useEffect(() => { apiJson<Policy>("/quality/policy").then(setPolicy).catch(() => setPolicy(null)); }, []);
+  useEffect(() => { apiJson<Policy>("/quality/policy").then((p) => { setPolicy(p); setJevProvider(jevProviderOf(p.endpoint)); }).catch(() => setPolicy(null)); /* eslint-disable-next-line */ }, []);
   useEffect(() => { apiJson<GhPolicy>("/quality/github").then((g) => { setGh(g); setGhReposInput((g.repos || []).join("\n")); }).catch(() => setGh(null)); loadScoreboards(); /* eslint-disable-next-line */ }, []);
 
   function loadScoreboards() {
@@ -209,23 +215,39 @@ export default function QualityPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-3">
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Judge
-                <Select aria-label="Quality judge" value={policy.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => savePolicy({ enabled: e.target.value === "on" })} className="h-9">
+                <Select aria-label="Quality judge" value={policy.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => { const on = e.target.value === "on"; const patch: Record<string, unknown> = { enabled: on }; if (on && jevProvider !== "custom") patch.endpoint = jevProvider === "reseller" ? JEV_RESELLER : JEV_DIRECT; savePolicy(patch); }} className="h-9">
                   <option value="off">Off</option>
                   <option value="on">On</option>
                 </Select>
               </label>
-              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground sm:col-span-2">TypeSafe endpoint (https)
-                <Input value={policy.endpoint} disabled={savingP} placeholder="https://api.typesafe.ai/v1/systemone" onChange={(e) => setPolicy({ ...policy, endpoint: e.target.value })} onBlur={(e) => savePolicy({ endpoint: e.target.value })} className="h-9 font-mono" />
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Provider
+                <Select aria-label="Jev provider" value={jevProvider} disabled={savingP} onChange={(e) => { const v = e.target.value as "direct" | "reseller" | "custom"; setJevProvider(v); if (v === "direct") savePolicy({ endpoint: JEV_DIRECT }); else if (v === "reseller") savePolicy({ endpoint: JEV_RESELLER }); }} className="h-9">
+                  <option value="direct">TypeSafe (direct — recommended)</option>
+                  <option value="reseller">jev-ai.pro (reseller)</option>
+                  <option value="custom">Custom endpoint</option>
+                </Select>
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Sample rate
                 <Input type="number" min={0} max={1} step={0.1} value={policy.sampleRate} disabled={savingP} onChange={(e) => setPolicy({ ...policy, sampleRate: Number(e.target.value) })} onBlur={(e) => savePolicy({ sampleRate: Number(e.target.value) })} className="h-9" />
               </label>
             </div>
+            {jevProvider === "custom" ? (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Endpoint (https)
+                <Input value={policy.endpoint} disabled={savingP} placeholder="https://your-typesafe-host/v1/systemone" onChange={(e) => setPolicy({ ...policy, endpoint: e.target.value })} onBlur={(e) => savePolicy({ endpoint: e.target.value })} className="h-9 font-mono" />
+              </label>
+            ) : (
+              <div className="text-xs text-muted-foreground">Endpoint <span className="ml-1 font-mono text-foreground">{jevProvider === "reseller" ? JEV_RESELLER : JEV_DIRECT}</span></div>
+            )}
+            {jevProvider === "reseller" && (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:ring-amber-900">
+                <strong>Reseller — no DPA.</strong> jev-ai.pro proxies to TypeSafe and warns against submitting confidential data. CAGIS tokenizes PII &amp; secrets before sending, but for production use <strong>TypeSafe (direct)</strong> with a direct key under your own DPA. Your key must match the endpoint — a <span className="font-mono">sk_jev-ai_…</span> key only works with the reseller.
+              </p>
+            )}
             <div className="flex flex-wrap items-end gap-2">
               <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">API key {policy.hasKey && <span className="font-normal text-success">(set)</span>}
-                <Input type="password" value={keyInput} disabled={savingP} placeholder={policy.hasKey ? "•••••••• (leave blank to keep)" : "sk-ant-api01-…"} onChange={(e) => setKeyInput(e.target.value)} className="h-9 font-mono" />
+                <Input type="password" value={keyInput} disabled={savingP} placeholder={policy.hasKey ? "•••••••• (leave blank to keep)" : jevProvider === "reseller" ? "sk_jev-ai_…" : "your TypeSafe key"} onChange={(e) => setKeyInput(e.target.value)} className="h-9 font-mono" />
               </label>
               <Button size="sm" variant="outline" disabled={savingP || !keyInput.trim()} onClick={() => savePolicy({ apiKey: keyInput.trim() })}>Save key</Button>
               <Button size="sm" disabled={savingP || !policy.enabled} onClick={runJudge}><Play className="h-4 w-4" /> Run judge</Button>
