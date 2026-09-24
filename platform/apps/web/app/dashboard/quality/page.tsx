@@ -66,7 +66,17 @@ export default function QualityPage() {
       .finally(() => setLoading(false));
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [days]);
-  useEffect(() => { apiJson<Policy>("/quality/policy").then((p) => { setPolicy(p); setJevProvider(jevProviderOf(p.endpoint)); }).catch(() => setPolicy(null)); /* eslint-disable-next-line */ }, []);
+  useEffect(() => {
+    apiJson<Policy>("/quality/policy").then((p) => {
+      setPolicy(p);
+      const prov = jevProviderOf(p.endpoint);
+      setJevProvider(prov);
+      // Self-heal a legacy enabled-but-no-endpoint state (the old save bug): persist the derived preset so the
+      // server and the shown URL agree and Run judge works. Only direct/reseller have a preset to heal to.
+      if (p.enabled && !p.endpoint && prov !== "custom") savePolicy({ endpoint: prov === "reseller" ? JEV_RESELLER : JEV_DIRECT });
+    }).catch(() => setPolicy(null));
+    /* eslint-disable-next-line */
+  }, []);
   useEffect(() => { apiJson<GhPolicy>("/quality/github").then((g) => { setGh(g); setGhReposInput((g.repos || []).join("\n")); }).catch(() => setGh(null)); loadScoreboards(); /* eslint-disable-next-line */ }, []);
 
   function loadScoreboards() {
@@ -217,7 +227,7 @@ export default function QualityPage() {
           <CardContent className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-3">
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Judge
-                <Select aria-label="Quality judge" value={policy.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => { const on = e.target.value === "on"; const patch: Record<string, unknown> = { enabled: on }; if (on && jevProvider !== "custom") patch.endpoint = jevProvider === "reseller" ? JEV_RESELLER : JEV_DIRECT; savePolicy(patch); }} className="h-9">
+                <Select aria-label="Quality judge" value={policy.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => { const on = e.target.value === "on"; if (on && jevProvider === "custom" && !policy.endpoint.trim()) { setErr("Enter a custom endpoint before enabling the judge."); return; } const patch: Record<string, unknown> = { enabled: on }; if (on && jevProvider !== "custom") patch.endpoint = jevProvider === "reseller" ? JEV_RESELLER : JEV_DIRECT; savePolicy(patch); }} className="h-9">
                   <option value="off">Off</option>
                   <option value="on">On</option>
                 </Select>
@@ -250,7 +260,7 @@ export default function QualityPage() {
                 <Input type="password" value={keyInput} disabled={savingP} placeholder={policy.hasKey ? "•••••••• (leave blank to keep)" : jevProvider === "reseller" ? "sk_jev-ai_…" : "your TypeSafe key"} onChange={(e) => setKeyInput(e.target.value)} className="h-9 font-mono" />
               </label>
               <Button size="sm" variant="outline" disabled={savingP || !keyInput.trim()} onClick={() => savePolicy({ apiKey: keyInput.trim() })}>Save key</Button>
-              <Button size="sm" disabled={savingP || !policy.enabled} onClick={runJudge}><Play className="h-4 w-4" /> Run judge</Button>
+              <Button size="sm" disabled={savingP || !policy.enabled || !policy.endpoint.trim()} onClick={runJudge}><Play className="h-4 w-4" /> Run judge</Button>
               {judgeMsg && <span className="text-sm text-muted-foreground self-center">{judgeMsg}</span>}
             </div>
             <p className="text-xs text-amber-700">Enabling sends redacted transcript text to TypeSafe for scoring — ensure your DPA is in place. Per-user capture still follows Forensic review / Hosted-AI settings.</p>

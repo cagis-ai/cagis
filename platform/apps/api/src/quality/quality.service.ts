@@ -280,9 +280,13 @@ export class QualityService {
       if (url && !/^https:\/\//i.test(url)) throw new BadRequestException("endpoint must be an https:// URL");
       next.endpoint = url;
     }
-    if (p?.apiKey) next.apiKeyEnc = encryptSecret(String(p.apiKey)); // store encrypted; never round-tripped
+    if (p?.apiKey) next.apiKeyEnc = encryptSecret(String(p.apiKey).trim()); // store encrypted (trimmed); never round-tripped
     if (p?.sampleRate !== undefined) next.sampleRate = Math.min(1, Math.max(0, Number(p.sampleRate) || 0));
     if (p?.retentionDays !== undefined) next.retentionDays = Math.min(365, Math.max(0, Number(p.retentionDays) || 0));
+    // Fail closed: the judge is unusable without an endpoint (evaluatorFromPolicy returns null → "not-
+    // configured"). Never persist enabled=true with an empty endpoint — reject so no caller (UI or API)
+    // can land the org in that silently-broken state.
+    if (next.enabled === true && !next.endpoint) throw new BadRequestException("endpoint required to enable the judge: choose a Provider (TypeSafe direct / jev-ai.pro) or set a custom https:// endpoint first");
     await this.orgs.update({ qualityPolicy: next }, { where: { id: orgId } });
     return this.getQualityPolicy(orgId);
   }
