@@ -21,6 +21,7 @@ test("buildLeaderboard(user): 0-100 clean-session score, worst first, no-team la
   assert.equal(out[2].label, "cy");            // best (4/4 = 100) last
   assert.equal(out[2].score, 100);
   assert.equal(out[2].team, null);
+  assert.equal(out[0].email, "bob@x.test", "user rows carry email (to drill into that developer's sessions)");
 });
 
 test("buildLeaderboard(team): sums members, one row per team, No-team bucket", () => {

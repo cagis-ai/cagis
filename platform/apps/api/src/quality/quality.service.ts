@@ -130,7 +130,7 @@ export function buildLeaderboard(rows: LbRow[], groupBy: "user" | "team" = "user
     }
     return finalizeLb([...map.values()]);
   }
-  return finalizeLb(norm.map((r) => ({ key: r.userId, label: r.username || r.email || "unknown", kind: "user", team: r.teamName || null, sessions: r.sessions, clean: r.clean, denials: r.denials, errors: r.errors })));
+  return finalizeLb(norm.map((r) => ({ key: r.userId, label: r.username || r.email || "unknown", email: r.email || null, kind: "user", team: r.teamName || null, sessions: r.sessions, clean: r.clean, denials: r.denials, errors: r.errors })));
 }
 
 // The deterministic Coach: turn one developer's own signals into a short, actionable nudge list. Rules
