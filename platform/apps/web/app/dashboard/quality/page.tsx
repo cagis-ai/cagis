@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { apiJson } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,30 @@ type Overview = {
 const tone = (s: number | null): "default" | "good" | "warn" => (s == null ? "default" : s >= 80 ? "good" : "warn");
 const scoreVariant = (s: number) => (s >= 80 ? "success" : s >= 50 ? "warning" : "destructive");
 const pct = (n: number | null) => (n == null ? "—" : `${n}`);
+const fmtTs = (ts: string) => { const d = ts ? new Date(ts) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
+
+// A click-to-expand detail row: renders a label/value grid (booleans as yes/no) plus an optional external
+// link. Reused under the session / reviewer / PR tables to reveal each row's stored evidence.
+function DetailRow({ colSpan, entries, link }: { colSpan: number; entries: [string, unknown][]; link?: { href: string; label: string } }) {
+  const shown = entries.filter(([, v]) => v !== undefined && v !== null && v !== "");
+  return (
+    <TR className="bg-muted/20">
+      <TD colSpan={colSpan} className="px-4 py-3">
+        {shown.length > 0 && (
+          <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs sm:grid-cols-3 lg:grid-cols-4">
+            {shown.map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-2 border-b border-border/40 py-0.5">
+                <span className="text-muted-foreground">{k}</span>
+                <span className="font-medium tabular-nums">{typeof v === "boolean" ? (v ? "yes" : "no") : String(v)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {link && <a href={link.href} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-primary underline">{link.label} ↗</a>}
+      </TD>
+    </TR>
+  );
+}
 
 export default function QualityPage() {
   const [days, setDays] = useState("30");
@@ -51,6 +75,20 @@ export default function QualityPage() {
   const [reviewers, setReviewers] = useState<ScoreRow[]>([]);
   const [prs, setPrs] = useState<ScoreRow[]>([]);
   const [sessions, setSessions] = useState<ScoreRow[]>([]);
+  // Click-to-expand row details (keys namespaced per table: sess:/rev:/pr:).
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const toggleRow = (k: string) => setExpanded((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  // Interactive props for a click-to-expand row — keyboard-accessible (Enter/Space), like StatTile.
+  const rowProps = (k: string) => ({
+    role: "button", tabIndex: 0, "aria-expanded": expanded.has(k),
+    className: "cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
+    onClick: () => toggleRow(k),
+    onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleRow(k); } },
+  });
+  // Session-quality table filter/sort.
+  const [sessDev, setSessDev] = useState("");
+  const [sessMin, setSessMin] = useState(0);
+  const [sessSort, setSessSort] = useState<"worst" | "best" | "recent">("worst");
   // Phase 3 surfacing: per-person Coach (self) + team-lead Leaderboard (manager-scoped; 403 for others → hidden).
   type Nudge = { id: string; severity: "info" | "warn" | "good"; title: string; detail: string };
   type Coach = { subject: string; sessions: number; score: number | null; avgDenials: number; avgErrors: number; aiQuality: number | null; nudges: Nudge[] };
@@ -113,6 +151,16 @@ export default function QualityPage() {
 
   const sh = data?.sessionHealth;
   const acc = data?.agentAcceptance;
+
+  // Session-quality: distinct developers (for the filter) + the filtered/sorted view.
+  const sessionDevs = Array.from(new Set(sessions.map((s) => s.evidence?.employee).filter(Boolean))).sort() as string[];
+  const shownSessions = sessions
+    .filter((s) => (!sessDev || s.evidence?.employee === sessDev) && (sessMin === 0 || (s.value != null && s.value >= sessMin)))
+    .sort((a, b) =>
+      sessSort === "recent" ? String(b.ts).localeCompare(String(a.ts))
+        : sessSort === "best" ? (b.value ?? -1) - (a.value ?? -1)
+          : (a.value ?? 101) - (b.value ?? 101),
+    );
 
   return (
     <div className="space-y-6">
@@ -275,21 +323,48 @@ export default function QualityPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4" /> Session quality (Jev judge)</CardTitle>
-            <CardDescription>Each judged session&apos;s calibrated goal-achievement score (0–100), worst first — the AI reviewer&apos;s read of how well the session reached the user&apos;s goal. Numbers only; no transcript stored here.</CardDescription>
+            <CardDescription>Each judged session&apos;s calibrated goal-achievement score (0–100) — the AI reviewer&apos;s read of how well the session reached the user&apos;s goal. Click a row for details. Numbers only; no transcript stored here.</CardDescription>
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <Select aria-label="Filter by developer" value={sessDev} onChange={(e) => setSessDev(e.target.value)} className="h-9 w-[180px]">
+                <option value="">All developers</option>
+                {sessionDevs.map((d) => <option key={d} value={d}>{d}</option>)}
+              </Select>
+              <Select aria-label="Minimum score" value={String(sessMin)} onChange={(e) => setSessMin(Number(e.target.value))} className="h-9 w-[150px]">
+                <option value="0">Any score</option>
+                <option value="1">Score ≥ 1</option>
+                <option value="50">Score ≥ 50</option>
+                <option value="80">Score ≥ 80</option>
+              </Select>
+              <Select aria-label="Sort sessions" value={sessSort} onChange={(e) => setSessSort(e.target.value as "worst" | "best" | "recent")} className="h-9 w-[150px]">
+                <option value="worst">Worst first</option>
+                <option value="best">Best first</option>
+                <option value="recent">Most recent</option>
+              </Select>
+              <span className="text-xs text-muted-foreground">{shownSessions.length} of {sessions.length}</span>
+            </div>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
               <THead><TR className="border-y bg-muted/30"><TH>Session</TH><TH>Developer</TH><TH className="text-right">Turns</TH><TH className="text-right">Confidence</TH><TH className="text-right">Score</TH></TR></THead>
               <TBody>
-                {[...sessions].sort((a, b) => (a.value ?? 101) - (b.value ?? 101)).map((s) => (
-                  <TR key={s.subjectId} className="transition-colors hover:bg-muted/40">
-                    <TD className="font-mono text-xs" title={s.subjectId}>{s.subjectId.length > 24 ? s.subjectId.slice(0, 24) + "…" : s.subjectId}</TD>
-                    <TD className="text-xs">{s.evidence?.employee || <span className="text-muted-foreground">—</span>}</TD>
-                    <TD className="text-right tabular-nums">{s.evidence?.turns ?? "—"}</TD>
-                    <TD className="text-right tabular-nums">{s.confidence == null ? "—" : `${Math.round(Number(s.confidence) * 100)}%`}</TD>
-                    <TD className="text-right">{s.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(s.value)}>{s.value}</Badge>}</TD>
-                  </TR>
-                ))}
+                {shownSessions.map((s) => {
+                  const key = `sess:${s.subjectId}`;
+                  return (
+                    <Fragment key={key}>
+                      <TR {...rowProps(key)}>
+                        <TD className="font-mono text-xs" title={s.subjectId}>{expanded.has(key) ? "▾ " : "▸ "}{s.subjectId.length > 22 ? s.subjectId.slice(0, 22) + "…" : s.subjectId}</TD>
+                        <TD className="text-xs">{s.evidence?.employee || <span className="text-muted-foreground">—</span>}</TD>
+                        <TD className="text-right tabular-nums">{s.evidence?.turns ?? "—"}</TD>
+                        <TD className="text-right tabular-nums">{s.confidence == null ? "—" : `${Math.round(Number(s.confidence) * 100)}%`}</TD>
+                        <TD className="text-right">{s.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(s.value)}>{s.value}</Badge>}</TD>
+                      </TR>
+                      {expanded.has(key) && (
+                        <DetailRow colSpan={5} entries={[["session id", s.subjectId], ["score", s.value], ["confidence", s.confidence == null ? null : `${Math.round(Number(s.confidence) * 100)}%`], ["developer", s.evidence?.employee], ["turns", s.evidence?.turns], ["evaluator", s.evaluator], ["judged", fmtTs(s.ts)]]} />
+                      )}
+                    </Fragment>
+                  );
+                })}
+                {!shownSessions.length && <TR><TD colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No sessions match the filter.</TD></TR>}
               </TBody>
             </Table>
             <p className="border-t px-4 py-3 text-xs text-muted-foreground">Latest score per session. Re-run the judge to refresh; scores accumulate as a trend. &quot;Skipped&quot; sessions in a run had no retained transcript to judge (forensic capture off, or nothing flagged for that session).</p>
@@ -351,15 +426,23 @@ export default function QualityPage() {
               <Table>
                 <THead><TR className="border-y bg-muted/30"><TH>Reviewer</TH><TH>Type</TH><TH className="text-right">Comments</TH><TH className="text-right">Useful</TH><TH className="text-right">Score</TH></TR></THead>
                 <TBody>
-                  {reviewers.map((r) => (
-                    <TR key={r.subjectId} className="transition-colors hover:bg-muted/40">
-                      <TD className="font-medium font-mono text-xs">{r.subjectId}</TD>
-                      <TD><Badge variant={reviewerClass(r) === "coderabbit" ? "primary" : reviewerClass(r) === "human" ? "outline" : "muted"}>{reviewerClass(r)}</Badge></TD>
-                      <TD className="text-right tabular-nums">{r.evidence?.comments ?? 0}</TD>
-                      <TD className="text-right tabular-nums">{r.evidence?.useful ?? 0}</TD>
-                      <TD className="text-right">{r.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.value)}>{r.value}</Badge>}</TD>
-                    </TR>
-                  ))}
+                  {reviewers.map((r) => {
+                    const key = `rev:${r.subjectId}`;
+                    return (
+                      <Fragment key={key}>
+                        <TR {...rowProps(key)}>
+                          <TD className="font-medium font-mono text-xs">{expanded.has(key) ? "▾ " : "▸ "}{r.subjectId}</TD>
+                          <TD><Badge variant={reviewerClass(r) === "coderabbit" ? "primary" : reviewerClass(r) === "human" ? "outline" : "muted"}>{reviewerClass(r)}</Badge></TD>
+                          <TD className="text-right tabular-nums">{r.evidence?.comments ?? 0}</TD>
+                          <TD className="text-right tabular-nums">{r.evidence?.useful ?? 0}</TD>
+                          <TD className="text-right">{r.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.value)}>{r.value}</Badge>}</TD>
+                        </TR>
+                        {expanded.has(key) && (
+                          <DetailRow colSpan={5} entries={[["type", r.evidence?.class], ["comments", r.evidence?.comments], ["useful", r.evidence?.useful], ["outdated (drove a fix)", r.evidence?.outdated], ["endorsed (👍)", r.evidence?.endorsed], ["changes requested", r.evidence?.changesRequested], ["evaluator", r.evaluator]]} />
+                        )}
+                      </Fragment>
+                    );
+                  })}
                   {!reviewers.length && <TR><TD colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No reviewer scores yet — enable scoring and Sync.</TD></TR>}
                 </TBody>
               </Table>
@@ -374,18 +457,30 @@ export default function QualityPage() {
               <Table>
                 <THead><TR className="border-y bg-muted/30"><TH>Pull request</TH><TH className="text-right">Reviews</TH><TH>Signals</TH><TH className="text-right">Score</TH></TR></THead>
                 <TBody>
-                  {prs.map((r) => (
-                    <TR key={r.subjectId} className="transition-colors hover:bg-muted/40">
-                      <TD className="font-medium font-mono text-xs">{r.subjectId}</TD>
-                      <TD className="text-right tabular-nums">{r.evidence?.humanReviews ?? 0}</TD>
-                      <TD className="space-x-1">
-                        {r.evidence?.merged && <Badge variant="success">merged</Badge>}
-                        {r.evidence?.coderabbitReviewed && <Badge variant="primary">CodeRabbit</Badge>}
-                        {r.evidence?.changesRequestedRounds > 1 && <Badge variant="warning">{r.evidence.changesRequestedRounds}× changes</Badge>}
-                      </TD>
-                      <TD className="text-right">{r.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.value)}>{r.value}</Badge>}</TD>
-                    </TR>
-                  ))}
+                  {prs.map((r) => {
+                    const key = `pr:${r.subjectId}`;
+                    const [repoPart, num] = r.subjectId.split("#");
+                    // Derive the web host from the configured API base so GitHub Enterprise links are correct.
+                    const webBase = !gh || gh.baseUrl === "https://api.github.com" ? "https://github.com" : (() => { try { return new URL(gh.baseUrl).origin; } catch { return "https://github.com"; } })();
+                    const ghHref = num && repoPart ? `${webBase}/${repoPart}/pull/${num}` : undefined;
+                    return (
+                      <Fragment key={key}>
+                        <TR {...rowProps(key)}>
+                          <TD className="font-medium font-mono text-xs">{expanded.has(key) ? "▾ " : "▸ "}{r.subjectId}</TD>
+                          <TD className="text-right tabular-nums">{r.evidence?.humanReviews ?? 0}</TD>
+                          <TD className="space-x-1">
+                            {r.evidence?.merged && <Badge variant="success">merged</Badge>}
+                            {r.evidence?.coderabbitReviewed && <Badge variant="primary">CodeRabbit</Badge>}
+                            {r.evidence?.changesRequestedRounds > 1 && <Badge variant="warning">{r.evidence.changesRequestedRounds}× changes</Badge>}
+                          </TD>
+                          <TD className="text-right">{r.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.value)}>{r.value}</Badge>}</TD>
+                        </TR>
+                        {expanded.has(key) && (
+                          <DetailRow colSpan={4} link={ghHref ? { href: ghHref, label: "View PR on GitHub" } : undefined} entries={[["repo", r.evidence?.repo], ["merged", r.evidence?.merged], ["human reviews", r.evidence?.humanReviews], ["CodeRabbit checked", r.evidence?.coderabbitReviewed], ["changes-requested rounds", r.evidence?.changesRequestedRounds], ["review comments", r.evidence?.reviewComments], ["CodeRabbit comments", r.evidence?.coderabbitComments], ["time to merge (h)", r.evidence?.timeToMergeHours], ["evaluator", r.evaluator]]} />
+                        )}
+                      </Fragment>
+                    );
+                  })}
                   {!prs.length && <TR><TD colSpan={4} className="py-8 text-center text-sm text-muted-foreground">No PR scores yet — enable scoring and Sync.</TD></TR>}
                 </TBody>
               </Table>

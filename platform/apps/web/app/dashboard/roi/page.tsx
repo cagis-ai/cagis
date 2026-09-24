@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
+import Link from "next/link";
 import { RefreshCw, TrendingUp, ShieldBan, Eye, EyeOff, AlertTriangle, ShieldCheck, GitPullRequest, Clock } from "lucide-react";
 
 type Roi = {
@@ -106,12 +107,24 @@ export default function RoiPage() {
 
       {/* Headline — the real counts behind the estimate. */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <StatTile label="Risky actions blocked" icon={ShieldBan} value={numOrDash(h?.deniedActions)} tone={h && h.deniedActions > 0 ? "good" : "default"} sub="policy denied these outright" />
-        <StatTile label="Escalated for review" icon={Eye} value={numOrDash(h?.escalatedActions)} sub="held for a human decision" />
-        <StatTile label="Sensitive-data detections" icon={EyeOff} value={numOrDash(h?.dlpDetections)} tone={h && (h.dlpDetections ?? 0) > 0 ? "good" : "default"} sub={h ? `${(h.dlpRedactions ?? 0).toLocaleString()} auto-redacted` : "secrets / PII caught by DLP"} />
-        <StatTile label="Threats flagged" icon={AlertTriangle} value={numOrDash(h?.threats)} tone={h && (h.threats ?? 0) > 0 ? "warn" : "default"} sub="prompt-injection / MCP findings" />
-        <StatTile label="Session health" icon={ShieldCheck} value={h?.sessionHealth == null ? "—" : `${h.sessionHealth}`} tone={h?.sessionHealth == null ? "default" : h.sessionHealth >= 80 ? "good" : "warn"} sub={trendSub(h?.sessionHealthTrendPts ?? null)} />
-        <StatTile label="PR review coverage" icon={GitPullRequest} value={h?.reviewCoveragePct == null ? "—" : `${h.reviewCoveragePct}%`} sub={h && h.prs ? `${h.aiReviewCoveragePct ?? 0}% CodeRabbit-checked · ${h.prs} PRs` : "no PR scores yet"} />
+        <Link href="/dashboard/audit" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open the decision log">
+          <StatTile label="Risky actions blocked" icon={ShieldBan} value={numOrDash(h?.deniedActions)} tone={h && h.deniedActions > 0 ? "good" : "default"} sub="policy denied these outright ›" />
+        </Link>
+        <Link href="/dashboard/audit" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open the decision log">
+          <StatTile label="Escalated for review" icon={Eye} value={numOrDash(h?.escalatedActions)} sub="held for a human decision ›" />
+        </Link>
+        <Link href="/dashboard/dlp/detections" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open DLP detections">
+          <StatTile label="Sensitive-data detections" icon={EyeOff} value={numOrDash(h?.dlpDetections)} tone={h && (h.dlpDetections ?? 0) > 0 ? "good" : "default"} sub={h ? `${(h.dlpRedactions ?? 0).toLocaleString()} auto-redacted ›` : "secrets / PII caught by DLP"} />
+        </Link>
+        <Link href="/dashboard/threats" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open threats">
+          <StatTile label="Threats flagged" icon={AlertTriangle} value={numOrDash(h?.threats)} tone={h && (h.threats ?? 0) > 0 ? "warn" : "default"} sub="prompt-injection / MCP findings ›" />
+        </Link>
+        <Link href="/dashboard/quality" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open Quality">
+          <StatTile label="Session health" icon={ShieldCheck} value={h?.sessionHealth == null ? "—" : `${h.sessionHealth}`} tone={h?.sessionHealth == null ? "default" : h.sessionHealth >= 80 ? "good" : "warn"} sub={`${trendSub(h?.sessionHealthTrendPts ?? null)} ›`} />
+        </Link>
+        <Link href="/dashboard/quality" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open Quality — PR scores">
+          <StatTile label="PR review coverage" icon={GitPullRequest} value={h?.reviewCoveragePct == null ? "—" : `${h.reviewCoveragePct}%`} sub={h && h.prs ? `${h.aiReviewCoveragePct ?? 0}% CodeRabbit-checked › ` : "no PR scores yet"} />
+        </Link>
       </div>
 
       <Card>
