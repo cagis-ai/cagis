@@ -74,18 +74,27 @@ test.describe("Quality judge provider + endpoint", () => {
     expect(saved?.endpoint).toBe("https://ghe.example.com/v1/systemone");
   });
 
-  test("renders the judged-session scores in the Session quality table", async ({ page }) => {
+  test("Session quality table: worst-first, filter by developer, and click-to-expand details", async ({ page }) => {
     await mount(page, { sessionScores: [
       { subjectId: "sess-abc", value: 40, confidence: 0.8, evaluator: "jev:systemone", evidence: { turns: 12, employee: "dev@x.test" }, ts: "" },
       { subjectId: "sess-xyz", value: 90, confidence: 0.9, evaluator: "jev:systemone", evidence: { turns: 4, employee: "dev2@x.test" }, ts: "" },
     ] });
     await page.goto("/dashboard/quality");
     await expect(page.getByRole("heading", { name: /Session quality/i })).toBeVisible();
-    await expect(page.getByText("sess-abc")).toBeVisible();
-    await expect(page.getByText("dev@x.test")).toBeVisible();
-    // Worst-first: the 40 sits above the 90.
-    const rows = page.locator("tr", { hasText: /sess-/ });
-    await expect(rows.first()).toContainText("sess-abc");
+    // Worst-first: the 40 (sess-abc) sits above the 90 (sess-xyz).
+    const dataRows = page.locator("tr", { hasText: /sess-/ });
+    await expect(dataRows.first()).toContainText("sess-abc");
+
+    // Filter by developer → only that developer's session remains.
+    await page.getByLabel("Filter by developer").selectOption("dev2@x.test");
+    await expect(page.getByText("sess-xyz")).toBeVisible();
+    await expect(page.getByText("sess-abc")).toHaveCount(0);
+
+    // Clear the filter, click a row → its detail (evaluator) expands.
+    await page.getByLabel("Filter by developer").selectOption("");
+    await page.locator("tr", { hasText: "sess-abc" }).first().click();
+    await expect(page.getByText("evaluator")).toBeVisible();
+    await expect(page.getByText("jev:systemone").first()).toBeVisible();
   });
 
   test("self-heals a legacy enabled-but-no-endpoint org on load (persists the direct preset)", async ({ page }) => {
