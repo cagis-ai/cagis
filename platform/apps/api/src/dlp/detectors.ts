@@ -166,6 +166,22 @@ export function redactForStorage(text: string, detectors: CompiledDetector[]): s
   return s;
 }
 
+// Redact a body that will LEAVE the box — an LLM judge (TypeSafe/Jev) or any third-party egress. Unlike
+// redactForStorage (which masks PII to first-4/last-2 so an operator can confirm the value), this tokenizes
+// BOTH secrets AND PII to a stable CGS_ token, so NO value — not even a fragment — can egress. Same detector
+// set + validation gate; only the PII branch differs. Stable tokens also let the model reason about a
+// repeated entity without ever seeing it. Coverage is detector-bound (same caveat as redactForStorage).
+export function redactForLLM(text: string, detectors: CompiledDetector[]): string {
+  let s = stripInvisible(String(text || ""));
+  for (const d of detectors) {
+    try {
+      if (d.rx) s = s.replace(d.rx, (m) => (!passes(d.id, m) ? m : tokenFor(m)));
+      else if (d.re2) s = re2ReplaceAll(d.re2, s, (m) => tokenFor(m));
+    } catch { /* skip a bad rule */ }
+  }
+  return s;
+}
+
 // #3 — a short, SAFE snippet to store on a detection row so an operator can confirm on row-click that a
 // REAL secret/PII was caught (redaction is working; it isn't a false positive) WITHOUT ever seeing the raw
 // value. Derived ONLY from redactForStorage output (secrets → CGS_ tokens, PII → masked), then collapsed

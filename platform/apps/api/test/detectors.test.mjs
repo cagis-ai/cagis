@@ -14,6 +14,7 @@ import {
   stripInvisible,
   tokenFor,
   redactForStorage,
+  redactForLLM,
   redactedSample,
   compileEmailAllowlist,
 } from "../dist/dlp/detectors.js";
@@ -65,6 +66,21 @@ test("redactForStorage tokenizes secrets and masks PII", () => {
   assert.ok(!out.includes("sk-abcdef0123456789XY"), "raw secret is gone");
   assert.ok(!out.includes("alice@example.com"), "raw email is gone");
   assert.match(out, /\*\*\*/, "the email is masked");
+});
+
+test("redactForLLM TOKENIZES PII too (no partial fragment survives) — the egress-safe form for the Jev judge", () => {
+  const out = redactForLLM("token sk-abcdef0123456789XY for john.smith@example.com", DETECTORS);
+  assert.match(out, /CGS_[0-9a-f]{10}/, "secret → token");
+  assert.ok(!out.includes("sk-abcdef0123456789XY"), "raw secret gone");
+  assert.ok(!out.includes("john.smith@example.com"), "raw email gone");
+  assert.ok(!out.includes("***"), "PII is NOT partial-masked — it is fully tokenized");
+  // The partial-mask form would have leaked 'john' and the tail; assert neither the head nor tail fragment survives.
+  assert.ok(!out.includes("john"), "no leading PII fragment egresses");
+  // Stable: the same PII value maps to the same token so the model can co-reference without seeing it.
+  const twice = redactForLLM("mail alice@example.com then alice@example.com again", DETECTORS);
+  const tokens = twice.match(/CGS_[0-9a-f]{10}/g) || [];
+  assert.equal(tokens.length, 2);
+  assert.equal(tokens[0], tokens[1], "same value → same stable token");
 });
 
 test("tokenFor is deterministic and prefixed", () => {
