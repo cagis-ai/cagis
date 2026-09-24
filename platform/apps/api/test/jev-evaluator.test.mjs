@@ -8,18 +8,20 @@ import { SESSION_QUALITY_RUBRIC, normalizeScore } from "../dist/quality/evaluato
 
 const ok = (payload) => async () => ({ ok: true, status: 200, json: async () => payload });
 
-test("score rubric → System One 'score' question; score normalized to 0-100; no rationale stored", async () => {
+test("score rubric → 'score' question with an ORDERED-ARRAY criteria; 0-indexed score normalized; no rationale", async () => {
   let captured;
-  const fetchFn = async (url, init) => { captured = { url, body: JSON.parse(init.body), headers: init.headers, redirect: init.redirect }; return ok({ model: "jev-1.13", answers: { q: { score: 4, confidence: 0.9 } } })(); };
+  const fetchFn = async (url, init) => { captured = { url, body: JSON.parse(init.body), headers: init.headers, redirect: init.redirect }; return ok({ model: "jev-1.13", answers: { q: { score: 3, confidence: 0.9 } } })(); };
   const ev = new JevEvaluator({ endpoint: "https://api.typesafe.ai/v1/systemone", apiKey: "sk-secret" }, fetchFn);
   const r = await ev.evaluate("session transcript…", SESSION_QUALITY_RUBRIC);
 
   assert.equal(captured.url, "https://api.typesafe.ai/v1/systemone");
   assert.equal(captured.body.questions.q.type, "score");
-  assert.equal(captured.body.questions.q.criteria.levels, 5);
+  // System One requires criteria = an ORDERED ARRAY of level descriptions (NOT {levels:N}).
+  assert.ok(Array.isArray(captured.body.questions.q.criteria), "criteria must be an array");
+  assert.deepEqual(captured.body.questions.q.criteria, SESSION_QUALITY_RUBRIC.levelLabels);
   assert.match(captured.headers.authorization, /^Bearer sk-secret$/);
   assert.equal(captured.redirect, "error", "SSRF: the outbound call must not follow redirects");
-  assert.equal(r.value, normalizeScore(4, 5)); // 4 on a 1..5 scale → 75
+  assert.equal(r.value, normalizeScore(3, 5)); // API score is 0-indexed: 3 of [0..4] → 75
   assert.equal(r.value, 75);
   assert.equal(r.confidence, 0.9);
   assert.equal(r.rationale, null, "Jev returns no prose — nothing model-generated is stored");
@@ -33,9 +35,13 @@ test("yes_no rubric → 'noul' probability ×100", async () => {
   assert.equal(r.valueText, null);
 });
 
-test("choice rubric → chosen label in valueText", async () => {
-  const ev = new JevEvaluator({ endpoint: "https://x/api", apiKey: "k" }, ok({ answers: { q: { choice: "bug", confidence: 0.6 } } }));
+test("choice rubric → OBJECT criteria (option→description); chosen label in valueText", async () => {
+  let captured;
+  const fetchFn = async (url, init) => { captured = { body: JSON.parse(init.body) }; return ok({ answers: { q: { choice: "bug", confidence: 0.6 } } })(); };
+  const ev = new JevEvaluator({ endpoint: "https://x/api", apiKey: "k" }, fetchFn);
   const r = await ev.evaluate("t", { id: "r", version: 1, scoreType: "choice", question: "category?", choices: ["bug", "feature"] });
+  // Choice criteria is an OBJECT mapping option→description (NOT {options:[...]}).
+  assert.deepEqual(captured.body.questions.q.criteria, { bug: "bug", feature: "feature" });
   assert.equal(r.valueText, "bug");
   assert.equal(r.value, null);
 });
@@ -45,9 +51,9 @@ test("non-2xx response throws (caller skips that subject, never stores a bogus s
   await assert.rejects(() => ev.evaluate("t", SESSION_QUALITY_RUBRIC), /HTTP 502/);
 });
 
-test("normalizeScore maps the 1..levels scale onto 0-100", () => {
-  assert.equal(normalizeScore(1, 5), 0);
-  assert.equal(normalizeScore(3, 5), 50);
-  assert.equal(normalizeScore(5, 5), 100);
+test("normalizeScore maps the API's 0-indexed score onto 0-100", () => {
+  assert.equal(normalizeScore(0, 5), 0);   // bottom level
+  assert.equal(normalizeScore(2, 5), 50);  // middle of 0..4
+  assert.equal(normalizeScore(4, 5), 100); // top level
   assert.equal(normalizeScore(9, 5), 100); // clamps
 });

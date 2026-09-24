@@ -20,8 +20,18 @@ export class JevEvaluator implements Evaluator {
   async evaluate(text: string, rubric: Rubric): Promise<EvalResult> {
     const type = rubric.scoreType === "yes_no" ? "noul" : rubric.scoreType === "choice" ? "choice" : "score";
     const q: any = { type, instructions: rubric.question };
-    if (type === "choice" && rubric.choices?.length) q.criteria = { options: rubric.choices.slice(0, 255) };
-    if (type === "score") q.criteria = { levels: rubric.levels || 5 };
+    let scoreLevels = 5; // the number of levels actually SENT — used to normalize the 0-indexed response
+    if (type === "score") {
+      // System One wants `criteria` = an ORDERED ARRAY of level descriptions (worst → best), 2..10 entries.
+      const labels = rubric.levelLabels?.length
+        ? rubric.levelLabels.slice(0, 10)
+        : Array.from({ length: Math.min(10, Math.max(2, Number(rubric.levels) || 5)) }, (_, i) => `Level ${i + 1}`);
+      q.criteria = labels;
+      scoreLevels = labels.length;
+    } else if (type === "choice" && rubric.choices?.length) {
+      // Choice `criteria` is an OBJECT mapping each option to a description (we only have labels → use them).
+      q.criteria = Object.fromEntries(rubric.choices.slice(0, 255).map((c) => [String(c), String(c)]));
+    }
 
     const body = { state: String(text || "").slice(0, 200_000), model: this.cfg.model || "jev-latest", questions: { q } };
     const ctrl = new AbortController();
@@ -50,6 +60,6 @@ export class JevEvaluator implements Evaluator {
     if (type === "choice") {
       return { value: null, valueText: a?.choice != null ? String(a.choice) : null, confidence, rationale: null, evaluator: provenance };
     }
-    return { value: a?.score != null ? normalizeScore(Number(a.score), rubric.levels || 5) : null, valueText: null, confidence, rationale: null, evaluator: provenance };
+    return { value: a?.score != null ? normalizeScore(Number(a.score), scoreLevels) : null, valueText: null, confidence, rationale: null, evaluator: provenance };
   }
 }
