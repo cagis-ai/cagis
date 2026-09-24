@@ -54,4 +54,23 @@ export class QualityController {
   judge(@Req() req: any, @Body() b: any) {
     return this.quality.judgeSessions(this.orgId(req, b?.org), { days: Number(b?.days) || 30, limit: Number(b?.limit) || 50 });
   }
+
+  // GitHub/CodeRabbit PR-review scoring config (org-admin). GET returns the config with the token
+  // REDACTED (hasToken only). PUT sets enable/baseUrl/token(write-only)/repos/lookbackDays. OFF by default.
+  @Get("quality/github")
+  getGithub(@Req() req: any, @Query("org") org?: string) {
+    return this.quality.getGithubPolicy(this.orgId(req, org));
+  }
+
+  @Put("quality/github")
+  setGithub(@Req() req: any, @Body() b: any) {
+    return this.quality.setGithubPolicy(this.orgId(req, b?.org), b || {});
+  }
+
+  // Pull recent PRs for the configured repos and persist deterministic PR + reviewer (CodeRabbit vs dev)
+  // scores. Opt-in; no-op with {skipped:"disabled"} until configured + enabled. Manual trigger. Org-admin.
+  @Post("quality/github/sync")
+  syncGithub(@Req() req: any, @Body() b: any) {
+    return this.quality.syncGithubScores(this.orgId(req, b?.org), { days: Number(b?.days) || undefined });
+  }
 }

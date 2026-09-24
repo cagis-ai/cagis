@@ -6,6 +6,7 @@ import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { DlpService } from "../dlp/dlp.service";
 import { Evaluator, SESSION_QUALITY_RUBRIC } from "./evaluator";
 import { JevEvaluator } from "./jev.evaluator";
+import { GithubConfig, FetchLike, collectRepo, scorePr, tallyReviewers, finalizeReviewer } from "./github.poller";
 
 // One derived quality judgement to persist. Produced by any evaluator (rule / LLM-judge / human) — the
 // rule scorer below is the first caller; the Jev per-session judge (Phase 1b) and the GitHub PR scorer
@@ -280,6 +281,108 @@ export class QualityService {
       } catch { /* best-effort: one bad session never blocks the batch */ }
     }
     return { judged, skipped: (list.rows || []).length - judged };
+  }
+
+  // ── GitHub / CodeRabbit PR-review scoring (Phase 2) ─────────────────────────────────────────────
+  // Config for the poll-based scorer. The token is WRITE-ONLY — never returned (only `hasToken`). The
+  // scorer stores counts/metadata only (never PR or comment body text), so nothing sensitive leaves.
+  async getGithubPolicy(orgId: string): Promise<{ enabled: boolean; baseUrl: string; repos: string[]; lookbackDays: number; hasToken: boolean }> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.githubPolicy as any) || {};
+    return {
+      enabled: p.enabled === true,
+      baseUrl: typeof p.baseUrl === "string" && p.baseUrl ? p.baseUrl : "https://api.github.com",
+      repos: Array.isArray(p.repos) ? p.repos : [],
+      lookbackDays: p.lookbackDays != null ? Math.min(365, Math.max(1, Number(p.lookbackDays) || 30)) : 30,
+      hasToken: !!p.tokenEnc,
+    };
+  }
+
+  async setGithubPolicy(orgId: string, p: { enabled?: boolean; baseUrl?: string; token?: string; repos?: string[] | string; lookbackDays?: number }) {
+    const org = await this.orgs.findByPk(orgId);
+    const next: any = { ...((org?.githubPolicy as any) || {}) };
+    if (p?.enabled !== undefined) next.enabled = !!p.enabled;
+    if (p?.baseUrl !== undefined) {
+      const url = String(p.baseUrl || "").trim();
+      if (url && !/^https:\/\//i.test(url)) throw new BadRequestException("baseUrl must be an https:// URL (GitHub Enterprise base, or leave blank for github.com)");
+      next.baseUrl = url; // blank → getGithubPolicy defaults to api.github.com
+    }
+    if (p?.token) next.tokenEnc = encryptSecret(String(p.token)); // store encrypted; never round-tripped
+    if (p?.repos !== undefined) {
+      const raw = Array.isArray(p.repos) ? p.repos : String(p.repos || "").split(/[\s,]+/);
+      // Only accept well-formed "owner/name" slugs — rejects a full URL or an injection attempt.
+      next.repos = raw.map((r) => String(r).trim()).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).slice(0, 100);
+    }
+    if (p?.lookbackDays !== undefined) next.lookbackDays = Math.min(365, Math.max(1, Number(p.lookbackDays) || 30));
+    await this.orgs.update({ githubPolicy: next }, { where: { id: orgId } });
+    return this.getGithubPolicy(orgId);
+  }
+
+  // Build the GitHub config (decrypts the token) from the org policy. Null when not enabled/keyed.
+  private async githubConfigFromPolicy(orgId: string): Promise<GithubConfig | null> {
+    const org = await this.orgs.findByPk(orgId);
+    const p = (org?.githubPolicy as any) || {};
+    if (p.enabled !== true || !p.tokenEnc) return null;
+    let token = "";
+    try { token = decryptSecret(p.tokenEnc); } catch { return null; }
+    return { baseUrl: typeof p.baseUrl === "string" && p.baseUrl ? p.baseUrl : "https://api.github.com", token };
+  }
+
+  // Pull recent PRs for the configured repos and persist a deterministic `pr` score each, plus one
+  // aggregated `reviewer` usefulness score per reviewer identity (CodeRabbit vs human devs). Opt-in;
+  // no-op with {skipped:"disabled"} until configured + enabled. `deps` lets tests inject the fetch
+  // (and/or a ready cfg) so no live GitHub call is made. Fail-safe: a bad repo/PR is skipped.
+  async syncGithubScores(orgId: string, opts: { days?: number } = {}, deps: { fetchFn?: FetchLike; cfg?: GithubConfig } = {}): Promise<{ synced: number; reviewers: number; skipped?: string }> {
+    const pol = await this.getGithubPolicy(orgId);
+    if (!pol.enabled) return { synced: 0, reviewers: 0, skipped: "disabled" };
+    if (!pol.repos.length) return { synced: 0, reviewers: 0, skipped: "no-repos" };
+    const cfg = deps.cfg || (await this.githubConfigFromPolicy(orgId));
+    if (!cfg) return { synced: 0, reviewers: 0, skipped: "not-configured" };
+
+    const days = Math.min(365, Math.max(1, Number(opts.days) || pol.lookbackDays));
+    const since = new Date(Date.now() - days * 86400000).toISOString();
+    const reviewerTally = new Map<string, any>();
+    let synced = 0;
+    let lastError = ""; // surfaced only if NOTHING synced — so a bad token/rate-limit is actionable, not silent
+
+    for (const repo of pol.repos.slice(0, 50)) {
+      try {
+        const collected = await collectRepo(cfg, repo, since, deps.fetchFn, { maxPrs: 50 });
+        for (const { pr, reviews, comments } of collected) {
+          const s = scorePr(pr, reviews, comments);
+          await this.record(orgId, {
+            subjectType: "pr",
+            subjectId: `${repo}#${pr.number}`,
+            scoreType: "score",
+            value: s.value,
+            rubricId: "pr_quality",
+            rubricVersion: 1,
+            evaluator: "github:rules",
+            evidence: { repo, ...s.evidence }, // counts/booleans/hours only — never title/body
+          });
+          tallyReviewers(reviewerTally, reviews, comments);
+          synced++;
+        }
+      } catch (e: any) { lastError = String(e?.message || "sync failed").slice(0, 200); /* best-effort: a bad repo never blocks the rest */ }
+    }
+    // If not a single PR scored but a repo errored, tell the admin why (e.g. "GitHub HTTP 401" = bad token)
+    // instead of a misleading "scored 0". Status codes only — never a secret.
+    if (synced === 0 && lastError) return { synced: 0, reviewers: reviewerTally.size, skipped: `error: ${lastError}` };
+
+    for (const [login, tally] of reviewerTally) {
+      const r = finalizeReviewer(login, tally);
+      await this.record(orgId, {
+        subjectType: "reviewer",
+        subjectId: login,
+        scoreType: "score",
+        value: r.value,
+        rubricId: "reviewer_usefulness",
+        rubricVersion: 1,
+        evaluator: "github:rules",
+        evidence: r.evidence,
+      });
+    }
+    return { synced, reviewers: reviewerTally.size };
   }
 
   // Org-scoped quality overview over the last `days` (clamped 1..365). Deterministic; read-only.
