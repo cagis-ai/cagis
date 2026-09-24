@@ -1,12 +1,13 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import { JwtGuard } from "../auth/jwt.guard";
 import { QualityService } from "./quality.service";
-import { isOrgAdmin, resolveOrg } from "../common/scope";
+import { UsersService } from "../users/users.service";
+import { isOrgAdmin, resolveOrg, resolveTeamScope } from "../common/scope";
 
 @Controller()
 @UseGuards(JwtGuard)
 export class QualityController {
-  constructor(private readonly quality: QualityService) {}
+  constructor(private readonly quality: QualityService, private readonly users: UsersService) {}
 
   private orgId(req: any, requested?: string): string {
     if (!isOrgAdmin(req.user)) throw new ForbiddenException();
@@ -72,5 +73,21 @@ export class QualityController {
   @Post("quality/github/sync")
   syncGithub(@Req() req: any, @Body() b: any) {
     return this.quality.syncGithubScores(this.orgId(req, b?.org), { days: Number(b?.days) || undefined });
+  }
+
+  // Team-lead leaderboard — quality rolled up by developer or team, worst-first. Manager scope: an org
+  // admin sees the whole org (or a `?team=`); a team lead sees the teams they lead; everyone else is 403
+  // and uses /quality/coach (self) instead. resolveTeamScope enforces the SAME authz as the other analytics.
+  @Get("quality/leaderboard")
+  async leaderboard(@Req() req: any, @Query("days") days?: string, @Query("groupBy") groupBy?: string, @Query("team") team?: string, @Query("org") org?: string) {
+    const sc = await resolveTeamScope(req.user, this.users, org, team);
+    return this.quality.leaderboard(sc.orgId, { days: Number(days) || 30, groupBy: groupBy === "team" ? "team" : "user", emails: sc.emails });
+  }
+
+  // Per-person Coach (self-service) — every authenticated user sees their OWN session-quality signals and
+  // actionable nudges. Identity is derived from the token (never the request body), so no extra authz.
+  @Get("quality/coach")
+  coach(@Req() req: any, @Query("days") days?: string) {
+    return this.quality.coach(req.user.orgId, req.user.sub, { days: Number(days) || 30 });
   }
 }
