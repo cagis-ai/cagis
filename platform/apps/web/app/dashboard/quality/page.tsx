@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Table, THead, TBody, TR, TH, TD } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, Gauge, ShieldCheck, AlertTriangle, ThumbsUp } from "lucide-react";
+import { RefreshCw, Gauge, ShieldCheck, AlertTriangle, ThumbsUp, Sparkles, Play, GitPullRequest, Bot } from "lucide-react";
 
 type Asset = { kind: string; name: string; sessions: number; errorSessions: number; errorRate: number; score: number };
 type Overview = {
@@ -28,6 +29,21 @@ export default function QualityPage() {
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+  // Jev/TypeSafe LLM-judge config (opt-in). The API key is write-only — the server returns only hasKey.
+  type Policy = { enabled: boolean; endpoint: string; sampleRate: number; retentionDays: number; hasKey: boolean };
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [keyInput, setKeyInput] = useState("");
+  const [savingP, setSavingP] = useState(false);
+  const [judgeMsg, setJudgeMsg] = useState("");
+  // GitHub / CodeRabbit PR-review scoring (opt-in). The token is write-only — the server returns only hasToken.
+  type GhPolicy = { enabled: boolean; baseUrl: string; repos: string[]; lookbackDays: number; hasToken: boolean };
+  type ScoreRow = { subjectId: string; value: number | null; evaluator: string; evidence: any; ts: string };
+  const [gh, setGh] = useState<GhPolicy | null>(null);
+  const [ghToken, setGhToken] = useState("");
+  const [ghReposInput, setGhReposInput] = useState("");
+  const [ghMsg, setGhMsg] = useState("");
+  const [reviewers, setReviewers] = useState<ScoreRow[]>([]);
+  const [prs, setPrs] = useState<ScoreRow[]>([]);
 
   function load() {
     setLoading(true); setErr("");
@@ -37,6 +53,35 @@ export default function QualityPage() {
       .finally(() => setLoading(false));
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [days]);
+  useEffect(() => { apiJson<Policy>("/quality/policy").then(setPolicy).catch(() => setPolicy(null)); }, []);
+  useEffect(() => { apiJson<GhPolicy>("/quality/github").then((g) => { setGh(g); setGhReposInput((g.repos || []).join("\n")); }).catch(() => setGh(null)); loadScoreboards(); /* eslint-disable-next-line */ }, []);
+
+  function loadScoreboards() {
+    apiJson<ScoreRow[]>("/quality/scores?subjectType=reviewer&limit=100").then(setReviewers).catch(() => setReviewers([]));
+    apiJson<ScoreRow[]>("/quality/scores?subjectType=pr&limit=50").then(setPrs).catch(() => setPrs([]));
+  }
+
+  async function savePolicy(patch: Record<string, unknown>) {
+    setSavingP(true); setErr(""); setJudgeMsg("");
+    try { const p = await apiJson<Policy>("/quality/policy", { method: "PUT", body: JSON.stringify(patch) }); setPolicy(p); if ("apiKey" in patch) setKeyInput(""); }
+    catch (e: any) { setErr(e.message); } finally { setSavingP(false); }
+  }
+  async function runJudge() {
+    setSavingP(true); setErr(""); setJudgeMsg("Running…");
+    try { const r = await apiJson<{ judged: number; skipped: string | number }>("/quality/judge", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setJudgeMsg(`Judged ${r.judged} session(s)${r.skipped ? ` (skipped ${r.skipped})` : ""}.`); }
+    catch (e: any) { setErr(e.message); setJudgeMsg(""); } finally { setSavingP(false); }
+  }
+  async function saveGh(patch: Record<string, unknown>) {
+    setSavingP(true); setErr(""); setGhMsg("");
+    try { const g = await apiJson<GhPolicy>("/quality/github", { method: "PUT", body: JSON.stringify(patch) }); setGh(g); setGhReposInput((g.repos || []).join("\n")); if ("token" in patch) setGhToken(""); }
+    catch (e: any) { setErr(e.message); } finally { setSavingP(false); }
+  }
+  async function syncGh() {
+    setSavingP(true); setErr(""); setGhMsg("Syncing…");
+    try { const r = await apiJson<{ synced: number; reviewers: number; skipped?: string }>("/quality/github/sync", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setGhMsg(r.skipped ? `Skipped (${r.skipped}).` : `Scored ${r.synced} PR(s), ${r.reviewers} reviewer(s).`); loadScoreboards(); }
+    catch (e: any) { setErr(e.message); setGhMsg(""); } finally { setSavingP(false); }
+  }
+  const reviewerClass = (r: ScoreRow): string => String(r.evidence?.class || "human");
 
   const sh = data?.sessionHealth;
   const acc = data?.agentAcceptance;
@@ -82,6 +127,143 @@ export default function QualityPage() {
           sub={acc && acc.available ? `${acc.accepted} accepted / ${acc.rejected} rejected` : "needs Claude Code analytics"}
         />
       </div>
+
+      {/* Jev/TypeSafe LLM-judge (opt-in) — scores REDACTED session transcripts for overall quality. Off by
+          default; contracted directly with TypeSafe under a DPA. The API key is write-only (never returned). */}
+      {policy && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4" /> Quality judge (Jev / TypeSafe)</CardTitle>
+            <CardDescription>
+              Optionally score <strong>redacted</strong> session transcripts for overall quality with TypeSafe&apos;s calibrated
+              model (contract directly under a DPA — not the reseller). <strong>Off by default.</strong> Only sessions already
+              retained in Forensic review are judged; Jev returns a number + confidence, never prose.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-4">
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Judge
+                <Select aria-label="Quality judge" value={policy.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => savePolicy({ enabled: e.target.value === "on" })} className="h-9">
+                  <option value="off">Off</option>
+                  <option value="on">On</option>
+                </Select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground sm:col-span-2">TypeSafe endpoint (https)
+                <Input value={policy.endpoint} disabled={savingP} placeholder="https://api.typesafe.ai/v1/systemone" onChange={(e) => setPolicy({ ...policy, endpoint: e.target.value })} onBlur={(e) => { if (e.target.value !== policy.endpoint) savePolicy({ endpoint: e.target.value }); }} className="h-9 font-mono" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Sample rate
+                <Input type="number" min={0} max={1} step={0.1} value={policy.sampleRate} disabled={savingP} onChange={(e) => setPolicy({ ...policy, sampleRate: Number(e.target.value) })} onBlur={(e) => { const v = Number(e.target.value); if (v !== policy.sampleRate) savePolicy({ sampleRate: v }); }} className="h-9" />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">API key {policy.hasKey && <span className="font-normal text-success">(set)</span>}
+                <Input type="password" value={keyInput} disabled={savingP} placeholder={policy.hasKey ? "•••••••• (leave blank to keep)" : "sk-ant-api01-…"} onChange={(e) => setKeyInput(e.target.value)} className="h-9 font-mono" />
+              </label>
+              <Button size="sm" variant="outline" disabled={savingP || !keyInput.trim()} onClick={() => savePolicy({ apiKey: keyInput.trim() })}>Save key</Button>
+              <Button size="sm" disabled={savingP || !policy.enabled} onClick={runJudge}><Play className="h-4 w-4" /> Run judge</Button>
+              {judgeMsg && <span className="text-sm text-muted-foreground self-center">{judgeMsg}</span>}
+            </div>
+            <p className="text-xs text-amber-700">Enabling sends redacted transcript text to TypeSafe for scoring — ensure your DPA is in place. Per-user capture still follows Forensic review / Hosted-AI settings.</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* GitHub / CodeRabbit PR-review scoring (opt-in). Poll-based over the tenant's own repos; stores
+          counts/metadata only (never PR or comment body text). The token is write-only (never returned). */}
+      {gh && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><GitPullRequest className="h-4 w-4" /> Code review scoring (GitHub / CodeRabbit)</CardTitle>
+            <CardDescription>
+              Rate pull requests on review hygiene, and rate <strong>reviewer comments</strong> on usefulness — CodeRabbit
+              scored apart from your developers. Deterministic; pulls PR metadata with a read-only token and stores
+              <strong> counts only, never comment or PR body text</strong>. <strong>Off by default.</strong>
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-4">
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Scoring
+                <Select aria-label="GitHub scoring" value={gh.enabled ? "on" : "off"} disabled={savingP} onChange={(e) => saveGh({ enabled: e.target.value === "on" })} className="h-9">
+                  <option value="off">Off</option>
+                  <option value="on">On</option>
+                </Select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground sm:col-span-2">API base (blank = github.com)
+                <Input value={gh.baseUrl === "https://api.github.com" ? "" : gh.baseUrl} disabled={savingP} placeholder="https://api.github.com" onChange={(e) => setGh({ ...gh, baseUrl: e.target.value })} onBlur={(e) => { const v = e.target.value.trim(); if (v !== gh.baseUrl && !(v === "" && gh.baseUrl === "https://api.github.com")) saveGh({ baseUrl: v }); }} className="h-9 font-mono" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Lookback (days)
+                <Input type="number" min={1} max={365} value={gh.lookbackDays} disabled={savingP} onChange={(e) => setGh({ ...gh, lookbackDays: Number(e.target.value) })} onBlur={(e) => { const v = Number(e.target.value); if (v !== gh.lookbackDays) saveGh({ lookbackDays: v }); }} className="h-9" />
+              </label>
+            </div>
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Repositories (one <span className="font-mono">owner/name</span> per line)
+              <textarea value={ghReposInput} disabled={savingP} placeholder={"acme/api\nacme/web"} onChange={(e) => setGhReposInput(e.target.value)} onBlur={() => { const list = ghReposInput.split(/\s+/).map((s) => s.trim()).filter(Boolean); if (list.join("\n") !== (gh.repos || []).join("\n")) saveGh({ repos: list }); }} rows={3} className="rounded-md border bg-background px-3 py-2 font-mono text-sm" />
+            </label>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">Access token {gh.hasToken && <span className="font-normal text-success">(set)</span>}
+                <Input type="password" value={ghToken} disabled={savingP} placeholder={gh.hasToken ? "•••••••• (leave blank to keep)" : "ghp_… or github_pat_…"} onChange={(e) => setGhToken(e.target.value)} className="h-9 font-mono" />
+              </label>
+              <Button size="sm" variant="outline" disabled={savingP || !ghToken.trim()} onClick={() => saveGh({ token: ghToken.trim() })}>Save token</Button>
+              <Button size="sm" disabled={savingP || !gh.enabled} onClick={syncGh}><RefreshCw className="h-4 w-4" /> Sync &amp; score</Button>
+              {ghMsg && <span className="text-sm text-muted-foreground self-center">{ghMsg}</span>}
+            </div>
+            <p className="text-xs text-muted-foreground">Needs a token with read access to the repos&apos; pull requests (fine-grained: Pull requests → Read). Only PR/review/comment counts are read — no code, no comment text leaves your control plane.</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {(reviewers.length > 0 || prs.length > 0) && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2"><Bot className="h-4 w-4" /> Reviewer usefulness</CardTitle>
+              <CardDescription>Share of each reviewer&apos;s comments that landed a change (went outdated) or were endorsed (👍). CodeRabbit vs your developers.</CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <THead><TR className="border-y bg-muted/30"><TH>Reviewer</TH><TH>Type</TH><TH className="text-right">Comments</TH><TH className="text-right">Useful</TH><TH className="text-right">Score</TH></TR></THead>
+                <TBody>
+                  {reviewers.map((r) => (
+                    <TR key={r.subjectId} className="transition-colors hover:bg-muted/40">
+                      <TD className="font-medium font-mono text-xs">{r.subjectId}</TD>
+                      <TD><Badge variant={reviewerClass(r) === "coderabbit" ? "primary" : reviewerClass(r) === "human" ? "outline" : "muted"}>{reviewerClass(r)}</Badge></TD>
+                      <TD className="text-right tabular-nums">{r.evidence?.comments ?? 0}</TD>
+                      <TD className="text-right tabular-nums">{r.evidence?.useful ?? 0}</TD>
+                      <TD className="text-right">{r.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.value)}>{r.value}</Badge>}</TD>
+                    </TR>
+                  ))}
+                  {!reviewers.length && <TR><TD colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No reviewer scores yet — enable scoring and Sync.</TD></TR>}
+                </TBody>
+              </Table>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base flex items-center gap-2"><GitPullRequest className="h-4 w-4" /> PR quality</CardTitle>
+              <CardDescription>Review hygiene per PR: landed, human-reviewed, CodeRabbit-checked, minus change-request friction.</CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <THead><TR className="border-y bg-muted/30"><TH>Pull request</TH><TH className="text-right">Reviews</TH><TH>Signals</TH><TH className="text-right">Score</TH></TR></THead>
+                <TBody>
+                  {prs.map((r) => (
+                    <TR key={r.subjectId} className="transition-colors hover:bg-muted/40">
+                      <TD className="font-medium font-mono text-xs">{r.subjectId}</TD>
+                      <TD className="text-right tabular-nums">{r.evidence?.humanReviews ?? 0}</TD>
+                      <TD className="space-x-1">
+                        {r.evidence?.merged && <Badge variant="success">merged</Badge>}
+                        {r.evidence?.coderabbitReviewed && <Badge variant="primary">CodeRabbit</Badge>}
+                        {r.evidence?.changesRequestedRounds > 1 && <Badge variant="warning">{r.evidence.changesRequestedRounds}× changes</Badge>}
+                      </TD>
+                      <TD className="text-right">{r.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.value)}>{r.value}</Badge>}</TD>
+                    </TR>
+                  ))}
+                  {!prs.length && <TR><TD colSpan={4} className="py-8 text-center text-sm text-muted-foreground">No PR scores yet — enable scoring and Sync.</TD></TR>}
+                </TBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       <Card>
         <CardHeader>

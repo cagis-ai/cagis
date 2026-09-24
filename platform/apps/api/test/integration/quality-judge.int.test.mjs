@@ -1,0 +1,78 @@
+// Integration test — Phase 1b Jev judge config + judging path against the REAL app + Postgres.
+// Proves: (1) /quality/policy defaults OFF, round-trips enable/endpoint/sampleRate, the API key is
+// WRITE-ONLY (never returned), https is required, org-admin only; (2) the judge is a no-op until enabled;
+// (3) judgeSessions() over a seeded REDACTED session persists a session-quality score. The live TypeSafe
+// call is NOT made — a fake evaluator is injected (the live call is verified at deploy, per the poller
+// convention).
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { startTestApp, seedOrgAdmin, api, token } from "../helpers/harness.mjs";
+import { QualityService } from "../../dist/quality/quality.service.js";
+import { DlpService } from "../../dist/dlp/dlp.service.js";
+
+let ctx;
+before(async () => {
+  ctx = await startTestApp();
+  await ctx.seq.query("ALTER TABLE orgs ADD COLUMN IF NOT EXISTS quality_policy jsonb");
+  await ctx.seq.query(`CREATE TABLE IF NOT EXISTS quality_scores (
+    id text PRIMARY KEY, org_id uuid NOT NULL, subject_type text NOT NULL, subject_id text NOT NULL,
+    session_id text, score_type text NOT NULL, value numeric(6,2), value_text text, confidence numeric(5,4),
+    rubric_id text, rubric_version integer, rationale text, evaluator text, evidence jsonb,
+    ts timestamptz NOT NULL DEFAULT now(), expires_at timestamptz)`);
+});
+after(async () => { await ctx?.close(); });
+
+test("quality/policy: defaults OFF; sets enable/endpoint/sampleRate; API key is WRITE-ONLY", async () => {
+  const { adminToken } = await seedOrgAdmin(ctx);
+  const def = await api(ctx, "/quality/policy", { token: adminToken });
+  assert.equal(def.status, 200);
+  assert.deepEqual(def.body, { enabled: false, endpoint: "", sampleRate: 1, retentionDays: 0, hasKey: false });
+
+  const put = await api(ctx, "/quality/policy", { token: adminToken, method: "PUT", body: { enabled: true, endpoint: "https://api.typesafe.ai/v1/systemone", apiKey: "sk-ant-api01-secret", sampleRate: 0.5 } });
+  assert.equal(put.status, 200);
+  assert.equal(put.body.enabled, true);
+  assert.equal(put.body.endpoint, "https://api.typesafe.ai/v1/systemone");
+  assert.equal(put.body.sampleRate, 0.5);
+  assert.equal(put.body.hasKey, true);
+  assert.equal(put.body.apiKey, undefined, "the API key is NEVER returned");
+  assert.equal(put.body.apiKeyEnc, undefined);
+
+  const bad = await api(ctx, "/quality/policy", { token: adminToken, method: "PUT", body: { endpoint: "http://insecure" } });
+  assert.equal(bad.status, 400, "endpoint must be https");
+});
+
+test("quality/policy + /quality/judge are org-admin only (member 403)", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const memberTok = token(ctx, { userId: randomUUID(), orgId, role: "member", username: "member" });
+  assert.equal((await api(ctx, "/quality/policy", { token: memberTok })).status, 403);
+  assert.equal((await api(ctx, "/quality/judge", { token: memberTok, method: "POST", body: {} })).status, 403);
+});
+
+test("judge is a no-op until enabled, then scores a seeded redacted session via the injected evaluator", async () => {
+  const { orgId, adminToken } = await seedOrgAdmin(ctx);
+
+  // Off by default → skipped.
+  const off = await api(ctx, "/quality/judge", { token: adminToken, method: "POST", body: {} });
+  assert.equal(off.status, 201);
+  assert.equal(off.body.skipped, "disabled");
+
+  // Seed one REDACTED session in the forensic tier (encrypted at rest via storeBody).
+  const dlp = ctx.app.get(DlpService);
+  await dlp.storeBody(orgId, "dev@x.test", "transcript:request", "please fix the failing auth test", [], [], 30, "sessQ:m1", "sessQ");
+  await dlp.storeBody(orgId, "dev@x.test", "transcript:response", "fixed it; the assertion was inverted", [], [], 30, "sessQ:m2", "sessQ");
+
+  // Enable + judge with a FAKE evaluator (no live TypeSafe call).
+  const quality = ctx.app.get(QualityService);
+  await quality.setQualityPolicy(orgId, { enabled: true, endpoint: "https://api.typesafe.ai/v1/systemone", apiKey: "sk-x" });
+  const fake = { name: "fake", evaluate: async () => ({ value: 80, valueText: null, confidence: 0.9, rationale: null, evaluator: "jev:test" }) };
+  const res = await quality.judgeSessions(orgId, { days: 30 }, fake);
+  assert.equal(res.judged, 1, "the one seeded session was judged");
+
+  const scores = await api(ctx, "/quality/scores?subjectType=session", { token: adminToken });
+  const row = scores.body.find((r) => r.subjectId === "sessQ");
+  assert.ok(row, "a session-quality score was persisted");
+  assert.equal(row.value, 80);
+  assert.equal(row.evaluator, "jev:test");
+  assert.equal(Number(row.confidence), 0.9);
+});

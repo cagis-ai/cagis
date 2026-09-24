@@ -16,6 +16,8 @@ export class Org extends Model {
   @Column(DataType.JSONB) dlpAllowlist: any; // email DLP allowlist { domains: string[], addresses: string[] } — internal emails NOT flagged as PII
   @Column(DataType.JSONB) customThreats: any; // admin-defined behavioral threat rules [{ id, name, category, severity, pattern, flags? }]
   @Column(DataType.JSONB) forensicsPolicy: any; // forensic content-review tier { mode: flagged|all, form: redacted|raw, retentionDays }
+  @Column(DataType.JSONB) qualityPolicy: any; // Jev/TypeSafe quality-judge { enabled, endpoint, apiKeyEnc (AES), sampleRate, retentionDays } — OFF by default; scores REDACTED transcripts
+  @Column(DataType.JSONB) githubPolicy: any; // GitHub/CodeRabbit PR-review scoring { enabled, baseUrl, tokenEnc (AES), repos:string[], lookbackDays } — OFF by default; stores counts/metadata only, never comment bodies
   @Column(DataType.TEXT) plan: string; // "team" | "enterprise" (absent → team) — gates Enterprise-only connectors/dashboards
   @Column(DataType.JSONB) permissionPolicy: any; // Claude Code permission rules synced to employees: { allow|deny|ask: string[] }
   @Column(DataType.JSONB) routingPolicy: any; // LLM gateway model routing: { enabled, primary, fallback:string[], providers:{ name:{type,baseUrl,keyEnc} } } — provider keys AES-encrypted

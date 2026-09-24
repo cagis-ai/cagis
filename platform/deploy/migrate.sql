@@ -263,6 +263,13 @@ ALTER TABLE orgs ADD COLUMN IF NOT EXISTS permission_policy jsonb;
 
 -- Forensic content-review tier: org policy + retained (redacted, encrypted) flagged LLM bodies.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS forensics_policy jsonb;
+-- Jev/TypeSafe quality-judge (Phase 1b): org enable + endpoint + AES-encrypted key + sampling + retention.
+-- OFF by default; scores REDACTED transcripts only. Contracted directly with TypeSafe under a DPA.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS quality_policy jsonb;
+-- GitHub/CodeRabbit PR-review scoring (Phase 2): org enable + base URL + AES-encrypted token + repos +
+-- lookback. OFF by default. Poll-based (the tenant's own token, read-only); persists counts/metadata to
+-- quality_scores, NEVER PR or comment body text.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS github_policy jsonb;
 CREATE TABLE IF NOT EXISTS audit_bodies (
   id             text PRIMARY KEY,
   org_id         uuid NOT NULL,
