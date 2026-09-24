@@ -43,13 +43,14 @@ export default function QualityPage() {
   const [jevProvider, setJevProvider] = useState<"direct" | "reseller" | "custom">("direct");
   // GitHub / CodeRabbit PR-review scoring (opt-in). The token is write-only — the server returns only hasToken.
   type GhPolicy = { enabled: boolean; baseUrl: string; repos: string[]; lookbackDays: number; hasToken: boolean };
-  type ScoreRow = { subjectId: string; value: number | null; evaluator: string; evidence: any; ts: string };
+  type ScoreRow = { subjectId: string; value: number | null; confidence?: number | null; evaluator: string; evidence: any; ts: string };
   const [gh, setGh] = useState<GhPolicy | null>(null);
   const [ghToken, setGhToken] = useState("");
   const [ghReposInput, setGhReposInput] = useState("");
   const [ghMsg, setGhMsg] = useState("");
   const [reviewers, setReviewers] = useState<ScoreRow[]>([]);
   const [prs, setPrs] = useState<ScoreRow[]>([]);
+  const [sessions, setSessions] = useState<ScoreRow[]>([]);
   // Phase 3 surfacing: per-person Coach (self) + team-lead Leaderboard (manager-scoped; 403 for others → hidden).
   type Nudge = { id: string; severity: "info" | "warn" | "good"; title: string; detail: string };
   type Coach = { subject: string; sessions: number; score: number | null; avgDenials: number; avgErrors: number; aiQuality: number | null; nudges: Nudge[] };
@@ -82,6 +83,7 @@ export default function QualityPage() {
   function loadScoreboards() {
     apiJson<ScoreRow[]>("/quality/scores?subjectType=reviewer&limit=100").then(setReviewers).catch(() => setReviewers([]));
     apiJson<ScoreRow[]>("/quality/scores?subjectType=pr&limit=50").then(setPrs).catch(() => setPrs([]));
+    apiJson<ScoreRow[]>("/quality/scores?subjectType=session&limit=100").then(setSessions).catch(() => setSessions([]));
   }
   useEffect(() => { apiJson<Coach>(`/quality/coach?days=${days}`).then(setCoach).catch(() => setCoach(null)); }, [days]);
   // The leaderboard is manager-scoped — a non-manager gets 403, so we just hide the card for them.
@@ -94,7 +96,7 @@ export default function QualityPage() {
   }
   async function runJudge() {
     setSavingP(true); setErr(""); setJudgeMsg("Running…");
-    try { const r = await apiJson<{ judged: number; skipped: string | number }>("/quality/judge", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setJudgeMsg(`Judged ${r.judged} session(s)${r.skipped ? ` (skipped ${r.skipped})` : ""}.`); }
+    try { const r = await apiJson<{ judged: number; skipped: string | number }>("/quality/judge", { method: "POST", body: JSON.stringify({ days: Number(days) }) }); setJudgeMsg(`Judged ${r.judged} session(s)${r.skipped ? ` (skipped ${r.skipped})` : ""}.`); loadScoreboards(); }
     catch (e: any) { setErr(e.message); setJudgeMsg(""); } finally { setSavingP(false); }
   }
   async function saveGh(patch: Record<string, unknown>) {
@@ -264,6 +266,33 @@ export default function QualityPage() {
               {judgeMsg && <span className="text-sm text-muted-foreground self-center">{judgeMsg}</span>}
             </div>
             <p className="text-xs text-amber-700">Enabling sends redacted transcript text to TypeSafe for scoring — ensure your DPA is in place. Per-user capture still follows Forensic review / Hosted-AI settings.</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Session quality — the Jev judge's output: one calibrated score per judged session (worst first). */}
+      {sessions.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4" /> Session quality (Jev judge)</CardTitle>
+            <CardDescription>Each judged session&apos;s calibrated goal-achievement score (0–100), worst first — the AI reviewer&apos;s read of how well the session reached the user&apos;s goal. Numbers only; no transcript stored here.</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <THead><TR className="border-y bg-muted/30"><TH>Session</TH><TH>Developer</TH><TH className="text-right">Turns</TH><TH className="text-right">Confidence</TH><TH className="text-right">Score</TH></TR></THead>
+              <TBody>
+                {[...sessions].sort((a, b) => (a.value ?? 101) - (b.value ?? 101)).map((s) => (
+                  <TR key={s.subjectId} className="transition-colors hover:bg-muted/40">
+                    <TD className="font-mono text-xs" title={s.subjectId}>{s.subjectId.length > 24 ? s.subjectId.slice(0, 24) + "…" : s.subjectId}</TD>
+                    <TD className="text-xs">{s.evidence?.employee || <span className="text-muted-foreground">—</span>}</TD>
+                    <TD className="text-right tabular-nums">{s.evidence?.turns ?? "—"}</TD>
+                    <TD className="text-right tabular-nums">{s.confidence == null ? "—" : `${Math.round(Number(s.confidence) * 100)}%`}</TD>
+                    <TD className="text-right">{s.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(s.value)}>{s.value}</Badge>}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+            <p className="border-t px-4 py-3 text-xs text-muted-foreground">Latest score per session. Re-run the judge to refresh; scores accumulate as a trend. &quot;Skipped&quot; sessions in a run had no retained transcript to judge (forensic capture off, or nothing flagged for that session).</p>
           </CardContent>
         </Card>
       )}
