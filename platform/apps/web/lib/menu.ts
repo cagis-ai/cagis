@@ -37,6 +37,7 @@ export const MENU_GROUPS: MenuGroup[] = [
   { label: "Cost & usage", items: [
     { key: "usage", href: "/dashboard/usage", label: "Usage & cost" },
     { key: "cc-analytics", href: "/dashboard/cc-analytics", label: "Claude Code" },
+    { key: "quality", href: "/dashboard/quality", label: "Quality" },
     { key: "adoption", href: "/dashboard/adoption", label: "Adoption", enterprise: true },
     { key: "routing", href: "/dashboard/routing", label: "LLM routing" },
     { key: "budgets", href: "/dashboard/budgets", label: "LLM budgets", enterprise: true },
