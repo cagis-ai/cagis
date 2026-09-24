@@ -455,6 +455,19 @@ export class QualityService {
     return { synced, reviewers: reviewerTally.size };
   }
 
+  // Run every quality job for an org in one call — the single entry point an external cron drives (the
+  // codebase has no in-process scheduler by design; connector syncs work the same way). Best-effort:
+  // each job is isolated so one failing (or a disabled/unconfigured opt-in) never blocks the others.
+  // Deterministic rescore always runs; the Jev judge and GitHub sync no-op with skipped:"disabled" when off.
+  async runAll(orgId: string, opts: { days?: number } = {}): Promise<{ rescore: any; judge: any; github: any; errors: string[] }> {
+    const days = Math.min(365, Math.max(1, Number(opts.days) || 30));
+    const out: { rescore: any; judge: any; github: any; errors: string[] } = { rescore: null, judge: null, github: null, errors: [] };
+    try { out.rescore = await this.rescore(orgId, days); } catch (e: any) { out.errors.push(`rescore: ${String(e?.message || e).slice(0, 200)}`); this.logger.debug(`runAll rescore failed org=${orgId}: ${String(e?.message || e)}`); }
+    try { out.judge = await this.judgeSessions(orgId, { days }); } catch (e: any) { out.errors.push(`judge: ${String(e?.message || e).slice(0, 200)}`); this.logger.debug(`runAll judge failed org=${orgId}: ${String(e?.message || e)}`); }
+    try { out.github = await this.syncGithubScores(orgId, { days }); } catch (e: any) { out.errors.push(`github: ${String(e?.message || e).slice(0, 200)}`); this.logger.debug(`runAll github failed org=${orgId}: ${String(e?.message || e)}`); }
+    return out;
+  }
+
   // ── Phase 3 surfacing — team-lead leaderboard + per-person Coach ────────────────────────────────
   // Per-user session-health aggregates (deterministic, zero-egress). Attributed by user_id across the
   // three session tables; `emails` (team scope) narrows to a member set (null = whole org).

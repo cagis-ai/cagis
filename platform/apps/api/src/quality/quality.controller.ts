@@ -90,4 +90,12 @@ export class QualityController {
   coach(@Req() req: any, @Query("days") days?: string) {
     return this.quality.coach(req.user.orgId, req.user.sub, { days: Number(days) || 30 });
   }
+
+  // Run every quality job for the org in one call (deterministic rescore + Jev judge + GitHub sync). The
+  // single target an external cron hits to refresh all scores on a schedule — there is no in-process
+  // scheduler by design (same as connector syncs). Best-effort; opt-in jobs no-op when disabled. Org-admin.
+  @Post("quality/run")
+  runAll(@Req() req: any, @Body() b: any) {
+    return this.quality.runAll(this.orgId(req, b?.org), { days: Number(b?.days) || 30 });
+  }
 }
