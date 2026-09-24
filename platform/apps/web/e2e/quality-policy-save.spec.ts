@@ -18,7 +18,7 @@ const OVERVIEW = {
   agentAcceptance: { available: false },
 };
 
-async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[]; prScores?: any[]; gh?: any } = {}) {
+async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[]; sessionHistory?: any[]; prScores?: any[]; gh?: any; leaderboard?: any[] } = {}) {
   const policy = { ...BASE_POLICY, ...(opts.policy || {}) };
   const gh = { ...GH, ...(opts.gh || {}) };
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
@@ -39,8 +39,12 @@ async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any)
     if (url.includes("/quality/github")) return ok(gh);
     if (url.includes("/quality/overview")) return ok(OVERVIEW);
     if (url.includes("/quality/coach")) return ok({ subject: "admin", sessions: 0, score: null, avgDenials: 0, avgErrors: 0, aiQuality: null, nudges: [] });
-    if (url.includes("/quality/leaderboard")) return ok({ window: OVERVIEW.window, groupBy: "user", rows: [] });
-    if (url.includes("/quality/scores")) return ok(url.includes("subjectType=session") ? (opts.sessionScores || []) : url.includes("subjectType=pr") ? (opts.prScores || []) : []);
+    if (url.includes("/quality/leaderboard")) return ok({ window: OVERVIEW.window, groupBy: "user", rows: opts.leaderboard || [] });
+    if (url.includes("/quality/scores")) {
+      if (url.includes("subjectType=session")) return ok(url.includes("subjectId=") ? (opts.sessionHistory || []) : (opts.sessionScores || []));
+      if (url.includes("subjectType=pr")) return ok(opts.prScores || []);
+      return ok([]);
+    }
     return ok({});
   });
 }
@@ -98,6 +102,36 @@ test.describe("Quality judge provider + endpoint", () => {
     await row.click();
     await expect(page.getByText("evaluator")).toBeVisible();
     await expect(page.getByText("jev:systemone").first()).toBeVisible();
+  });
+
+  test("expanding a session shows its score trend across re-judges", async ({ page }) => {
+    await mount(page, {
+      sessionScores: [{ subjectId: "sess-abc", value: 85, confidence: 0.9, evaluator: "jev:systemone", evidence: { turns: 6, employee: "dev@x.test" }, ts: "2026-09-24T00:00:00Z" }],
+      sessionHistory: [
+        { subjectId: "sess-abc", value: 85, evaluator: "jev:systemone", evidence: {}, ts: "2026-09-24T00:00:00Z" },
+        { subjectId: "sess-abc", value: 60, evaluator: "jev:systemone", evidence: {}, ts: "2026-09-20T00:00:00Z" },
+      ],
+    });
+    await page.goto("/dashboard/quality");
+    await page.locator("tr", { hasText: "sess-abc" }).first().click();
+    await expect(page.getByText(/Score trend across re-judges/i)).toBeVisible();
+  });
+
+  test("clicking a leaderboard developer filters the session table to their sessions", async ({ page }) => {
+    await mount(page, {
+      leaderboard: [
+        { key: "u1", label: "alice", email: "alice@x.test", kind: "user", team: null, sessions: 5, cleanSessions: 3, score: 60, avgDenials: 0.2, avgErrors: 0.4 },
+      ],
+      sessionScores: [
+        { subjectId: "sess-alice", value: 60, confidence: 0.8, evaluator: "jev:systemone", evidence: { turns: 8, employee: "alice@x.test" }, ts: "" },
+        { subjectId: "sess-bob", value: 90, confidence: 0.9, evaluator: "jev:systemone", evidence: { turns: 3, employee: "bob@x.test" }, ts: "" },
+      ],
+    });
+    await page.goto("/dashboard/quality");
+    // The leaderboard row for alice is a drill-down; clicking it filters the session table to alice.
+    await page.getByRole("button", { name: /alice — view sessions/i }).click();
+    await expect(page.getByText("sess-alice")).toBeVisible();
+    await expect(page.getByText("sess-bob")).toHaveCount(0);
   });
 
   test("PR detail links to the correct host — GitHub Enterprise, not public github.com", async ({ page }) => {

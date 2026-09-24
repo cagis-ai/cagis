@@ -27,7 +27,7 @@ const fmtTs = (ts: string) => { const d = ts ? new Date(ts) : null; return d && 
 
 // A click-to-expand detail row: renders a label/value grid (booleans as yes/no) plus an optional external
 // link. Reused under the session / reviewer / PR tables to reveal each row's stored evidence.
-function DetailRow({ colSpan, entries, link }: { colSpan: number; entries: [string, unknown][]; link?: { href: string; label: string } }) {
+function DetailRow({ colSpan, entries, link, children }: { colSpan: number; entries: [string, unknown][]; link?: { href: string; label: string }; children?: any }) {
   const shown = entries.filter(([, v]) => v !== undefined && v !== null && v !== "");
   return (
     <TR className="bg-muted/20">
@@ -42,6 +42,7 @@ function DetailRow({ colSpan, entries, link }: { colSpan: number; entries: [stri
             ))}
           </div>
         )}
+        {children}
         {link && <a href={link.href} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-primary underline">{link.label} ↗</a>}
       </TD>
     </TR>
@@ -79,20 +80,32 @@ export default function QualityPage() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggleRow = (k: string) => setExpanded((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   // Interactive props for a click-to-expand row — keyboard-accessible (Enter/Space), like StatTile.
-  const rowProps = (k: string) => ({
-    role: "button", tabIndex: 0, "aria-expanded": expanded.has(k),
-    className: "cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
-    onClick: () => toggleRow(k),
-    onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleRow(k); } },
-  });
-  // Session-quality table filter/sort.
+  const rowProps = (k: string, activate?: () => void) => {
+    const go = activate || (() => toggleRow(k));
+    return {
+      role: "button", tabIndex: 0, "aria-expanded": expanded.has(k),
+      className: "cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
+      onClick: go,
+      onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
+    };
+  };
+  // Session-quality table filter/sort + per-session score history (trend across judge runs).
   const [sessDev, setSessDev] = useState("");
   const [sessMin, setSessMin] = useState(0);
   const [sessSort, setSessSort] = useState<"worst" | "best" | "recent">("worst");
+  const [sessTrend, setSessTrend] = useState<Record<string, ScoreRow[]>>({});
+  // Leaderboard drill-down: filter the session table to one developer and scroll to it.
+  const showDevSessions = (email: string) => { setSessDev(email); setSessMin(0); setTimeout(() => document.getElementById("session-quality")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); };
+  // Open a session row and lazily load its full score history (append-only → the trend across re-judges).
+  const openSession = (sid: string, key: string) => {
+    const opening = !expanded.has(key);
+    toggleRow(key);
+    if (opening && !sessTrend[sid]) apiJson<ScoreRow[]>(`/quality/scores?subjectType=session&subjectId=${encodeURIComponent(sid)}&limit=50`).then((rows) => setSessTrend((t) => ({ ...t, [sid]: rows }))).catch(() => {});
+  };
   // Phase 3 surfacing: per-person Coach (self) + team-lead Leaderboard (manager-scoped; 403 for others → hidden).
   type Nudge = { id: string; severity: "info" | "warn" | "good"; title: string; detail: string };
   type Coach = { subject: string; sessions: number; score: number | null; avgDenials: number; avgErrors: number; aiQuality: number | null; nudges: Nudge[] };
-  type LbRow = { key: string; label: string; kind: string; team?: string | null; members?: number; sessions: number; score: number | null; avgDenials: number; avgErrors: number };
+  type LbRow = { key: string; label: string; email?: string | null; kind: string; team?: string | null; members?: number; sessions: number; score: number | null; avgDenials: number; avgErrors: number };
   const [coach, setCoach] = useState<Coach | null>(null);
   const [lb, setLb] = useState<LbRow[] | null>(null);
   const [lbGroup, setLbGroup] = useState<"user" | "team">("user");
@@ -246,15 +259,19 @@ export default function QualityPage() {
             <Table>
               <THead><TR className="border-y bg-muted/30"><TH>{lbGroup === "team" ? "Team" : "Developer"}</TH><TH className="text-right">Sessions</TH><TH className="text-right">Avg denials</TH><TH className="text-right">Avg errors</TH><TH className="text-right">Score</TH></TR></THead>
               <TBody>
-                {lb.map((r) => (
-                  <TR key={r.key} className="transition-colors hover:bg-muted/40">
-                    <TD className="font-medium">{r.label}{lbGroup === "user" && r.team ? <span className="ml-2 text-xs text-muted-foreground">{r.team}</span> : null}{lbGroup === "team" && r.members ? <span className="ml-2 text-xs text-muted-foreground">{r.members} member{r.members === 1 ? "" : "s"}</span> : null}</TD>
+                {lb.map((r) => {
+                  const drill = lbGroup === "user" && !!r.email;
+                  const dp = drill ? { role: "button", tabIndex: 0, "aria-label": `${r.label} — view sessions`, className: "cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2", onClick: () => showDevSessions(r.email!), onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showDevSessions(r.email!); } } } : { className: "transition-colors hover:bg-muted/40" };
+                  return (
+                  <TR key={r.key} {...dp}>
+                    <TD className="font-medium">{r.label}{drill && <span className="ml-1 text-xs text-primary">›</span>}{lbGroup === "user" && r.team ? <span className="ml-2 text-xs text-muted-foreground">{r.team}</span> : null}{lbGroup === "team" && r.members ? <span className="ml-2 text-xs text-muted-foreground">{r.members} member{r.members === 1 ? "" : "s"}</span> : null}</TD>
                     <TD className="text-right tabular-nums">{r.sessions}</TD>
                     <TD className="text-right tabular-nums">{r.avgDenials}</TD>
                     <TD className="text-right tabular-nums">{r.avgErrors}</TD>
                     <TD className="text-right">{r.score == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.score)}>{r.score}</Badge>}</TD>
                   </TR>
-                ))}
+                  );
+                })}
                 {!lb.length && <TR><TD colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No session activity in this window yet.</TD></TR>}
               </TBody>
             </Table>
@@ -320,7 +337,7 @@ export default function QualityPage() {
 
       {/* Session quality — the Jev judge's output: one calibrated score per judged session (worst first). */}
       {sessions.length > 0 && (
-        <Card>
+        <Card id="session-quality">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4" /> Session quality (Jev judge)</CardTitle>
             <CardDescription>Each judged session&apos;s calibrated goal-achievement score (0–100) — the AI reviewer&apos;s read of how well the session reached the user&apos;s goal. Click a row for details. Numbers only; no transcript stored here.</CardDescription>
@@ -351,7 +368,7 @@ export default function QualityPage() {
                   const key = `sess:${s.subjectId}`;
                   return (
                     <Fragment key={key}>
-                      <TR {...rowProps(key)}>
+                      <TR {...rowProps(key, () => openSession(s.subjectId, key))}>
                         <TD className="font-mono text-xs" title={s.subjectId}>{expanded.has(key) ? "▾ " : "▸ "}{s.subjectId.length > 22 ? s.subjectId.slice(0, 22) + "…" : s.subjectId}</TD>
                         <TD className="text-xs">{s.evidence?.employee || <span className="text-muted-foreground">—</span>}</TD>
                         <TD className="text-right tabular-nums">{s.evidence?.turns ?? "—"}</TD>
@@ -359,7 +376,25 @@ export default function QualityPage() {
                         <TD className="text-right">{s.value == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(s.value)}>{s.value}</Badge>}</TD>
                       </TR>
                       {expanded.has(key) && (
-                        <DetailRow colSpan={5} entries={[["session id", s.subjectId], ["score", s.value], ["confidence", s.confidence == null ? null : `${Math.round(Number(s.confidence) * 100)}%`], ["developer", s.evidence?.employee], ["turns", s.evidence?.turns], ["evaluator", s.evaluator], ["judged", fmtTs(s.ts)]]} />
+                        <DetailRow colSpan={5} entries={[["session id", s.subjectId], ["score", s.value], ["confidence", s.confidence == null ? null : `${Math.round(Number(s.confidence) * 100)}%`], ["developer", s.evidence?.employee], ["turns", s.evidence?.turns], ["evaluator", s.evaluator], ["judged", fmtTs(s.ts)]]}>
+                          {sessTrend[s.subjectId] && sessTrend[s.subjectId].length > 1 ? (
+                            <div className="mt-2">
+                              <div className="mb-1 text-xs text-muted-foreground">Score trend across re-judges (oldest → newest)</div>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[...sessTrend[s.subjectId]].reverse().map((h, i, arr) => (
+                                  <span key={i} className="flex items-center gap-1">
+                                    <Badge variant={scoreVariant(h.value ?? 0)} title={fmtTs(h.ts)}>{h.value ?? "—"}</Badge>
+                                    {i < arr.length - 1 && <span className="text-muted-foreground">→</span>}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          ) : sessTrend[s.subjectId] ? (
+                            <div className="mt-2 text-xs text-muted-foreground">Judged once — re-run the judge to build a trend.</div>
+                          ) : (
+                            <div className="mt-2 text-xs text-muted-foreground">Loading history…</div>
+                          )}
+                        </DetailRow>
                       )}
                     </Fragment>
                   );
