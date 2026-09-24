@@ -287,6 +287,18 @@ After first boot, configure **SSO/SAML** and **SIEM connectors** from the dashbo
   Sentinel / Elasticsearch / syslog / a generic signed webhook. Public collectors only unless
   `CAGIS_WEBHOOK_ALLOW_PRIVATE=1` (on-prem internal collector).
 - **Policy** → the emergency **kill switch** (arm = deny all org-wide). **Audit** → chain-verify badge.
+- **Quality** → deterministic session/asset scores compute on read (no setup). The opt-in scorers are
+  off by default: the **Jev/TypeSafe** session judge (redacted transcripts, under a DPA) and **GitHub/
+  CodeRabbit** PR scoring (a read-only token). Enable them on the Quality page.
+
+**Scheduling quality scores.** There is no in-process scheduler (by design — same as connector syncs);
+drive the scorers from an external cron hitting one endpoint with an org-admin token:
+```bash
+# nightly: refresh all quality scores for the org (deterministic rescore + Jev judge + GitHub sync;
+# the opt-in jobs no-op when disabled). Best-effort — one job failing never blocks the others.
+curl -fsS -X POST https://<host>/api/quality/run -H "authorization: Bearer $CAGIS_ADMIN_JWT" \
+  -H 'content-type: application/json' -d '{"days":30}'
+```
 
 Build:
 
