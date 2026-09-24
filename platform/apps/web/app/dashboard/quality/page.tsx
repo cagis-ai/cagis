@@ -217,10 +217,10 @@ export default function QualityPage() {
                 </Select>
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground sm:col-span-2">TypeSafe endpoint (https)
-                <Input value={policy.endpoint} disabled={savingP} placeholder="https://api.typesafe.ai/v1/systemone" onChange={(e) => setPolicy({ ...policy, endpoint: e.target.value })} onBlur={(e) => { if (e.target.value !== policy.endpoint) savePolicy({ endpoint: e.target.value }); }} className="h-9 font-mono" />
+                <Input value={policy.endpoint} disabled={savingP} placeholder="https://api.typesafe.ai/v1/systemone" onChange={(e) => setPolicy({ ...policy, endpoint: e.target.value })} onBlur={(e) => savePolicy({ endpoint: e.target.value })} className="h-9 font-mono" />
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Sample rate
-                <Input type="number" min={0} max={1} step={0.1} value={policy.sampleRate} disabled={savingP} onChange={(e) => setPolicy({ ...policy, sampleRate: Number(e.target.value) })} onBlur={(e) => { const v = Number(e.target.value); if (v !== policy.sampleRate) savePolicy({ sampleRate: v }); }} className="h-9" />
+                <Input type="number" min={0} max={1} step={0.1} value={policy.sampleRate} disabled={savingP} onChange={(e) => setPolicy({ ...policy, sampleRate: Number(e.target.value) })} onBlur={(e) => savePolicy({ sampleRate: Number(e.target.value) })} className="h-9" />
               </label>
             </div>
             <div className="flex flex-wrap items-end gap-2">
@@ -257,10 +257,10 @@ export default function QualityPage() {
                 </Select>
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground sm:col-span-2">API base (blank = github.com)
-                <Input value={gh.baseUrl === "https://api.github.com" ? "" : gh.baseUrl} disabled={savingP} placeholder="https://api.github.com" onChange={(e) => setGh({ ...gh, baseUrl: e.target.value })} onBlur={(e) => { const v = e.target.value.trim(); if (v !== gh.baseUrl && !(v === "" && gh.baseUrl === "https://api.github.com")) saveGh({ baseUrl: v }); }} className="h-9 font-mono" />
+                <Input value={gh.baseUrl === "https://api.github.com" ? "" : gh.baseUrl} disabled={savingP} placeholder="https://api.github.com" onChange={(e) => setGh({ ...gh, baseUrl: e.target.value })} onBlur={(e) => saveGh({ baseUrl: e.target.value.trim() })} className="h-9 font-mono" />
               </label>
               <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Lookback (days)
-                <Input type="number" min={1} max={365} value={gh.lookbackDays} disabled={savingP} onChange={(e) => setGh({ ...gh, lookbackDays: Number(e.target.value) })} onBlur={(e) => { const v = Number(e.target.value); if (v !== gh.lookbackDays) saveGh({ lookbackDays: v }); }} className="h-9" />
+                <Input type="number" min={1} max={365} value={gh.lookbackDays} disabled={savingP} onChange={(e) => setGh({ ...gh, lookbackDays: Number(e.target.value) })} onBlur={(e) => saveGh({ lookbackDays: Number(e.target.value) })} className="h-9" />
               </label>
             </div>
             <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Repositories (one <span className="font-mono">owner/name</span> per line)
