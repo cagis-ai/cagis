@@ -10,7 +10,7 @@ const ok = (payload) => async () => ({ ok: true, status: 200, json: async () => 
 
 test("score rubric → System One 'score' question; score normalized to 0-100; no rationale stored", async () => {
   let captured;
-  const fetchFn = async (url, init) => { captured = { url, body: JSON.parse(init.body), headers: init.headers }; return ok({ model: "jev-1.13", answers: { q: { score: 4, confidence: 0.9 } } })(); };
+  const fetchFn = async (url, init) => { captured = { url, body: JSON.parse(init.body), headers: init.headers, redirect: init.redirect }; return ok({ model: "jev-1.13", answers: { q: { score: 4, confidence: 0.9 } } })(); };
   const ev = new JevEvaluator({ endpoint: "https://api.typesafe.ai/v1/systemone", apiKey: "sk-secret" }, fetchFn);
   const r = await ev.evaluate("session transcript…", SESSION_QUALITY_RUBRIC);
 
@@ -18,6 +18,7 @@ test("score rubric → System One 'score' question; score normalized to 0-100; n
   assert.equal(captured.body.questions.q.type, "score");
   assert.equal(captured.body.questions.q.criteria.levels, 5);
   assert.match(captured.headers.authorization, /^Bearer sk-secret$/);
+  assert.equal(captured.redirect, "error", "SSRF: the outbound call must not follow redirects");
   assert.equal(r.value, normalizeScore(4, 5)); // 4 on a 1..5 scale → 75
   assert.equal(r.value, 75);
   assert.equal(r.confidence, 0.9);

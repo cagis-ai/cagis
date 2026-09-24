@@ -1,7 +1,7 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { InjectModel } from "@nestjs/sequelize";
 import { QueryTypes } from "sequelize";
-import { AssetUsageEvent, QualityScore, Org } from "../models";
+import { AssetUsageEvent, QualityScore, Org, User } from "../models";
 import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { DlpService } from "../dlp/dlp.service";
 import { Evaluator, SESSION_QUALITY_RUBRIC } from "./evaluator";
@@ -88,14 +88,76 @@ export function buildOverview(
   };
 }
 
+// ── Phase 3 surfacing — pure, unit-testable transforms (no I/O) ────────────────────────────────────
+// One per-user aggregate row (from SQL): distinct sessions, how many ran clean, total denials + errors.
+type LbRow = { userId?: string; username?: string; email?: string; teamId?: string | null; teamName?: string | null; sessions: any; clean: any; denials: any; errors: any };
+
+function finalizeLb<T extends { sessions: number; clean: number; denials: number; errors: number }>(rows: T[]) {
+  return rows
+    .map((r) => ({
+      ...r,
+      cleanSessions: r.clean,
+      // Same headline as session health: % of a subject's sessions that ran with 0 denials AND 0 errors.
+      score: r.sessions ? Math.round((r.clean / r.sessions) * 100) : null,
+      avgDenials: r.sessions ? Number((r.denials / r.sessions).toFixed(2)) : 0,
+      avgErrors: r.sessions ? Number((r.errors / r.sessions).toFixed(2)) : 0,
+    }))
+    .sort((a: any, b: any) => {
+      // Worst first: lowest score leads (a null score — no sessions — sorts last), then most sessions,
+      // then label as a STABLE tiebreaker so equal rows have a deterministic order (Postgres row order is
+      // otherwise arbitrary — a flaky leaderboard for both the UI and tests).
+      const sa = a.score == null ? 101 : a.score, sb = b.score == null ? 101 : b.score;
+      if (sa !== sb) return sa - sb;
+      if (a.sessions !== b.sessions) return b.sessions - a.sessions;
+      return String(a.label).localeCompare(String(b.label));
+    });
+}
+
+// Roll per-user aggregate rows up into the team-lead leaderboard, grouped by developer or by team.
+export function buildLeaderboard(rows: LbRow[], groupBy: "user" | "team" = "user") {
+  const norm = (rows || []).map((r) => ({
+    userId: r.userId, username: r.username, email: r.email, teamId: r.teamId ?? null, teamName: r.teamName ?? null,
+    sessions: Number(r.sessions) || 0, clean: Number(r.clean) || 0, denials: Number(r.denials) || 0, errors: Number(r.errors) || 0,
+  }));
+  if (groupBy === "team") {
+    const map = new Map<string, any>();
+    for (const r of norm) {
+      const key = r.teamId || "__none__";
+      let g = map.get(key);
+      if (!g) { g = { key, label: r.teamName || "No team", kind: "team", members: 0, sessions: 0, clean: 0, denials: 0, errors: 0 }; map.set(key, g); }
+      g.members++; g.sessions += r.sessions; g.clean += r.clean; g.denials += r.denials; g.errors += r.errors;
+    }
+    return finalizeLb([...map.values()]);
+  }
+  return finalizeLb(norm.map((r) => ({ key: r.userId, label: r.username || r.email || "unknown", kind: "user", team: r.teamName || null, sessions: r.sessions, clean: r.clean, denials: r.denials, errors: r.errors })));
+}
+
+// The deterministic Coach: turn one developer's own signals into a short, actionable nudge list. Rules
+// only — no model, no content. Severity ∈ info | warn | good so the UI can tone each nudge.
+export function buildNudges(m: { sessions: number; score: number | null; avgDenials: number; avgErrors: number; aiQuality: number | null }) {
+  const n: { id: string; severity: "info" | "warn" | "good"; title: string; detail: string }[] = [];
+  if (!m.sessions) {
+    return [{ id: "no-activity", severity: "info" as const, title: "No recent sessions", detail: "No governed coding sessions were recorded for you in this window." }];
+  }
+  if (m.avgErrors >= 0.5) n.push({ id: "tool-errors", severity: "warn", title: "Frequent tool errors", detail: `Your sessions average ${m.avgErrors.toFixed(1)} failed tool calls. Repeated failures usually mean a config or approach fix — look at the tool that fails most and adjust.` });
+  if (m.avgDenials >= 0.5) n.push({ id: "gate-denials", severity: "warn", title: "Often hitting policy denials", detail: `You average ${m.avgDenials.toFixed(1)} gate denials per session. These are policy blocks — review which actions are denied and adjust, or flag an over-strict rule to an admin.` });
+  if (m.aiQuality != null && m.aiQuality < 60) n.push({ id: "ai-quality", severity: "warn", title: "AI-judged session quality is low", detail: `An AI reviewer scored your recent sessions ${m.aiQuality}/100 on reaching the goal. Try smaller, clearer steps and confirm each one before moving on.` });
+  if (m.score != null && m.score >= 90 && m.sessions >= 5 && !n.length) n.push({ id: "clean", severity: "good", title: "Clean, healthy sessions", detail: `${m.score}% of your sessions ran with no denials and no tool errors. Keep it up.` });
+  if (!n.length) n.push({ id: "steady", severity: "info", title: "Steady", detail: `${m.score ?? 0}% of your sessions ran clean. No standout issues this window.` });
+  return n;
+}
+
 @Injectable()
 export class QualityService {
   constructor(
     @InjectModel(AssetUsageEvent) private readonly assetUsage: typeof AssetUsageEvent,
     @InjectModel(QualityScore) private readonly scores: typeof QualityScore,
     @InjectModel(Org) private readonly orgs: typeof Org,
+    @InjectModel(User) private readonly users: typeof User,
     private readonly dlp: DlpService,
   ) {}
+
+  private readonly logger = new Logger(QualityService.name);
 
   private get db() {
     return this.assetUsage.sequelize!;
@@ -251,6 +313,7 @@ export class QualityService {
     const sample = Math.min(1, Math.max(0, pol.sampleRate));
 
     let judged = 0;
+    let lastError = ""; // surfaced only if NOTHING judged — so a TypeSafe outage / bad key is actionable, not a silent judged:0
     for (let i = 0; i < (list.rows || []).length; i++) {
       // Deterministic sampling by index (no RNG) so a sampleRate<1 still covers a stable subset.
       if (sample < 1 && (i + 1) / (list.rows as any[]).length > sample) continue;
@@ -278,8 +341,15 @@ export class QualityService {
           expiresAt: pol.retentionDays ? new Date(Date.now() + pol.retentionDays * 86400000) : null,
         });
         judged++;
-      } catch { /* best-effort: one bad session never blocks the batch */ }
+      } catch (e: any) {
+        // Best-effort: one bad session never blocks the batch — but record why (§4: diagnosable from logs).
+        lastError = String(e?.message || "judge failed").slice(0, 200);
+        this.logger.debug(`judge session failed org=${orgId} session=${sid}: ${lastError}`);
+      }
     }
+    // If not a single session was judged but sessions errored, surface an actionable reason (e.g.
+    // "error: HTTP 401" = bad key, "HTTP 500" = TypeSafe down) instead of a silent, undiagnosable judged:0.
+    if (judged === 0 && lastError) return { judged: 0, skipped: `error: ${lastError}` };
     return { judged, skipped: (list.rows || []).length - judged };
   }
 
@@ -383,6 +453,101 @@ export class QualityService {
       });
     }
     return { synced, reviewers: reviewerTally.size };
+  }
+
+  // ── Phase 3 surfacing — team-lead leaderboard + per-person Coach ────────────────────────────────
+  // Per-user session-health aggregates (deterministic, zero-egress). Attributed by user_id across the
+  // three session tables; `emails` (team scope) narrows to a member set (null = whole org).
+  private async leaderboardRows(orgId: string, since: string, emails: string[] | null): Promise<any[]> {
+    // Team scope: emails === null → whole org (admin, no team filter). A NON-null but EMPTY set is a real,
+    // member-less team — it must match NOBODY (fail-closed), so short-circuit before touching SQL (an
+    // `IN ()` would otherwise be a Postgres syntax error). Non-empty → a real WHERE row filter. This filter
+    // MUST be a WHERE, not appended after the LEFT JOINs: a predicate in the err/den LEFT JOIN ON clause
+    // only gates whether the optional row matches and never removes a preserved (in-scope) user row.
+    if (emails && emails.length === 0) return [];
+    const emailFilter = emails ? "WHERE u.email IN (:emails)" : "";
+    return (await this.db.query(
+      `WITH sess AS (
+         SELECT user_id, session_id FROM approvals         WHERE org_id=:org AND created_at>=:since AND session_id IS NOT NULL AND session_id<>'' AND user_id IS NOT NULL
+         UNION SELECT user_id, session_id FROM tool_outcomes      WHERE org_id=:org AND ts        >=:since AND session_id IS NOT NULL AND session_id<>'' AND user_id IS NOT NULL
+         UNION SELECT user_id, session_id FROM asset_usage_events WHERE org_id=:org AND ts        >=:since AND session_id IS NOT NULL AND session_id<>'' AND user_id IS NOT NULL
+       ),
+       den AS (SELECT user_id, session_id, count(*) n FROM approvals     WHERE org_id=:org AND created_at>=:since AND status='deny' AND session_id IS NOT NULL AND session_id<>'' AND user_id IS NOT NULL GROUP BY user_id, session_id),
+       err AS (SELECT user_id, session_id, count(*) n FROM tool_outcomes WHERE org_id=:org AND ts        >=:since                        AND session_id IS NOT NULL AND session_id<>'' AND user_id IS NOT NULL GROUP BY user_id, session_id)
+       SELECT u.id AS "userId", u.username, u.email, u.team_id AS "teamId", t.name AS "teamName",
+              count(*)                                                             AS sessions,
+              count(*) FILTER (WHERE COALESCE(d.n,0)=0 AND COALESCE(e.n,0)=0)       AS clean,
+              COALESCE(sum(d.n),0)                                                  AS denials,
+              COALESCE(sum(e.n),0)                                                  AS errors
+       FROM sess s
+       JOIN users u ON u.id = s.user_id AND u.org_id = :org
+       LEFT JOIN teams t ON t.id = u.team_id
+       LEFT JOIN den d ON d.user_id = s.user_id AND d.session_id = s.session_id
+       LEFT JOIN err e ON e.user_id = s.user_id AND e.session_id = s.session_id
+       ${emailFilter}
+       GROUP BY u.id, u.username, u.email, u.team_id, t.name`,
+      { replacements: { org: orgId, since, ...(emails ? { emails } : {}) }, type: QueryTypes.SELECT },
+    )) as any[];
+  }
+
+  // Team-lead view: quality rolled up by developer or by team, worst-first. `emails` comes from the
+  // caller's team scope (resolveTeamScope): null = whole org (admin), else the led-teams' member set.
+  async leaderboard(orgId: string, opts: { days?: number; groupBy?: "user" | "team"; emails?: string[] | null } = {}) {
+    const d = Math.min(365, Math.max(1, Number(opts.days) || 30));
+    const since = new Date(Date.now() - d * 86400000).toISOString();
+    const groupBy = opts.groupBy === "team" ? "team" : "user";
+    const rows = await this.leaderboardRows(orgId, since, opts.emails ?? null);
+    return { window: { days: d, since }, groupBy, rows: buildLeaderboard(rows as any, groupBy) };
+  }
+
+  // Latest AI-judged (Jev) session quality for one employee — avg of their most-recent-per-session scores.
+  // Null when the judge isn't in use / no scores for them. Enriches the Coach view; never required.
+  private async latestAiQuality(orgId: string, email?: string | null): Promise<number | null> {
+    if (!email) return null;
+    const rows = (await this.db.query(
+      `SELECT AVG(value) AS v FROM (
+         SELECT DISTINCT ON (subject_id) value FROM quality_scores
+         WHERE org_id=:org AND subject_type='session' AND evidence->>'employee'=:email AND value IS NOT NULL
+         ORDER BY subject_id, ts DESC
+       ) q`,
+      { replacements: { org: orgId, email }, type: QueryTypes.SELECT },
+    )) as any[];
+    const v = rows[0]?.v;
+    return v == null ? null : Math.round(Number(v));
+  }
+
+  // Per-person Coach (self-service). Derives the caller's OWN session health from user_id, enriches with
+  // their AI-judged quality when present, and returns deterministic, actionable nudges. No content, no egress.
+  async coach(orgId: string, userId: string, opts: { days?: number } = {}) {
+    const d = Math.min(365, Math.max(1, Number(opts.days) || 30));
+    const since = new Date(Date.now() - d * 86400000).toISOString();
+    const [row] = (await this.db.query(
+      `WITH sess AS (
+         SELECT session_id FROM approvals         WHERE org_id=:org AND user_id=:uid AND created_at>=:since AND session_id IS NOT NULL AND session_id<>''
+         UNION SELECT session_id FROM tool_outcomes      WHERE org_id=:org AND user_id=:uid AND ts        >=:since AND session_id IS NOT NULL AND session_id<>''
+         UNION SELECT session_id FROM asset_usage_events WHERE org_id=:org AND user_id=:uid AND ts        >=:since AND session_id IS NOT NULL AND session_id<>''
+       ),
+       den AS (SELECT session_id, count(*) n FROM approvals     WHERE org_id=:org AND user_id=:uid AND created_at>=:since AND status='deny' AND session_id IS NOT NULL AND session_id<>'' GROUP BY session_id),
+       err AS (SELECT session_id, count(*) n FROM tool_outcomes WHERE org_id=:org AND user_id=:uid AND ts        >=:since                        AND session_id IS NOT NULL AND session_id<>'' GROUP BY session_id)
+       SELECT count(*) AS sessions,
+              count(*) FILTER (WHERE COALESCE(d.n,0)=0 AND COALESCE(e.n,0)=0) AS clean,
+              COALESCE(sum(d.n),0) AS denials, COALESCE(sum(e.n),0) AS errors
+       FROM sess s LEFT JOIN den d USING (session_id) LEFT JOIN err e USING (session_id)`,
+      { replacements: { org: orgId, uid: userId, since }, type: QueryTypes.SELECT },
+    )) as any[];
+    const me = await this.users.findByPk(userId).catch(() => null);
+    const sessions = Number(row?.sessions) || 0, clean = Number(row?.clean) || 0, denials = Number(row?.denials) || 0, errors = Number(row?.errors) || 0;
+    const score = sessions ? Math.round((clean / sessions) * 100) : null;
+    const avgDenials = sessions ? denials / sessions : 0;
+    const avgErrors = sessions ? errors / sessions : 0;
+    const aiQuality = await this.latestAiQuality(orgId, (me as any)?.email);
+    return {
+      window: { days: d, since },
+      subject: (me as any)?.username || (me as any)?.email || "you",
+      sessions, cleanSessions: clean, score,
+      avgDenials: Number(avgDenials.toFixed(2)), avgErrors: Number(avgErrors.toFixed(2)), aiQuality,
+      nudges: buildNudges({ sessions, score, avgDenials, avgErrors, aiQuality }),
+    };
   }
 
   // Org-scoped quality overview over the last `days` (clamped 1..365). Deterministic; read-only.

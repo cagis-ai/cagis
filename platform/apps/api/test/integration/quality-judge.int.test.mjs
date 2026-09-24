@@ -76,3 +76,17 @@ test("judge is a no-op until enabled, then scores a seeded redacted session via 
   assert.equal(row.evaluator, "jev:test");
   assert.equal(Number(row.confidence), 0.9);
 });
+
+test("when the judge errors on every session, the result is an actionable skip reason (not a silent judged:0)", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const dlp = ctx.app.get(DlpService);
+  await dlp.storeBody(orgId, "dev@x.test", "transcript:request", "fix the flaky test", [], [], 30, "sessErr:m1", "sessErr");
+
+  const quality = ctx.app.get(QualityService);
+  await quality.setQualityPolicy(orgId, { enabled: true, endpoint: "https://api.typesafe.ai/v1/systemone", apiKey: "sk-bad" });
+  // A TypeSafe outage / bad key: the evaluator throws for every session (contract: `HTTP <status>`).
+  const throwing = { name: "throwing", evaluate: async () => { throw new Error("HTTP 401"); } };
+  const res = await quality.judgeSessions(orgId, { days: 30 }, throwing);
+  assert.equal(res.judged, 0);
+  assert.match(String(res.skipped), /error: HTTP 401/, "the failure is surfaced, not swallowed into a bare count");
+});

@@ -9,7 +9,7 @@ import { Select } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { StatTile } from "@/components/ui/stat-tile";
 import { PageHeader } from "@/components/ui/page-header";
-import { RefreshCw, Gauge, ShieldCheck, AlertTriangle, ThumbsUp, Sparkles, Play, GitPullRequest, Bot } from "lucide-react";
+import { RefreshCw, Gauge, ShieldCheck, AlertTriangle, ThumbsUp, Sparkles, Play, GitPullRequest, Bot, Trophy, Lightbulb } from "lucide-react";
 
 type Asset = { kind: string; name: string; sessions: number; errorSessions: number; errorRate: number; score: number };
 type Overview = {
@@ -44,6 +44,13 @@ export default function QualityPage() {
   const [ghMsg, setGhMsg] = useState("");
   const [reviewers, setReviewers] = useState<ScoreRow[]>([]);
   const [prs, setPrs] = useState<ScoreRow[]>([]);
+  // Phase 3 surfacing: per-person Coach (self) + team-lead Leaderboard (manager-scoped; 403 for others → hidden).
+  type Nudge = { id: string; severity: "info" | "warn" | "good"; title: string; detail: string };
+  type Coach = { subject: string; sessions: number; score: number | null; avgDenials: number; avgErrors: number; aiQuality: number | null; nudges: Nudge[] };
+  type LbRow = { key: string; label: string; kind: string; team?: string | null; members?: number; sessions: number; score: number | null; avgDenials: number; avgErrors: number };
+  const [coach, setCoach] = useState<Coach | null>(null);
+  const [lb, setLb] = useState<LbRow[] | null>(null);
+  const [lbGroup, setLbGroup] = useState<"user" | "team">("user");
 
   function load() {
     setLoading(true); setErr("");
@@ -60,6 +67,9 @@ export default function QualityPage() {
     apiJson<ScoreRow[]>("/quality/scores?subjectType=reviewer&limit=100").then(setReviewers).catch(() => setReviewers([]));
     apiJson<ScoreRow[]>("/quality/scores?subjectType=pr&limit=50").then(setPrs).catch(() => setPrs([]));
   }
+  useEffect(() => { apiJson<Coach>(`/quality/coach?days=${days}`).then(setCoach).catch(() => setCoach(null)); }, [days]);
+  // The leaderboard is manager-scoped — a non-manager gets 403, so we just hide the card for them.
+  useEffect(() => { apiJson<{ rows: LbRow[] }>(`/quality/leaderboard?groupBy=${lbGroup}&days=${days}`).then((r) => setLb(r.rows)).catch(() => setLb(null)); }, [days, lbGroup]);
 
   async function savePolicy(patch: Record<string, unknown>) {
     setSavingP(true); setErr(""); setJudgeMsg("");
@@ -127,6 +137,64 @@ export default function QualityPage() {
           sub={acc && acc.available ? `${acc.accepted} accepted / ${acc.rejected} rejected` : "needs Claude Code analytics"}
         />
       </div>
+
+      {/* Per-person Coach (self-service) — the signed-in user's own signals + deterministic nudges. */}
+      {coach && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Lightbulb className="h-4 w-4" /> Your coaching</CardTitle>
+            <CardDescription>
+              Your own session quality this window — {coach.sessions} session{coach.sessions === 1 ? "" : "s"},
+              {coach.score == null ? " no score yet" : ` ${coach.score}/100 clean`}
+              {coach.aiQuality != null && `, AI-judged ${coach.aiQuality}/100`}. Nudges are deterministic — no content leaves your control plane.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {coach.nudges.map((n) => (
+              <div key={n.id} className="flex items-start gap-3 rounded-md border bg-muted/20 px-3 py-2">
+                <Badge variant={n.severity === "warn" ? "warning" : n.severity === "good" ? "success" : "muted"} className="mt-0.5 shrink-0">{n.severity === "warn" ? "action" : n.severity === "good" ? "good" : "info"}</Badge>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">{n.title}</div>
+                  <div className="text-xs text-muted-foreground">{n.detail}</div>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Team-lead leaderboard (manager-scoped) — quality by developer or team, worst-first. Hidden for non-managers. */}
+      {lb && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2"><Trophy className="h-4 w-4" /> Leaderboard</CardTitle>
+            <CardDescription>Session quality rolled up {lbGroup === "team" ? "by team" : "by developer"}, worst first — where to coach next. Deterministic (clean-session rate); no content.</CardDescription>
+            <div className="pt-2">
+              <Select value={lbGroup} onChange={(e) => setLbGroup(e.target.value as "user" | "team")} className="h-9 w-[160px]">
+                <option value="user">By developer</option>
+                <option value="team">By team</option>
+              </Select>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <THead><TR className="border-y bg-muted/30"><TH>{lbGroup === "team" ? "Team" : "Developer"}</TH><TH className="text-right">Sessions</TH><TH className="text-right">Avg denials</TH><TH className="text-right">Avg errors</TH><TH className="text-right">Score</TH></TR></THead>
+              <TBody>
+                {lb.map((r) => (
+                  <TR key={r.key} className="transition-colors hover:bg-muted/40">
+                    <TD className="font-medium">{r.label}{lbGroup === "user" && r.team ? <span className="ml-2 text-xs text-muted-foreground">{r.team}</span> : null}{lbGroup === "team" && r.members ? <span className="ml-2 text-xs text-muted-foreground">{r.members} member{r.members === 1 ? "" : "s"}</span> : null}</TD>
+                    <TD className="text-right tabular-nums">{r.sessions}</TD>
+                    <TD className="text-right tabular-nums">{r.avgDenials}</TD>
+                    <TD className="text-right tabular-nums">{r.avgErrors}</TD>
+                    <TD className="text-right">{r.score == null ? <span className="text-muted-foreground">—</span> : <Badge variant={scoreVariant(r.score)}>{r.score}</Badge>}</TD>
+                  </TR>
+                ))}
+                {!lb.length && <TR><TD colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No session activity in this window yet.</TD></TR>}
+              </TBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Jev/TypeSafe LLM-judge (opt-in) — scores REDACTED session transcripts for overall quality. Off by
           default; contracted directly with TypeSafe under a DPA. The API key is write-only (never returned). */}
