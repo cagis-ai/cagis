@@ -22,6 +22,7 @@ import { WebhooksModule } from "./webhooks/webhooks.module";
 import { SecurityModule } from "./security/security.module";
 import { PackagesModule } from "./packages/packages.module";
 import { RecommendationsModule } from "./recommendations/recommendations.module";
+import { QualityModule } from "./quality/quality.module";
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { RecommendationsModule } from "./recommendations/recommendations.module"
     SecurityModule,
     PackagesModule,
     RecommendationsModule,
+    QualityModule,
   ],
   controllers: [HealthController, DownloadController, ReleaseAssetsController, ContactController],
 })
