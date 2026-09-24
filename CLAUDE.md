@@ -49,7 +49,26 @@ TEST_DATABASE_URL=postgres://cagis:cagis@127.0.0.1:55432/cagis CAGIS_DEV=1 npm r
 The harness sets `DB_SYNC=1` so the schema is created from the models — the test DB needs no migration. **First-time web setup:** `npx playwright install chromium` (downloads the browser once).
 
 Before opening a PR: all suites green, and coverage ≥ 90% for any area you touched (never let the
-number regress). CI runs the suites; a red suite blocks merge.
+number regress).
+
+> **⚠️ CI is DISABLED on this repo — the assistant IS the CI.** GitHub Actions does not run on pushes,
+> PRs, or merges to `main` (no check-runs appear; `main` has no branch protection). Nothing external
+> validates a change. So whoever makes the change **runs the full gate locally and does not merge on a
+> red result** — treat these as mandatory, not optional, and never rely on `gh pr checks` (it will always
+> say "no checks", which is *not* a pass):
+>
+> 1. **Before merging** to `main`, from a clean tree, run the complete gate for the touched areas and
+>    confirm every line is green:
+>    - `platform/apps/api`: `npx tsc` (build clean) → `npm run test:api` (unit) → integration against a
+>      Postgres on `:55432` (`TEST_DATABASE_URL=postgres://cagis:cagis@127.0.0.1:55432/cagis CAGIS_DEV=1
+>      node --test test/integration/*.int.test.mjs`, or the specific files you touched).
+>    - `platform/apps/web`: `npx tsc --noEmit`.
+> 2. **After merging** to `main`, re-run the same gate on the merged `main` (a clean merge can still be
+>    incoherent) and confirm green before calling the work done — this is the check CI would otherwise do.
+> 3. If any suite is red, the change is **not** done: fix it (or revert the merge) before moving on.
+>
+> This gate is the ONLY thing standing between a bug and `main`. Deploy is a separate operator step
+> (§7) — merging does not ship, and no pipeline will catch what the local run missed.
 
 ---
 
@@ -127,6 +146,8 @@ Instrument so a failure can be diagnosed from logs alone, without a repro.
 3. `tsc` clean (API + web). Lint/format consistent with the surrounding code.
 4. Adversarial self-review: authz/tenancy, injection, edge cases, regression risk, no scope creep.
 5. Conventional-commit message; PR describes what + why + how it was validated.
+6. **Local gate is green (CI is disabled — see §1): the full build + unit + integration + web `tsc` pass
+   locally BEFORE merge, and are re-run on `main` AFTER merge.** No red suite is ever merged or left on `main`.
 
 ## 7. Deploy — three supported modes
 
