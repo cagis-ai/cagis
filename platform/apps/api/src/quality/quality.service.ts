@@ -490,14 +490,17 @@ export class QualityService {
        FROM sess s LEFT JOIN den USING (session_id) LEFT JOIN err USING (session_id)`,
       { replacements: repl, type: QueryTypes.SELECT },
     )) as any[];
-    // Governance scalars: risky actions blocked (deny) / escalated (ask), DLP detections (SUM of per-row
-    // match counts), threat findings (injection + mcp).
+    // Governance scalars: risky actions blocked (deny) / escalated to a human (ask); DLP detections
+    // (SUM of per-row match counts) split into ALL caught vs the AUTO-REDACTED subset (mask/redact/
+    // tokenize/block — a 'logged' detection is report-only, not auto-handled); threat findings (injection+mcp).
     const [gov] = (await this.db.query(
       `SELECT
-         (SELECT count(*)              FROM approvals        WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='deny') AS denied,
-         (SELECT count(*)              FROM approvals        WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='ask')  AS escalated,
-         (SELECT COALESCE(SUM(count),0) FROM detections       WHERE org_id=:org AND ts        >=:since AND ts        < :until)                   AS dlp,
-         (SELECT count(*)              FROM security_findings WHERE org_id=:org AND ts        >=:since AND ts        < :until)                   AS threats`,
+         (SELECT count(*)               FROM approvals        WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='deny') AS denied,
+         (SELECT count(*)               FROM approvals        WHERE org_id=:org AND created_at>=:since AND created_at< :until AND status='ask')  AS escalated,
+         (SELECT COALESCE(SUM(count),0)  FROM detections       WHERE org_id=:org AND ts        >=:since AND ts        < :until)                   AS dlp_detections,
+         (SELECT COALESCE(SUM(count),0)  FROM detections       WHERE org_id=:org AND ts        >=:since AND ts        < :until
+                                              AND lower(action) IN ('mask','masked','redact','tokenize','block','blocked'))                       AS dlp_redactions,
+         (SELECT count(*)               FROM security_findings WHERE org_id=:org AND ts        >=:since AND ts        < :until)                   AS threats`,
       { replacements: repl, type: QueryTypes.SELECT },
     )) as any[];
     // PR review coverage from the Phase-2 scores (latest per PR in the window).
@@ -517,7 +520,7 @@ export class QualityService {
     return {
       sessions: n(health?.sessions), cleanSessions: n(health?.clean), errorSessions: n(health?.error_sessions),
       deniedActions: n(gov?.denied), escalatedActions: n(gov?.escalated),
-      dlpRedactions: n(gov?.dlp), threats: n(gov?.threats),
+      dlpDetections: n(gov?.dlp_detections), dlpRedactions: n(gov?.dlp_redactions), threats: n(gov?.threats),
       prs: n(pr?.prs), reviewedPrs: n(pr?.reviewed), coderabbitPrs: n(pr?.coderabbit),
     };
   }

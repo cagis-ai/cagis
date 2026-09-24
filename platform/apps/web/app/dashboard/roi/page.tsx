@@ -16,7 +16,8 @@ type Roi = {
     sessionHealthTrendPts: number | null;
     deniedActions: number;
     escalatedActions: number;
-    dlpRedactions: number | null;
+    dlpDetections: number | null;
+    dlpRedactions: number;
     threats: number | null;
     reviewCoveragePct: number | null;
     aiReviewCoveragePct: number | null;
@@ -24,12 +25,12 @@ type Roi = {
   };
   estimatedValue: {
     directional: boolean;
-    governanceEventsHandled: number;
+    autoHandledEvents: number;
     estGovernanceHoursSaved: number;
     reworkSessionsAvoided: number;
     estReworkHoursAvoided: number;
     estTotalHoursSaved: number;
-    assumptions: { minutesPerGovernanceEvent: number; minutesPerReworkSession: number };
+    assumptions: { minutesPerAutoHandledEvent: number; minutesPerReworkSession: number };
   };
 };
 
@@ -86,8 +87,8 @@ export default function RoiPage() {
             </div>
             <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
               <div>
-                <div className="text-muted-foreground text-xs">Governance triage avoided</div>
-                <div className="tabular-nums font-medium">{v ? `${v.estGovernanceHoursSaved} hrs` : "—"} <span className="text-xs text-muted-foreground">({v?.governanceEventsHandled ?? 0} events)</span></div>
+                <div className="text-muted-foreground text-xs">Auto-handled triage avoided</div>
+                <div className="tabular-nums font-medium">{v ? `${v.estGovernanceHoursSaved} hrs` : "—"} <span className="text-xs text-muted-foreground">({v?.autoHandledEvents ?? 0} auto-resolved)</span></div>
               </div>
               <div>
                 <div className="text-muted-foreground text-xs">Rework avoided</div>
@@ -97,7 +98,7 @@ export default function RoiPage() {
           </div>
           {v && (
             <p className="mt-4 text-xs text-muted-foreground">
-              Assumes ~{v.assumptions.minutesPerGovernanceEvent} min of manual triage saved per governance event auto-handled, and ~{v.assumptions.minutesPerReworkSession} min of rework per error-hitting session avoided when the error rate improves versus the prior window. Directional only — tune the assumptions to your team.
+              Counts only events the control plane resolved <strong>without a human</strong> — policy auto-blocks and auto-redactions. Escalations (routed to a person) and report-only detections are shown below but not counted here. Assumes ~{v.assumptions.minutesPerAutoHandledEvent} min of manual triage saved per auto-handled event, and ~{v.assumptions.minutesPerReworkSession} min of rework per error-hitting session avoided when the error rate improves versus the prior window. Directional only — tune to your team.
             </p>
           )}
         </CardContent>
@@ -107,7 +108,7 @@ export default function RoiPage() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatTile label="Risky actions blocked" icon={ShieldBan} value={numOrDash(h?.deniedActions)} tone={h && h.deniedActions > 0 ? "good" : "default"} sub="policy denied these outright" />
         <StatTile label="Escalated for review" icon={Eye} value={numOrDash(h?.escalatedActions)} sub="held for a human decision" />
-        <StatTile label="Sensitive-data detections" icon={EyeOff} value={numOrDash(h?.dlpRedactions)} tone={h && (h.dlpRedactions ?? 0) > 0 ? "good" : "default"} sub="secrets / PII caught by DLP" />
+        <StatTile label="Sensitive-data detections" icon={EyeOff} value={numOrDash(h?.dlpDetections)} tone={h && (h.dlpDetections ?? 0) > 0 ? "good" : "default"} sub={h ? `${(h.dlpRedactions ?? 0).toLocaleString()} auto-redacted` : "secrets / PII caught by DLP"} />
         <StatTile label="Threats flagged" icon={AlertTriangle} value={numOrDash(h?.threats)} tone={h && (h.threats ?? 0) > 0 ? "warn" : "default"} sub="prompt-injection / MCP findings" />
         <StatTile label="Session health" icon={ShieldCheck} value={h?.sessionHealth == null ? "—" : `${h.sessionHealth}`} tone={h?.sessionHealth == null ? "default" : h.sessionHealth >= 80 ? "good" : "warn"} sub={trendSub(h?.sessionHealthTrendPts ?? null)} />
         <StatTile label="PR review coverage" icon={GitPullRequest} value={h?.reviewCoveragePct == null ? "—" : `${h.reviewCoveragePct}%`} sub={h && h.prs ? `${h.aiReviewCoveragePct ?? 0}% CodeRabbit-checked · ${h.prs} PRs` : "no PR scores yet"} />
