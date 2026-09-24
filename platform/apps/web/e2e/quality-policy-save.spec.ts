@@ -18,8 +18,9 @@ const OVERVIEW = {
   agentAcceptance: { available: false },
 };
 
-async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[] } = {}) {
+async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any) => void; sessionScores?: any[]; prScores?: any[]; gh?: any } = {}) {
   const policy = { ...BASE_POLICY, ...(opts.policy || {}) };
+  const gh = { ...GH, ...(opts.gh || {}) };
   await page.addInitScript(() => localStorage.setItem("cagis_token", "e2e-token"));
   await page.route(/127\.0\.0\.1:8091\//, (r) => {
     const url = r.request().url();
@@ -35,11 +36,11 @@ async function mount(page: Page, opts: { policy?: any; onPolicyPut?: (sent: any)
       }
       return ok(policy);
     }
-    if (url.includes("/quality/github")) return ok(GH);
+    if (url.includes("/quality/github")) return ok(gh);
     if (url.includes("/quality/overview")) return ok(OVERVIEW);
     if (url.includes("/quality/coach")) return ok({ subject: "admin", sessions: 0, score: null, avgDenials: 0, avgErrors: 0, aiQuality: null, nudges: [] });
     if (url.includes("/quality/leaderboard")) return ok({ window: OVERVIEW.window, groupBy: "user", rows: [] });
-    if (url.includes("/quality/scores")) return ok(url.includes("subjectType=session") ? (opts.sessionScores || []) : []);
+    if (url.includes("/quality/scores")) return ok(url.includes("subjectType=session") ? (opts.sessionScores || []) : url.includes("subjectType=pr") ? (opts.prScores || []) : []);
     return ok({});
   });
 }
@@ -90,11 +91,24 @@ test.describe("Quality judge provider + endpoint", () => {
     await expect(page.getByText("sess-xyz")).toBeVisible();
     await expect(page.getByText("sess-abc")).toHaveCount(0);
 
-    // Clear the filter, click a row → its detail (evaluator) expands.
+    // Clear the filter, click a row → its detail (evaluator) expands. Rows are keyboard-accessible.
     await page.getByLabel("Filter by developer").selectOption("");
-    await page.locator("tr", { hasText: "sess-abc" }).first().click();
+    const row = page.locator("tr", { hasText: "sess-abc" }).first();
+    await expect(row).toHaveAttribute("role", "button");
+    await row.click();
     await expect(page.getByText("evaluator")).toBeVisible();
     await expect(page.getByText("jev:systemone").first()).toBeVisible();
+  });
+
+  test("PR detail links to the correct host — GitHub Enterprise, not public github.com", async ({ page }) => {
+    await mount(page, {
+      gh: { baseUrl: "https://ghe.acme.com/api/v3" },
+      prScores: [{ subjectId: "acme/payments#812", value: 90, evaluator: "github:rules", evidence: { repo: "acme/payments", merged: true, humanReviews: 1 }, ts: "" }],
+    });
+    await page.goto("/dashboard/quality");
+    await page.locator("tr", { hasText: "acme/payments#812" }).first().click();
+    const link = page.getByRole("link", { name: /View PR on GitHub/i });
+    await expect(link).toHaveAttribute("href", "https://ghe.acme.com/acme/payments/pull/812");
   });
 
   test("self-heals a legacy enabled-but-no-endpoint org on load (persists the direct preset)", async ({ page }) => {

@@ -120,7 +120,7 @@ export default function RoiPage() {
           <StatTile label="Threats flagged" icon={AlertTriangle} value={numOrDash(h?.threats)} tone={h && (h.threats ?? 0) > 0 ? "warn" : "default"} sub="prompt-injection / MCP findings ›" />
         </Link>
         <Link href="/dashboard/quality" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open Quality">
-          <StatTile label="Session health" icon={ShieldCheck} value={h?.sessionHealth == null ? "—" : `${h.sessionHealth}`} tone={h?.sessionHealth == null ? "default" : h.sessionHealth >= 80 ? "good" : "warn"} sub={trendSub(h?.sessionHealthTrendPts ?? null)} />
+          <StatTile label="Session health" icon={ShieldCheck} value={h?.sessionHealth == null ? "—" : `${h.sessionHealth}`} tone={h?.sessionHealth == null ? "default" : h.sessionHealth >= 80 ? "good" : "warn"} sub={`${trendSub(h?.sessionHealthTrendPts ?? null)} ›`} />
         </Link>
         <Link href="/dashboard/quality" className="block rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" title="Open Quality — PR scores">
           <StatTile label="PR review coverage" icon={GitPullRequest} value={h?.reviewCoveragePct == null ? "—" : `${h.reviewCoveragePct}%`} sub={h && h.prs ? `${h.aiReviewCoveragePct ?? 0}% CodeRabbit-checked › ` : "no PR scores yet"} />

@@ -78,6 +78,13 @@ export default function QualityPage() {
   // Click-to-expand row details (keys namespaced per table: sess:/rev:/pr:).
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggleRow = (k: string) => setExpanded((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  // Interactive props for a click-to-expand row — keyboard-accessible (Enter/Space), like StatTile.
+  const rowProps = (k: string) => ({
+    role: "button", tabIndex: 0, "aria-expanded": expanded.has(k),
+    className: "cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2",
+    onClick: () => toggleRow(k),
+    onKeyDown: (e: any) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleRow(k); } },
+  });
   // Session-quality table filter/sort.
   const [sessDev, setSessDev] = useState("");
   const [sessMin, setSessMin] = useState(0);
@@ -344,7 +351,7 @@ export default function QualityPage() {
                   const key = `sess:${s.subjectId}`;
                   return (
                     <Fragment key={key}>
-                      <TR className="cursor-pointer transition-colors hover:bg-muted/40" onClick={() => toggleRow(key)}>
+                      <TR {...rowProps(key)}>
                         <TD className="font-mono text-xs" title={s.subjectId}>{expanded.has(key) ? "▾ " : "▸ "}{s.subjectId.length > 22 ? s.subjectId.slice(0, 22) + "…" : s.subjectId}</TD>
                         <TD className="text-xs">{s.evidence?.employee || <span className="text-muted-foreground">—</span>}</TD>
                         <TD className="text-right tabular-nums">{s.evidence?.turns ?? "—"}</TD>
@@ -423,7 +430,7 @@ export default function QualityPage() {
                     const key = `rev:${r.subjectId}`;
                     return (
                       <Fragment key={key}>
-                        <TR className="cursor-pointer transition-colors hover:bg-muted/40" onClick={() => toggleRow(key)}>
+                        <TR {...rowProps(key)}>
                           <TD className="font-medium font-mono text-xs">{expanded.has(key) ? "▾ " : "▸ "}{r.subjectId}</TD>
                           <TD><Badge variant={reviewerClass(r) === "coderabbit" ? "primary" : reviewerClass(r) === "human" ? "outline" : "muted"}>{reviewerClass(r)}</Badge></TD>
                           <TD className="text-right tabular-nums">{r.evidence?.comments ?? 0}</TD>
@@ -453,10 +460,12 @@ export default function QualityPage() {
                   {prs.map((r) => {
                     const key = `pr:${r.subjectId}`;
                     const [repoPart, num] = r.subjectId.split("#");
-                    const ghHref = num && repoPart ? `https://github.com/${repoPart}/pull/${num}` : undefined;
+                    // Derive the web host from the configured API base so GitHub Enterprise links are correct.
+                    const webBase = !gh || gh.baseUrl === "https://api.github.com" ? "https://github.com" : (() => { try { return new URL(gh.baseUrl).origin; } catch { return "https://github.com"; } })();
+                    const ghHref = num && repoPart ? `${webBase}/${repoPart}/pull/${num}` : undefined;
                     return (
                       <Fragment key={key}>
-                        <TR className="cursor-pointer transition-colors hover:bg-muted/40" onClick={() => toggleRow(key)}>
+                        <TR {...rowProps(key)}>
                           <TD className="font-medium font-mono text-xs">{expanded.has(key) ? "▾ " : "▸ "}{r.subjectId}</TD>
                           <TD className="text-right tabular-nums">{r.evidence?.humanReviews ?? 0}</TD>
                           <TD className="space-x-1">
