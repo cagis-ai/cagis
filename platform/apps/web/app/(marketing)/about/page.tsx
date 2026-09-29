@@ -18,10 +18,10 @@ export const metadata: Metadata = {
 };
 
 const PILLARS = [
-  { k: "C", word: "Cost", desc: "Token and spend metering, budgets, and adoption analytics — so AI value is measured, not assumed." },
+  { k: "C", word: "Cost", desc: "Token and spend metering, budgets, adoption analytics, and an ROI view — so AI value is measured, not assumed." },
   { k: "A", word: "Agent", desc: "Governance that reaches every agent — Claude Code, Codex, and hosted surfaces — under one policy." },
   { k: "G", word: "Governance", desc: "A native allow / ask / deny policy, every decision audited and attributed to a user and session." },
-  { k: "I", word: "Intelligence", desc: "Detection that understands intent — chains, obfuscation, and behavior, not just keywords." },
+  { k: "I", word: "Intelligence", desc: "Detection that understands intent — chains, obfuscation, and behavior — plus session-quality scoring, not just keywords." },
   { k: "S", word: "Security", desc: "A 60-rule behavioral catalog enforced on-device, offline, and fail-closed by default." },
 ];
 
@@ -29,7 +29,7 @@ const PRINCIPLES = [
   { icon: Cpu, title: "On-device by default", body: "Decisions are made on the endpoint, against your policy — so protection holds even offline. Online, CAGIS is defense-in-depth that can only tighten the org policy, never loosen it." },
   { icon: EyeOff, title: "Privacy-preserving", body: "A detected secret is swapped for a reversible vault token before it can reach the model, your logs, or the wire. Only {detector, count} metadata ever leaves the machine." },
   { icon: DoorClosed, title: "Fail closed", body: "A crashed gate is never an open door. When the boundary can't be sure, it refuses — so an evasion or an outage can't quietly become an approval." },
-  { icon: Target, title: "Outcome-aligned", body: "We measure ourselves on leaks prevented, incidents caught, and spend saved — the value delivered — not seats sold. Price should track the risk removed." },
+  { icon: Target, title: "Outcome-aligned", body: "We measure ourselves on leaks prevented, incidents caught, spend saved, and the quality and ROI of the work — the value delivered — not seats sold. Price should track the risk removed." },
 ];
 
 export default function About() {

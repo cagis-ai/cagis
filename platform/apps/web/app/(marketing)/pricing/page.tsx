@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, CTABand } from "@/components/marketing/sections";
 import { cn } from "@/lib/utils";
-import { Check, ArrowRight, ShieldCheck, Eye, GitBranch, Wallet, FileCheck2, Boxes, TrendingDown, Activity } from "lucide-react";
+import { Check, ArrowRight, ShieldCheck, Eye, GitBranch, Wallet, FileCheck2, Boxes, TrendingDown, Activity, Gauge } from "lucide-react";
 
 export const metadata: Metadata = {
   title: "Pricing — outcome-driven, not per-seat",
@@ -27,6 +27,7 @@ const TIERS = [
       "Approval policy — allow / ask / deny with per-risk effects; fails closed, even offline",
       "Decision audit trail + risk-scored fleet inventory (devices & AI assets)",
       "Per-agent usage metering + a personal “my usage” view",
+      "Session health scoring — first-party, computed from metadata (no content leaves the machine)",
       "Claude Code + Codex — one-command install, zero-dependency binary (macOS + Linux, arm64 / x64)",
       "Agent discovery + governance-coverage check across the fleet",
       "Self-service agent-token management + email support",
@@ -47,6 +48,9 @@ const TIERS = [
       "Hosted-surface governance for claude.ai & Cowork via the MCP gateway",
       "Cost management — per-agent & per-team metering, gateway-enforced budgets (block / warn), cost-optimization routing with spend-saved tracking",
       "Outcome & adoption analytics — leaks prevented, incidents caught, spend saved, seat utilization, per-developer leaderboard",
+      "Session quality scoring + per-developer Coach with deterministic, actionable nudges",
+      "ROI & value dashboard — risk removed and hours saved, derived from your own governance data",
+      "PR & reviewer scoring (GitHub + CodeRabbit coverage) folded into the quality picture",
       "Tunable rollout — threat enforce / observe modes + per-detector DLP actions (mask / redact / tokenize / block)",
       "SSO (OIDC + PKCE) with just-in-time provisioning",
       "Org-wide searchable audit trail (decisions + admin config changes) · priority support & onboarding",
@@ -68,6 +72,7 @@ const TIERS = [
       "Custom DLP detectors + custom threat rules (RE2-guarded)",
       "Deep hosted-surface analytics — activity monitoring, engagement (DAU / WAU / MAU), per-user cost, live org-governance read",
       "ROI triangulation & value indicators — cost per PR, cost per commit, acceptance rate",
+      "Optional AI quality judge (Jev / TypeSafe) — opt-in & privacy-preserving; detected secrets & PII tokenized before any transcript is sent; run TypeSafe direct under your own DPA (the optional jev-ai.pro reseller path carries no DPA)",
       "Compliance coverage mapping (SOC 2, ISO 27001, GDPR, HIPAA) with live evidence",
       "Dedicated environment (VPC / on-prem) + named security engineer + 24×7 support",
     ],
@@ -80,6 +85,7 @@ const OUTCOMES = [
   { icon: Boxes, label: "AI agents governed", d: "Every endpoint and agent under one policy, with a live, risk-scored fleet inventory." },
   { icon: GitBranch, label: "AI operations monitored", d: "Every tool call evaluated, decided, and audited — searchable and attributed." },
   { icon: TrendingDown, label: "AI spend attributed & optimized", d: "Cost metered per agent and per team, budgeted with gateway enforcement, and reduced via routing — savings quantified." },
+  { icon: Gauge, label: "AI work quality measured", d: "First-party session-health scoring, an opt-in privacy-preserving AI judge, and PR / reviewer coverage — the quality of the work, not just its safety." },
   { icon: Activity, label: "Adoption & ROI proven", d: "Seat utilization, before/after adoption, and value ratios (cost per PR / commit) on a dashboard." },
   { icon: FileCheck2, label: "Compliance coverage", d: "CAGIS controls mapped to the SOC 2 / ISO 27001 / GDPR / HIPAA clauses you report against, with live evidence." },
 ];

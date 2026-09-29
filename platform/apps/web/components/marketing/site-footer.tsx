@@ -25,6 +25,7 @@ const COLS = [
       { href: "/features#security", label: "Security" },
       { href: "/features#governance", label: "Governance" },
       { href: "/features#cost", label: "Cost control" },
+      { href: "/features#quality", label: "Quality & ROI" },
       { href: "/how-it-works", label: "Architecture" },
     ],
   },

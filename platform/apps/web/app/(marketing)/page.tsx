@@ -5,7 +5,7 @@ import { DemoVideo } from "@/components/marketing/demo-video";
 import { CommandBlock } from "@/components/marketing/command-block";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
-  Terminal, Boxes, Network, Lock, AlertTriangle,
+  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp,
 } from "lucide-react";
 
 export const metadata: Metadata = {
@@ -30,6 +30,8 @@ const CAPS = [
   { icon: Eye, title: "PII & secret DLP", body: "Secrets are swapped for reversible vault tokens before the model, your logs, or the wire ever see them — only detector metadata leaves the machine." },
   { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt. No custom dialogs. The gate fails closed — a crashed hook never means allow." },
   { icon: Wallet, title: "Cost & inventory", body: "Per-agent spend, budgets, adoption analytics, and a fleet-wide inventory of the AI assets on every endpoint." },
+  { icon: Gauge, title: "Session quality & AI judge", body: "Score every agent session from your own governance signals — plus an opt-in, privacy-preserving AI judge (Jev / TypeSafe) that grades the work against a rubric, with secrets and PII tokenized before anything leaves the machine." },
+  { icon: TrendingUp, title: "ROI & value", body: "Turn governance data into the value delivered: risky actions blocked, sensitive data caught, session health and its trend — plus a directional estimate of the hours saved." },
 ];
 
 export default function Home() {
@@ -144,7 +146,7 @@ export default function Home() {
           <div className="mx-auto max-w-2xl text-center">
             <Eyebrow className="justify-center">Outcomes, not seats</Eyebrow>
             <Heading className="mt-4">Priced on the risk you remove</Heading>
-            <Lead className="mt-3">CAGIS surfaces the value it delivers — leaks prevented, incidents caught, spend saved — and prices on the protection you get, not the number of people who log in.</Lead>
+            <Lead className="mt-3">CAGIS surfaces the value it delivers — leaks prevented, incidents caught, spend saved, and the quality and ROI of the work — and prices on the protection you get, not the number of people who log in.</Lead>
           </div>
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Stat value="100%" label="Actions governed" sub="every tool call, on-device" />

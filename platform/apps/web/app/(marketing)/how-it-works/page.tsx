@@ -5,6 +5,7 @@ import { DemoVideo } from "@/components/marketing/demo-video";
 import {
   ArrowRight, ArrowDown, Terminal, ShieldCheck, Radar, ServerCog, LayoutDashboard, Network,
   WifiOff, Lock, Eye, Fingerprint, Building2, ScrollText, GitBranch, CheckCircle2,
+  Gauge, Bot, TrendingUp,
 } from "lucide-react";
 
 export const metadata: Metadata = {
@@ -194,7 +195,7 @@ export default function HowItWorks() {
               </div>
               <p className="mt-3 text-sm text-muted-foreground">NestJS policy engine + audit + DLP + inventory + metering. Applies org policy as defense-in-depth — tighten-only.</p>
               <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
-                {["Policy engine", "Audit trail", "DLP vault", "Inventory", "Metering", "Identity"].map((x) => (
+                {["Policy engine", "Audit trail", "DLP vault", "Inventory", "Metering", "Identity", "Quality", "ROI"].map((x) => (
                   <span key={x} className="rounded-md border border-primary/20 bg-primary/5 px-2 py-1 text-primary">{x}</span>
                 ))}
               </div>
@@ -299,6 +300,31 @@ export default function HowItWorks() {
           </div>
         </Section>
       </section>
+
+      {/* Beyond the gate: quality & ROI */}
+      <Section>
+        <div className="mx-auto max-w-2xl text-center">
+          <Eyebrow className="justify-center">Beyond the gate</Eyebrow>
+          <Heading className="mt-4">The same events measure quality and ROI</Heading>
+          <Lead className="mt-3">
+            Every decision the gate records is normalized to one event schema — and that same stream powers a
+            read on how well the work goes and what it's worth, with no new instrumentation.
+          </Lead>
+        </div>
+        <div className="mt-12 grid gap-5 sm:grid-cols-3">
+          {[
+            { icon: Gauge, t: "Session quality score", d: "A first-party health score per session from clean-run rate, denials, and errors — computed from metadata; no transcript content leaves the machine." },
+            { icon: Bot, t: "Optional AI judge", d: "Opt in to a privacy-preserving LLM judge (Jev / TypeSafe) that grades each session against a rubric — with secrets and PII tokenized before the transcript is ever sent." },
+            { icon: TrendingUp, t: "ROI & value view", d: "Risky actions blocked, data caught, threats flagged, and the session-health trend — plus a directional estimate of the hours the control plane saved." },
+          ].map((x) => (
+            <div key={x.t} className="rounded-xl border border-border bg-card p-6 shadow-card">
+              <div className="grid h-11 w-11 place-items-center rounded-lg bg-primary/10 text-primary"><x.icon className="h-5 w-5" /></div>
+              <div className="mt-4 font-semibold">{x.t}</div>
+              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{x.d}</p>
+            </div>
+          ))}
+        </div>
+      </Section>
 
       <CTABand
         title="See the gate govern a live agent."

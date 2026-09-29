@@ -2,21 +2,22 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } from "@/components/marketing/sections";
 import {
-  ArrowRight, Radar, GitBranch, Fingerprint, ShieldAlert, Eye, Lock, Boxes,
+  ArrowRight, Radar, GitBranch, Fingerprint, ShieldAlert, Eye, EyeOff, Lock, Boxes,
   ScrollText, FileCheck2, UsersRound, Server, Terminal, Network, Download,
-  Wallet, TrendingDown, Gauge, BarChart3, LineChart, Activity, History,
-  ClipboardCheck, ShieldCheck,
+  Wallet, TrendingDown, TrendingUp, Gauge, BarChart3, LineChart, Activity, History,
+  ClipboardCheck, ShieldCheck, Bot, GitPullRequest, Trophy,
 } from "lucide-react";
 
 export const metadata: Metadata = {
   title: "Features — AI agent security, governance & cost control",
   description:
-    "Explore CAGIS.ai features: on-device behavioral threat detection, chain detection, shell-AST de-obfuscation, secret DLP tokenization, native approval policy, fleet governance, cost metering, and audit.",
+    "Explore CAGIS.ai features: on-device behavioral threat detection, chain detection, shell-AST de-obfuscation, secret DLP tokenization, native approval policy, fleet governance, cost metering, audit — plus session-quality scoring, an opt-in privacy-preserving AI judge, and an ROI & value view.",
   alternates: { canonical: "/features" },
   keywords: [
     "AI agent security features", "behavioral threat detection", "secret DLP tokenization",
     "AI approval policy", "AI governance platform", "AI cost management", "audit trail",
     "Claude Code security", "Codex governance", "MCP gateway",
+    "AI session quality", "AI quality judge", "AI coding ROI", "developer productivity analytics",
   ],
 };
 
@@ -51,6 +52,15 @@ const COST = [
   { icon: TrendingDown, title: "Optimization insight", body: "Spot the agents and workflows driving spend and where an optional LLM proxy can route or right-size traffic to bring the bill down." },
 ];
 
+const QUALITY = [
+  { icon: Gauge, title: "Session quality scoring", body: "Every agent session gets a first-party health score from your own governance signals — clean-run rate, denials, tool errors — computed from metadata, with no transcript content ever leaving the machine." },
+  { icon: Bot, title: "Optional AI judge (Jev / TypeSafe)", body: "Opt in to an LLM judge that grades each session against a quality rubric for a deeper read. Off by default and fully org-controlled — point it at TypeSafe directly or a compatible endpoint you run." },
+  { icon: EyeOff, title: "Privacy-preserving by design", body: "Before a transcript reaches the judge, detected secrets and PII — keys, tokens, emails, and card, Social-Security, and phone numbers — are replaced with stable tokens, so no matched value, not even a fragment, is sent. The model sees the shape of the work, not the raw values." },
+  { icon: GitPullRequest, title: "PR & reviewer scoring", body: "Pull-request outcomes and review coverage — including CodeRabbit checks — fold into the same quality picture, so the code that ships is scored alongside the sessions that produced it." },
+  { icon: Trophy, title: "Team leaderboard & Coach", body: "A worst-first leaderboard for team leads and a per-developer Coach with deterministic, actionable nudges — turning quality signals into where to help, not just a number." },
+  { icon: TrendingUp, title: "ROI & value view", body: "Deterministic counts — risky actions blocked, sensitive data caught, threats flagged, session health and its trend — plus a directional estimate of the hours the control plane saved." },
+];
+
 const INTELLIGENCE = [
   { icon: BarChart3, title: "Adoption analytics", body: "See which teams and agents are actually using AI and how, so rollout decisions rest on real usage — not anecdote." },
   { icon: LineChart, title: "Threat insight", body: "Trends across the rules that fire, the chains detected, and the actions blocked turn raw enforcement into a read on your live AI risk posture." },
@@ -74,8 +84,9 @@ export default function Features() {
         </Heading>
         <Lead className="mx-auto mt-5 max-w-2xl">
           CAGIS.ai is one control plane spanning security, governance, agent management, cost, and
-          intelligence. Every capability enforces on the endpoint, works offline, and rolls up to a
-          single console and audit trail — so AI stays fast, useful, and accountable.
+          intelligence — and it doesn't just contain risk, it measures the quality and ROI of the work.
+          Every capability enforces on the endpoint, works offline, and rolls up to a single console and
+          audit trail — so AI stays fast, useful, and accountable.
         </Lead>
         <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
           <Pill tone="primary"><ShieldCheck className="h-3.5 w-3.5" /> On-device enforcement</Pill>
@@ -177,6 +188,24 @@ export default function Features() {
           </div>
           <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {COST.map((c) => <FeatureCard key={c.title} icon={c.icon} title={c.title}>{c.body}</FeatureCard>)}
+          </div>
+        </Section>
+      </section>
+
+      {/* Quality & ROI */}
+      <section className="border-y border-border bg-muted/40">
+        <Section id="quality">
+          <div className="mx-auto max-w-2xl text-center">
+            <Eyebrow className="justify-center">Quality & ROI</Eyebrow>
+            <Heading className="mt-4">Measure the quality and value of AI work</Heading>
+            <Lead className="mt-3">
+              Governance tells you what agents can't do. CAGIS also measures how well the work goes — a
+              first-party session-quality score, an optional privacy-preserving AI judge, and an ROI view that
+              turns your own governance data into the value delivered.
+            </Lead>
+          </div>
+          <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {QUALITY.map((c) => <FeatureCard key={c.title} icon={c.icon} title={c.title}>{c.body}</FeatureCard>)}
           </div>
         </Section>
       </section>
