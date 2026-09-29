@@ -27,7 +27,7 @@ const LD = {
       applicationCategory: "SecurityApplication",
       operatingSystem: "macOS, Linux",
       description:
-        "The control plane for AI coding agents: on-device behavioral threat detection, PII and secret DLP, native approval policy, fleet governance, and AI cost control.",
+        "The control plane for AI coding agents: on-device behavioral threat detection, PII and secret DLP, native approval policy, fleet governance, AI cost control, and first-party session-quality scoring with an ROI & value view (plus an opt-in, privacy-preserving AI judge).",
       offers: { "@type": "Offer", category: "Outcome-based enterprise pricing" },
       publisher: { "@id": `${SITE}/#org` },
     },
