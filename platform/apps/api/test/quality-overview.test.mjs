@@ -36,6 +36,31 @@ test("asset reliability = 100*(1 - errorSessions/sessions) per asset, order pres
   assert.equal(o.assetReliability[1].score, 100, "no error sessions → 100");
 });
 
+test("no error signal in the window → asset reliability is UNMEASURED (null), not a misleading 100%", () => {
+  // The real-world failure the user hit: skills/plugins were used (72 sessions) but tool_outcomes is empty
+  // org-wide (the tool-error beacon isn't reporting), so every asset would score a misleading 100%. When
+  // there is no error signal at all, reliability is unmeasured — null, never a perfect-looking score.
+  const o = buildOverview(W, { sessions: 72, clean: 72, denials: 0, errors: 0 }, [
+    { kind: "skill", name: "a", sessions: 40, error_sessions: 0 },
+    { kind: "mcp", name: "b", sessions: 32, error_sessions: 0 },
+  ], null);
+  assert.equal(o.errorSignal, false, "flag: no tool-error signal to score assets against");
+  assert.equal(o.assetReliability[0].score, null, "unmeasured → null, never 100 when there's no signal");
+  assert.equal(o.assetReliability[0].measured, false);
+  assert.equal(o.assetReliability[1].score, null);
+});
+
+test("presence of ANY error signal (a session error or an asset error-session) → assets are scored", () => {
+  // Signal can come from session health (errors>0) even if this asset had none — then a clean asset is a
+  // real 100, not an unmeasured null.
+  const o = buildOverview(W, { sessions: 10, clean: 8, denials: 0, errors: 2 }, [
+    { kind: "skill", name: "clean", sessions: 5, error_sessions: 0 },
+  ], null);
+  assert.equal(o.errorSignal, true);
+  assert.equal(o.assetReliability[0].score, 100, "real 100: there was error signal, this asset just had none");
+  assert.equal(o.assetReliability[0].measured, true);
+});
+
 test("agent acceptance = accepted/(accepted+rejected); unavailable when no cc_analytics", () => {
   const on = buildOverview(W, { sessions: 1, clean: 1 }, [], { accepted: 80, rejected: 20 });
   assert.deepEqual(on.agentAcceptance, { available: true, accepted: 80, rejected: 20, rate: 0.8, score: 80 });

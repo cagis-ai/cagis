@@ -8,6 +8,7 @@ import { Evaluator, SESSION_QUALITY_RUBRIC } from "./evaluator";
 import { JevEvaluator } from "./jev.evaluator";
 import { GithubConfig, FetchLike, collectRepo, scorePr, tallyReviewers, finalizeReviewer } from "./github.poller";
 import { buildRoi, RoiAssumptions, RoiCounts } from "./roi";
+import { recommendForScore, recommendModel } from "./recommend";
 
 // One derived quality judgement to persist. Produced by any evaluator (rule / LLM-judge / human) — the
 // rule scorer below is the first caller; the Jev per-session judge (Phase 1b) and the GitHub PR scorer
@@ -59,6 +60,13 @@ export function buildOverview(
   const rej = Number(accept?.rejected) || 0;
   const accTotal = acc + rej;
 
+  // Is there ANY tool-error signal in the window to score assets against? Errors come from the tool_outcomes
+  // table (errors-only), captured by the PostToolUse tool-outcome beacon. When the table is empty for the
+  // window — e.g. the beacon isn't reporting from the endpoints yet — every asset would otherwise score a
+  // misleading 100%. Treat that as UNMEASURED (null), never a perfect score. Signal = any session error OR
+  // any asset error-session. Mirrors the "null, never a misleading zero" rule used for session health.
+  const hasErrorSignal = errors > 0 || (assets || []).some((a) => (Number(a.error_sessions) || 0) > 0);
+
   return {
     window,
     sessionHealth: {
@@ -70,6 +78,9 @@ export function buildOverview(
       avgDenialsPerSession: sessions ? Number((denials / sessions).toFixed(2)) : 0,
       avgErrorsPerSession: sessions ? Number((errors / sessions).toFixed(2)) : 0,
     },
+    // Whether asset reliability could be measured at all (there was error signal). The UI uses this to
+    // explain null scores as "no error signal yet" rather than showing a misleading wall of 100%.
+    errorSignal: hasErrorSignal,
     assetReliability: (assets || []).map((a) => {
       const ses = Number(a.sessions) || 0;
       const es = Number(a.error_sessions) || 0;
@@ -80,7 +91,12 @@ export function buildOverview(
         sessions: ses,
         errorSessions: es,
         errorRate: Number(errorRate.toFixed(3)),
-        score: Math.round((1 - errorRate) * 100), // 100 = no error-hitting sessions
+        measured: hasErrorSignal,
+        // 100 = no error-hitting sessions — but ONLY when there's error signal to compare against; null
+        // (unmeasured) when the window has no tool-error data at all.
+        score: hasErrorSignal ? Math.round((1 - errorRate) * 100) : null,
+        // "How to improve" for this asset (null when clean/unmeasured) — same rules the scoreboards use.
+        recommendation: recommendForScore("asset", hasErrorSignal ? Math.round((1 - errorRate) * 100) : null, { errorRate: Number(errorRate.toFixed(3)), errorSessions: es, sessions: ses }),
       };
     }),
     agentAcceptance: accTotal
@@ -209,11 +225,26 @@ export class QualityService {
     } as any);
   }
 
+  // Whether the window has ANY tool-error signal (a non-empty errors-only tool_outcomes table). Shared by
+  // the persisted rescore and mirrors the same gate buildOverview applies on read — so neither surfaces a
+  // misleading "100% everywhere" when the tool-error beacon simply isn't reporting.
+  private async hasErrorSignal(orgId: string, since: string): Promise<boolean> {
+    const [row] = (await this.db.query(
+      `SELECT EXISTS(SELECT 1 FROM tool_outcomes WHERE org_id = :org AND ts >= :since) AS has`,
+      { replacements: { org: orgId, since }, type: QueryTypes.SELECT },
+    )) as any[];
+    return !!(row && row.has);
+  }
+
   // Rule scorer (deterministic, model-free): persist the current per-asset reliability score for each
-  // skill/plugin/subagent. Append-only snapshot → an asset's reliability is trendable over time.
-  async rescore(orgId: string, days = 30): Promise<{ scored: number; windowDays: number }> {
+  // skill/plugin/subagent. Append-only snapshot → an asset's reliability is trendable over time. Gated on
+  // error signal: when the window has NO tool errors at all, persisting value=100 for every asset would
+  // both diverge from the live overview (which now reports null/unmeasured) and pollute the append-only
+  // trend with fabricated 100s that become an artificial cliff once the beacon starts reporting. So skip.
+  async rescore(orgId: string, days = 30): Promise<{ scored: number; windowDays: number; skipped?: string }> {
     const d = Math.min(365, Math.max(1, Number(days) || 30));
     const since = new Date(Date.now() - d * 86400000).toISOString();
+    if (!(await this.hasErrorSignal(orgId, since))) return { scored: 0, windowDays: d, skipped: "no-error-signal" };
     const assets = await this.assetRows(orgId, since);
     for (const a of assets) {
       const ses = Number(a.sessions) || 0;
@@ -247,12 +278,23 @@ export class QualityService {
     } else {
       const stFilter = opts.subjectType ? "AND subject_type = :st" : "";
       if (opts.subjectType) where.st = opts.subjectType;
-      sql = `SELECT DISTINCT ON (subject_type, subject_id) ${cols}
-             FROM quality_scores WHERE org_id = :org ${stFilter}
-             ORDER BY subject_type, subject_id, ts DESC LIMIT :limit`;
+      // DISTINCT ON keeps the LATEST score per subject; the inner ORDER BY must lead with the DISTINCT ON
+      // columns. Then re-order the deduped set NEWEST FIRST and cap — otherwise the LIMIT would keep an
+      // arbitrary alphabetical-by-subject_id slice (e.g. 50 of 210 PRs ordered by "repo#num"), hiding the
+      // most recent scores. The client re-sorts scoreboards (e.g. sessions worst-first) as it needs.
+      sql = `SELECT * FROM (
+               SELECT DISTINCT ON (subject_type, subject_id) ${cols}
+               FROM quality_scores WHERE org_id = :org ${stFilter}
+               ORDER BY subject_type, subject_id, ts DESC
+             ) t ORDER BY t.ts DESC LIMIT :limit`;
     }
     const rows = (await this.db.query(sql, { replacements: where, type: QueryTypes.SELECT })) as any[];
-    return rows.map((r) => ({ ...r, value: r.value == null ? null : Number(r.value), confidence: r.confidence == null ? null : Number(r.confidence) }));
+    return rows.map((r) => {
+      const value = r.value == null ? null : Number(r.value);
+      // Attach a deterministic "how to improve" recommendation per row so every scoreboard can render it
+      // inline (single source of truth — the same rules the Coach uses). null when there's nothing to say.
+      return { ...r, value, confidence: r.confidence == null ? null : Number(r.confidence), recommendation: recommendForScore(r.subjectType, value, r.evidence) };
+    });
   }
 
   // ---- Phase 1b: Jev/TypeSafe LLM-judge over REDACTED transcripts (opt-in, OFF by default) ----
@@ -423,7 +465,7 @@ export class QualityService {
     for (const repo of pol.repos.slice(0, 50)) {
       try {
         const collected = await collectRepo(cfg, repo, since, deps.fetchFn, { maxPrs: 50 });
-        for (const { pr, reviews, comments } of collected) {
+        for (const { pr, reviews, comments, threads } of collected) {
           const s = scorePr(pr, reviews, comments);
           await this.record(orgId, {
             subjectType: "pr",
@@ -435,7 +477,7 @@ export class QualityService {
             evaluator: "github:rules",
             evidence: { repo, ...s.evidence }, // counts/booleans/hours only — never title/body
           });
-          tallyReviewers(reviewerTally, reviews, comments);
+          tallyReviewers(reviewerTally, reviews, comments, threads);
           synced++;
         }
       } catch (e: any) { lastError = String(e?.message || "sync failed").slice(0, 200); /* best-effort: a bad repo never blocks the rest */ }
@@ -630,13 +672,68 @@ export class QualityService {
     const avgDenials = sessions ? denials / sessions : 0;
     const avgErrors = sessions ? errors / sessions : 0;
     const aiQuality = await this.latestAiQuality(orgId, (me as any)?.email);
+    const modelEfficiency = await this.modelEfficiency(orgId, userId, (me as any)?.email, since, { cleanRate: score == null ? null : score / 100, errorRate: avgErrors });
     return {
       window: { days: d, since },
       subject: (me as any)?.username || (me as any)?.email || "you",
       sessions, cleanSessions: clean, score,
       avgDenials: Number(avgDenials.toFixed(2)), avgErrors: Number(avgErrors.toFixed(2)), aiQuality,
       nudges: buildNudges({ sessions, score, avgDenials, avgErrors, aiQuality }),
+      modelEfficiency,
     };
+  }
+
+  // Per-developer model mix (metadata only: model id + token/cost totals, no content, no session tie) →
+  // a "model used vs. what should have been used" recommendation. Best-effort: any failure returns nulls
+  // rather than throwing into the Coach request. Joins usage_events by user_id OR email (OTEL rows key on
+  // email; gateway rows on user_id) to catch the whole footprint.
+  //
+  // Counts each call ONCE: usage_events overlaps across sources (self-reported OTLP re-reports calls that
+  // also traverse the gateway; the admin_api poller re-reports proxied calls). So aggregate from a SINGLE
+  // source — prefer an authoritative one (gateway/admin_api) with the most token volume, else the busiest
+  // source (otel) for token-only shares. Dollar figures come only from an authoritative source; OTLP cost
+  // is never summed into spend (mirrors AUTHORITATIVE_COST_SOURCES in usage.service).
+  private async modelEfficiency(
+    orgId: string, userId: string, email: string | null | undefined, since: string,
+    q: { cleanRate: number | null; errorRate: number | null },
+  ): Promise<{ used: string; premiumShare: number; economyShare: number; savedUsd: number; suggestion: { severity: string; title: string; detail: string } | null }> {
+    const empty = { used: "", premiumShare: 0, economyShare: 0, savedUsd: 0, suggestion: null };
+    try {
+      const rows = (await this.db.query(
+        `SELECT source, model,
+                COALESCE(sum(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)),0) AS tokens,
+                COALESCE(sum(cost_usd),0)  AS cost,
+                COALESCE(sum(saved_usd),0) AS saved
+         FROM usage_events
+         WHERE org_id=:org AND ts>=:since AND model IS NOT NULL AND model<>''
+           AND (user_id=:uid OR (:email <> '' AND lower(user_email)=lower(:email)))
+         GROUP BY source, model`,
+        { replacements: { org: orgId, uid: userId, email: email || "", since }, type: QueryTypes.SELECT },
+      )) as any[];
+      if (!rows.length) return empty;
+
+      const AUTH = new Set(["gateway", "admin_api"]);
+      const tokensBySource = new Map<string, number>();
+      for (const r of rows) tokensBySource.set(r.source, (tokensBySource.get(r.source) || 0) + Number(r.tokens || 0));
+      const byTokensDesc = (a: [string, number], b: [string, number]) => b[1] - a[1];
+      const authoritativeSrc = [...tokensBySource].filter(([s, t]) => AUTH.has(s) && t > 0).sort(byTokensDesc)[0]?.[0];
+      const busiestSrc = [...tokensBySource].sort(byTokensDesc)[0]?.[0];
+      const chosen = authoritativeSrc ?? busiestSrc;
+      if (!chosen) return empty;
+      const authoritative = AUTH.has(chosen);
+
+      const models = rows.filter((r) => r.source === chosen)
+        // Dollar figure only from an authoritative source — zero the cost for token-only (OTLP) so the
+        // recommendation cites no (forgeable/uncounted) spend, only the token-weighted mix.
+        .map((r) => ({ model: r.model, tokens: Number(r.tokens || 0), costUsd: authoritative ? Number(r.cost || 0) : 0 }));
+      // Routing savings are only ever written on gateway rows → summing those never double-counts.
+      const savedUsd = rows.filter((r) => r.source === "gateway").reduce((s, r) => s + Number(r.saved || 0), 0);
+      const rec = recommendModel({ models, cleanRate: q.cleanRate, errorRate: q.errorRate, savedUsd });
+      return { used: rec.used, premiumShare: rec.premiumShare, economyShare: rec.economyShare, savedUsd: Number(savedUsd.toFixed(2)), suggestion: rec.suggestion };
+    } catch (e: any) {
+      this.logger.debug(`modelEfficiency failed org=${orgId} user=${userId}: ${String(e?.message || e)}`);
+      return empty;
+    }
   }
 
   // Org-scoped quality overview over the last `days` (clamped 1..365). Deterministic; read-only.

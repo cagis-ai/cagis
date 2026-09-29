@@ -69,13 +69,15 @@ export function scorePr(pr: any, reviews: any[], comments: any[]): { value: numb
   };
 }
 
-// A running per-reviewer tally, accumulated across every PR in the window. A review-comment counts as
-// "useful" when it went OUTDATED (position === null → the code it flagged changed afterward, so the
-// comment likely drove a fix) OR was ENDORSED (a 👍 reaction). Both are deterministic proxies for "the
-// comment mattered" that need no content and no model.
+// A running per-reviewer tally, accumulated across every PR in the window. A review comment counts as
+// "useful" (the `outdated` slot, kept for schema compat) when its thread was ADDRESSED — RESOLVED by a
+// maintainer OR gone OUTDATED (the flagged code changed after) — OR it was ENDORSED (a 👍). Thread
+// resolution (GraphQL) is the primary signal because the REST position-null proxy alone almost never fires
+// (a comment only counts if that exact line later changes), which is why raw usefulness read ~0. When no
+// thread data is available we fall back to the REST position/reaction proxy. All deterministic, no content.
 type Tally = { cls: ReviewerClass; comments: number; useful: number; outdated: number; endorsed: number; changesRequested: number };
 
-export function tallyReviewers(map: Map<string, Tally>, reviews: any[], comments: any[]): void {
+export function tallyReviewers(map: Map<string, Tally>, reviews: any[], comments: any[], threads?: ReviewThread[]): void {
   const touch = (login: string, type?: string): Tally => {
     const key = String(login);
     let t = map.get(key);
@@ -87,6 +89,23 @@ export function tallyReviewers(map: Map<string, Tally>, reviews: any[], comments
     const t = touch(r.user.login, r.user.type);
     if (String(r?.state).toUpperCase() === "CHANGES_REQUESTED") t.changesRequested++;
   }
+  // Primary: thread resolution (GraphQL). A comment in a resolved/outdated thread is useful.
+  if (Array.isArray(threads) && threads.length) {
+    for (const th of threads) {
+      const addressed = !!th.isResolved || !!th.isOutdated;
+      for (const c of Array.isArray(th.comments) ? th.comments : []) {
+        if (!c?.login) continue;
+        const t = touch(c.login);
+        t.comments++;
+        const endorsed = Number(c.plus1 || 0) > 0;
+        if (addressed) t.outdated++;
+        if (endorsed) t.endorsed++;
+        if (addressed || endorsed) t.useful++;
+      }
+    }
+    return;
+  }
+  // Fallback: REST review comments (position null → outdated; 👍 → endorsed) when no thread data.
   for (const c of Array.isArray(comments) ? comments : []) {
     if (!c?.user?.login) continue;
     const t = touch(c.user.login, c.user.type);
@@ -122,16 +141,62 @@ export async function fetchJson(cfg: GithubConfig, path: string, fetchFn?: Fetch
   return res.json();
 }
 
+// One authenticated GitHub GraphQL POST — same SSRF guards as fetchJson (https base via cfg, redirect
+// "error", 15s timeout). The GraphQL endpoint derives from the REST base: api.github.com/graphql for
+// github.com, or <host>/api/graphql for GitHub Enterprise (REST base ends /api/v3).
+export async function fetchGraphql(cfg: GithubConfig, query: string, variables: any, fetchFn?: FetchLike): Promise<any> {
+  const doFetch: FetchLike = fetchFn || ((u, i) => fetch(u, i) as any);
+  const b = String(cfg.baseUrl || "").replace(/\/+$/, "");
+  const url = b.endsWith("/api/v3") ? b.slice(0, -"/api/v3".length) + "/api/graphql" : b + "/graphql";
+  const init: any = {
+    method: "POST",
+    headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json", "user-agent": "cagis-quality" },
+    redirect: "error",
+    body: JSON.stringify({ query, variables }),
+  };
+  try { init.signal = (AbortSignal as any).timeout?.(15_000); } catch { /* older runtimes: no per-request timeout */ }
+  const res = await doFetch(url, init);
+  if (!res.ok) throw new Error(`GitHub GraphQL HTTP ${res.status}`);
+  return res.json();
+}
+
+// A review thread as we need it for usefulness: whether it was RESOLVED (a maintainer marked it addressed)
+// or went OUTDATED (the flagged code changed after) — either is a strong, deterministic "this comment
+// mattered" signal that the REST position/reaction proxy misses — plus each comment's author + 👍 count.
+export type ReviewThread = { isResolved: boolean; isOutdated: boolean; comments: { login: string; plus1: number }[] };
+
+const THREADS_QUERY =
+  "query($owner:String!,$name:String!,$num:Int!){repository(owner:$owner,name:$name){pullRequest(number:$num){" +
+  "reviewThreads(first:100){nodes{isResolved isOutdated comments(first:100){nodes{author{login} reactions(content:THUMBS_UP){totalCount}}}}}}}}";
+
+// Fetch a PR's review threads (resolution/outdated state) via GraphQL. Metadata only — author login +
+// resolution booleans + 👍 counts, never comment body. Best-effort: any shape mismatch / error → [] so the
+// caller falls back to the REST comment signal (never throws, never blocks the sync).
+export async function collectThreads(cfg: GithubConfig, repo: string, num: number, fetchFn?: FetchLike): Promise<ReviewThread[]> {
+  const [owner, name] = String(repo).split("/");
+  if (!owner || !name) return [];
+  const data = await fetchGraphql(cfg, THREADS_QUERY, { owner, name, num }, fetchFn);
+  const nodes = data?.data?.repository?.pullRequest?.reviewThreads?.nodes;
+  if (!Array.isArray(nodes)) return [];
+  return nodes.map((t: any) => ({
+    isResolved: !!t?.isResolved,
+    isOutdated: !!t?.isOutdated,
+    comments: (Array.isArray(t?.comments?.nodes) ? t.comments.nodes : [])
+      .map((c: any) => ({ login: String(c?.author?.login || ""), plus1: Number(c?.reactions?.totalCount || 0) }))
+      .filter((c: any) => c.login),
+  }));
+}
+
 // Pull recent PRs (updated desc) for one repo, bounded, stopping once we cross the `since` horizon, then
-// fetch each PR's reviews + review-comments. Bounded by maxPrs and a hard page cap so a huge repo can't
-// run away. Returns [{ pr, reviews, comments }] for the caller to score.
+// fetch each PR's reviews + review-comments + review THREADS (resolution). Bounded by maxPrs and a hard
+// page cap so a huge repo can't run away. Returns [{ pr, reviews, comments, threads }] for the caller.
 export async function collectRepo(
   cfg: GithubConfig,
   repo: string,
   sinceIso: string,
   fetchFn?: FetchLike,
   opts: { maxPrs?: number; maxPages?: number } = {},
-): Promise<Array<{ pr: any; reviews: any[]; comments: any[] }>> {
+): Promise<Array<{ pr: any; reviews: any[]; comments: any[]; threads: ReviewThread[] }>> {
   const maxPrs = clamp(Number(opts.maxPrs) || 50, 1, 200);
   const maxPages = clamp(Number(opts.maxPages) || 3, 1, 10);
   const since = Date.parse(sinceIso) || 0;
@@ -149,7 +214,7 @@ export async function collectRepo(
     if (batch.length < 100) break;
   }
 
-  const out: Array<{ pr: any; reviews: any[]; comments: any[] }> = [];
+  const out: Array<{ pr: any; reviews: any[]; comments: any[]; threads: ReviewThread[] }> = [];
   for (const pr of prs) {
     // Coerce the PR number to a positive integer before it goes into the request path — never trust an
     // upstream field verbatim in a URL, even from the tenant's own GitHub.
@@ -157,7 +222,8 @@ export async function collectRepo(
     if (!Number.isInteger(num) || num <= 0) continue;
     const reviews: any[] = await fetchJson(cfg, `/repos/${repo}/pulls/${num}/reviews?per_page=100`, fetchFn).catch(() => []);
     const comments: any[] = await fetchJson(cfg, `/repos/${repo}/pulls/${num}/comments?per_page=100`, fetchFn).catch(() => []);
-    out.push({ pr, reviews: Array.isArray(reviews) ? reviews : [], comments: Array.isArray(comments) ? comments : [] });
+    const threads: ReviewThread[] = await collectThreads(cfg, repo, num, fetchFn).catch(() => []);
+    out.push({ pr, reviews: Array.isArray(reviews) ? reviews : [], comments: Array.isArray(comments) ? comments : [], threads });
   }
   return out;
 }

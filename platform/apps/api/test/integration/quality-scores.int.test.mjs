@@ -50,6 +50,7 @@ test("rescore persists per-asset reliability scores; scores endpoint returns the
 test("scores endpoint returns a subject's trend (append-only): two rescores → two rows, newest first", async () => {
   const { orgId, adminToken } = await seedOrgAdmin(ctx);
   await assetUse(orgId, "s1", "good");
+  await toolError(orgId, "sErr"); // error signal in the window so rescore actually scores (it now no-ops without it)
   await api(ctx, "/quality/rescore", { token: adminToken, method: "POST", body: {} });
   await api(ctx, "/quality/rescore", { token: adminToken, method: "POST", body: {} });
   const trend = await api(ctx, "/quality/scores?subjectType=asset&subjectId=skill:good", { token: adminToken });
@@ -68,8 +69,8 @@ test("quality/rescore + /quality/scores are org-admin only (member 403)", async 
 test("persisted scores are org-scoped — one org never sees another's", async () => {
   const a = await seedOrgAdmin(ctx);
   const b = await seedOrgAdmin(ctx);
-  await assetUse(a.orgId, "s1", "a-only");
-  await assetUse(b.orgId, "s9", "b-only");
+  await assetUse(a.orgId, "s1", "a-only"); await toolError(a.orgId, "sErrA"); // error signal so rescore scores
+  await assetUse(b.orgId, "s9", "b-only"); await toolError(b.orgId, "sErrB");
   await api(ctx, "/quality/rescore", { token: a.adminToken, method: "POST", body: {} });
   await api(ctx, "/quality/rescore", { token: b.adminToken, method: "POST", body: {} });
   const aList = await api(ctx, "/quality/scores?subjectType=asset", { token: a.adminToken });

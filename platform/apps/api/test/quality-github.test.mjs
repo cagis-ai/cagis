@@ -5,7 +5,7 @@
 // CodeRabbit is identified distinctly from human developers.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classifyReviewer, scorePr, tallyReviewers, finalizeReviewer, fetchJson, collectRepo } from "../dist/quality/github.poller.js";
+import { classifyReviewer, scorePr, tallyReviewers, finalizeReviewer, fetchJson, fetchGraphql, collectThreads, collectRepo } from "../dist/quality/github.poller.js";
 
 const cr = { login: "coderabbitai[bot]", type: "Bot" };
 const dev = { login: "alice", type: "User" };
@@ -75,6 +75,55 @@ test("reviewer usefulness: outdated (code changed) OR endorsed (+1) counts as us
   assert.equal(devAgg.class, "human");
   assert.equal(devAgg.evidence.comments, 1);
   assert.equal(devAgg.value, 0);                // its one comment was neither outdated nor endorsed
+});
+
+test("reviewer usefulness (threads): a RESOLVED or OUTDATED thread's comments are useful; unresolved-current is not; 👍 always counts", () => {
+  const map = new Map();
+  const threads = [
+    { isResolved: true, isOutdated: false, comments: [{ login: "coderabbitai[bot]", plus1: 0 }] },   // resolved → useful
+    { isResolved: false, isOutdated: true, comments: [{ login: "coderabbitai[bot]", plus1: 0 }] },    // outdated → useful
+    { isResolved: false, isOutdated: false, comments: [{ login: "coderabbitai[bot]", plus1: 0 }] },   // neither → not useful
+    { isResolved: false, isOutdated: false, comments: [{ login: "alice", plus1: 1 }] },               // endorsed → useful
+  ];
+  tallyReviewers(map, [{ user: dev, state: "APPROVED" }], [], threads);
+  const cr = finalizeReviewer("coderabbitai[bot]", map.get("coderabbitai[bot]"));
+  assert.equal(cr.evidence.comments, 3);
+  assert.equal(cr.evidence.useful, 2, "resolved + outdated threads");
+  assert.equal(cr.value, 67); // 2/3
+  const a = finalizeReviewer("alice", map.get("alice"));
+  assert.equal(a.evidence.useful, 1, "👍 counts even in an unresolved thread");
+});
+
+test("reviewer usefulness falls back to the REST comment signal when no thread data is available", () => {
+  const map = new Map();
+  tallyReviewers(map, [], [{ user: dev, position: null, reactions: {} }], []); // empty threads → REST fallback
+  const a = finalizeReviewer("alice", map.get("alice"));
+  assert.equal(a.evidence.useful, 1, "position null (outdated) via REST fallback");
+});
+
+test("fetchGraphql: POSTs to the derived endpoint (github.com + GHE), Bearer auth, no redirect-follow", async () => {
+  let cap;
+  const fetchFn = async (url, init) => { cap = { url, init }; return { ok: true, status: 200, json: async () => ({ data: {} }) }; };
+  await fetchGraphql({ baseUrl: "https://api.github.com", token: "k" }, "q", { a: 1 }, fetchFn);
+  assert.equal(cap.url, "https://api.github.com/graphql");
+  assert.equal(cap.init.method, "POST");
+  assert.match(cap.init.headers.authorization, /^Bearer k$/);
+  assert.equal(cap.init.redirect, "error");
+  await fetchGraphql({ baseUrl: "https://ghe.acme.com/api/v3", token: "k" }, "q", {}, fetchFn);
+  assert.equal(cap.url, "https://ghe.acme.com/api/graphql", "GHE REST /api/v3 base → /api/graphql");
+});
+
+test("collectThreads: parses reviewThreads → resolution + author/👍 (metadata only); bad shape → []", async () => {
+  const data = { data: { repository: { pullRequest: { reviewThreads: { nodes: [
+    { isResolved: true, isOutdated: false, comments: { nodes: [{ author: { login: "alice" }, reactions: { totalCount: 2 } }] } },
+  ] } } } } };
+  const threads = await collectThreads({ baseUrl: "https://api.github.com", token: "k" }, "o/r", 5, async () => ({ ok: true, status: 200, json: async () => data }));
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].isResolved, true);
+  assert.equal(threads[0].comments[0].login, "alice");
+  assert.equal(threads[0].comments[0].plus1, 2);
+  const empty = await collectThreads({ baseUrl: "https://api.github.com", token: "k" }, "o/r", 5, async () => ({ ok: true, status: 200, json: async () => ({}) }));
+  assert.deepEqual(empty, [], "missing data → no threads (caller falls back to REST)");
 });
 
 test("fetchJson: Bearer auth + baseUrl join; non-2xx throws (caller skips, never stores a bogus score)", async () => {
