@@ -60,6 +60,26 @@ test("quality overview computes deterministic session/asset/acceptance scores", 
   assert.deepEqual(b.agentAcceptance, { available: true, accepted: 90, rejected: 10, rate: 0.9, score: 90 });
 });
 
+test("rescore skips (persists nothing) when the window has NO tool-error signal, then scores once one arrives", async () => {
+  const { orgId, adminToken } = await seedOrgAdmin(ctx);
+  // Asset used, but no tool errors at all → rescore must NOT write a wall of fabricated 100s.
+  await assetUse(orgId, "rs1", "skill", "quiet");
+  const r1 = await api(ctx, "/quality/rescore", { method: "POST", token: adminToken, body: { days: 30 } });
+  assert.equal(r1.status, 201);
+  assert.equal(r1.body.scored, 0, "no error signal → nothing scored");
+  assert.equal(r1.body.skipped, "no-error-signal");
+  const s1 = await api(ctx, "/quality/scores?subjectType=asset", { token: adminToken });
+  assert.equal(s1.body.length, 0, "no fabricated asset scores persisted while the beacon is silent");
+
+  // A real tool error appears → rescore now persists the deterministic scores.
+  await toolError(orgId, "rs1");
+  const r2 = await api(ctx, "/quality/rescore", { method: "POST", token: adminToken, body: { days: 30 } });
+  assert.equal(r2.body.scored, 1, "error signal present → the asset is scored");
+  const s2 = await api(ctx, "/quality/scores?subjectType=asset", { token: adminToken });
+  assert.equal(s2.body.length, 1);
+  assert.equal(s2.body[0].subjectId, "skill:quiet");
+});
+
 test("quality overview is org-admin only (a member is 403)", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
   const memberTok = token(ctx, { userId: randomUUID(), orgId, role: "member", username: "member" });

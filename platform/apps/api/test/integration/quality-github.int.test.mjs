@@ -100,6 +100,38 @@ test("sync is a no-op until enabled, then scores PRs + reviewers from injected G
   assert.equal(devRow.evidence.class, "human");
 });
 
+test("reviewer usefulness is scored from GraphQL thread resolution (resolved/outdated → useful)", async () => {
+  const { orgId, adminToken } = await seedOrgAdmin(ctx);
+  const quality = ctx.app.get(QualityService);
+  await quality.setGithubPolicy(orgId, { enabled: true, token: "ghp_x", repos: ["acme/api"] });
+  const dev = { login: "alice", type: "User" };
+  const rest = {
+    "/repos/acme/api/pulls?state=all&sort=updated&direction=desc&per_page=100&page=1": [
+      { number: 7, updated_at: "2099-01-01T00:00:00Z", merged_at: "2099-01-01T02:00:00Z", created_at: "2099-01-01T00:00:00Z" },
+    ],
+    "/repos/acme/api/pulls/7/reviews?per_page=100": [{ user: dev, state: "APPROVED" }],
+    "/repos/acme/api/pulls/7/comments?per_page=100": [], // usefulness must come from threads, not REST comments
+  };
+  // 2 CodeRabbit thread comments: one resolved (useful), one open+current (not) → 1/2 = 50.
+  const gql = { data: { repository: { pullRequest: { reviewThreads: { nodes: [
+    { isResolved: true, isOutdated: false, comments: { nodes: [{ author: { login: "coderabbitai[bot]" }, reactions: { totalCount: 0 } }] } },
+    { isResolved: false, isOutdated: false, comments: { nodes: [{ author: { login: "coderabbitai[bot]" }, reactions: { totalCount: 0 } }] } },
+  ] } } } } };
+  const fetchFn = async (url, init) => {
+    if (init?.method === "POST") return { ok: true, status: 200, json: async () => gql }; // GraphQL
+    const path = url.replace("https://api.github.com", "");
+    return { ok: true, status: 200, json: async () => rest[path] ?? [] };
+  };
+  const res = await quality.syncGithubScores(orgId, { days: 365 }, { fetchFn });
+  assert.equal(res.synced, 1);
+  const reviewers = await api(ctx, "/quality/scores?subjectType=reviewer", { token: adminToken });
+  const crRow = reviewers.body.find((r) => r.subjectId === "coderabbitai[bot]");
+  assert.ok(crRow, "coderabbit scored from thread resolution");
+  assert.equal(crRow.evidence.comments, 2);
+  assert.equal(crRow.evidence.useful, 1, "one resolved thread of two");
+  assert.equal(Number(crRow.value), 50);
+});
+
 test("a bad token / rate-limit surfaces as an actionable skip reason instead of a misleading 'scored 0'", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
   const quality = ctx.app.get(QualityService);

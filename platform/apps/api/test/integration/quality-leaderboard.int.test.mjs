@@ -107,3 +107,41 @@ test("coach: self-service; the rough dev gets tool-error + denial nudges", async
   assert.ok(ids.includes("tool-errors"));
   assert.ok(ids.includes("gate-denials"));
 });
+
+const usageSrc = (orgId, userId, email, source, model, tokens, cost, saved = 0) =>
+  ctx.seq.query(
+    `INSERT INTO usage_events (id,org_id,ts,provider,source,user_email,user_id,model,input_tokens,output_tokens,cost_usd,saved_usd)
+     VALUES (:id,:o,now(),'anthropic',:src,:email,:uid,:m,:it,0,:c,:sv)`,
+    { replacements: { id: randomUUID(), o: orgId, src: source, email, uid: userId, m: model, it: tokens, c: cost, sv: saved } });
+const usage = (orgId, userId, email, model, tokens, cost) => usageSrc(orgId, userId, email, "otel", model, tokens, cost);
+
+test("coach: model efficiency — a clean, premium-heavy dev is nudged toward a cheaper tier (used vs. suggested)", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const { alice } = await seedTeam(orgId); // alice = one clean session (score 100, 0 errors)
+  await usage(orgId, alice, "alice@x.test", "claude-opus-4-8", 900000, 90); // premium-heavy spend
+  await usage(orgId, alice, "alice@x.test", "claude-sonnet-5", 100000, 10);
+  const aliceTok = token(ctx, { userId: alice, orgId, role: "member", username: "alice" });
+  const res = await api(ctx, "/quality/coach?days=30", { token: aliceTok });
+  assert.equal(res.status, 200);
+  const me = res.body.modelEfficiency;
+  assert.ok(me, "coach returns model efficiency");
+  assert.ok(me.premiumShare > 0.6, "premium dominates the token volume");
+  assert.match(me.used, /premium/i);
+  assert.ok(me.suggestion, "clean + premium-heavy → a downgrade suggestion");
+  assert.match(me.suggestion.detail, /cheaper|Sonnet|Haiku|routine|standard|economy/i);
+});
+
+test("coach: model efficiency counts each call once — overlapping sources are NOT double-counted", async () => {
+  const { orgId } = await seedOrgAdmin(ctx);
+  const { alice } = await seedTeam(orgId);
+  // gateway (authoritative): 20% premium by tokens. otel (overlaps the same calls): 100% premium.
+  // Summing both would inflate premiumShare to ~0.58; the fix picks the authoritative source (gateway)
+  // only, so premiumShare must be ~0.2.
+  await usageSrc(orgId, alice, "alice@x.test", "gateway", "claude-opus-4-8", 200000, 20, 5);
+  await usageSrc(orgId, alice, "alice@x.test", "gateway", "claude-sonnet-5", 800000, 40, 0);
+  await usageSrc(orgId, alice, "alice@x.test", "otel", "claude-opus-4-8", 900000, 90);
+  const tok = token(ctx, { userId: alice, orgId, role: "member", username: "alice" });
+  const me = (await api(ctx, "/quality/coach?days=30", { token: tok })).body.modelEfficiency;
+  assert.ok(me.premiumShare <= 0.25, `premium share from gateway only (~0.2), not the ~0.58 of summed sources — got ${me.premiumShare}`);
+  assert.equal(me.savedUsd, 5, "routing savings summed from gateway rows only");
+});
