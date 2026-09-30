@@ -15,11 +15,35 @@ export function recommendForScore(subjectType: string, value: number | null, evi
   switch (subjectType) {
     case "session": {
       if (value == null) return null;
+      // Dynamic when the caller enriched the score with THIS session's own signals (errors/denials +
+      // the top offending tool). Otherwise keep the generic guidance so direct callers still work.
+      const enriched = "errors" in e || "denials" in e || !!e.topErrorTool || !!e.topDenyTool;
+      if (!enriched) {
+        if (value < 60)
+          return { severity: "warn", title: "Improve this session's quality",
+            detail: "This session scored low — usually repeated tool errors or gate denials. Work in smaller, clearer steps, confirm each before moving on, and pre-approve or fix the actions that keep getting denied." };
+        if (value >= 85)
+          return { severity: "good", title: "Strong session", detail: "Clean run with a high quality score — a good template for similar work." };
+        return null;
+      }
+      const errors = num(e.errors), denials = num(e.denials);
+      const te = e.topErrorTool && e.topErrorTool.name ? e.topErrorTool : null;
+      const td = e.topDenyTool && e.topDenyTool.name ? e.topDenyTool : null;
+      // Build a SPECIFIC recommendation from what actually happened in the session.
+      const parts: string[] = [];
+      if (te) parts.push(`repeated ${te.name} failures (${num(te.count)}×) — check that tool's command/config before retrying`);
+      else if (errors > 0) parts.push(`${errors} failed tool call${errors === 1 ? "" : "s"} — fix the tool that fails most`);
+      if (td) parts.push(`${num(td.count)} ${td.name} action${num(td.count) === 1 ? "" : "s"} blocked by policy — pre-approve them or flag an over-strict rule to an admin`);
+      else if (denials > 0) parts.push(`${denials} policy denial${denials === 1 ? "" : "s"} — review which actions are blocked and adjust`);
+      if (parts.length)
+        return { severity: value < 60 || errors >= 3 || denials >= 3 ? "warn" : "info",
+          title: "What dragged this session down", detail: `This session had ${parts.join("; ")}.` };
+      // Enriched but genuinely clean (no errors, no denials): the judge scored the WORK itself, not friction.
       if (value < 60)
-        return { severity: "warn", title: "Improve this session's quality",
-          detail: "This session scored low — usually repeated tool errors or gate denials. Work in smaller, clearer steps, confirm each before moving on, and pre-approve or fix the actions that keep getting denied." };
+        return { severity: "warn", title: "Low quality despite a clean run",
+          detail: "No tool errors or denials here — the AI judge marked the work itself as short of the goal. Break the task into smaller, clearly-stated steps and confirm each before moving on." };
       if (value >= 85)
-        return { severity: "good", title: "Strong session", detail: "Clean run with a high quality score — a good template for similar work." };
+        return { severity: "good", title: "Strong session", detail: "Clean run, no errors or denials, high quality score — a good template for similar work." };
       return null;
     }
     case "asset": {

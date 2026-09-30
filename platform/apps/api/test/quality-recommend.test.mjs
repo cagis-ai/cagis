@@ -16,6 +16,22 @@ test("recommendForScore(session): low score warns with actionable guidance; stro
   assert.equal(recommendForScore("session", null, {}), null, "unscored → no nudge");
 });
 
+test("recommendForScore(session): DYNAMIC — names the session's actual failing/denied tools from its signals", () => {
+  const r = recommendForScore("session", 40, { turns: 12, errors: 5, denials: 2, topErrorTool: { name: "Bash", count: 4 }, topDenyTool: { name: "WebFetch", count: 2 } });
+  assert.equal(r.severity, "warn");
+  assert.match(r.detail, /Bash/, "names the real failing tool");
+  assert.match(r.detail, /4/, "cites its count");
+  assert.match(r.detail, /WebFetch/, "names the real denied tool");
+  assert.doesNotMatch(r.detail, /usually repeated/i, "not the generic line");
+  // Enriched but genuinely clean + low judge score → work-quality guidance, not a false 'errors' claim.
+  const clean = recommendForScore("session", 45, { errors: 0, denials: 0, topErrorTool: null, topDenyTool: null });
+  assert.equal(clean.severity, "warn");
+  assert.match(clean.detail, /no tool errors or denials/i);
+  assert.doesNotMatch(clean.detail, /Bash|WebFetch/);
+  // Un-enriched (direct caller / no signals) still gets the generic guidance.
+  assert.match(recommendForScore("session", 30, { turns: 3 }).detail, /usually repeated|smaller/i);
+});
+
 test("recommendForScore(asset): high error rate → retire/fix warning; clean/unmeasured → null", () => {
   const bad = recommendForScore("asset", 40, { sessions: 10, errorSessions: 6, errorRate: 0.6 });
   assert.equal(bad.severity, "warn");

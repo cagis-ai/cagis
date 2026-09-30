@@ -289,12 +289,59 @@ export class QualityService {
              ) t ORDER BY t.ts DESC LIMIT :limit`;
     }
     const rows = (await this.db.query(sql, { replacements: where, type: QueryTypes.SELECT })) as any[];
-    return rows.map((r) => {
-      const value = r.value == null ? null : Number(r.value);
-      // Attach a deterministic "how to improve" recommendation per row so every scoreboard can render it
-      // inline (single source of truth — the same rules the Coach uses). null when there's nothing to say.
-      return { ...r, value, confidence: r.confidence == null ? null : Number(r.confidence), recommendation: recommendForScore(r.subjectType, value, r.evidence) };
-    });
+    const mapped = rows.map((r) => ({ ...r, value: r.value == null ? null : Number(r.value), confidence: r.confidence == null ? null : Number(r.confidence) }));
+    // Session scoreboard rows get a DYNAMIC "how to improve" recommendation derived from THAT session's own
+    // governance signals (which tool errored most, which action was denied) — so it names the real problem
+    // rather than a generic line. Everything else gets the deterministic per-row rec. Same recommend rules
+    // (one source of truth). Best-effort: signal enrichment failing falls back to the generic session rec.
+    if (!opts.subjectId && opts.subjectType === "session") {
+      let sigs = new Map<string, any>();
+      try { sigs = await this.sessionSignals(orgId, mapped.map((r) => String(r.subjectId))); }
+      catch (e: any) { this.logger.debug(`sessionSignals failed org=${orgId}: ${String(e?.message || e)}`); }
+      for (const r of mapped) {
+        const sig = sigs.get(String(r.subjectId)) || { errors: 0, denials: 0, topErrorTool: null, topDenyTool: null };
+        r.recommendation = recommendForScore("session", r.value, { ...(r.evidence || {}), ...sig });
+      }
+    } else {
+      for (const r of mapped) r.recommendation = recommendForScore(r.subjectType, r.value, r.evidence);
+    }
+    return mapped;
+  }
+
+  // Per-session governance signals for dynamic session recommendations: total tool errors + denials and the
+  // single most-offending tool of each, for a set of session ids. Metadata only (tool names + counts), one
+  // batched query each. Org-scoped; ids de-duped and bounded.
+  private async sessionSignals(orgId: string, sessionIds: string[]): Promise<Map<string, { errors: number; denials: number; topErrorTool: { name: string; count: number } | null; topDenyTool: { name: string; count: number } | null }>> {
+    const out = new Map<string, { errors: number; denials: number; topErrorTool: { name: string; count: number } | null; topDenyTool: { name: string; count: number } | null }>();
+    const ids = [...new Set((sessionIds || []).filter((s) => typeof s === "string" && s))].slice(0, 500);
+    if (!ids.length) return out;
+    const repl = { org: orgId, sids: ids };
+    const [errRows, denRows] = await Promise.all([
+      this.db.query(
+        `SELECT session_id AS sid, tool_name AS tool, count(*)::int AS n FROM tool_outcomes
+         WHERE org_id=:org AND session_id IN (:sids) AND session_id<>'' GROUP BY session_id, tool_name`,
+        { replacements: repl, type: QueryTypes.SELECT },
+      ) as Promise<any[]>,
+      this.db.query(
+        `SELECT session_id AS sid, tool_name AS tool, count(*)::int AS n FROM approvals
+         WHERE org_id=:org AND status='deny' AND session_id IN (:sids) AND session_id<>'' GROUP BY session_id, tool_name`,
+        { replacements: repl, type: QueryTypes.SELECT },
+      ) as Promise<any[]>,
+    ]);
+    const ensure = (sid: string) => {
+      let v = out.get(sid);
+      if (!v) { v = { errors: 0, denials: 0, topErrorTool: null, topDenyTool: null }; out.set(sid, v); }
+      return v;
+    };
+    for (const r of errRows) {
+      const v = ensure(String(r.sid)); const n = Number(r.n) || 0; v.errors += n;
+      if (r.tool && (!v.topErrorTool || n > v.topErrorTool.count)) v.topErrorTool = { name: String(r.tool), count: n };
+    }
+    for (const r of denRows) {
+      const v = ensure(String(r.sid)); const n = Number(r.n) || 0; v.denials += n;
+      if (r.tool && (!v.topDenyTool || n > v.topDenyTool.count)) v.topDenyTool = { name: String(r.tool), count: n };
+    }
+    return out;
   }
 
   // ---- Phase 1b: Jev/TypeSafe LLM-judge over REDACTED transcripts (opt-in, OFF by default) ----

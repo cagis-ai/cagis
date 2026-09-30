@@ -59,6 +59,24 @@ test("scores endpoint returns a subject's trend (append-only): two rescores → 
   assert.ok(trend.body[0].ts >= trend.body[1].ts, "newest first");
 });
 
+test("session scoreboard recommendation is DYNAMIC — names the session's real failing + denied tools", async () => {
+  const { orgId, adminToken } = await seedOrgAdmin(ctx);
+  const q = (sql, r) => ctx.seq.query(sql, { replacements: r });
+  // A judged session score (low) + that session's REAL signals: 2 Bash errors + 1 WebFetch denial.
+  await q(`INSERT INTO quality_scores (id,org_id,subject_type,subject_id,session_id,score_type,value,rubric_id,rubric_version,evaluator,evidence,ts)
+           VALUES (:id,:o,'session','sessX','sessX','score',40,'session_quality',1,'jev:systemone','{"turns":10}',now())`, { id: randomUUID(), o: orgId });
+  await toolError(orgId, "sessX"); await toolError(orgId, "sessX");
+  await q(`INSERT INTO approvals (id,org_id,session_id,status,tool_name,created_at) VALUES (:id,:o,'sessX','deny','WebFetch',now())`, { id: randomUUID(), o: orgId });
+
+  const res = await api(ctx, "/quality/scores?subjectType=session", { token: adminToken });
+  assert.equal(res.status, 200);
+  const row = res.body.find((r) => r.subjectId === "sessX");
+  assert.ok(row?.recommendation, "session row carries a recommendation");
+  assert.match(row.recommendation.detail, /Bash/, "names the actual failing tool");
+  assert.match(row.recommendation.detail, /WebFetch/, "names the actual denied tool");
+  assert.doesNotMatch(row.recommendation.detail, /usually repeated/i, "not the static generic line");
+});
+
 test("quality/rescore + /quality/scores are org-admin only (member 403)", async () => {
   const { orgId } = await seedOrgAdmin(ctx);
   const memberTok = token(ctx, { userId: randomUUID(), orgId, role: "member", username: "member" });
