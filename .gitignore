@@ -58,3 +58,7 @@ platform/apps/web/public/install.sh
 # Super-admin credentials (plaintext password) — NEVER commit
 .superadmin.json
 **/.superadmin.json
+
+# Local agent scratch outputs (session artifacts) — NEVER commit
+Claude outputs/
+**/Claude outputs/
