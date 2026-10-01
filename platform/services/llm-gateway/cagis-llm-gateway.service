@@ -13,7 +13,8 @@ User=cagis
 WorkingDirectory=/srv/CAGIS/platform/services/llm-gateway
 ExecStart=/usr/bin/env node /srv/CAGIS/platform/services/llm-gateway/server.mjs
 Environment=PORT=8093
-Environment=CAGIS_API_BASE=https://test-hrms.setupinsaudi.com/cagis/api
+# Co-located with the API → loopback. install-systemd.sh rewrites this automatically; set it here for a manual copy.
+Environment=CAGIS_API_BASE=http://127.0.0.1:8091
 # Shared service secret — MUST match CAGIS_GATEWAY_SECRET in the API's apps/api/.env. Required so
 # this gateway (not a bare employee token) can fetch decrypted provider keys from /v1/routing.
 Environment=CAGIS_GATEWAY_SECRET=CHANGE-ME-match-the-api-secret
