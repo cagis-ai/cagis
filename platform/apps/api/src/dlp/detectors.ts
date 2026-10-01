@@ -155,11 +155,11 @@ function re2ReplaceAll(re: any, s: string, repl: (match: string) => string): str
 // Strips invisible controls first so a zero-width-split secret is redacted, not left live. The result
 // is reviewable and carries no live secrets FOR THE CONFIGURED DETECTOR SET — coverage is detector-
 // bound, not a guarantee against every possible secret shape.
-export function redactForStorage(text: string, detectors: CompiledDetector[]): string {
+export function redactForStorage(text: string, detectors: CompiledDetector[], allow: EmailAllow = null): string {
   let s = stripInvisible(String(text || ""));
   for (const d of detectors) {
     try {
-      if (d.rx) s = s.replace(d.rx, (m) => (!passes(d.id, m) ? m : d.category === "secret" ? tokenFor(m) : maskValue(m)));
+      if (d.rx) s = s.replace(d.rx, (m) => (!passes(d.id, m, allow) ? m : d.category === "secret" ? tokenFor(m) : maskValue(m)));
       else if (d.re2) s = re2ReplaceAll(d.re2, s, (m) => (d.category === "secret" ? tokenFor(m) : maskValue(m)));
     } catch { /* skip a bad rule */ }
   }
@@ -171,6 +171,10 @@ export function redactForStorage(text: string, detectors: CompiledDetector[]): s
 // BOTH secrets AND PII to a stable CGS_ token, so NO value — not even a fragment — can egress. Same detector
 // set + validation gate; only the PII branch differs. Stable tokens also let the model reason about a
 // repeated entity without ever seeing it. Coverage is detector-bound (same caveat as redactForStorage).
+// NOTE: no email-allowlist arg BY DESIGN. This is the egress/at-rest body (stored forensic body → read by
+// the Jev/TypeSafe judge). The allowlist governs DETECTION and operator-facing views only; it must NEVER
+// widen what leaves the box to a third party. So EVERY detected value — including an allowlisted internal
+// email — is fully tokenized here. (Operator samples use redactForStorage, which does honor the allowlist.)
 export function redactForLLM(text: string, detectors: CompiledDetector[]): string {
   let s = stripInvisible(String(text || ""));
   for (const d of detectors) {
@@ -187,8 +191,8 @@ export function redactForLLM(text: string, detectors: CompiledDetector[]): strin
 // value. Derived ONLY from redactForStorage output (secrets → CGS_ tokens, PII → masked), then collapsed
 // to a single line and length-bounded. Because it is built from the already-redacted string, no raw match
 // can survive into it — the scan-and-discard guarantee holds end to end.
-export function redactedSample(text: string, detectors: CompiledDetector[], maxLen = 240): string {
-  const oneLine = redactForStorage(text, detectors).replace(/\s+/g, " ").trim();
+export function redactedSample(text: string, detectors: CompiledDetector[], allow: EmailAllow = null, maxLen = 240): string {
+  const oneLine = redactForStorage(text, detectors, allow).replace(/\s+/g, " ").trim();
   if (!oneLine) return "";
   return oneLine.length > maxLen ? oneLine.slice(0, maxLen) + "…" : oneLine;
 }

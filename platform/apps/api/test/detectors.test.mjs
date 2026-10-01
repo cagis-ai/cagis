@@ -114,13 +114,13 @@ test("redactedSample collapses whitespace/newlines into a single line", () => {
 
 test("redactedSample truncates to maxLen and appends an ellipsis", () => {
   const long = "word ".repeat(200); // 1000 chars, no secrets
-  const s = redactedSample(long, DETECTORS, 40);
+  const s = redactedSample(long, DETECTORS, null, 40); // allow=null, maxLen=40
   assert.ok(s.length <= 41, `bounded to ~maxLen (got ${s.length})`);
   assert.ok(s.endsWith("…"), "truncation is marked");
 });
 
 test("redactedSample does not append an ellipsis when the text fits", () => {
-  const s = redactedSample("short and clean", DETECTORS, 240);
+  const s = redactedSample("short and clean", DETECTORS, null, 240);
   assert.equal(s, "short and clean");
   assert.ok(!s.endsWith("…"));
 });
@@ -135,6 +135,43 @@ test("redactedSample defaults maxLen when not supplied and stays bounded", () =>
   const long = "x".repeat(5000);
   const s = redactedSample(long, DETECTORS);
   assert.ok(s.length <= 241, "a sane default cap is applied");
+});
+
+// ---- email allowlist honored in OPERATOR-FACING redaction (not egress) ------
+// Regression: an org that allowlists its internal domain still saw its own emails masked as PII
+// (e.g. "arsa***om") in the OPERATOR detection sample, because redactForStorage/redactedSample ignored the
+// allowlist even though the SCAN honored it. They must now leave an allowlisted email cleartext.
+// Deliberate split: the EGRESS/at-rest body (redactForLLM → stored body → Jev judge) ALWAYS fully
+// tokenizes — the allowlist never widens what leaves the box to a third party.
+
+test("redactForStorage leaves an ALLOWLISTED internal email cleartext while still masking an external one", () => {
+  const allow = compileEmailAllowlist({ domains: ["astrolabs.com"] });
+  const out = redactForStorage("internal arsany@astrolabs.com and external evil@attacker.com", DETECTORS, allow);
+  assert.ok(out.includes("arsany@astrolabs.com"), "allowlisted internal email stays cleartext (not masked)");
+  assert.ok(!out.includes("evil@attacker.com"), "external email is still masked");
+  assert.match(out, /\*\*\*/, "the external email is masked");
+});
+
+test("redactForLLM ALWAYS tokenizes — the allowlist must NOT widen third-party egress (internal email still tokenized)", () => {
+  // redactForLLM takes no allowlist by design: this body egresses to the Jev/TypeSafe judge, so even an
+  // org-allowlisted internal email is fully tokenized — the allowlist only quiets operator-facing views.
+  const out = redactForLLM("ceo@astrolabs.com mailed evil@attacker.com", DETECTORS);
+  assert.ok(!out.includes("ceo@astrolabs.com"), "internal email is tokenized on egress, NOT left cleartext");
+  assert.ok(!out.includes("evil@attacker.com"), "external email tokenized");
+  const tokens = out.match(/CGS_[0-9a-f]{10}/g) || [];
+  assert.equal(tokens.length, 2, "both emails → stable tokens before leaving the box");
+});
+
+test("redactedSample shows an allowlisted internal email as-is (no false 'detected' mask)", () => {
+  const allow = compileEmailAllowlist({ domains: ["astrolabs.com"] });
+  const s = redactedSample("api body from arsany@astrolabs.com", DETECTORS, allow);
+  assert.ok(s.includes("arsany@astrolabs.com"), "the operator sample does not mask the internal email");
+  assert.ok(!/arsa\*\*\*om/.test(s), "the exact reported false-positive mask is gone");
+});
+
+test("with NO allowlist (allow=null) internal emails are still redacted — backward compatible", () => {
+  assert.ok(!redactForStorage("arsany@astrolabs.com", DETECTORS).includes("arsany@astrolabs.com"), "no allowlist → masked as before");
+  assert.ok(!redactForLLM("arsany@astrolabs.com", DETECTORS).includes("arsany@astrolabs.com"), "no allowlist → tokenized as before");
 });
 
 // ---- RE2 (linear-time custom-detector) path ---------------------------------
@@ -204,9 +241,11 @@ test("scanWith with NO allowlist flags every email (default behavior unchanged)"
   assert.ok(hit, "without an allowlist, internal email is flagged like any PII");
 });
 
-test("redactForStorage still masks internal emails at rest (defense in depth, allowlist does not widen storage)", () => {
-  // The allowlist changes DETECTION (what we alarm on), never at-rest redaction — a stored body must not
-  // start leaking raw internal emails just because the org allowlisted its domain.
-  const out = redactForStorage("from dinesh@astrolabs.com", DETECTORS);
-  assert.ok(!out.includes("dinesh@astrolabs.com"), "raw internal email is never stored raw");
+test("the allowlist never widens OFF-BOX redaction — egress body + audit/SIEM subject still redact internal emails", () => {
+  // The allowlist affects DETECTION and OPERATOR-FACING samples only (see the redactForStorage/redactedSample
+  // tests above). Anything that LEAVES the box must still fully redact an allowlisted internal email:
+  //   • the egress/at-rest body (redactForLLM → stored body → Jev/TypeSafe judge) — always tokenizes;
+  //   • the immutable audit-chain / SIEM subject (redactForStorage called with NO allow) — always masks.
+  assert.ok(!redactForLLM("from dinesh@astrolabs.com", DETECTORS).includes("dinesh@astrolabs.com"), "egress body tokenizes the internal email");
+  assert.ok(!redactForStorage("from dinesh@astrolabs.com", DETECTORS).includes("dinesh@astrolabs.com"), "audit/SIEM subject (no allow) still masks it");
 });
