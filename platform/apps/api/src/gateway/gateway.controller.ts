@@ -178,6 +178,7 @@ export class GatewayController {
     const rawHits = Array.isArray(b?.dlp) ? b.dlp.filter((h: any) => h && h.detector) : [];
     if (rawHits.length) {
       const overrides = await this.dlp.getPolicy(req.agent.orgId);
+      const allow = await this.dlp.emailAllowlistRx(req.agent.orgId); // internal emails → not masked in the sample
       // Action surface: a detector escalates when its effective action is "block" (explicit
       // override, or default for secrets). "allow" overrides are dropped entirely.
       const hits = rawHits.filter((h: any) => overrides[h.detector] !== "allow");
@@ -194,7 +195,7 @@ export class GatewayController {
       // #3 — attach a redacted snippet of the governed action's subject so the operator can confirm on
       // row-click what triggered the detection. redactedSample derives from redactForStorage, so secrets
       // are tokenized and PII masked — never a raw value.
-      const dlpSample = redactedSample(String(b?.subject || b?.summary || ""), DETECTORS);
+      const dlpSample = redactedSample(String(b?.subject || b?.summary || ""), DETECTORS, allow);
       if (esc.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(esc), "escalated", dlpSample).catch(() => {});
       if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged", dlpSample).catch(() => {});
     }
@@ -359,7 +360,7 @@ export class GatewayController {
         await this.dlp.storeBody(agent.orgId, agent.username || null, it.surface, text, hits, dets, pol.retentionDays, it.extId || null, it.sessionId || null);
       }
       if (!hits.length) continue;
-      if (!samples[it.surface]) samples[it.surface] = redactedSample(text, dets);
+      if (!samples[it.surface]) samples[it.surface] = redactedSample(text, dets, allow);
       agg[it.surface] = agg[it.surface] || {};
       for (const h of hits) agg[it.surface][h.detector] = (agg[it.surface][h.detector] || 0) + h.count;
     }

@@ -97,6 +97,11 @@ test("server forensic scan honors the allowlist — internal email NOT flagged, 
   assert.equal(emailRows.length, 1, "exactly one email detection row was recorded (the external one)");
   // Only ONE email match survived the allowlist (the external gmail address), not two.
   assert.equal(emailRows[0].count, 1, "only the external address counted; the internal one was allowlisted");
+  // The operator sample must NOT mask the allowlisted internal email (the reported "arsa***om" symptom):
+  // it stays cleartext, while the external address is still masked.
+  assert.ok(emailRows[0].sample, "detection row carries a redacted sample");
+  assert.ok(emailRows[0].sample.includes("dinesh@astrolabs.com"), "internal (allowlisted) email shows cleartext in the sample — not flagged");
+  assert.ok(!emailRows[0].sample.includes("outsider@gmail.com"), "the external email is still masked in the sample");
 });
 
 test("allowlist is org-scoped — one org's allowlist never affects another", async () => {
