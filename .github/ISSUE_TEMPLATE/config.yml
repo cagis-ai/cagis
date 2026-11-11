@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Report a security vulnerability
+    url: https://github.com/cagis-ai/cagis/security/advisories/new
+    about: Please do NOT open a public issue for a vulnerability. Report it privately (see SECURITY.md) or email admin@cagis.ai.
+  - name: 💬 Questions & support
+    url: https://github.com/cagis-ai/cagis/discussions
+    about: Ask a question, share how you self-host, or get help. For commercial/managed support, email admin@cagis.ai.

@@ -214,7 +214,7 @@ Manifests in [`platform/deploy/k8s/`](platform/deploy/k8s/): one image, a **migr
 Job (+ optional `DEMO_SEED=1` demo Job), `chain-key-bootstrap` (creates `CAGIS_CHAIN_KEY` once, in-cluster),
 Services + ingress. Merging to `main` builds + pushes the image and auto-pins the immutable `sha-<commit>`
 tag into `platform/deploy/k8s/kustomization.yaml`; ArgoCD reconciles that. **A deploy is only real once**
-`curl -s https://cagisai.aiatscale.dev/api/healthz | jq .commit` returns the merged short SHA — never claim
+`curl -s https://cagis.example.com/api/healthz | jq .commit` returns the merged short SHA — never claim
 "deployed" without that check.
 
 ### Shipping a plugin update to users (signed self-update)
@@ -243,7 +243,7 @@ stale `~/.cagis/cli` is a self-copy no-op — install from a source that has the
 enable the plugin, and turn on auto-enroll — then the plugin's SessionStart hook self-heals on first run (wire
 settings.json for CLI+desktop, pin the key), and signed self-update carries every release after that.
 ```json
-{ "extraKnownMarketplaces": { "cagis": { "source": { "source": "github", "repo": "<owner>/CAGIS-ai" }, "autoUpdate": true } },
+{ "extraKnownMarketplaces": { "cagis": { "source": { "source": "github", "repo": "<owner>/cagis" }, "autoUpdate": true } },
   "enabledPlugins": { "cagis@cagis": true },
   "env": { "CAGIS_AUTO_ENROLL": "1" } }
 ```

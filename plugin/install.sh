@@ -32,7 +32,7 @@ DRY_RUN=0
 #   2. else, when you pass --url, YOUR OWN server: <url>/downloads. It serves a version-matched Node
 #      bundle (cagis-cli.tar.gz), so the repo stays PRIVATE and only the runtime bundle is public.
 #   3. else the GitHub Release's latest/download — which only works if that release is public.
-RELEASE_BASE="${CAGIS_RELEASE_BASE:-https://github.com/dinesh2648/CAGIS-ai/releases/latest/download}"
+RELEASE_BASE="${CAGIS_RELEASE_BASE:-https://github.com/cagis-ai/cagis/releases/latest/download}"
 
 die() { printf 'cagis-install: %s\n' "$1" >&2; exit 1; }
 say() { printf '%s\n' "$1"; }

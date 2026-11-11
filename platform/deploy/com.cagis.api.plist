@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.cagis.api</string>
-  <key>WorkingDirectory</key><string>/Users/kandakatladinesh/Documents/Personal/CAGIS-ai/platform/apps/api</string>
+  <key>WorkingDirectory</key><string>/opt/cagis/platform/apps/api</string>
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/bin/node</string>
@@ -18,7 +18,7 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>/Users/kandakatladinesh/Documents/Personal/CAGIS-ai/platform/api.log</string>
-  <key>StandardErrorPath</key><string>/Users/kandakatladinesh/Documents/Personal/CAGIS-ai/platform/api.log</string>
+  <key>StandardOutPath</key><string>/opt/cagis/platform/api.log</string>
+  <key>StandardErrorPath</key><string>/opt/cagis/platform/api.log</string>
 </dict>
 </plist>

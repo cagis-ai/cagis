@@ -44,7 +44,7 @@ That's it — the call is policy-checked (`allow` proceeds, `deny`/`ask` refuse)
 ## Run (MVP)
 
 ```bash
-CAGIS_API_BASE="https://test-hrms.setupinsaudi.com/cagis/api" \
+CAGIS_API_BASE="https://cagis.example.com/api" \
 CAGIS_GATE_MODE=fast \
 PORT=8092 \
 node platform/services/mcp-gateway/server.mjs
@@ -52,7 +52,7 @@ node platform/services/mcp-gateway/server.mjs
 ```
 
 It must be **publicly reachable over HTTPS** for claude.ai/Cowork to connect — put it behind your
-nginx/TLS (e.g. `https://test-hrms.setupinsaudi.com/cagis/mcp`) like the API. Anthropic's cloud
+nginx/TLS (e.g. `https://cagis.example.com/mcp`) like the API. Anthropic's cloud
 calls it from their IP ranges; allowlist if needed.
 
 ## First-time server install (staging) — one time
@@ -99,7 +99,7 @@ re-exposes them (annotated `[governed by CAGIS]`), and policy-gates each `tools/
 
 ```bash
 CAGIS_UPSTREAM_CMD="npx -y @modelcontextprotocol/server-filesystem /data" \
-CAGIS_API_BASE="https://test-hrms.setupinsaudi.com/cagis/api" PORT=8092 \
+CAGIS_API_BASE="https://cagis.example.com/api" PORT=8092 \
 node platform/services/mcp-gateway/server.mjs
 # health: curl localhost:8092/healthz  -> ok (proxy:N tools)
 ```
@@ -116,7 +116,7 @@ node platform/services/mcp-gateway/server.mjs
 ## Connect it in claude.ai / Cowork (Team/Enterprise)
 
 1. Org **Settings → Connectors → Add custom connector** → the public URL (e.g.
-   `https://test-hrms.setupinsaudi.com/cagis/mcp`).
+   `https://cagis.example.com/mcp`).
 2. **Auth (OAuth):** on connect, claude.ai runs the OAuth flow and opens a **CAGIS login page** —
    each user pastes their **CAGIS agent token** (Dashboard → My Agent → Reveal/Generate). That token
    becomes the connector's access token, so policy + approval are **per-user**. (claude.ai connectors

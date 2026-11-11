@@ -15,7 +15,7 @@ real use · **P1** = before go-live · **P2** = verify before flipping on · def
 - [x] **MCP gateway OAuth hardening** — opaque (sealed) access tokens so claude.ai never holds the
       raw agent token; DCR + redirects restricted to claude.ai/Anthropic. *(done; set a strong
       `CAGIS_GATEWAY_SECRET` on the server, and redeploy the gateway)*
-- [x] **No secrets in the public repo** (`dinesh2648/CAGIS-ai`) — root `.gitignore` now guards
+- [x] **No secrets in the public repo** (`cagis-ai/cagis`) — root `.gitignore` now guards
       `.env*` / `node_modules` / build output / logs (was empty); tree tracks only `*.env.example`.
       Full git **history** scanned (all commits) for `.env` files + AWS/Slack/GitHub/private-key
       patterns → **clean**: only placeholders (`xoxb-replace-me`), doc text, and the test's example

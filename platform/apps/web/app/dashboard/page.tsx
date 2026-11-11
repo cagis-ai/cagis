@@ -44,7 +44,7 @@ export default function MyAgentPage() {
   // stages the CLI, writes the hooks, wires Codex, and telemetry (usage+cost) auto-provisions with it.
   const WEB_ORIGIN = API.replace(/\/api\/?$/, ""); // the CAGIS host that serves /install.sh
   const installCmd = `curl -fsSL ${WEB_ORIGIN}/install.sh | sh -s -- --url ${API}`;
-  const pluginSteps = `/plugin marketplace add dinesh2648/CAGIS-ai
+  const pluginSteps = `/plugin marketplace add cagis-ai/cagis
 /plugin install cagis@cagis
 cagis install        # writes the approval hooks, sets URL + token`;
 

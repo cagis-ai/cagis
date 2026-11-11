@@ -5,6 +5,9 @@ import { usePathname } from "next/navigation";
 import { Logo } from "@/components/brand/logo";
 import { cn } from "@/lib/utils";
 import { Menu, X, ArrowRight } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
+
+const REPO = "https://github.com/cagis-ai/cagis";
 
 const LINKS = [
   { href: "/features", label: "Features" },
@@ -37,6 +40,9 @@ export function SiteNav() {
         </div>
 
         <div className="hidden items-center gap-2 md:flex">
+          <a href={REPO} target="_blank" rel="noreferrer" aria-label="CAGIS on GitHub" title="Open source on GitHub" className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+            <Github className="h-5 w-5" />
+          </a>
           <Link href="/login" className="rounded-lg px-3.5 py-2 text-sm font-semibold text-foreground transition-colors hover:bg-muted">
             Log in
           </Link>
@@ -59,6 +65,7 @@ export function SiteNav() {
               </Link>
             ))}
             <div className="mt-2 flex flex-col gap-2 border-t border-border pt-3">
+              <a href={REPO} target="_blank" rel="noreferrer" onClick={() => setOpen(false)} className="inline-flex items-center justify-center gap-2 rounded-lg border border-border px-4 py-2.5 text-center text-sm font-semibold"><Github className="h-4 w-4" /> Open source on GitHub</a>
               <Link href="/login" onClick={() => setOpen(false)} className="rounded-lg border border-border px-4 py-2.5 text-center text-sm font-semibold">Log in</Link>
               <Link href="/contact" onClick={() => setOpen(false)} className="rounded-lg bg-brand-gradient px-4 py-2.5 text-center text-sm font-semibold text-white">Request demo</Link>
             </div>

@@ -5,8 +5,9 @@ import { DemoVideo } from "@/components/marketing/demo-video";
 import { CommandBlock } from "@/components/marketing/command-block";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
-  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp,
+  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server,
 } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 
 export const metadata: Metadata = {
   title: "AI security, governance & cost control for AI agents",
@@ -180,19 +181,19 @@ export default function Home() {
                 lines={[
                   "# one command — installs the gate, wires Claude Code + Codex,",
                   "# then asks for your server URL + agent token, and verifies.",
-                  "curl -fsSL https://cagisai.aiatscale.dev/install.sh | sh",
+                  "curl -fsSL https://get.cagis.ai/install.sh | sh",
                 ]}
-                copyText={"curl -fsSL https://cagisai.aiatscale.dev/install.sh | sh"}
+                copyText={"curl -fsSL https://get.cagis.ai/install.sh | sh"}
               />
               <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
                 <span className="font-medium text-foreground">Where the URL + token go:</span> the installer <b className="text-foreground">prompts</b> for your CAGIS
-                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://cagisai.aiatscale.dev/api</code>) and your agent token
+                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://your-cagis-host/api</code>) and your agent token
                 (Dashboard → <b className="text-foreground">My Agent</b>). To skip the prompts (paste / MDM), pass them:{" "}
                 <code className="rounded bg-secondary px-1 py-0.5 font-mono">…/install.sh | sh -s -- --url https://…/api --token cagis_…</code>.
                 Then restart Claude Code — risky actions are now governed.
               </p>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add dinesh2648/CAGIS-ai</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.
+                Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add cagis-ai/cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.
               </p>
               <div className="mt-3 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed — Node-free, offline-capable</div>
             </div>
@@ -200,9 +201,51 @@ export default function Home() {
         </div>
       </Section>
 
+      {/* Open source */}
+      <section className="border-y border-border bg-muted/40">
+        <Section>
+          <div className="mx-auto max-w-2xl text-center">
+            <Eyebrow className="justify-center">Open source</Eyebrow>
+            <Heading className="mt-4">Own it. Self-host it. Or let us run it.</Heading>
+            <Lead className="mt-3">
+              CAGIS is open source under AGPL-3.0 — read every line, run it in your own environment with full
+              control of your data, and never get locked in. Prefer not to operate it yourself? We offer
+              managed hosting and enterprise support.
+            </Lead>
+          </div>
+          <div className="mt-10 grid gap-5 sm:grid-cols-3">
+            {[
+              { icon: Scale, t: "AGPL-3.0 licensed", d: "A security tool you can audit end to end — no black boxes. Fork it, extend it, verify exactly what runs on your endpoints." },
+              { icon: Server, t: "Self-host in one command", d: "Clone the repo and run it on your own infra (shell/systemd, Docker Compose, or Kubernetes). Your data never leaves your environment." },
+              { icon: ShieldCheck, t: "Managed hosting + support", d: "Want it run for you, with SLAs and onboarding? We offer a managed service and enterprise support — reach out any time." },
+            ].map((x) => (
+              <div key={x.t} className="rounded-xl border border-border bg-card p-6 shadow-card">
+                <div className="grid h-11 w-11 place-items-center rounded-lg bg-primary/10 text-primary"><x.icon className="h-5 w-5" /></div>
+                <div className="mt-4 font-semibold">{x.t}</div>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{x.d}</p>
+              </div>
+            ))}
+          </div>
+          <div className="mt-8 flex flex-col items-center gap-4">
+            <div className="w-full max-w-xl rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
+              <div className="text-xs text-sidebar-muted"># self-host — clone, configure, run</div>
+              <div className="mt-2 break-all">git clone https://github.com/cagis-ai/cagis &amp;&amp; cd cagis &amp;&amp; sudo ./setup.sh</div>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <a href="https://github.com/cagis-ai/cagis" target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-6 py-3 text-sm font-semibold shadow-card transition-colors hover:bg-muted">
+                <Github className="h-4 w-4" /> View the code on GitHub
+              </a>
+              <Link href="/contact" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card transition-transform hover:-translate-y-0.5">
+                Talk about managed + support <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+          </div>
+        </Section>
+      </section>
+
       <CTABand
         title="Bring your AI agents under control."
-        body="See CAGIS.ai govern a live agent — threat detection, DLP, and approval policy — in a 20-minute walkthrough."
+        body="See CAGIS.ai govern a live agent — threat detection, DLP, and approval policy — in a 20-minute walkthrough. Or clone it and self-host today."
       />
     </>
   );

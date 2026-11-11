@@ -1,0 +1,30 @@
+CAGIS
+Copyright (c) 2026 AstroLabs
+
+This product is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0-only). See the LICENSE file for the full license text.
+
+------------------------------------------------------------------------
+Trademarks
+------------------------------------------------------------------------
+
+"CAGIS" and the CAGIS name and logo are trademarks of AstroLabs. The
+AGPL-3.0 license grants you rights to the *software* (to use, study, modify,
+and redistribute the source), but it does NOT grant any right to use the
+AstroLabs or CAGIS names, logos, or other brand assets.
+
+If you run a modified version of this software, or redistribute it, please
+use your own name and branding for the distribution. You may of course state,
+factually, that your work is "based on CAGIS" or "a fork of CAGIS."
+
+This keeps users from being confused about which builds are the official,
+AstroLabs-maintained ones — it does not restrict your software freedoms under
+the AGPL.
+
+------------------------------------------------------------------------
+Third-party components
+------------------------------------------------------------------------
+
+This software depends on third-party open-source packages, each distributed
+under its own license. Those licenses are reproduced in the respective
+packages (see each component's node_modules/<pkg> and the package manifests).

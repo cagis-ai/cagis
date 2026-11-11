@@ -1,0 +1,59 @@
+name: 🐛 Bug report
+description: Something isn't working as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing a bug! Please **do not** report security vulnerabilities here —
+        follow [SECURITY.md](../blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: A clear description of the bug, including steps to reproduce.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of CAGIS is affected?
+      options:
+        - Endpoint plugin / hooks
+        - API (platform/apps/api)
+        - Web dashboard (platform/apps/web)
+        - LLM / MCP gateway
+        - Deploy / install scripts
+        - Docs
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy-mode
+    attributes:
+      label: Deploy mode
+      options:
+        - Shell / systemd (single host)
+        - Docker Compose
+        - Kubernetes / Helm
+        - Local dev
+        - Other / N/A
+    validations:
+      required: false
+  - type: textarea
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `cagis --version` and/or the git commit you're on.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste any relevant log output. **Redact secrets, tokens, and PII first.**
+      render: shell
+    validations:
+      required: false

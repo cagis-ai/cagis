@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, CTABand } from "@/components/marketing/sections";
 import { cn } from "@/lib/utils";
 import { Check, ArrowRight, ShieldCheck, Eye, GitBranch, Wallet, FileCheck2, Boxes, TrendingDown, Activity, Gauge } from "lucide-react";
+import { Github } from "@/components/brand/github-icon";
 
 export const metadata: Metadata = {
   title: "Pricing — outcome-driven, not per-seat",
@@ -95,16 +96,52 @@ export default function Pricing() {
     <>
       <Section className="text-center !pb-8">
         <Eyebrow className="justify-center">Pricing</Eyebrow>
-        <Heading as="h1" className="mx-auto mt-4 max-w-3xl text-4xl sm:text-5xl">Priced on the risk you remove — not seats.</Heading>
+        <Heading as="h1" className="mx-auto mt-4 max-w-3xl text-4xl sm:text-5xl">Free to self-host. Priced on outcomes when we run it.</Heading>
         <Lead className="mx-auto mt-5 max-w-2xl">
-          Per-seat pricing punishes AI adoption and has nothing to do with your actual exposure. CAGIS.ai
-          prices on <strong className="text-foreground">governed AI agents</strong> — your real risk surface —
-          and makes the outcomes it delivers visible, so what you pay tracks the value you get.
+          CAGIS is <strong className="text-foreground">open source (AGPL-3.0)</strong> — run the whole control
+          plane on your own infrastructure for free, forever. Our paid plans are for teams who'd rather we
+          host, support, and scale it: priced on <strong className="text-foreground">governed AI agents</strong>,
+          your real risk surface, not per seat — with the outcomes made visible so what you pay tracks the value.
         </Lead>
       </Section>
 
-      {/* Tiers */}
-      <Section className="!pt-4">
+      {/* Self-hosted / open source */}
+      <Section className="!pt-4 !pb-0">
+        <div className="rounded-2xl border border-border bg-muted/40 p-6 shadow-card sm:p-8">
+          <div className="grid items-center gap-6 lg:grid-cols-[1.35fr_1fr]">
+            <div>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-display text-xl font-bold">Self-hosted</span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-3 py-1 text-xs font-semibold text-success"><Github className="h-3.5 w-3.5" /> Open source · Free</span>
+              </div>
+              <p className="mt-3 text-sm text-muted-foreground">
+                Clone the repo and run the entire platform on your own infrastructure — AGPL-3.0, no license fee,
+                no seat cap, and your data never leaves your environment. The full feature set, with community
+                support on GitHub. Add a paid support plan any time.
+              </p>
+              <ul className="mt-4 grid gap-2 sm:grid-cols-2">
+                {["Every feature — no paywalled core", "Your infra, your data (shell/systemd · Docker · Kubernetes)", "AGPL-3.0 — audit every line", "Community support on GitHub"].map((f) => (
+                  <li key={f} className="flex gap-2 text-sm text-muted-foreground"><Check className="mt-0.5 h-4 w-4 shrink-0 text-success" /><span>{f}</span></li>
+                ))}
+              </ul>
+            </div>
+            <div className="rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
+              <div className="text-xs text-sidebar-muted"># self-host — clone, configure, run</div>
+              <div className="mt-2 break-all">git clone https://github.com/cagis-ai/cagis</div>
+              <div className="break-all">cd cagis &amp;&amp; sudo ./setup.sh</div>
+              <a href="https://github.com/cagis-ai/cagis" target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-sidebar transition-transform hover:-translate-y-0.5"><Github className="h-3.5 w-3.5" /> Get the code</a>
+            </div>
+          </div>
+        </div>
+      </Section>
+
+      {/* Tiers — managed hosting + support */}
+      <Section className="!pt-10">
+        <div className="mx-auto mb-8 max-w-2xl text-center">
+          <Eyebrow className="justify-center">Managed + support</Eyebrow>
+          <Heading className="mt-4">Rather not run it yourself?</Heading>
+          <Lead className="mt-3">We host, support, and scale CAGIS for you — priced per governed agent, with the outcomes on a dashboard.</Lead>
+        </div>
         <div className="grid items-start gap-6 lg:grid-cols-3">
           {TIERS.map((t) => (
             <div key={t.name} className={cn(

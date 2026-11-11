@@ -1,6 +1,13 @@
 # CAGIS.ai
 
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+[![Self-host](https://img.shields.io/badge/deploy-self--host-success.svg)](platform/DEPLOY.md)
+
 **Guardrails for AI agents.** Govern every move your AI agents make.
+
+> **Open source (AGPL-3.0).** Run the whole control plane on your own infrastructure — audit every line,
+> keep your data in your environment, no license fee, no seat cap. Prefer not to operate it? Managed
+> hosting and enterprise support are available — [admin@cagis.ai](mailto:admin@cagis.ai).
 
 CAGIS.ai is a governance and control plane for AI coding agents — Claude Code, Codex, and any agent
 that speaks a pre-tool-use hook. Every risky action an agent takes is evaluated **on the endpoint**
@@ -138,7 +145,7 @@ endpoint, and prints a green **governed** line. Flags: `--url <api-base>`, `--co
 **Or via the Claude Code plugin marketplace** — run these **one at a time**:
 
 ```
-/plugin marketplace add dinesh2648/CAGIS-ai
+/plugin marketplace add cagis-ai/cagis
 /plugin install cagis@cagis
 ```
 
@@ -156,8 +163,8 @@ Three scripts at the repo root run the whole lifecycle. `start.sh` **re-applies 
 migrations on every start**, so a schema change is never missed.
 
 ```bash
-git clone https://github.com/dinesh2648/CAGIS-ai.git
-cd CAGIS-ai
+git clone https://github.com/cagis-ai/cagis.git
+cd cagis
 
 ./setup.sh          # first-time: env files (+ generated secrets), deps, Postgres, migrations, build
 ./start.sh          # start API (:8091) + web (:8090) in the background; re-runs migrations first
@@ -205,8 +212,8 @@ newgrp docker                            # apply the group in this shell (or log
 **3 — Get the code + first-time setup**
 
 ```bash
-git clone https://github.com/dinesh2648/CAGIS-ai.git
-cd CAGIS-ai
+git clone https://github.com/cagis-ai/cagis.git
+cd cagis
 ./setup.sh
 ```
 
@@ -289,7 +296,7 @@ sudo ufw --force enable
 **6 — Run it persistently (systemd)**
 
 `./start.sh --prod` is fine for a quick trial, but on a VM you want restart-on-crash and survive-reboot.
-Install three units (repo at `/opt/CAGIS-ai`; adjust `WorkingDirectory`/`User` to taste). Docker's
+Install three units (repo at `/opt/cagis`; adjust `WorkingDirectory`/`User` to taste). Docker's
 Postgres already comes back on boot (`restart: unless-stopped` + `systemctl enable docker`).
 
 ```ini
@@ -300,8 +307,8 @@ After=network-online.target docker.service
 Wants=network-online.target
 [Service]
 Type=oneshot
-WorkingDirectory=/opt/CAGIS-ai
-EnvironmentFile=/opt/CAGIS-ai/platform/apps/api/.env
+WorkingDirectory=/opt/cagis
+EnvironmentFile=/opt/cagis/platform/apps/api/.env
 ExecStart=/bin/sh -c 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f platform/deploy/migrate.sql'
 ```
 
@@ -312,7 +319,7 @@ Description=CAGIS API
 Requires=cagis-migrate.service
 After=cagis-migrate.service
 [Service]
-WorkingDirectory=/opt/CAGIS-ai/platform/apps/api
+WorkingDirectory=/opt/cagis/platform/apps/api
 ExecStart=/usr/bin/node --env-file=.env dist/main.js
 Restart=always
 RestartSec=3
@@ -326,7 +333,7 @@ WantedBy=multi-user.target
 Description=CAGIS Web
 After=cagis-api.service
 [Service]
-WorkingDirectory=/opt/CAGIS-ai/platform/apps/web
+WorkingDirectory=/opt/cagis/platform/apps/web
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/npx --no-install next start -p 8090
 Restart=always
@@ -421,3 +428,46 @@ The endpoint hooks are zero-dependency Node (built-ins only). The threat catalog
 endpoint (`plugin/hooks/threats.mjs`) and the server (`platform/apps/api/src/dlp/threats.ts`), kept
 byte-identical by `scripts/threats-parity.test.mjs`. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the
 full picture.
+
+Before opening a PR, please read [`CONTRIBUTING.md`](CONTRIBUTING.md) — it covers the dev setup and the
+local test gate every change must pass.
+
+---
+
+## Self-hosting & the signed self-update channel
+
+CAGIS ships endpoint updates through a **signed self-update** channel: the server serves pre-signed bytes
+and each client verifies them against a public key pinned at install. The signing **private key is
+yours** and stays offline. When you self-host, generate **your own** keypair and ship **your own** public
+key — do not reuse the example key committed here:
+
+```bash
+# on an offline machine
+node scripts/sign-update.mjs --genkey --out update-key          # → update-key.pem (keep OFFLINE) + update-key.pub
+cp update-key.pub plugin/hooks/update-key.pub                   # your clients pin THIS key
+node scripts/sign-update.mjs --key update-key.pem --out release/update   # sign a release
+```
+
+See [`platform/DEPLOY.md`](platform/DEPLOY.md) → *Shipping a plugin update to users* for the full flow.
+
+---
+
+## Support
+
+- **Community:** open a [GitHub issue](https://github.com/cagis-ai/cagis/issues) or start a discussion.
+- **Commercial — managed hosting, SLAs, onboarding, custom work:** email **[admin@cagis.ai](mailto:admin@cagis.ai)**.
+
+## Security
+
+Found a vulnerability? **Please do not open a public issue.** See [`SECURITY.md`](SECURITY.md) for
+responsible disclosure — report privately to **[admin@cagis.ai](mailto:admin@cagis.ai)**.
+
+## License
+
+CAGIS is licensed under the **GNU Affero General Public License v3.0** — see [`LICENSE`](LICENSE). In
+short: you may use, study, modify, and self-host it freely, but if you run a **modified** version as a
+network service to others, you must make your modified source available to those users. Internal
+self-hosting is unaffected.
+
+**Trademark:** the code is open source; the **"CAGIS"** name and logo are trademarks of AstroLabs — a fork
+must use a different name and branding. See [`NOTICE`](NOTICE).

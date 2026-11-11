@@ -45,9 +45,10 @@ export default function About() {
             Make enterprise AI adoption <span className="text-brand-gradient">safe.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS.ai is the enterprise control plane for AI agents. We believe teams shouldn't have to
+            CAGIS.ai is the open-source control plane for AI agents. We believe teams shouldn't have to
             choose between moving fast with AI and staying in control — so we built the guardrails that let
-            them do both. Guardrails for AI agents.
+            them do both, and made them open source (AGPL-3.0): audit every line, self-host with full control
+            of your data, and never get locked in. Guardrails for AI agents.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <Link href="/contact" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">

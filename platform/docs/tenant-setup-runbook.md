@@ -69,7 +69,7 @@ page (`/dashboard`, the page they land on). Point them there; the steps below ar
 
 Each employee, once:
 ```
-/plugin marketplace add dinesh2648/CAGIS-ai      # in Claude Code
+/plugin marketplace add cagis-ai/cagis      # in Claude Code
 /plugin install cagis@cagis                 # in Claude Code
 cagis install                                 # in a terminal — stages CLI, writes hooks, sets token/URL
 # restart Claude Code

@@ -2,6 +2,7 @@
   "name": "cagis",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "CAGIS — org-level control plane for AI coding agents (monorepo root). Platform apps live in platform/; the Claude Code plugin in plugin/.",
   "type": "module",
   "engines": {
