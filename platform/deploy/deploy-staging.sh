@@ -24,7 +24,7 @@ set -euo pipefail
 REPO="${REPO:-/srv/CAGIS}"
 PLATFORM="$REPO/platform"
 SERVICE_USER="${SERVICE_USER:-cagis}"
-API_BASE="${NEXT_PUBLIC_API_URL:-https://test-hrms.setupinsaudi.com/cagis/api}"
+API_BASE="${NEXT_PUBLIC_API_URL:-https://cagis.example.com/api}"
 BASE_PATH_VAL="${BASE_PATH:-/cagis}"
 API_PORT="${API_PORT:-8091}"
 GATEWAY_PORT="${CAGIS_GATEWAY_PORT:-8092}"

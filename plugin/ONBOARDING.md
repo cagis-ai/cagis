@@ -22,7 +22,7 @@ verify. The manual, step-by-step path below is for anyone who'd rather install t
 In Claude Code:
 
 ```
-/plugin marketplace add dinesh2648/CAGIS-ai
+/plugin marketplace add cagis-ai/cagis
 /plugin install cagis@cagis
 ```
 

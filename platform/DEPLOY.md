@@ -9,7 +9,7 @@ For a **brand-new box with nothing on it** (no Node, Postgres, or nginx), the sh
 runs everything. All scripts are idempotent; each has `--help`.
 
 ```bash
-sudo git clone https://github.com/dinesh2648/CAGIS-ai.git /srv/CAGIS
+sudo git clone https://github.com/cagis-ai/cagis.git /srv/CAGIS
 sudo chown -R "$(id -un)":"$(id -gn)" /srv/CAGIS   # own the tree so the build (npm ci) can write to it
 cd /srv/CAGIS
 
@@ -221,7 +221,7 @@ Then delete the dump from `/tmp` once loaded.
 ## 2. Get the code
 
 ```bash
-sudo git clone https://github.com/dinesh2648/CAGIS-ai.git /srv/CAGIS
+sudo git clone https://github.com/cagis-ai/cagis.git /srv/CAGIS
 cd /srv/CAGIS/platform
 npm install            # installs both workspaces (@cagis/api, @cagis/web)
 ```
@@ -660,7 +660,7 @@ OTEL changes require a **Claude Code restart** to take effect.
 ### Path B — per-machine (employee self-serve, no MDM)
 
 ```bash
-claude plugin marketplace add dinesh2648/CAGIS-ai   # or your fork
+claude plugin marketplace add cagis-ai/cagis   # or your fork
 claude plugin install cagis@cagis              # enter token + server URL when prompted
 ```
 

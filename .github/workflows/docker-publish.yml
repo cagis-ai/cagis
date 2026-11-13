@@ -133,7 +133,7 @@ jobs:
         if: env.SKIP != '1'
         env:
           # Public /healthz reports the running commit (baked into the image). Override host via repo var.
-          URL: ${{ vars.PROD_HEALTHZ_URL || 'https://cagisai.aiatscale.dev/api/healthz' }}
+          URL: ${{ vars.PROD_HEALTHZ_URL || 'https://cagis.example.com/api/healthz' }}
         run: |
           set -uo pipefail
           WANT="${GITHUB_SHA:0:12}"

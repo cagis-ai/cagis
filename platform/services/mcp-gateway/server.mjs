@@ -29,7 +29,7 @@ import { scanInjection } from "../../../plugin/hooks/injection.mjs";
 import { scanText, redact } from "../../../plugin/hooks/detectors.mjs";
 
 const PORT = Number(process.env.PORT || process.env.CAGIS_GATEWAY_PORT || 8092);
-const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://test-hrms.setupinsaudi.com/cagis/api").replace(/\/+$/, "");
+const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://cagis.example.com/api").replace(/\/+$/, "");
 const GATE_MODE = (process.env.CAGIS_GATE_MODE || "fast").toLowerCase();
 const GATE_WINDOW_SEC = Math.min(Math.max(Number(process.env.CAGIS_GATE_WINDOW_SEC || 45), 5), 55);
 const UPSTREAM_CMD = process.env.CAGIS_UPSTREAM_CMD || ""; // e.g. "npx -y @modelcontextprotocol/server-filesystem /data"

@@ -95,10 +95,10 @@ test("beacon: with a token → fire-and-forget POST carrying only metadata (no a
 });
 
 test("beacon: URL derives from CAGIS_API_BASE when CAGIS_USAGE_URL is unset (trailing slash trimmed)", async () => {
-  const { calls, restore } = withStubs({ token: "t", env: { CAGIS_API_BASE: "https://cagisai.aiatscale.dev/api/" } });
+  const { calls, restore } = withStubs({ token: "t", env: { CAGIS_API_BASE: "https://cagis.example.com/api/" } });
   try {
     await beacon({ kind: "skill", name: "docx" }, { tool_name: "Skill" });
-    assert.equal(calls[0].url, "https://cagisai.aiatscale.dev/api/v1/asset-usage");
+    assert.equal(calls[0].url, "https://cagis.example.com/api/v1/asset-usage");
   } finally { restore(); }
 });
 

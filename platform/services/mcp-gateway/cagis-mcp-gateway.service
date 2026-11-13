@@ -13,9 +13,9 @@ User=cagis
 WorkingDirectory=/srv/CAGIS/platform/services/mcp-gateway
 ExecStart=/usr/bin/env node /srv/CAGIS/platform/services/mcp-gateway/server.mjs
 Environment=PORT=8092
-Environment=CAGIS_API_BASE=https://test-hrms.setupinsaudi.com/cagis/api
+Environment=CAGIS_API_BASE=https://cagis.example.com/api
 # Public connector URL — used to build OAuth metadata/redirects. MUST match what users add in claude.ai.
-Environment=CAGIS_GATEWAY_PUBLIC_URL=https://test-hrms.setupinsaudi.com/cagis/mcp
+Environment=CAGIS_GATEWAY_PUBLIC_URL=https://cagis.example.com/mcp
 # Seal key for opaque access tokens — SET A STRONG SECRET (falls back to SESSION_SECRET if unset).
 Environment=CAGIS_GATEWAY_SECRET=CHANGE-ME-strong-random-secret
 # Optional: restrict OAuth registration/redirects (default claude.ai,anthropic.com)

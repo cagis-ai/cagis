@@ -368,7 +368,7 @@ async function configCmd(args) {
   const cfg = loadJson(cfgPath, {});
   let url = flagVal(args, "--url");
   let token = flagVal(args, "--token");
-  const defaultUrl = cfg.apiBase || "https://test-hrms.setupinsaudi.com/cagis/api";
+  const defaultUrl = cfg.apiBase || "https://cagis.example.com/api";
   // Only prompt when attached to a terminal. Under `curl … | sh` / MDM (non-TTY), NEVER block on a
   // prompt: fall back to the default/existing URL, and require the token to be supplied inline.
   let interactive = false;

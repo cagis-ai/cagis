@@ -28,7 +28,7 @@ import { scanInjection } from "../../../plugin/hooks/injection.mjs";
 import { scanText, redact } from "../../../plugin/hooks/detectors.mjs";
 
 const PORT = Number(process.env.PORT || process.env.CAGIS_LLM_PORT || 8093);
-const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://test-hrms.setupinsaudi.com/cagis/api").replace(/\/+$/, "");
+const CAGIS_BASE = String(process.env.CAGIS_API_BASE || "https://cagis.example.com/api").replace(/\/+$/, "");
 const GW_SECRET = process.env.CAGIS_GATEWAY_SECRET || ""; // shared with the API; proves "I am the gateway" on /v1/routing
 const CONNECT_TIMEOUT_MS = Number(process.env.CAGIS_LLM_CONNECT_TIMEOUT_MS || 30_000); // first-byte timeout (stream may run long after)
 const MAX_BODY = Number(process.env.CAGIS_LLM_MAX_BODY || 10 * 1024 * 1024); // 10 MB request cap

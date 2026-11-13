@@ -34,7 +34,7 @@ platform's native consent, which keeps the endpoint fast and the footprint small
 2. In Claude Code, run these **one at a time** — paste the first, press Enter, wait for it to
    finish, then the second. (Pasting both together fails: the first command swallows the second.)
    ```
-   /plugin marketplace add dinesh2648/CAGIS-ai
+   /plugin marketplace add cagis-ai/cagis
    /plugin install cagis@cagis
    ```
    **Local / pilot** — point the marketplace at the repo path instead:
@@ -70,6 +70,6 @@ the CLI `claude plugin install` can't pre-fill `userConfig` (interactive `/plugi
 - `hooks/policy.json` — offline fallback rules
 
 ## Team rollout
-Teammates install from GitHub: `/plugin marketplace add dinesh2648/CAGIS-ai`. To ship an update,
+Teammates install from GitHub: `/plugin marketplace add cagis-ai/cagis`. To ship an update,
 push to `main` and bump `version` in `plugin.json`; teammates run `/plugin marketplace update`
 then `/plugin update cagis`.

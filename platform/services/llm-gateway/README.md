@@ -12,7 +12,7 @@ tool-call governance (hooks gate *tools*; this routes *model calls*). Design:
 
 ## Run
 ```bash
-CAGIS_API_BASE="https://test-hrms.setupinsaudi.com/cagis/api" PORT=8093 \
+CAGIS_API_BASE="https://cagis.example.com/api" PORT=8093 \
 node platform/services/llm-gateway/server.mjs
 # health: curl localhost:8093/healthz -> ok
 ```

@@ -188,8 +188,8 @@ export default function DlpPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
               Internal domains
-              <Textarea aria-label="Internal domains" rows={4} className="font-mono" placeholder={"astrolabs.com\nacme.io"} value={allowDomains} onChange={(e) => setAllowDomains(e.target.value)} />
-              <span className="font-normal">Bare domains, one per line. Subdomains are covered (e.g. <code>eng.astrolabs.com</code>).</span>
+              <Textarea aria-label="Internal domains" rows={4} className="font-mono" placeholder={"example.com\nacme.io"} value={allowDomains} onChange={(e) => setAllowDomains(e.target.value)} />
+              <span className="font-normal">Bare domains, one per line. Subdomains are covered (e.g. <code>eng.example.com</code>).</span>
             </label>
             <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
               Specific addresses
