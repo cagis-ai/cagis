@@ -555,7 +555,7 @@ location /cagis/mcp {
 }
 # /cagis/llm → LLM gateway (model routing + per-user metering). Full block: services/llm-gateway/README.md
 #   Streaming model proxy → buffering OFF, long timeouts, and client_max_body_size (else big prompts 413).
-location /cagis/llm {
+location /cagis/llm/ {   # trailing slash: a bare prefix would also capture /cagis/llms.txt
     proxy_pass http://127.0.0.1:8093/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;

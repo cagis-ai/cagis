@@ -6,8 +6,8 @@
 //      into public/ by the web package's `copy-installer` script, which a bare `next build`/`next dev` skips.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -99,4 +99,72 @@ test("no leftover Slack-broker config ships with the open-source tree", () => {
     assert.throws(() => read(f), /ENOENT/, `${f} belongs to a component that is not in this repo`);
   }
   assert.doesNotMatch(read("platform/deploy/com.cagis.api.plist"), /ENABLE_SLACK_DELIVERY/);
+});
+
+// ── nginx front door: a gateway location must never swallow a page of the site. ──────────────────────
+// nginx picks an exact `location = /x` first, else the LONGEST matching prefix (these configs use no regex
+// locations). A bare `location /llm` is a prefix match, so it also captured /llms.txt and sent it to the LLM
+// gateway (a JSON 404 in production). Checked against both the reference config and the vhost that
+// setup-nginx.sh actually renders for a server.
+function locations(conf) {
+  assert.doesNotMatch(conf, /location\s+~/, "regex locations are not modelled here — extend route() first");
+  return [...conf.matchAll(/location\s+(=\s+)?(\S+)\s*\{/g)].map((m) => ({ exact: !!m[1], path: m[2] }));
+}
+function route(uri, locs) {
+  const exact = locs.find((l) => l.exact && l.path === uri);
+  if (exact) return exact.path;
+  const hits = locs.filter((l) => !l.exact && uri.startsWith(l.path)).sort((a, b) => b.path.length - a.path.length);
+  return hits[0]?.path ?? null;
+}
+const NGINX_CONFIGS = () => [
+  ["platform/deploy/nginx/cagis.conf", read("platform/deploy/nginx/cagis.conf")],
+  ["platform/deploy/nginx/cagis.compose.conf", read("platform/deploy/nginx/cagis.compose.conf")],
+  ["setup-nginx.sh (rendered)", renderVhost()],
+];
+// The vhost is built in UNQUOTED heredocs, so a stray backtick or $(…) in a comment runs as a command and
+// silently blanks part of the config — any stderr while rendering is a bug.
+function renderVhost() {
+  const r = spawnSync("bash", [join(ROOT, "setup-nginx.sh"), "example.com", "--no-tls", "--gateways", "--dry-run"], { encoding: "utf8" });
+  assert.equal(r.status, 0, `setup-nginx.sh --dry-run failed: ${r.stderr}`);
+  // The script's own warnings ("  ! …") go to stderr by design; anything else there is a shell error.
+  const stray = r.stderr.split("\n").filter((l) => l.trim() && !/^\s*! /.test(l));
+  assert.deepEqual(stray, [], `setup-nginx.sh hit a shell error while rendering: ${stray.join(" | ")}`);
+  return r.stdout;
+}
+// Every path the web app serves at the root: public/ files, top-level app routes (route groups flattened),
+// metadata routes, the installer copied in at build time, and Next's own assets.
+function sitePaths() {
+  const web = join(ROOT, "platform/apps/web");
+  const out = new Set(["/", "/install.sh", "/robots.txt", "/sitemap.xml", "/icon.svg", "/opengraph-image", "/_next/static/chunk.js"]);
+  for (const f of readdirSync(join(web, "public"))) out.add(`/${f}`);
+  const walk = (dir) => {
+    for (const e of readdirSync(dir)) {
+      if (!statSync(join(dir, e)).isDirectory() || e.startsWith("_")) continue;
+      if (e.startsWith("(")) walk(join(dir, e)); else out.add(`/${e}`);
+    }
+  };
+  walk(join(web, "app"));
+  return [...out];
+}
+
+test("nginx: every page and static file of the site reaches the web app, not a gateway", () => {
+  const paths = sitePaths();
+  assert.ok(paths.includes("/llms.txt") && paths.includes("/open-source"), "the site paths were discovered");
+  for (const [name, conf] of NGINX_CONFIGS()) {
+    const locs = locations(conf);
+    for (const p of paths) assert.equal(route(p, locs), "/", `${name}: ${p} is routed to location ${route(p, locs)}`);
+  }
+});
+
+test("nginx: the gateway and API paths still reach their backends", () => {
+  for (const [name, conf] of NGINX_CONFIGS()) {
+    const locs = locations(conf);
+    const at = (uri) => route(uri, locs);
+    assert.match(at("/api/healthz"), /^\/api\/$/, name);
+    assert.match(at("/llm/v1/messages"), /^\/llm\/?$/, `${name}: Anthropic-dialect calls`);
+    assert.match(at("/llm/v1/chat/completions"), /^\/llm\/?$/, `${name}: OpenAI-dialect calls`);
+    assert.match(at("/llm/healthz"), /^\/llm\/?$/, name);
+    assert.match(at("/mcp"), /^\/mcp\/?$/, `${name}: the bare connector URL users paste into claude.ai`);
+    assert.match(at("/mcp/authorize"), /^\/mcp\/?$/, name);
+  }
 });

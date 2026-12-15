@@ -65,7 +65,7 @@ if [ "$GATEWAYS" = 1 ]; then
     }
 
     # /llm → LLM gateway (streaming model proxy — buffering off, long timeouts, big body).
-    location /llm {
+    location /llm/ {                       # trailing slash: a bare /llm prefix would also capture site pages such as /llms.txt
         proxy_pass http://127.0.0.1:${LLM_PORT}/;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
