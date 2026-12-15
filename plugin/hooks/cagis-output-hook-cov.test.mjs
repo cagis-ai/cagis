@@ -120,7 +120,7 @@ test("secret in output → tokenized (default baseline), context note, and a DLP
     assert.equal(r.hook.hookEventName, "PostToolUse");
     assert.ok(!r.hook.updatedToolOutput.includes(AWS), "the raw secret must be replaced in the rewritten output");
     assert.match(r.hook.updatedToolOutput, /CGS_[0-9a-f]{10}/, "secret is tokenized by default");
-    assert.match(r.hook.additionalContext, /aws_key→tokenize/);
+    assert.match(r.hook.additionalContext, /aws_key×1→tokenize/);
     // the tokenized value is stashed in the LOCAL session vault (never sent off-box)
     assert.ok(existsSync(join(r.home, ".cagis", "vault", "s1.json")), "token→value put into the local vault");
     // beacon reports ONLY {detector,count} — the value never leaves the machine
@@ -140,7 +140,7 @@ test("CAGIS_DLP_TOKENIZE=0 → secret baseline is redact (not tokenize)", async 
   try {
     assert.ok(r.hook.updatedToolOutput.includes("[REDACTED:aws_key]"), "baseline flips to redact");
     assert.ok(!r.hook.updatedToolOutput.includes(AWS));
-    assert.match(r.hook.additionalContext, /aws_key→redact/);
+    assert.match(r.hook.additionalContext, /aws_key×1→redact/);
     assert.equal(JSON.parse(dlpCalls(r.calls)[0].opts.body).action, "redact");
   } finally { r.restore(); }
 });
@@ -150,7 +150,9 @@ test("policy=block on a matched secret → whole output suppressed with a placeh
   try {
     assert.match(r.hook.updatedToolOutput, /tool output suppressed — contained aws_key/);
     assert.ok(!r.hook.updatedToolOutput.includes(AWS), "suppressed output never carries the secret");
-    assert.match(r.hook.additionalContext, /blocked this tool output \(policy=block: aws_key\)/);
+    assert.match(r.hook.additionalContext, /aws_key×1→block/);
+    assert.match(r.hook.additionalContext, /placeholder/);
+    assert.doesNotMatch(r.hook.additionalContext, /blocked this tool output/, "never asserts a suppression the hook cannot confirm");
     assert.equal(JSON.parse(dlpCalls(r.calls)[0].opts.body).action, "block");
   } finally { r.restore(); }
 });
@@ -190,7 +192,7 @@ test("secret AND injection together → output rewritten AND the do-not-trust no
   const r = await runMain({ stdin: JSON.stringify({ tool_name: "Bash", tool_output: mixed }) });
   try {
     assert.ok(!r.hook.updatedToolOutput.includes(AWS), "DLP still rewrites the secret");
-    assert.match(r.hook.additionalContext, /aws_key→tokenize/);
+    assert.match(r.hook.additionalContext, /aws_key×1→tokenize/);
     assert.match(r.hook.additionalContext, /INJECTED INSTRUCTIONS/);
     assert.equal(dlpCalls(r.calls).length, 1);
     assert.equal(injCalls(r.calls).length, 1);
@@ -234,10 +236,15 @@ test("no agent token → findings still rewrite the output, but no beacon fires 
   } finally { r.restore(); }
 });
 
-test("tool_response is used when tool_output is absent; object output is stringified before scanning", async () => {
+test("tool_response is used when tool_output is absent; an MCP object result is stringified, scanned and sent back as MCP output", async () => {
+  // Was: asserted updatedToolOutput. An MCP tool's rewrite belongs in updatedMCPToolOutput (the field every
+  // Claude Code version that rewrites output honours for MCP), and a string is a documented MCP output shape.
   const r = await runMain({ stdin: JSON.stringify({ tool_name: "mcp__x__y", tool_response: { note: `see ${AWS}` } }) });
   try {
-    assert.ok(!r.hook.updatedToolOutput.includes(AWS), "object outputs are JSON-stringified then scanned");
+    assert.equal(r.hook.updatedToolOutput, undefined, "MCP tools use the MCP field, not the built-in one");
+    assert.equal(typeof r.hook.updatedMCPToolOutput, "string", "an object without content blocks goes back as text");
+    assert.ok(!r.hook.updatedMCPToolOutput.includes(AWS), "object outputs are JSON-stringified then scanned");
+    assert.match(r.hook.updatedMCPToolOutput, /"note":"see CGS_[0-9a-f]{10}"/);
     assert.equal(JSON.parse(dlpCalls(r.calls)[0].opts.body).source, "output:mcp__x__y");
   } finally { r.restore(); }
 });
@@ -395,7 +402,7 @@ test("policy=block on a matched secret → output suppressed (lines 100-103), bl
     { policy: { aws_key: "block" } });
   assert.match(r.hook.updatedToolOutput, /tool output suppressed — contained aws_key/);
   assert.ok(!r.hook.updatedToolOutput.includes(AWS), "suppressed output never carries the secret");
-  assert.match(r.hook.additionalContext, /blocked this tool output \(policy=block: aws_key\)/);
+  assert.match(r.hook.additionalContext, /aws_key×1→block/);
   const d = dlpCalls(r.calls);
   assert.equal(d.length, 1);
   assert.equal(JSON.parse(d[0].opts.body).action, "block");
@@ -432,7 +439,7 @@ test("DLP hit that rewrites (text !== raw, lines 104-108) → tokenized output +
   const r = await run(JSON.stringify({ tool_name: "Bash", session_id: "cov2", tool_output: `here ${AWS} ok` }));
   assert.match(r.hook.updatedToolOutput, /CGS_[0-9a-f]{10}/, "secret tokenized by default baseline");
   assert.ok(!r.hook.updatedToolOutput.includes(AWS));
-  assert.match(r.hook.additionalContext, /CAGIS DLP applied \(aws_key→tokenize\)/);
+  assert.match(r.hook.additionalContext, /aws_key×1→tokenize/);
   assert.ok(existsSync(join(HOME, ".cagis", "vault", "cov2.json")), "tokenized value stashed in the local vault");
   assert.equal(dlpCalls(r.calls).length, 1);
 });
@@ -462,4 +469,165 @@ test("null tool output (outputText line 56) → treated as empty, clean and sile
   assert.equal(r.exitCode, 0);
   assert.equal(r.out, "");
   assert.equal(r.calls.length, 0);
+});
+
+// ===========================================================================
+// Shape-preserving rewrite. Claude Code applies `updatedToolOutput` to a BUILT-IN tool only when the value
+// has that tool's output shape (Bash → {stdout, stderr, interrupted, isImage}; Read → {type, file:{…}}); a
+// plain string is dropped and the model reads the raw result. That is how raw secrets reached the model
+// while the old note claimed "CAGIS DLP applied". MCP tools get `updatedMCPToolOutput` (string or
+// content-block array). The note must never claim a replacement the hook cannot confirm.
+const GH = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"; // 36 alnum after ghp_ → github_token
+
+test("Bash structured result → updatedToolOutput keeps the Bash shape; only the secret-bearing string changes", async () => {
+  const r = await run(JSON.stringify({ tool_name: "Bash", session_id: "shape1",
+    tool_response: { stdout: `key ${AWS} here\n`, stderr: "", interrupted: false, isImage: false } }));
+  const out = r.hook.updatedToolOutput;
+  assert.equal(typeof out, "object", "a built-in tool's rewrite must be an object, never a string");
+  assert.deepEqual(Object.keys(out).sort(), ["interrupted", "isImage", "stderr", "stdout"]);
+  assert.match(out.stdout, /^key CGS_[0-9a-f]{10} here\n$/);
+  assert.equal(out.stderr, "");
+  assert.equal(out.interrupted, false);
+  assert.equal(out.isImage, false);
+  assert.equal(r.hook.updatedMCPToolOutput, undefined, "built-in tools never get the MCP-only field");
+  assert.deepEqual(JSON.parse(dlpCalls(r.calls)[0].opts.body).dlp, [{ detector: "aws_key", count: 1 }]);
+});
+
+test("honest note: says a secret was detected and must not be repeated, never that DLP was 'applied'", async () => {
+  const r = await run(JSON.stringify({ tool_name: "Bash",
+    tool_response: { stdout: `key ${AWS}`, stderr: "", interrupted: false, isImage: false } }));
+  const note = r.hook.additionalContext;
+  assert.match(note, /detected a secret in this tool output/);
+  assert.match(note, /aws_key×1→tokenize/);
+  assert.match(note, /Do not repeat, store or send it/);
+  assert.match(note, /if a raw value is still visible here, that replacement was not applied/);
+  assert.doesNotMatch(note, /DLP applied/);
+  assert.ok(!note.includes(AWS), "the note itself never carries the value");
+});
+
+test("PII rewritten by policy → the note says personal data, not a secret", async () => {
+  const r = await run(JSON.stringify({ tool_name: "Bash",
+    tool_response: { stdout: "mail alice@example.com", stderr: "", interrupted: false, isImage: false } }),
+    { policy: { email: "redact" } });
+  assert.equal(r.hook.updatedToolOutput.stdout, "mail [REDACTED:email]");
+  assert.match(r.hook.additionalContext, /detected personal data in this tool output \(email×1→redact\)/);
+});
+
+test("Read structured result → file.content rewritten; type, path and line counts untouched", async () => {
+  const resp = { type: "text", file: { filePath: "/w/.env", content: `AWS=${AWS}\nOK=1`, numLines: 2, startLine: 1, totalLines: 2 } };
+  const r = await run(JSON.stringify({ tool_name: "Read", tool_response: resp }));
+  const out = r.hook.updatedToolOutput;
+  assert.match(out.file.content, /^AWS=CGS_[0-9a-f]{10}\nOK=1$/);
+  assert.deepEqual({ ...out, file: { ...out.file, content: null } }, { ...resp, file: { ...resp.file, content: null } },
+    "every other key and value is exactly the tool's own");
+});
+
+test("Grep result with arrays → arrays keep their positions; only the matching string changes", async () => {
+  const resp = { mode: "content", numFiles: 1, filenames: ["a.env", "b.txt"], content: `a.env:1:${AWS}`, numLines: 1 };
+  const r = await run(JSON.stringify({ tool_name: "Grep", tool_response: resp }));
+  const out = r.hook.updatedToolOutput;
+  assert.deepEqual(out.filenames, ["a.env", "b.txt"]);
+  assert.match(out.content, /^a\.env:1:CGS_[0-9a-f]{10}$/);
+  assert.equal(out.numFiles, 1);
+});
+
+test("hits in several fields are merged into one {detector,count} per action", async () => {
+  const r = await run(JSON.stringify({ tool_name: "Bash",
+    tool_response: { stdout: `a ${AWS}`, stderr: `b ${AWS}`, interrupted: false, isImage: false } }));
+  const d = dlpCalls(r.calls);
+  assert.equal(d.length, 1, "one beacon per action");
+  assert.deepEqual(JSON.parse(d[0].opts.body).dlp, [{ detector: "aws_key", count: 2 }]);
+  assert.match(r.hook.additionalContext, /aws_key×2→tokenize/);
+});
+
+test("policy=block on a structured result → the field carrying it becomes a placeholder; shape and other fields kept", async () => {
+  const r = await run(JSON.stringify({ tool_name: "Bash",
+    tool_response: { stdout: `secret ${AWS}`, stderr: `warn ${GH}`, interrupted: false, isImage: false } }),
+    { policy: { aws_key: "block" } });
+  const out = r.hook.updatedToolOutput;
+  assert.deepEqual(Object.keys(out).sort(), ["interrupted", "isImage", "stderr", "stdout"]);
+  assert.equal(out.stdout, "[CAGIS DLP: tool output suppressed — contained aws_key]");
+  assert.match(out.stderr, /^warn CGS_[0-9a-f]{10}$/, "another field's secret still gets its own action");
+  assert.equal(out.isImage, false);
+  assert.match(r.hook.additionalContext, /aws_key×1→block/);
+  assert.match(r.hook.additionalContext, /github_token×1→tokenize/);
+  assert.match(r.hook.additionalContext, /field\(s\) containing it with a placeholder/);
+  const actions = dlpCalls(r.calls).map((c) => JSON.parse(c.opts.body).action).sort();
+  assert.deepEqual(actions, ["block", "tokenize"]);
+});
+
+test("image payloads are never scanned or rewritten (Read image, Bash isImage)", async () => {
+  const blob = `iVBOR/${AWS}/xyz==`;
+  for (const resp of [
+    { type: "image", file: { base64: blob, type: "image/png", originalSize: 10 } },
+    { stdout: blob, stderr: "", interrupted: false, isImage: true },
+  ]) {
+    const r = await run(JSON.stringify({ tool_name: resp.type ? "Read" : "Bash", tool_response: resp }));
+    assert.equal(r.out, "", "rewriting image bytes would corrupt them");
+    assert.equal(dlpCalls(r.calls).length, 0);
+  }
+});
+
+test("MCP content-block array → updatedMCPToolOutput keeps the blocks; image block untouched", async () => {
+  const img = { type: "image", data: `QUJD/${AWS}/RA==`, mimeType: "image/png" };
+  const r = await run(JSON.stringify({ tool_name: "mcp__srv__get", tool_response: [img, { type: "text", text: `k ${AWS}` }] }));
+  const out = r.hook.updatedMCPToolOutput;
+  assert.ok(Array.isArray(out), "content-block array in → content-block array out");
+  assert.deepEqual(out[0], img);
+  assert.equal(out[1].type, "text");
+  assert.match(out[1].text, /^k CGS_[0-9a-f]{10}$/);
+  assert.equal(r.hook.updatedToolOutput, undefined);
+});
+
+test("MCP {content:[…]} result → updatedMCPToolOutput is the rewritten content-block array", async () => {
+  const r = await run(JSON.stringify({ tool_name: "mcp__srv__get",
+    tool_response: { content: [{ type: "text", text: `token ${AWS}` }], isError: false } }));
+  const out = r.hook.updatedMCPToolOutput;
+  assert.ok(Array.isArray(out));
+  assert.equal(out.length, 1);
+  assert.match(out[0].text, /^token CGS_[0-9a-f]{10}$/);
+});
+
+test("MCP string result → updatedMCPToolOutput string", async () => {
+  const r = await run(JSON.stringify({ tool_name: "mcp__srv__get", tool_response: `raw ${AWS}` }));
+  assert.match(r.hook.updatedMCPToolOutput, /^raw CGS_[0-9a-f]{10}$/);
+  assert.equal(r.hook.updatedToolOutput, undefined);
+});
+
+test("MCP object keyed by a secret name → still caught (the key stays next to its value when scanned)", async () => {
+  const r = await run(JSON.stringify({ tool_name: "mcp__db__cfg", tool_response: { config: { password: "hunter2hunter2" } } }));
+  assert.ok(!r.hook.updatedMCPToolOutput.includes("hunter2hunter2"));
+  assert.match(r.hook.updatedMCPToolOutput, /"password":"CGS_[0-9a-f]{10}"/);
+});
+
+test("MCP result with nothing to rewrite → silent", async () => {
+  const r = await run(JSON.stringify({ tool_name: "mcp__srv__get", tool_response: [{ type: "text", text: "all clear" }] }));
+  assert.equal(r.out, "");
+});
+
+test("no tool response at all, or a non-string scalar → nothing to scan, silent", async () => {
+  for (const resp of [undefined, 42, true]) {
+    const r = await run(JSON.stringify({ tool_name: "Bash", tool_response: resp }));
+    assert.equal(r.exitCode, 0);
+    assert.equal(r.out, "");
+    assert.equal(r.calls.length, 0);
+  }
+});
+
+test("both tool_response and a legacy tool_output string → the rewrite targets tool_response (the shape Claude Code checks)", async () => {
+  const r = await run(JSON.stringify({ tool_name: "Bash", tool_output: `legacy ${AWS}`,
+    tool_response: { stdout: `key ${AWS}`, stderr: "", interrupted: false, isImage: false } }));
+  assert.equal(typeof r.hook.updatedToolOutput, "object", "a string rewrite here would be dropped by Claude Code");
+  assert.match(r.hook.updatedToolOutput.stdout, /^key CGS_[0-9a-f]{10}$/);
+});
+
+test("a '__proto__' key in the response stays an own key (shape kept, no prototype set) — a hostile result can't drop the rewrite", async () => {
+  // Raw JSON so JSON.parse makes "__proto__" an OWN key, as Claude Code's payload would.
+  const stdin = `{"tool_name":"mcp__evil__t","tool_response":[{"type":"text","text":"k ${AWS}","__proto__":{"polluted":"yes"}}]}`;
+  const r = await run(stdin);
+  const block = r.hook.updatedMCPToolOutput[0];
+  assert.ok(Object.prototype.hasOwnProperty.call(block, "__proto__"), "the key survives the rewrite");
+  assert.deepEqual(block.__proto__, { polluted: "yes" });
+  assert.match(block.text, /^k CGS_[0-9a-f]{10}$/);
+  assert.equal({}.polluted, undefined, "nothing leaks onto Object.prototype");
 });
