@@ -20,7 +20,7 @@ Must be reachable over HTTPS for the coding tools. Add this to the **same server
 proxies `/api` (nginx longest-prefix match sends `/llm/*` here, not to the web app). The canonical
 block is in `platform/deploy/nginx/cagis.conf`, and `sudo ./setup-nginx.sh <domain> --gateways` adds it:
 ```nginx
-location /llm {
+location /llm/ {                            # trailing slash on BOTH: a bare /llm prefix also captures /llms.txt
     proxy_pass http://127.0.0.1:8093/;      # trailing slash → gateway sees /v1/messages, /healthz
     proxy_http_version 1.1;
     proxy_set_header Host $host;
