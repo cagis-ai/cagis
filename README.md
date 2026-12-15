@@ -410,6 +410,8 @@ block (in `~/.cagis/config.json` or `policy.json`) tune local threat enforcement
 `deploy-staging.sh`, which builds the API + web, runs the controller/e2e checks, and (re)loads the
 services. `com.cagis.*.service` unit files are provided for the LLM/MCP gateways. See
 [`platform/DEPLOY.md`](platform/DEPLOY.md) and [`platform/docs/go-live-checklist.md`](platform/docs/go-live-checklist.md).
+For what happens to users when the backend is unreachable (endpoint resilience, gateway fail-closed
+behavior, SLA framing), see [`platform/docs/availability-and-failure-modes.md`](platform/docs/availability-and-failure-modes.md).
 
 To publish the endpoint binary, tag a release (`git tag vX.Y.Z && git push origin vX.Y.Z`) — CI builds
 and smoke-tests the binary for each platform and attaches it to the GitHub Release, which `install.sh`
