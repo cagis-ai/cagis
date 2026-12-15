@@ -7,42 +7,45 @@ import {
   WifiOff, Lock, Eye, Fingerprint, Building2, ScrollText, GitBranch, CheckCircle2,
   Gauge, Bot, TrendingUp,
 } from "lucide-react";
+import { JsonLd } from "@/components/marketing/json-ld";
+import { pageMetadata } from "@/lib/seo";
+import { breadcrumbLd, demoVideoLd } from "@/lib/structured-data";
 
-export const metadata: Metadata = {
-  title: "How it works — the on-device AI agent gate",
+export const metadata: Metadata = pageMetadata({
+  title: "Claude Code & Codex guardrails: how the gate works",
   description:
-    "How CAGIS.ai governs AI coding agents: a PreToolUse gate scans every action on-device, the policy engine decides allow/ask/deny, secrets are tokenized, and every call is audited across your fleet.",
-  alternates: { canonical: "/how-it-works" },
+    "How CAGIS governs AI coding agents: a pre-tool-use gate scans each risky action on-device, policy answers allow, ask or deny, and every decision is audited.",
+  path: "/how-it-works",
   keywords: [
-    "AI agent governance", "PreToolUse gate", "on-device threat detection", "AI DLP tokenization",
-    "AI security architecture", "policy engine", "MCP gateway", "fleet AI policy",
+    "how AI agent governance works", "PreToolUse hook gate", "on-device threat detection", "AI DLP tokenization",
+    "AI security architecture", "AI agent policy engine", "fleet AI policy",
   ],
-};
+});
 
 const STEPS = [
   {
     n: "01",
     icon: Terminal,
     title: "An agent attempts an action",
-    body: "Claude Code, Codex, or a hosted surface tries to run a shell command, read a file, hit the network, or call a tool. Before it executes, the attempt is intercepted at the PreToolUse boundary — the agent is paused, nothing has run yet.",
+    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex tries to run a shell command. Before it executes, the attempt is intercepted at the PreToolUse boundary — the agent is paused, nothing has run yet.",
   },
   {
     n: "02",
     icon: Radar,
     title: "The gate scans it on-device",
-    body: "The endpoint binary evaluates the action against the 60-rule behavioral catalog and the session's prior steps — de-obfuscating shell with an AST tokenizer and correlating multi-step chains like secret-read → egress. This runs locally, even fully offline.",
+    body: "The endpoint gate evaluates the action against the 60-rule behavioral catalog and the session's prior steps — de-obfuscating shell with an AST tokenizer and correlating multi-step chains like secret-read → egress. This runs locally, even fully offline.",
   },
   {
     n: "03",
     icon: ServerCog,
     title: "The policy engine decides",
-    body: "When online, the platform API applies your org policy as defense-in-depth — it can only tighten the on-device verdict, never loosen it. The decision is resolved to allow, ask, or deny and attributed to the user and session.",
+    body: "When online, your CAGIS server decides against your org policy — allow, ask or deny — and records it against the user and session. The on-device threat and chain checks can only raise that verdict. Offline, a local policy file decides.",
   },
   {
     n: "04",
     icon: ShieldCheck,
     title: "Allow, ask, or deny is enforced",
-    body: "Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog. If anything fails, the gate fails closed: a crashed hook never means allow.",
+    body: "Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog. An error inside the gate fails closed and denies.",
   },
   {
     n: "05",
@@ -62,12 +65,12 @@ const PRINCIPLES = [
   {
     icon: WifiOff,
     title: "On-device & offline-first",
-    body: "Enforcement lives on the endpoint, so protection holds with no network. Online, the server is defense-in-depth that can only tighten — never loosen — what the device already decided.",
+    body: "The threat catalog and chain detection run on the endpoint, and a local policy keeps enforcing with no network. Online, your server's policy is the decision of record, and the on-device checks can only tighten it.",
   },
   {
     icon: Eye,
     title: "DLP: detect, then tokenize",
-    body: "A detected secret or PII value is swapped for a reversible vault token before it reaches the model, your logs, or the wire. Only {detector, count} metadata ever leaves the machine.",
+    body: "A secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and anything your server keeps is redacted and encrypted. Each DLP event records the detector, the count and a short redacted snippet.",
   },
   {
     icon: Building2,
@@ -77,13 +80,16 @@ const PRINCIPLES = [
   {
     icon: Network,
     title: "Hosted-surface coverage",
-    body: "The same policy reaches claude.ai and Cowork through an MCP gateway — so agents outside the terminal are gated by the same allow/ask/deny rules and the same audit trail.",
+    body: "MCP tool calls from claude.ai and Cowork can be routed through the optional MCP gateway and checked against the same policy and audit trail — allowed calls proceed; denied ones, and \"ask\", are refused. Their built-in tools are not gated.",
   },
 ];
 
 export default function HowItWorks() {
   return (
     <>
+      <JsonLd data={breadcrumbLd([{ name: "Home", path: "/" }, { name: "How it works", path: "/how-it-works" }])} />
+      {/* The explainer video is embedded on this page too (see <DemoVideo> below). */}
+      <JsonLd data={demoVideoLd()} />
       {/* Hero */}
       <section className="relative overflow-hidden border-b border-border/60">
         <div className="pointer-events-none absolute inset-0 bg-brand-gradient opacity-[0.05]" />
@@ -91,10 +97,10 @@ export default function HowItWorks() {
         <div className="relative mx-auto max-w-6xl px-6 py-20 text-center sm:py-28">
           <div className="mx-auto mb-6 inline-flex"><Pill tone="primary"><ShieldCheck className="h-3.5 w-3.5" /> How CAGIS works</Pill></div>
           <h1 className="mx-auto max-w-4xl font-display text-5xl font-extrabold leading-[1.03] tracking-tight text-balance sm:text-6xl">
-            One gate between your agents and <span className="text-brand-gradient">every risky action.</span>
+            One gate between your AI coding agents and <span className="text-brand-gradient">every risky action.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS.ai sits on the endpoint as a PreToolUse gate. Every action an AI agent attempts is scanned
+            CAGIS.ai sits on the endpoint as a PreToolUse gate. Every risky action an AI agent attempts is scanned
             on-device against your policy, secrets are tokenized before they leak, and every decision is
             audited — locally and centrally. Here's the full path, step by step.
           </p>
@@ -124,7 +130,7 @@ export default function HowItWorks() {
         <div className="mx-auto max-w-2xl text-center">
           <Eyebrow className="justify-center">The gating flow</Eyebrow>
           <Heading className="mt-4">From agent action to audited decision</Heading>
-          <Lead className="mt-3">Every tool call an agent makes travels the same five-step path — evaluated before it runs, decided against your policy, and recorded.</Lead>
+          <Lead className="mt-3">Every gated tool call travels the same five-step path — evaluated before it runs, decided against your policy, and recorded.</Lead>
         </div>
         <ol className="mx-auto mt-12 max-w-3xl space-y-4">
           {STEPS.map((s) => (
@@ -171,7 +177,7 @@ export default function HowItWorks() {
                 <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Terminal className="h-5 w-5" /></div>
                 <div className="font-semibold">Endpoint binary</div>
               </div>
-              <p className="mt-3 text-sm text-muted-foreground">The PreToolUse gate on every laptop. Scans actions on-device, tokenizes secrets, fails closed.</p>
+              <p className="mt-3 text-sm text-muted-foreground">The PreToolUse gate on every laptop. Scans actions on-device, blocks secrets in prompts, fails closed on errors.</p>
               <div className="mt-4 flex flex-wrap gap-2 text-xs">
                 <span className="rounded-md border border-border bg-muted/60 px-2 py-1 text-muted-foreground">60-rule engine</span>
                 <span className="rounded-md border border-border bg-muted/60 px-2 py-1 text-muted-foreground">Shell-AST</span>
@@ -193,7 +199,7 @@ export default function HowItWorks() {
                 <div className="grid h-9 w-9 place-items-center rounded-lg bg-brand-gradient text-white"><ServerCog className="h-5 w-5" /></div>
                 <div className="font-semibold">Platform API</div>
               </div>
-              <p className="mt-3 text-sm text-muted-foreground">NestJS policy engine + audit + DLP + inventory + metering. Applies org policy as defense-in-depth — tighten-only.</p>
+              <p className="mt-3 text-sm text-muted-foreground">NestJS policy engine + audit + DLP + inventory + metering. Decides each gated action against your org policy and keeps the record.</p>
               <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
                 {["Policy engine", "Audit trail", "DLP vault", "Inventory", "Metering", "Identity", "Quality", "ROI"].map((x) => (
                   <span key={x} className="rounded-md border border-primary/20 bg-primary/5 px-2 py-1 text-primary">{x}</span>
@@ -243,7 +249,7 @@ export default function HowItWorks() {
           </div>
 
           <p className="mx-auto mt-8 max-w-2xl text-center text-sm text-muted-foreground">
-            Ships as a Node-free compiled binary with a one-command install
+            Ships as zero-dependency hooks with a one-command install
             <span className="mx-1 rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground/80">curl … | sh</span>
             — and normalizes every event to one schema across Claude Code, Codex, and hosted surfaces.
           </p>
@@ -264,18 +270,18 @@ export default function HowItWorks() {
         </div>
       </Section>
 
-      {/* Tighten-only guarantee */}
+      {/* On-device checks only tighten */}
       <section className="border-y border-border bg-muted/40">
         <Section>
           <div className="grid items-center gap-10 lg:grid-cols-2">
             <div>
               <Eyebrow>The core guarantee</Eyebrow>
-              <Heading className="mt-4">Online only ever tightens. It never loosens.</Heading>
+              <Heading className="mt-4">The server decides. The device can only tighten.</Heading>
               <Lead className="mt-4">
-                The on-device verdict is the floor. When the endpoint reaches the platform, the server policy
-                is layered on as defense-in-depth — it can add restrictions, but it can never relax what the
-                device already decided. Lose the network and protection holds; the gate simply falls back to
-                local enforcement and fails closed.
+                Online, your server's policy is the decision of record — audited and attributed. On top of it,
+                the endpoint's threat catalog and chain detection can raise a verdict — a critical threat is
+                denied, a high-risk one or a multi-step chain asks — but never lower it. Lose the network and a
+                local policy file decides, with the same on-device checks still applied.
               </Lead>
               <Link href="/features" className="mt-6 inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">
                 Explore the full capability set <ArrowRight className="h-4 w-4" />
@@ -284,8 +290,8 @@ export default function HowItWorks() {
             <div className="space-y-3">
               {[
                 { icon: WifiOff, t: "Offline", d: "Local rules enforce with zero connectivity." },
-                { icon: Lock, t: "Fails closed", d: "A crashed hook is treated as deny, never allow." },
-                { icon: GitBranch, t: "Tighten-only", d: "Server policy adds restrictions; it can't remove them." },
+                { icon: Lock, t: "Fails closed", d: "An error inside the gate denies; it never allows." },
+                { icon: GitBranch, t: "Tighten-only on-device", d: "Device checks can raise the server's verdict, never lower it." },
                 { icon: Fingerprint, t: "Attributed", d: "Every decision is tied to a user and session." },
               ].map((x) => (
                 <div key={x.t} className="flex items-start gap-4 rounded-xl border border-border bg-card p-5 shadow-card">
@@ -313,8 +319,8 @@ export default function HowItWorks() {
         </div>
         <div className="mt-12 grid gap-5 sm:grid-cols-3">
           {[
-            { icon: Gauge, t: "Session quality score", d: "A first-party health score per session from clean-run rate, denials, and errors — computed from metadata; no transcript content leaves the machine." },
-            { icon: Bot, t: "Optional AI judge", d: "Opt in to a privacy-preserving LLM judge (Jev / TypeSafe) that grades each session against a rubric — with secrets and PII tokenized before the transcript is ever sent." },
+            { icon: Gauge, t: "Session quality score", d: "A first-party health score per session from clean-run rate, denials, and errors — computed on your server from metadata, not from transcript content." },
+            { icon: Bot, t: "Optional AI judge", d: "Opt in to a privacy-preserving LLM judge (Jev / TypeSafe) that grades each session against a rubric — with secrets and PII tokenized on your server before the transcript is sent." },
             { icon: TrendingUp, t: "ROI & value view", d: "Risky actions blocked, data caught, threats flagged, and the session-health trend — plus a directional estimate of the hours the control plane saved." },
           ].map((x) => (
             <div key={x.t} className="rounded-xl border border-border bg-card p-6 shadow-card">
@@ -327,8 +333,8 @@ export default function HowItWorks() {
       </Section>
 
       <CTABand
-        title="See the gate govern a live agent."
-        body="Watch CAGIS.ai scan a real agent action on-device, tokenize a secret, and enforce allow, ask, or deny — in a 20-minute walkthrough."
+        title="Put the gate in front of your own agents."
+        body="Self-host CAGIS, install the endpoint gate, and watch it scan a real agent action on-device, tokenize a secret, and enforce allow, ask, or deny."
       />
     </>
   );

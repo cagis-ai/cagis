@@ -1,18 +1,12 @@
-"use client";
-import { useEffect } from "react";
+import { serializeJsonLd } from "@/lib/structured-data";
 
-// Inject JSON-LD structured data as a real <script type="application/ld+json"> in <head>. We set
-// .textContent (raw assignment — no HTML escaping), so the JSON stays valid; rendering it as a React
-// script child would escape the quotes and break it, and the raw-HTML-injection prop is blocked by the
-// repo's security hook. Google renders JS and reads DOM-injected JSON-LD. Data is fully static.
+// JSON-LD structured data, rendered on the SERVER so it is in the HTML every crawler receives. (It used to
+// be appended to <head> from a client effect, which only JavaScript-rendering crawlers ever saw — Bing,
+// link unfurlers, and most AI search fetchers read the raw HTML and got nothing.)
+//
+// The payload is passed as a plain string child. React's server renderer writes a <script>'s string child
+// through verbatim — it does not HTML-entity-escape it the way it does other text — so the JSON stays
+// valid without the raw-HTML-injection prop. serializeJsonLd escapes "<", so no value can end the element.
 export function JsonLd({ data }: { data: object }) {
-  useEffect(() => {
-    const el = document.createElement("script");
-    el.type = "application/ld+json";
-    el.setAttribute("data-cagis-ld", "1");
-    el.textContent = JSON.stringify(data);
-    document.head.appendChild(el);
-    return () => { el.remove(); };
-  }, [data]);
-  return null;
+  return <script type="application/ld+json">{serializeJsonLd(data)}</script>;
 }

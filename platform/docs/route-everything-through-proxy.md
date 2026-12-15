@@ -66,10 +66,10 @@ Point the model API at the gateway; use the employee's CAGIS agent token as the 
 
 ```bash
 # Anthropic dialect (default for Claude Code)
-export ANTHROPIC_BASE_URL="https://<cagis-host>/cagis/llm"
+export ANTHROPIC_BASE_URL="https://<cagis-host>/llm"
 export ANTHROPIC_API_KEY="<cagis-agent-token>"        # gateway swaps in the real provider key
 # OpenAI-dialect tools instead:
-export OPENAI_BASE_URL="https://<cagis-host>/cagis/llm"
+export OPENAI_BASE_URL="https://<cagis-host>/llm"
 export OPENAI_API_KEY="<cagis-agent-token>"
 ```
 
@@ -78,12 +78,12 @@ them through the CAGIS plugin's config so every managed machine gets them on ins
 
 ### IDE extensions / SDK apps / scripts / CI
 Same idea — set the provider base-URL env var (or the SDK `baseURL` option) to
-`https://<cagis-host>/cagis/llm` and use the agent token. For CI, inject the token as a masked
+`https://<cagis-host>/llm` and use the agent token. For CI, inject the token as a masked
 secret scoped to the job.
 
 ### Verify a surface is routed
 ```bash
-curl -s https://<cagis-host>/cagis/llm/healthz            # → ok
+curl -s https://<cagis-host>/llm/healthz            # → ok
 # A proxied response carries the gateway's provenance header:
 #   x-cagis-provider: <provider name>
 ```

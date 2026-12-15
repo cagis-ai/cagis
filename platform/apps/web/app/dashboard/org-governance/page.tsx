@@ -53,7 +53,7 @@ export default function OrgGovernancePage() {
       <PageHeader
         icon={ShieldCheck}
         title="Org governance"
-        description="Effective org settings, roles & groups (Compliance Org Data) — read live, nothing stored."
+        description="Single sign-on and SAML for this server, plus — on Claude Enterprise — effective org settings, roles & groups read live from Anthropic (nothing stored)."
         actions={<><Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /> Refresh</Button></>}
       />
 
@@ -67,7 +67,7 @@ export default function OrgGovernancePage() {
 
       {gov && !gov.configured && (
         <div className="rounded-lg border bg-muted/30 text-sm text-muted-foreground px-4 py-3">
-          No Compliance connector configured. Add a Compliance Access key under <Link href="/dashboard/connectors" className="underline">Connectors → Claude — activity (Compliance)</Link> with <code>read:compliance_org_data</code>, <code>read:compliance_user_data</code> and <code>read:compliance_org_settings</code> scopes.
+          SSO and SAML above work on any Claude plan. Effective settings, roles and groups come from Anthropic&apos;s Compliance API, which only Claude Enterprise orgs have: set your plan on <Link href="/dashboard/team#plan" className="underline">People → Claude plan</Link>, then add a Compliance Access key under <Link href="/dashboard/connectors" className="underline">Connectors → Claude — activity (Compliance)</Link> with <code>read:compliance_org_data</code>, <code>read:compliance_user_data</code> and <code>read:compliance_org_settings</code> scopes.
         </div>
       )}
 

@@ -6,7 +6,7 @@
 # This ships UPDATES: pull → unit tests (gate) → migrate DB → install (npm ci) → build api+web
 # → chown → restart (api + web + gateways) → health. Aborts BEFORE touching the DB or services
 # if the security-critical unit tests fail.
-# FIRST-TIME server setup (Postgres restore, systemd units, nginx + TLS, and channel credentials)
+# FIRST-TIME server setup (database, systemd units, nginx + TLS)
 # is in platform/DEPLOY.md. The canonical nginx config — including the per-location proxy_read_timeout
 # fix (llm 3600s streaming, api 300s for audit verify, mcp 600s headroom) — is committed at
 # platform/deploy/nginx/cagis.conf; copy it to /etc/nginx and `nginx -t && systemctl reload nginx`.
@@ -14,10 +14,10 @@
 # (their restart/health here are soft — skipped until each unit is installed; this script also
 # probes the PUBLIC nginx route for each so a missing location block shows up in the summary).
 #
-# Channel delivery + secrets are configured in apps/api/.env and the dashboard — NOT here.
+# Secrets are configured in apps/api/.env — NOT here.
 # Required env in apps/api/.env: DATABASE_URL, SESSION_SECRET (prod fail-fast if weak),
-# CAGIS_GATEWAY_SECRET (must match the gateway units, else LLM routing fails closed), API_PORT, and the
-# ENABLE_*_DELIVERY / TWILIO_PUBLIC_BASE / TEAMS_VALIDATE_JWT flags (see apps/api/.env.example).
+# CAGIS_GATEWAY_SECRET (must match the gateway units, else LLM routing fails closed), API_PORT
+# (see apps/api/.env.example).
 # (HOOKS_DIR is optional — the /download endpoint defaults to the repo's plugin/hooks/.)
 set -euo pipefail
 

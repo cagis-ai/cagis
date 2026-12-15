@@ -4,11 +4,11 @@
 # stripped), optional gateways at /mcp + /llm. Idempotent. Needs root (or sudo). Run AFTER ./setup.sh and
 # AFTER your DNS A/AAAA record for the domain points at this server (certbot validates over HTTP).
 #
-#   ./setup-nginx.sh cagis.ai --email admin@cagis.ai            # HTTPS (Let's Encrypt) for cagis.ai
-#   ./setup-nginx.sh cagis.ai --email admin@cagis.ai --www      # also www.cagis.ai
-#   ./setup-nginx.sh cagis.ai --email admin@cagis.ai --gateways # also proxy /mcp and /llm
-#   ./setup-nginx.sh cagis.ai --no-tls                          # HTTP only (terminate TLS at your LB/CDN)
-#   ./setup-nginx.sh cagis.ai --dry-run                         # print what it would do, change nothing
+#   ./setup-nginx.sh example.com --email=you@example.com            # HTTPS (Let's Encrypt) for example.com
+#   ./setup-nginx.sh example.com --email=you@example.com --www      # also www.example.com
+#   ./setup-nginx.sh example.com --email=you@example.com --gateways # also proxy /mcp and /llm
+#   ./setup-nginx.sh example.com --no-tls                           # HTTP only (terminate TLS at your LB/CDN)
+#   ./setup-nginx.sh example.com --dry-run                          # print what it would do, change nothing
 #
 # Reference config kept by hand: platform/deploy/nginx/cagis.conf — this script generates an equivalent
 # and lets certbot add the TLS + redirect. NEXT_PUBLIC_API_URL is baked into the web at BUILD time, so the

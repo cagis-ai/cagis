@@ -1,27 +1,30 @@
-# CAGIS — tenant setup runbook (onboarding a customer org)
+# CAGIS — organization setup runbook (onboarding an org onto your server)
 
-Step-by-step to stand up a new tenant (e.g. AstroLabs) and enable governance for its people.
+Step-by-step to stand up a new tenant (an organization on your CAGIS server) and enable governance for its people.
 Audience: **tenant admin** (org creation needs **super-admin**). Each step names the dashboard page.
 
 ## 0. Prerequisites
-- Server deployed + healthy (`…/cagis/api/healthz` → ok); see `platform/deploy/deploy-staging.sh`.
-- For hosted-surface preventive governance: the MCP gateway live behind nginx at `/cagis/mcp`
+- Server deployed + healthy (`https://<host>/api/healthz` → ok); see `platform/DEPLOY.md` (updates: `sudo ./deploy.sh`).
+- For hosted-surface preventive governance: the MCP gateway live behind nginx at `/mcp`
   (see `platform/services/mcp-gateway/README.md`).
 
 ## 1. Create the tenant org  *(super-admin → Tenants)*
 Create the org, then create its first **tenant_admin** user. Hand that admin their login. Everything
 below is done by the tenant_admin.
 
-## 2. Pick the plan tier  *(Dashboard → settings; `PUT /org/plan`)*
-- **Team** — policy gating + DLP + the core dashboards.
-- **Enterprise** — additionally unlocks the Analytics + Compliance connectors and the **Adoption /
-  Activity / Org governance / Hosted governance** dashboards (claude.ai/Chat/Cowork visibility).
-Set **Enterprise** if you want hosted-surface visibility; otherwise Team.
+## 2. Set the org's Claude plan  *(Dashboard → People → Claude plan; `PUT /org/plan`)*
+This records which plan the organization has **with Anthropic** — it is not a CAGIS tier, and every
+CAGIS feature is available either way.
+- **Claude Team / Pro** — everything first-party: policy gating, DLP, audit, budgets, SSO, compliance.
+- **Claude Enterprise** — additionally shows the Analytics + Compliance connectors and the **Adoption /
+  Activity / Hosted governance** dashboards, which read Anthropic APIs that exist only on that plan
+  (claude.ai/Chat/Cowork visibility).
+Set **Claude Enterprise** only if the org is on Claude Enterprise; otherwise leave it on Team / Pro.
 
 ## 3. Org capabilities  *(Team page; `GET/PUT /org/capabilities`)*
 Toggle org-wide (absent = on): `gate` (policy gating), `dlp`, `audit` (OTEL raw-body), `inventory`,
 `forensics` (retain redacted flagged bodies), `hosted_visibility` (Compliance ingestion). Leave
-defaults on unless the customer opts out.
+defaults on unless the organization opts out.
 
 ## 4. Policy  *(Policy page)*
 - **Risk auto-decisions** (`PUT /policy/risk`): `low→allow`, `medium→ask`, `high→ask` is a sensible
@@ -54,9 +57,9 @@ These have no client hook. Two levers:
 - **Detective (visibility)** — the Compliance/Analytics connectors above feed the Hosted governance
   dashboard (prompts, actions, cost, DLP findings). Available on Enterprise with no per-user action.
 - **Preventive (MCP gateway)** — add the **CAGIS connector** in claude.ai (Org → Settings →
-  Connectors → Add custom connector → `https://<host>/cagis/mcp`). Each user authorizes via OAuth
+  Connectors → Add custom connector → `https://<host>/mcp`). Each user authorizes via OAuth
   (pastes their agent token). Then tools routed through the gateway are policy-gated. Decide scope:
-  wire the customer's real tools (inline `INLINE_TOOLS` or `CAGIS_UPSTREAM_CMD`), or start
+  wire the organization's real tools (inline `INLINE_TOOLS` or `CAGIS_UPSTREAM_CMD`), or start
   visibility-only and add the connector later. Built-in tools (web search, code-exec) are
   observe-only on these surfaces — a platform limit.
 

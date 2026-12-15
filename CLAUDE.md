@@ -198,8 +198,11 @@ Running as **root** works (drop the `sudo` prefixes); `db-init` reaches the loca
 ### Mode B — Docker Compose (whole stack, one command)
 
 ```
-SESSION_SECRET=$(openssl rand -hex 32) CAGIS_GATEWAY_SECRET=$(openssl rand -hex 32) \
-  docker compose -f docker-compose.stack.yml up --build
+# one time: stable secrets in a root .env (Compose reads it automatically; gitignored). Never generate them
+# inline on `up` — a new SESSION_SECRET on the next run breaks decryption and the audit chain.
+grep -q '^SESSION_SECRET=' .env 2>/dev/null || printf 'SESSION_SECRET=%s\nCAGIS_GATEWAY_SECRET=%s\nCAGIS_CHAIN_KEY=%s\n' \
+  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >> .env
+docker compose -f docker-compose.stack.yml up --build
 ```
 One image runs all four services + nginx + Postgres, reachable at `http://localhost:8080` (dashboard `/`,
 API `/api`). A fresh DB is bootstrapped by the API (`DB_SYNC=1`) and starts with **no org/user**. The
@@ -265,6 +268,7 @@ that self-heals, then the settings.json/`~/.cagis/cli` path + self-update take o
 | `API_PORT` / `API_HOST` | opt | — | default `8091` / `127.0.0.1` (set `0.0.0.0` in containers, firewall it) |
 | `PORT` / `CAGIS_API_BASE` | — | ✓ | gateway port + where it reaches the API |
 | `NEXT_PUBLIC_API_URL` | web build | — | public API URL **baked into the web at build time** — rebuild web after changing (`setup-nginx.sh` sets it) |
+| `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` / `NEXT_PUBLIC_BING_SITE_VERIFICATION` | web build (opt) | — | search-console ownership tokens (the bare token, not the whole `<meta>` tag) rendered into the public site's `<head>` — only for whoever operates the public site; unset ⇒ no tag. Baked at build time; a malformed value is dropped with a warning (`lib/seo.ts`) |
 | `SSO_REDIRECT_BASE` / `SSO_WEB_BASE` | if SSO | — | public API + web base for OIDC/SAML redirects (`setup-nginx.sh` sets them) |
 | `DB_SYNC=1` | opt | — | fresh-DB/compose schema bootstrap only; prod uses `migrate.sql` |
 | `CAGIS_UPDATE_DIR` | opt | — | dir of signed self-update artifacts the API serves (`/v1/plugin/manifest` + `/bundle`); empty ⇒ no update offered. Sign offline (`scripts/sign-update.mjs`) — the key never lives on the server |

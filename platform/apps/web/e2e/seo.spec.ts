@@ -1,0 +1,293 @@
+import { test, expect, type APIRequestContext } from "@playwright/test";
+import { MARKETING_ROUTES } from "../lib/site";
+
+// e2e — the search-engine surface of the public site: what a crawler reads to index, rank, and render a
+// result for cagis.ai. Two audiences are covered on purpose:
+//   • a JS-rendering crawler (Googlebot)  → asserted through a real browser (`page`)
+//   • an HTML-only crawler (Bingbot, link unfurlers, most AI search fetchers) → asserted on the RAW server
+//     HTML via `request`, with no JavaScript run. Structured data that only exists after hydration is
+//     invisible to that second group, which is the bug these specs were written against.
+
+const SITE = "https://cagis.ai";
+const REPO = "https://github.com/cagis-ai/cagis";
+const PAGES = ["/", "/features", "/how-it-works", "/open-source", "/about", "/contact"];
+const BINGBOT = "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)";
+
+const canonicalOf = (path: string) => (path === "/" ? SITE : `${SITE}${path}`);
+const noSlash = (u: string | null) => (u ?? "").replace(/\/$/, "");
+
+/** Fetch a page the way an HTML-only crawler does and return the raw markup. */
+async function rawHtml(request: APIRequestContext, path: string) {
+  const res = await request.get(path, { headers: { "user-agent": BINGBOT } });
+  expect(res.status(), `${path} should be 200 for a crawler`).toBe(200);
+  return res.text();
+}
+
+/** Every JSON-LD block in raw HTML, parsed. A block that isn't valid JSON fails the test loudly. */
+function jsonLdBlocks(html: string): any[] {
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  return blocks.map((b) => JSON.parse(b));
+}
+
+/** Flatten @graph containers so a test can look a node up by @type. */
+function nodes(blocks: any[]): any[] {
+  return blocks.flatMap((b) => (Array.isArray(b["@graph"]) ? b["@graph"] : [b]));
+}
+const ofType = (all: any[], type: string) => all.filter((n) => n["@type"] === type);
+
+test.describe("per-page head tags", () => {
+  for (const path of PAGES) {
+    test(`${path} has a complete, page-specific head`, async ({ page }) => {
+      await page.goto(path);
+      const attr = (sel: string) => page.locator(sel).first().getAttribute("content");
+
+      const title = await page.title();
+      expect(title).toContain("CAGIS");
+      expect(title.length, `title too long for a result line: "${title}"`).toBeLessThanOrEqual(62);
+
+      const description = (await attr('meta[name="description"]')) ?? "";
+      expect(description.length, `description length ${description.length}: "${description}"`).toBeGreaterThanOrEqual(110);
+      expect(description.length, `description length ${description.length}: "${description}"`).toBeLessThanOrEqual(160);
+
+      // Canonical, and the Open Graph URL agreeing with it — an og:url that points every page at the
+      // homepage makes scrapers collapse the whole site into one URL.
+      expect(noSlash(await page.locator('link[rel="canonical"]').getAttribute("href"))).toBe(canonicalOf(path));
+      expect(noSlash(await attr('meta[property="og:url"]'))).toBe(canonicalOf(path));
+
+      expect(await attr('meta[property="og:type"]')).toBe("website");
+      expect(await attr('meta[property="og:site_name"]')).toBe("CAGIS.ai");
+      expect(await attr('meta[property="og:description"]')).toBe(description);
+      // A generated share image for THIS route, as an absolute URL. (Its origin is cagis.ai in a production
+      // build; `next dev` deliberately points generated images at the local server, so the origin isn't pinned.)
+      const ogImagePath = `${path === "/" ? "" : path}/opengraph-image`;
+      expect(new URL((await attr('meta[property="og:image"]')) ?? "").pathname).toContain(ogImagePath);
+      expect(await attr('meta[property="og:image:alt"]')).toContain("CAGIS");
+      expect(await attr('meta[property="og:image:width"]')).toBe("1200");
+      expect(await attr('meta[property="og:image:height"]')).toBe("630");
+      expect(await attr('meta[name="twitter:card"]')).toBe("summary_large_image");
+      expect(new URL((await attr('meta[name="twitter:image"]')) ?? "").pathname).toContain(ogImagePath);
+
+      const robots = (await attr('meta[name="robots"]')) ?? "";
+      expect(robots).toContain("index");
+      expect(robots).not.toContain("noindex");
+      expect((await attr('meta[name="keywords"]')) ?? "").toMatch(/open[- ]source/i);
+
+      await expect(page.locator("h1")).toHaveCount(1); // one topic per page
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+
+      // Page-specific social title — not the homepage's repeated on every URL.
+      const ogTitle = (await attr('meta[property="og:title"]')) ?? "";
+      expect(ogTitle).toBe(title);
+    });
+  }
+
+  test("titles and descriptions are unique across the site", async ({ page }) => {
+    const seenTitles = new Set<string>();
+    const seenDescriptions = new Set<string>();
+    for (const path of PAGES) {
+      await page.goto(path);
+      seenTitles.add(await page.title());
+      seenDescriptions.add((await page.locator('meta[name="description"]').first().getAttribute("content")) ?? "");
+    }
+    expect(seenTitles.size).toBe(PAGES.length);
+    expect(seenDescriptions.size).toBe(PAGES.length);
+  });
+
+  test("the home title and description lead with what CAGIS is: open-source AI agent security", async ({ page }) => {
+    await page.goto("/");
+    expect(await page.title()).toMatch(/open[- ]source/i);
+    const description = (await page.locator('meta[name="description"]').first().getAttribute("content")) ?? "";
+    expect(description).toMatch(/open[- ]source/i);
+    expect(description).toMatch(/AI (coding )?agents/i);
+    expect(description).toMatch(/self-host/i);
+    // People search for the agents by name — the result snippet should say which ones are governed.
+    expect(description).toContain("Claude Code");
+    expect(description).toContain("Codex");
+  });
+
+  test("the how-it-works title names the agents it explains", async ({ page }) => {
+    await page.goto("/how-it-works");
+    expect(await page.title()).toMatch(/Claude Code/);
+  });
+
+  test("the login page is kept out of the index but stays crawlable so the directive is seen", async ({ page }) => {
+    await page.goto("/login");
+    const robots = (await page.locator('meta[name="robots"]').first().getAttribute("content")) ?? "";
+    expect(robots).toContain("noindex");
+    expect(await page.title()).toBe("Log in · CAGIS.ai");
+    // A shared /login link must not present itself as the homepage in a chat or social preview.
+    expect(await page.locator('meta[property="og:url"]').getAttribute("content")).toMatch(/\/login$/);
+    expect(await page.locator('meta[property="og:title"]').getAttribute("content")).toBe("Log in · CAGIS.ai");
+    expect(await page.locator('meta[name="twitter:title"]').getAttribute("content")).toBe("Log in · CAGIS.ai");
+    await expect(page.locator("h1")).toHaveCount(1);
+  });
+
+  test("the signed-in app is kept out of search results by a response header that crawlers can reach", async ({ request }) => {
+    // The dashboard shell is a client component and cannot export metadata, so the noindex is a header.
+    // A crawler only sees it if robots.txt lets it fetch the URL — so /dashboard must NOT be disallowed there
+    // (see the robots.txt test), exactly like /login.
+    for (const path of ["/dashboard", "/dashboard/policy"]) {
+      const res = await request.get(path);
+      expect(res.headers()["x-robots-tag"], `${path} X-Robots-Tag`).toMatch(/noindex/);
+    }
+    // …and it must not leak onto the public pages.
+    for (const path of ["/", "/open-source"]) {
+      expect((await request.get(path)).headers()["x-robots-tag"] ?? "").not.toMatch(/noindex/);
+    }
+  });
+});
+
+test.describe("what an HTML-only crawler receives (no JavaScript)", () => {
+  for (const path of PAGES) {
+    test(`${path} ships title, description, canonical and structured data in the raw HTML`, async ({ request }) => {
+      const html = await rawHtml(request, path);
+      const head = html.slice(0, html.indexOf("</head>"));
+      expect(head).toMatch(/<title>[^<]*CAGIS[^<]*<\/title>/);
+      expect(head).toMatch(/<meta name="description" content="[^"]{110,160}"/);
+      expect(head).toContain(`<link rel="canonical" href="${canonicalOf(path)}`);
+
+      const all = nodes(jsonLdBlocks(html));
+      expect(ofType(all, "Organization")).toHaveLength(1);
+      expect(ofType(all, "WebSite")).toHaveLength(1);
+      expect(ofType(all, "SoftwareApplication")).toHaveLength(1);
+      expect(ofType(all, "SoftwareSourceCode")).toHaveLength(1);
+      expect(JSON.stringify(all)).not.toMatch(/pricing/i);
+    });
+  }
+
+  test("the software is described as free, open source, and AGPL-licensed", async ({ request }) => {
+    const all = nodes(jsonLdBlocks(await rawHtml(request, "/")));
+
+    const app = ofType(all, "SoftwareApplication")[0];
+    expect(app.name).toBe("CAGIS");
+    expect(app.applicationCategory).toBe("SecurityApplication");
+    expect(app.isAccessibleForFree).toBe(true);
+    expect(app.offers).toMatchObject({ "@type": "Offer", price: "0", priceCurrency: "USD" });
+    expect(app.license).toMatch(/agpl/i);
+    expect(app.url).toBe(SITE);
+    expect(Array.isArray(app.featureList) && app.featureList.length).toBeGreaterThanOrEqual(5);
+
+    const source = ofType(all, "SoftwareSourceCode")[0];
+    expect(source.codeRepository).toBe(REPO);
+    expect(source.license).toMatch(/AGPL-3\.0/);
+
+    const org = ofType(all, "Organization")[0];
+    expect(org.url).toBe(SITE);
+    // sameAs identifies the ORGANIZATION (its GitHub profile); the repository is the SoftwareSourceCode node.
+    expect(org.sameAs).toContain("https://github.com/cagis-ai");
+    expect(org.sameAs).not.toContain(REPO);
+    expect(org.logo).toMatch(/^https:\/\/cagis\.ai\//);
+
+    const site = ofType(all, "WebSite")[0];
+    expect(site.publisher).toEqual({ "@id": org["@id"] });
+    expect(site.alternateName).toBe("CAGIS"); // the short name Google can show as the site name
+  });
+
+  test("both pages that embed the explainer video describe it", async ({ request }) => {
+    for (const path of ["/", "/how-it-works"]) {
+      const video = ofType(nodes(jsonLdBlocks(await rawHtml(request, path))), "VideoObject")[0];
+      expect(video, `${path} VideoObject`).toBeTruthy();
+      expect(video.name).toBeTruthy();
+      expect(video.description.length).toBeGreaterThan(40);
+      expect(video.contentUrl).toBe(`${SITE}/cagis-how-it-works.mp4`);
+      expect(video.thumbnailUrl).toBe(`${SITE}/cagis-how-it-works-poster.jpg`);
+      // A full timestamp with an offset — a bare date is read as midnight UTC and draws a validator warning.
+      expect(video.uploadDate).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+      expect(video.duration).toMatch(/^PT\d+S$/);
+    }
+  });
+
+  test("inner pages carry a breadcrumb trail back to the home page", async ({ request }) => {
+    for (const path of PAGES.filter((p) => p !== "/")) {
+      const crumbs = ofType(nodes(jsonLdBlocks(await rawHtml(request, path))), "BreadcrumbList")[0];
+      expect(crumbs, `${path} breadcrumb`).toBeTruthy();
+      const items = crumbs.itemListElement;
+      expect(items).toHaveLength(2);
+      expect(items[0]).toMatchObject({ "@type": "ListItem", position: 1, name: "Home", item: SITE });
+      expect(items[1]).toMatchObject({ "@type": "ListItem", position: 2, item: canonicalOf(path) });
+    }
+  });
+
+  test("the open-source FAQ is marked up, and every marked-up question is actually on the page", async ({ request, page }) => {
+    const faq = ofType(nodes(jsonLdBlocks(await rawHtml(request, "/open-source"))), "FAQPage")[0];
+    expect(faq).toBeTruthy();
+    expect(faq.mainEntity.length).toBeGreaterThanOrEqual(6);
+
+    await page.goto("/open-source");
+    for (const q of faq.mainEntity) {
+      expect(q["@type"]).toBe("Question");
+      expect(q.acceptedAnswer["@type"]).toBe("Answer");
+      expect(q.acceptedAnswer.text.length).toBeGreaterThan(20);
+      // Search engines require FAQ markup to mirror visible content — hidden Q&A is a policy violation.
+      await expect(page.locator("#faq").getByRole("heading", { name: q.name, exact: true })).toBeVisible();
+      await expect(page.locator("#faq")).toContainText(q.acceptedAnswer.text);
+    }
+  });
+
+  test("the core pitch is in the server HTML, not painted in later by script", async ({ request }) => {
+    const html = await rawHtml(request, "/");
+    expect(html).toMatch(/<h1[^>]*>[\s\S]*?AI (coding )?agents[\s\S]*?<\/h1>/);
+    expect(html).toMatch(/open-source control plane for AI coding agents/i);
+    expect(html).toContain("AGPL-3.0");
+  });
+});
+
+test.describe("crawl directives", () => {
+  test("sitemap.xml lists exactly the public pages, with stable last-modified dates", async ({ request }) => {
+    const first = await request.get("/sitemap.xml");
+    expect(first.status()).toBe(200);
+    expect(first.headers()["content-type"]).toContain("xml");
+    const xml = await first.text();
+
+    const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => noSlash(m[1])).sort();
+    expect(locs).toEqual(PAGES.map(canonicalOf).sort());
+    expect(xml).not.toMatch(/pricing|login|dashboard/);
+
+    const lastmods = [...xml.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map((m) => m[1]);
+    expect(lastmods).toHaveLength(PAGES.length);
+    // A lastmod that is "now" on every fetch is noise crawlers learn to ignore. It must be the date the
+    // content last changed — i.e. exactly what lib/site.ts records, not anything derived from the clock.
+    for (const d of lastmods) expect(d).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect([...lastmods].sort()).toEqual(MARKETING_ROUTES.map((r) => r.lastModified).sort());
+  });
+
+  test("robots.txt welcomes crawlers, fences off the API, and advertises the sitemap", async ({ request }) => {
+    const res = await request.get("/robots.txt");
+    expect(res.status()).toBe(200);
+    const txt = await res.text();
+    expect(txt).toMatch(/User-Agent: \*/i);
+    expect(txt).toMatch(/^Allow: \/$/m);
+    expect(txt).toMatch(/^Disallow: \/api\/$/m);
+    expect(txt).toMatch(/^Sitemap: https:\/\/cagis\.ai\/sitemap\.xml$/m);
+    expect(txt).not.toMatch(/^Host:/m); // not part of the robots standard; Google and Bing ignore it
+    // /login and /dashboard must stay crawlable: they are excluded by a noindex (tag / X-Robots-Tag header),
+    // which a crawler can only obey if it is allowed to fetch the URL. A Disallow here would hide the
+    // directive and leave the bare URL indexable from links that point at it.
+    expect(txt).not.toMatch(/Disallow: \/login/);
+    expect(txt).not.toMatch(/Disallow: \/dashboard/);
+    // Nothing public is fenced off by accident.
+    for (const path of PAGES.filter((p) => p !== "/")) expect(txt).not.toContain(`Disallow: ${path}`);
+  });
+
+  test("llms.txt gives AI search a factual summary with canonical links", async ({ request }) => {
+    const res = await request.get("/llms.txt");
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toContain("text/plain");
+    const txt = await res.text();
+    expect(txt).toMatch(/^# CAGIS/);
+    expect(txt).toContain("AGPL-3.0");
+    expect(txt).toContain(REPO);
+    for (const path of PAGES.filter((p) => p !== "/")) expect(txt).toContain(`${SITE}${path}`);
+    expect(txt).not.toMatch(/pricing|request a demo|managed hosting/i);
+    // Facts an assistant will repeat verbatim — they have to be the true ones.
+    expect(txt).toContain("Node.js 22.12+");                       // server floor (the API cannot boot below it)
+    expect(txt).not.toMatch(/single binary|get\.cagis\.ai/i);
+    // Same facts as the site (see UNBACKED in marketing-open-source.spec.ts): tool output is not rewritten
+    // before the model sees it, the server policy is authoritative online, and errors — not a missing hook —
+    // fail closed.
+    expect(txt).not.toMatch(/before the model|reversible tokenization|never loosen|only tighten the on-device|leaves the machine/i);
+    expect(txt).toMatch(/Forensics/);
+    expect(txt).toMatch(/Codex[^.\n]*shell commands only/i);
+    expect(txt).toMatch(/prompt-injection/i);
+  });
+});

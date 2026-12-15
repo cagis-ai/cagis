@@ -423,7 +423,8 @@ DROP TABLE IF EXISTS channels;
 ALTER TABLE users DROP COLUMN IF EXISTS slack_user_id, DROP COLUMN IF EXISTS telegram_chat_id, DROP COLUMN IF EXISTS teams_ref, DROP COLUMN IF EXISTS teams_link_code, DROP COLUMN IF EXISTS phone;
 ALTER TABLE orgs DROP COLUMN IF EXISTS approval_mode, DROP COLUMN IF EXISTS escalation_chain, DROP COLUMN IF EXISTS on_timeout;
 
--- Public "request a demo" submissions from the marketing site (no CRM — sales reads these from the DB).
+-- Public contact-form messages from the site (no CRM — maintainers read these from the DB). The table keeps
+-- its original name: migrations here are additive-only.
 CREATE TABLE IF NOT EXISTS demo_requests (
   id         UUID PRIMARY KEY,
   name       TEXT,

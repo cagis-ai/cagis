@@ -44,7 +44,7 @@ export default function HostedGovernancePage() {
 
       <PageNav items={navItems} />
 
-      {err && <div className="rounded-md bg-warning/10 text-amber-700 text-sm px-3 py-2">Some data needs an Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
+      {err && <div className="rounded-md bg-warning/10 text-amber-700 text-sm px-3 py-2">Some data needs a Claude Enterprise plan + the Compliance/Analytics connectors: {err}</div>}
 
       {/* Posture summary — the three numbers that describe hosted-surface coverage. */}
       <div className="grid gap-4 sm:grid-cols-3">

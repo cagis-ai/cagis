@@ -8,7 +8,10 @@ export type MenuItem = {
   href: string;
   label: string;
   min?: "member" | "admin"; // lowest role that sees it (default admin)
-  enterprise?: boolean; // hidden unless plan === enterprise
+  // Hidden unless the org's CLAUDE plan is Enterprise. Only for dashboards that read Anthropic's
+  // Enterprise-only Analytics / Compliance APIs and so have nothing to show without them. This is NOT a
+  // CAGIS tier — CAGIS has one edition; never use it to hold back a first-party feature.
+  enterprise?: boolean;
   superOnly?: boolean; // platform operator only — never tenant-configurable
   teamLead?: boolean; // shows for any team lead (me.leadsTeams), bypassing the admin floor
   children?: { href: string; label: string }[];
@@ -41,15 +44,15 @@ export const MENU_GROUPS: MenuGroup[] = [
     { key: "roi", href: "/dashboard/roi", label: "ROI & value" },
     { key: "adoption", href: "/dashboard/adoption", label: "Adoption", enterprise: true },
     { key: "routing", href: "/dashboard/routing", label: "LLM routing" },
-    { key: "budgets", href: "/dashboard/budgets", label: "LLM budgets", enterprise: true },
+    { key: "budgets", href: "/dashboard/budgets", label: "LLM budgets" },
     { key: "connectors", href: "/dashboard/connectors", label: "Connectors" },
   ] },
   { label: "Governance", items: [
     { key: "policy", href: "/dashboard/policy", label: "Policy" },
     { key: "decision-log", href: "/dashboard/audit", label: "Decision log" },
     { key: "change-history", href: "/dashboard/audit-log", label: "Change history" },
-    { key: "org-governance", href: "/dashboard/org-governance", label: "Org governance", enterprise: true },
-    { key: "compliance", href: "/dashboard/compliance", label: "Compliance", enterprise: true },
+    { key: "org-governance", href: "/dashboard/org-governance", label: "Org governance" },
+    { key: "compliance", href: "/dashboard/compliance", label: "Compliance" },
   ] },
   { label: "Organization", items: [
     { key: "people", href: "/dashboard/team", label: "People" },

@@ -17,9 +17,10 @@ node platform/services/llm-gateway/server.mjs
 # health: curl localhost:8093/healthz -> ok
 ```
 Must be reachable over HTTPS for the coding tools. Add this to the **same server block** that
-proxies `/cagis/api` (nginx longest-prefix match sends `/cagis/llm/*` here, not to the web app):
+proxies `/api` (nginx longest-prefix match sends `/llm/*` here, not to the web app). The canonical
+block is in `platform/deploy/nginx/cagis.conf`, and `sudo ./setup-nginx.sh <domain> --gateways` adds it:
 ```nginx
-location /cagis/llm {
+location /llm {
     proxy_pass http://127.0.0.1:8093/;      # trailing slash → gateway sees /v1/messages, /healthz
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -35,7 +36,7 @@ location /cagis/llm {
     proxy_send_timeout 3600s;
 }
 ```
-Then `sudo nginx -t && sudo systemctl reload nginx`. Public health path: `https://<host>/cagis/llm/healthz`.
+Then `sudo nginx -t && sudo systemctl reload nginx`. Public health path: `https://<host>/llm/healthz`.
 
 > **Two settings are load-bearing** (the rest is passthrough): **`client_max_body_size`** — without
 > it nginx rejects large prompts/context with 413 before the gateway sees them; and
@@ -43,14 +44,13 @@ Then `sudo nginx -t && sudo systemctl reload nginx`. Public health path: `https:
 > and long turns are cut at nginx's 60s default.
 
 First-time: install `cagis-llm-gateway.service` (see top of the unit file), add the block above,
-`nginx -t && reload`. After that, `deploy-staging.sh` restarts + health-checks it (local **and**
-through nginx) on every deploy.
+`nginx -t && reload`. After that, `sudo ./deploy.sh` restarts it on every deploy.
 
 ## Connect a coding tool
 Routing is keyed by the **agent token** (so policy is per-org/user) — the gateway swaps in the real
 provider key. In Claude Code / Cursor:
 ```
-ANTHROPIC_BASE_URL = https://<host>/cagis/llm
+ANTHROPIC_BASE_URL = https://<host>/llm
 ANTHROPIC_API_KEY  = <your CAGIS agent token>
 ```
 The gateway reads the token → fetches the org routing policy (`POST /v1/routing`, keys decrypted

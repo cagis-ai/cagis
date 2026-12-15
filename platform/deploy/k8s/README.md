@@ -56,8 +56,9 @@ kubectl apply -f secret.yaml
 #    nothing here is a manual step. (Opt out by deleting chain-key-bootstrap.yaml from kustomization.yaml.)
 kubectl apply -k .
 
-# 4. Create the first admin (run once).
-kubectl apply -f jobs.yaml
+# 4. Create the first admin (run once). jobs.yaml is applied outside kustomize, so point it at the image
+#    you pushed in step 1 (a bare `kubectl apply -f jobs.yaml` runs the unresolvable `cagis:stack` ref).
+sed 's|image: cagis:stack|image: <registry>/cagis:<tag>|' jobs.yaml | kubectl apply -f -
 kubectl -n cagis wait --for=condition=complete job/cagis-seed --timeout=120s
 kubectl -n cagis logs job/cagis-seed        # prints the org/username (+ password if you didn't set one)
 

@@ -11,7 +11,7 @@ wires Claude Code (terminal **and** desktop) plus Codex, verifies your token, an
 laptop — nothing to hand-edit:
 
 ```bash
-curl -fsSL https://get.cagis.ai | sh -s -- --token cagis_xxxxxxxx
+curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-cagis-host>/api --token cagis_xxxxxxxx
 ```
 
 Add `--no-codex` if you don't use Codex. Then **restart Claude Code**. That's it — skip to step 4 to
@@ -43,7 +43,7 @@ It:
 | Value | What to enter |
 |-------|---------------|
 | **CAGIS agent token** | Dashboard → **My Agent → Generate token** (starts `cagis_…`) |
-| **CAGIS server URL** | Your org's URL (e.g. `https://…/cagis/api`) — usually pre-filled |
+| **CAGIS server URL** | Your own CAGIS server's API URL (e.g. `https://<your-cagis-host>/api`) |
 
 > **Why not just the plugin?** Plugin-provided hooks run in the Claude Code **CLI** but **not** in the **desktop** app — only `~/.claude/settings.json` hooks do. `cagis install` writes them there, so approval + DLP work in **both**. It's idempotent — re-run it after any plugin update.
 >
@@ -70,7 +70,7 @@ gateway** — a proxy in front of the model provider that meters token usage and
 Code's model API at the gateway:
 
 ```
-export ANTHROPIC_BASE_URL="https://your-org/cagis/llm"
+export ANTHROPIC_BASE_URL="https://<your-cagis-host>/llm"
 export ANTHROPIC_API_KEY="cagis_xxx"     # your CAGIS agent token — the SAME one from step 1
 ```
 

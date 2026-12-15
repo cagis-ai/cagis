@@ -56,7 +56,7 @@ export class ConnectorsService {
     if (!TYPES[type]) throw new BadRequestException("unsupported connector type");
     if (ENTERPRISE_TYPES.has(type)) {
       const org = await this.orgs.findByPk(orgId);
-      if (org?.plan !== "enterprise") throw new BadRequestException("This connector requires a Claude Enterprise plan. Set the tenant plan to Enterprise (Team page) once your org is upgraded.");
+      if (org?.plan !== "enterprise") throw new BadRequestException("This connector reads an Anthropic API that only Claude Enterprise orgs have. If your org is on Claude Enterprise, set it under People → Claude plan in the dashboard, then add the connector again.");
     }
     const apiKey = String(body?.apiKey || "").trim();
     if (!apiKey) throw new BadRequestException("apiKey required");

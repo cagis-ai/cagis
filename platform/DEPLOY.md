@@ -23,12 +23,12 @@ sudo platform/deploy/systemd/install-systemd.sh   # run api+web as systemd servi
 # Front door: nginx + Let's Encrypt TLS for your domain, and set the public-URL env. Point the domain's
 # DNS at this server FIRST (certbot validates over HTTP). Then rebuild the web (NEXT_PUBLIC_API_URL is
 # baked in at build time) and restart:
-sudo ./setup-nginx.sh cagis.ai --email=you@cagis.ai   # add --www / --gateways as needed; --help for all
+sudo ./setup-nginx.sh <your-domain> --email=you@<your-domain>   # add --www / --gateways as needed; --help for all
 # rebuild the web from platform/ (that's where the npm workspaces live), then restart:
 (cd platform && npm run build --workspace @cagis/web) && sudo systemctl restart cagis-web cagis-api
 
 sudo ./setup-logs.sh                     # cap the systemd journal + rotate logs (recommended on a small disk)
-curl -s https://cagis.ai/api/healthz     # {"ok":true,...}
+curl -s https://<your-domain>/api/healthz     # {"ok":true,...}
 
 # Super-admin login (CAGIS_SUPERADMIN=1, on by default) is created once and PRINTED on every restart:
 journalctl -u cagis-api | grep -A6 'SUPER ADMIN' | tail -8    # or read apps/api/.superadmin.json (chmod 600)
@@ -47,11 +47,11 @@ re-owns it to the `cagis` service account for runtime.)
 config it generates + a fully manual alternative. Point agents at the host (§8). Other lifecycle commands:
 `./db-init.sh` (re-create role/db + migrate), `./seed.sh --demo` (demo tenant), `./stop.sh`, and
 `./start.sh --gateways` (also run the MCP/LLM gateways). Prefer **containers** or **Kubernetes**? See the
-callout under *What runs where* and `platform/deploy/k8s/`. Migrating an **existing** database instead of a
-fresh one? Skip provisioning the DB and follow *§1 Restore the database* below.
+callout under *What runs where* and `platform/deploy/k8s/`. Moving an **existing** CAGIS database to this
+server instead of starting fresh? Follow *§1 Move an existing database* below before `./setup.sh`.
 
-> **Note:** the manual steps (§1–§8) remain the reference for a **dump-restore** migration and for
-> understanding exactly what the scripts automate — they assume **PostgreSQL 16 is already installed**.
+> **Note:** the manual steps (§0–§8) show exactly what the scripts automate, for anyone who wants to do it
+> by hand — they assume **PostgreSQL 16 is already installed**.
 
 ## What runs where
 
@@ -64,8 +64,9 @@ fresh one? Skip provisioning the DB and follow *§1 Restore the database* below.
 | LLM gateway (optional) | `8093` | all | Model proxy + metering/routing — `services/llm-gateway/README.md` |
 
 The API has `synchronize:false` in production — it never creates or alters tables. **The schema comes
-entirely from the database dump below** (or, on a fresh DB, run the API once with `DB_SYNC=1` to
-bootstrap it, then apply `deploy/migrate.sql` for later additive columns).
+from `deploy/migrate.sql`** (idempotent `CREATE … IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`), which
+`db-init.sh`, `start.sh` and `deploy.sh` apply on the way up; `DB_SYNC=1` is a fresh-database convenience
+for Compose only.
 
 > **Prefer containers?** `docker compose -f docker-compose.stack.yml up --build` runs this whole stack
 > (all four services + nginx + Postgres) from one image — see the README's "Run the whole platform with
@@ -172,31 +173,32 @@ sudo /srv/CAGIS/platform/deploy/deploy-staging.sh
 
 It pulls, runs `deploy/migrate.sql` (idempotent column adds), `npm install`, builds the API +
 web (with `BASE_PATH=/cagis`), re-owns files to `cagis`, restarts both services, and
-health-checks. Channel flags + secrets live in `apps/api/.env` (see `apps/api/.env.example`) and
-the dashboard — not the script. **First-time** setup (DB restore, systemd, nginx + the
-`proxy_read_timeout 600s` long-poll fix, channel credentials) is the rest of this doc.
+health-checks. Secrets live in `apps/api/.env` (see `apps/api/.env.example`) — not the script.
+**First-time** setup (database, systemd, nginx + the per-location `proxy_read_timeout`) is the rest of
+this doc.
 
 ---
 
 ## 0. Prerequisites on the server
 
-- **Node 20.6+** (uses `node --env-file`; Node 22 LTS recommended). The repo runs TypeScript
+- **Node 22.12+** (Node 22 LTS; the API will not start on older releases). The repo runs TypeScript
   via `tsc` build — no special runtime.
 - **PostgreSQL 16** (present already).
 - `git`, plus `nginx` + `certbot` if you want TLS (recommended).
 
 ---
 
-## 1. Restore the database
+## 1. Create the database (or move an existing one)
 
-Copy the dump to the server **securely** (it contains secrets — see the warning at the bottom):
+**Fresh install:** `./db-init.sh` creates the role and database and applies `deploy/migrate.sql`
+(`./setup.sh` runs it for you). By hand, create the role + database below and apply
+`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f platform/deploy/migrate.sql`.
 
-```bash
-scp ~/cagis-deploy/cagis-db-20260617.sql  user@server:/tmp/
-```
-
-Create a database + role, then load the dump. The dump is `--no-owner --no-privileges`, so it
-adapts to whatever role you load it as — pick any name, just match it in `DATABASE_URL` later.
+**Moving an existing CAGIS install:** take a dump on the old server
+(`pg_dump "$DATABASE_URL" --no-owner --no-privileges > cagis.sql`), copy it over **securely** (it
+contains password and token hashes — see the warning at the bottom), and load it into the new database.
+A `--no-owner --no-privileges` dump adapts to whatever role you load it as — pick any name, just match it
+in `DATABASE_URL` later. Then apply `migrate.sql` to bring the schema up to date.
 
 ```bash
 sudo -u postgres psql <<'SQL'
@@ -204,15 +206,12 @@ CREATE ROLE cagis WITH LOGIN PASSWORD 'CHANGE-ME-strong-password';
 CREATE DATABASE cagis OWNER cagis;
 SQL
 
-# load schema + data into the fresh DB
-psql "postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis" < /tmp/cagis-db-20260617.sql
+# moving an existing install only: load schema + data from your dump
+psql "postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis" < /tmp/cagis.sql
 ```
 
-> **Start with a clean audit?** The dump carries the existing audit history (incl. test rows).
-> Either load `cagis-db-20260617-clean.sql` instead (same data, no `approvals` rows), or run
-> `TRUNCATE approvals;` after loading. The `approvals` table is the governance-decision **audit
-> log** (native-prompt outcomes) — truncating it only clears history. Tenants, users, and policy
-> are unaffected.
+> **Keep the audit history.** The `approvals` table is the hash-chained governance-decision audit log;
+> deleting rows from it is exactly what audit-chain verification is built to detect, so carry it over whole.
 
 Then delete the dump from `/tmp` once loaded.
 
@@ -235,9 +234,10 @@ Create `/srv/CAGIS/platform/apps/api/.env`:
 ```ini
 DATABASE_URL=postgresql://cagis:CHANGE-ME-strong-password@127.0.0.1:5432/cagis
 API_PORT=8091
-# Generate fresh: openssl rand -hex 32
-# (changing this just forces everyone to log in again — passwords/tokens still work)
-# SESSION_SECRET signs sessions + is the AES key for connector/provider secrets at rest.
+# Generate ONCE: openssl rand -hex 32 — and keep it stable.
+# SESSION_SECRET signs sessions AND is the AES key for connector/provider secrets at rest. Changing it
+# logs everyone out, makes every stored connector/provider secret undecryptable (re-enter them), and — if
+# CAGIS_CHAIN_KEY is unset — breaks audit-chain verification. Passwords and agent tokens still work.
 SESSION_SECRET=PASTE-A-LONG-RANDOM-HEX
 
 # Shared secret between the API and the optional gateways (prove "I am the gateway" on /v1/routing,
@@ -417,7 +417,7 @@ server {
 }
 ```
 
-(If you run the LLM / MCP gateways, add their `/cagis/llm` and `/cagis/mcp` locations from
+(If you run the LLM / MCP gateways, add their `/llm` and `/mcp` locations from
 [`platform/deploy/nginx/cagis.conf`](deploy/nginx/cagis.conf) — the LLM one **needs** the long
 streaming timeout + `client_max_body_size`.)
 
@@ -435,12 +435,10 @@ sudo certbot --nginx -d api.your-domain.com -d app.your-domain.com
 curl https://api.your-domain.com/healthz          # → 200
 ```
 
-Open `https://app.your-domain.com` and log in. **Existing accounts carried over** from the dump
-(passwords are hashed and still valid):
-
-- `superadmin` — platform owner
-- `dinesh` — AstroLabs tenant admin
-- `astrolabs_admin` — AstroLabs tenant admin
+Open `https://app.your-domain.com` and log in. If you moved an existing database, **existing accounts
+carry over** (passwords are hashed and still valid). On a fresh database, the platform super-admin
+login is printed to the API journal on every start
+(`journalctl -u cagis-api | grep -A6 'SUPER ADMIN' | tail -8`, or read `apps/api/.superadmin.json`).
 
 Open **Audit** to confirm the dashboard talks to the API.
 
@@ -454,10 +452,10 @@ On each developer machine, edit `~/.cagis/config.json`:
 { "token": "<unchanged — the agent tokens carried over>", "apiBase": "https://api.your-domain.com" }
 ```
 
-Agent tokens survive the dump (`users.api_token_hash` is included), so existing tokens keep
-working — just repoint `apiBase`. Or rotate tokens from **My Agent** in the dashboard.
+If you moved an existing database, agent tokens survive the dump (`users.api_token_hash` is included),
+so existing tokens keep working — just repoint `apiBase`. Otherwise generate tokens under **My Agent**.
 
-### One-command endpoint install (private repo, public runtime)
+### One-command endpoint install (served by your own server)
 
 Developers don't hand-edit anything — the web app serves `install.sh` at your host root, and it
 does the whole setup in one run (prompts for URL + token, wires Claude Code + Codex, verifies):
@@ -468,14 +466,14 @@ curl -fsSL https://your-domain.com/install.sh | sh
 
 Non-interactive (MDM / paste): `… | sh -s -- --url https://your-domain.com/api --token cagis_…`.
 
-**The repo stays private — only the runtime is public.** `install.sh` fetches the `cagis` runtime
-from **your own server**, not GitHub: it derives the download base from `--url` as
+**The runtime comes from your own server, not GitHub.** `install.sh` fetches the `cagis` runtime
+from **your own server**: it derives the download base from `--url` as
 `<url>/downloads`, and the API serves a **version-matched** Node bundle (`cagis-cli.tar.gz`) there,
 prebuilt by the Dockerfile from the shipped `plugin/` (identical recipe to the release's `bundle`
-job). So a bare `curl … | sh` works with the GitHub repo — and its Releases — fully private.
+job). So a bare `curl … | sh` works on an air-gapped network, or from a fork with no published Releases.
 
 - The `--url` you pass **must include `/api`** (that's how the installer locates `/downloads`). The
-  interactive prompt now **requires** a URL — there's no server default when the repo is private.
+  interactive prompt **requires** a URL — a self-hosted server has no default to fall back on.
 - The bundle is built with the same recipe as the release's `bundle` job. It isn't byte-identical to a
   GitHub-released one (different tar/gzip embed different mtimes), but that's fine — `install.sh` only
   ever checks a tarball against the `.sha256` served from the **same** source.
@@ -591,20 +589,19 @@ curl -s https://host/cagis/api/healthz                                 # {"ok":t
 
 ---
 
-## ⚠️ The dump contains secrets
+## ⚠️ A database dump contains secrets
 
-`cagis-db-20260617.sql` includes password and agent-token **hashes**. Treat it like a credential:
+A dump of a CAGIS database includes password and agent-token **hashes**, and connector secrets encrypted
+with your `SESSION_SECRET`. Treat it like a credential:
 
-- transfer over `scp`/`ssh` only — never email, Slack, or `git`
+- transfer over `scp`/`ssh` only — never email, chat, or `git`
 - delete it from `/tmp` (and anywhere else) once loaded
-- it lives in `~/cagis-deploy/` on your machine, **outside** the repo (the repo's `.gitignore`
-  also excludes `*.sql` dumps)
+- keep it **outside** the repo (the repo's `.gitignore` also excludes `*.sql` dumps)
 
-To take a fresh dump later (version-matched, portable):
+To take a dump (version-matched, portable):
 
 ```bash
-docker exec cagis-db pg_dump -U cagis -d cagis --no-owner --no-privileges \
-  > ~/cagis-deploy/cagis-db-$(date +%Y%m%d).sql
+pg_dump "$DATABASE_URL" --no-owner --no-privileges > ~/cagis-db-$(date +%Y%m%d).sql
 ```
 
 ---

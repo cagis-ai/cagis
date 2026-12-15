@@ -16,7 +16,7 @@ By contributing you agree your contributions are licensed under the project's li
 
 ## Getting set up
 
-Prereqs: **Node ≥ 22.6**, **npm**, and **Docker** (or a reachable **Postgres 14+**).
+Prereqs: **Node ≥ 22.12**, **npm**, and **Docker** (or a reachable **Postgres 14+**).
 
 ```bash
 git clone https://github.com/cagis-ai/cagis.git && cd cagis

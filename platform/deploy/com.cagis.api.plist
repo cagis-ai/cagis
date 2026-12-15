@@ -10,11 +10,6 @@
     <string>--env-file=.env</string>
     <string>dist/main.js</string>
   </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <!-- Cutover: turn on Slack button delivery (lean broker must be stopped first). -->
-    <key>ENABLE_SLACK_DELIVERY</key><string>1</string>
-  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>

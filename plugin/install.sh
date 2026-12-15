@@ -28,10 +28,10 @@ URL=""
 WANT_CODEX=1
 DRY_RUN=0
 # Where the `cagis` runtime is fetched from. Precedence (resolved below, after we know --url):
-#   1. CAGIS_RELEASE_BASE, if you set it (a mirror/CDN, e.g. a future get.cagis.ai) — always wins.
+#   1. CAGIS_RELEASE_BASE, if you set it (a mirror/CDN you run) — always wins.
 #   2. else, when you pass --url, YOUR OWN server: <url>/downloads. It serves a version-matched Node
-#      bundle (cagis-cli.tar.gz), so the repo stays PRIVATE and only the runtime bundle is public.
-#   3. else the GitHub Release's latest/download — which only works if that release is public.
+#      bundle (cagis-cli.tar.gz), so an install never depends on GitHub being reachable.
+#   3. else the GitHub Release's latest/download — which only works if a release has been published.
 RELEASE_BASE="${CAGIS_RELEASE_BASE:-https://github.com/cagis-ai/cagis/releases/latest/download}"
 
 die() { printf 'cagis-install: %s\n' "$1" >&2; exit 1; }
@@ -49,7 +49,7 @@ Wires Claude Code (CLI + desktop) and OpenAI Codex through CAGIS, sets + verifie
 and registers this endpoint. Idempotent. With no --token/--url it PROMPTS for them (needs a terminal).
 
   --token <t>          your CAGIS agent token (Dashboard → My Agent → Generate token)
-  --url <u>            your org's server URL, e.g. https://<host>/api (default: the pilot server)
+  --url <u>            your CAGIS server URL, e.g. https://<host>/api (required; prompted for in a terminal)
   --no-codex           don't wire OpenAI Codex
   --dry-run            print the plan; download nothing, change nothing
   -h, --help           this help
@@ -105,7 +105,7 @@ fi
 
 # Resolve the runtime source (see RELEASE_BASE note above). If you didn't set CAGIS_RELEASE_BASE, fetch
 # the `cagis` runtime from YOUR server — the same host as --url, which serves a version-matched bundle
-# at /downloads — so the private repo is never touched. Strip any ?query/#fragment and a trailing slash.
+# at /downloads — so GitHub is never contacted. Strip any ?query/#fragment and a trailing slash.
 if [ -z "${CAGIS_RELEASE_BASE:-}" ] && [ -n "$URL" ]; then
   case "$URL" in
     http://*|https://*)
@@ -209,7 +209,7 @@ dry_plan() {
   say "cagis-install plan (dry run — nothing downloaded, nothing changed)"
   say "  runtime : $_desc"
   say "  codex   : $([ "$WANT_CODEX" = 1 ] && echo 'wire (--codex)' || echo 'skip (--no-codex)')"
-  say "  url     : ${URL:-(server default)}"
+  say "  url     : ${URL:-(not set - pass --url)}"
   if [ -n "$TOKEN" ]; then say "  token   : $(printf '%s' "$TOKEN" | cut -c1-8)… (passed via CAGIS_INSTALL_TOKEN env, not argv)"
   else say "  token   : (none — provide --token)"; fi
 }

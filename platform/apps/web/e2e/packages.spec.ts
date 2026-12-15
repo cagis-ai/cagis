@@ -45,7 +45,7 @@ test.describe("super-admin packages", () => {
     await page.goto("/dashboard/packages");
     await page.getByRole("button", { name: /New package/ }).click();
     await expect(page.getByRole("heading", { name: "New package" })).toBeVisible();
-    await page.getByPlaceholder("e.g. Starter").fill("Pro");
+    await page.getByPlaceholder("e.g. Standard").fill("Pro");
     await page.getByRole("button", { name: "Create package" }).click();
     await expect.poll(() => created.hit).toBe(true); // POST /packages fired
     await expect(page.getByRole("heading", { name: "New package" })).toHaveCount(0); // dialog closed

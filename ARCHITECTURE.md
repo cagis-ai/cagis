@@ -6,7 +6,7 @@ CAGIS is an org-level **control plane for AI coding agents** — it gives a CISO
 visibility into, and control over, what agents (Claude Code first) do on employee
 endpoints: human **approval-gating** of risky tool calls, PII/secret **detection with
 tokenization**, an **audit** trail, org-wide **policy** pushed to every endpoint, and an
-**inventory** of the AI assets running across the fleet. AstroLabs is the first pilot tenant.
+**inventory** of the AI assets running across the fleet.
 
 Two pillars:
 

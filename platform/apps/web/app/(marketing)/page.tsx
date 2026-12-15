@@ -3,21 +3,33 @@ import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } from "@/components/marketing/sections";
 import { DemoVideo } from "@/components/marketing/demo-video";
 import { CommandBlock } from "@/components/marketing/command-block";
+import { JsonLd } from "@/components/marketing/json-ld";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
-  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server,
+  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server, UsersRound,
 } from "lucide-react";
 import { Github } from "@/components/brand/github-icon";
+import { pageMetadata } from "@/lib/seo";
+import { demoVideoLd } from "@/lib/structured-data";
+import { REPO, REPO_URL, SITE_DESCRIPTION } from "@/lib/site";
 
-export const metadata: Metadata = {
-  title: "AI security, governance & cost control for AI agents",
-  description:
-    "CAGIS.ai governs AI coding agents on-device — behavioral threat detection, PII/secret DLP, native approval policy, fleet governance, and AI cost control. Guardrails for AI agents.",
-  alternates: { canonical: "/" },
-};
+export const metadata: Metadata = pageMetadata({
+  title: "Open-source AI coding agent security & governance",
+  description: SITE_DESCRIPTION,
+  path: "/",
+  keywords: [
+    "open source AI agent security", "AI coding agent governance", "Claude Code guardrails",
+    "AI agent threat detection", "secret DLP for AI agents", "AI agent approval policy",
+  ],
+});
+
+// What to run after cloning. setup.sh runs as your own user — only provision.sh (bare servers) needs root —
+// and only installs + builds; `start.sh --prod` is what serves a production build (bare `./start.sh` is the
+// Next dev server).
+const SELF_HOST_CMD = `git clone ${REPO_URL} && cd cagis && ./setup.sh && ./start.sh --prod`;
 
 const PILLARS = [
-  { k: "C", word: "Cost", desc: "Per-agent token & spend metering, budgets, and optimization." },
+  { k: "C", word: "Cost", desc: "Token & spend metering, budgets via the optional LLM gateway, and optimization." },
   { k: "A", word: "Agent", desc: "Govern Claude Code, Codex, and hosted AI surfaces." },
   { k: "G", word: "Governance", desc: "Native approval policy — allow, ask, or deny — fully audited." },
   { k: "I", word: "Intelligence", desc: "Threat detection, DLP, and inventory without the friction." },
@@ -28,36 +40,41 @@ const CAPS = [
   { icon: Radar, title: "Behavioral threat detection", body: "A 60-rule catalog across recon, execution, credential access, defense-evasion, C2, lateral movement, and supply-chain — enforced on-device, even offline." },
   { icon: GitBranch, title: "Multi-step chain detection", body: "Correlates a session's actions to catch attacks that span calls: read a secret → exfiltrate it, disable defenses → egress, steal creds → move laterally." },
   { icon: Fingerprint, title: "Shell-AST de-obfuscation", body: "A linear POSIX tokenizer resolves quoting, ${IFS}, comments and metacharacter tricks, so evasions can't hide a dangerous action." },
-  { icon: Eye, title: "PII & secret DLP", body: "Secrets are swapped for reversible vault tokens before the model, your logs, or the wire ever see them — only detector metadata leaves the machine." },
-  { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt. No custom dialogs. The gate fails closed — a crashed hook never means allow." },
-  { icon: Wallet, title: "Cost & inventory", body: "Per-agent spend, budgets, adoption analytics, and a fleet-wide inventory of the AI assets on every endpoint." },
-  { icon: Gauge, title: "Session quality & AI judge", body: "Score every agent session from your own governance signals — plus an opt-in, privacy-preserving AI judge (Jev / TypeSafe) that grades the work against a rubric, with secrets and PII tokenized before anything leaves the machine." },
+  { icon: Eye, title: "PII & secret DLP", body: "A secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported to your server, and what it stores is redacted and encrypted." },
+  { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt. No custom dialogs. An error inside the gate fails closed and denies." },
+  { icon: Wallet, title: "Cost & inventory", body: "Token usage per user and team, spend and budgets through the optional LLM gateway, adoption analytics, and a fleet-wide inventory of the AI assets on every endpoint." },
+  { icon: Gauge, title: "Session quality & AI judge", body: "Score every agent session from your own governance signals — plus an opt-in, privacy-preserving AI judge (Jev / TypeSafe) that grades the work against a rubric, with secrets and PII tokenized before anything leaves your server." },
   { icon: TrendingUp, title: "ROI & value", body: "Turn governance data into the value delivered: risky actions blocked, sensitive data caught, session health and its trend — plus a directional estimate of the hours saved." },
 ];
 
 export default function Home() {
   return (
     <>
+      <JsonLd data={demoVideoLd()} />
       {/* Hero */}
       <section className="relative overflow-hidden border-b border-border/60">
         <div className="pointer-events-none absolute inset-0 bg-brand-gradient opacity-[0.05]" />
         <div className="pointer-events-none absolute -top-44 left-1/2 h-[36rem] w-[36rem] -translate-x-1/2 rounded-full bg-brand-gradient opacity-20 blur-[130px]" />
         <div className="relative mx-auto max-w-6xl px-6 py-20 text-center sm:py-28">
-          <div className="mx-auto mb-6 inline-flex"><Pill tone="success"><span className="h-1.5 w-1.5 rounded-full bg-success" /> AI security · governance · cost — for AI agents</Pill></div>
+          <div className="mx-auto mb-6 inline-flex"><Pill tone="success"><span className="h-1.5 w-1.5 rounded-full bg-success" /> Open source · AGPL-3.0 · self-hosted</Pill></div>
           <h1 className="mx-auto max-w-4xl font-display text-5xl font-extrabold leading-[1.03] tracking-tight text-balance sm:text-6xl">
-            Govern <span className="text-brand-gradient">every move</span> your AI agents make.
+            Govern <span className="text-brand-gradient">every move</span> your AI coding agents make.
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS.ai is the enterprise control plane for AI coding agents. Every risky action is evaluated
-            on the endpoint against your policy, secrets are tokenized before they leak, and every decision
-            is audited — where AI intelligence meets governance, security, and cost control.
+            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex. Every
+            risky action is evaluated on the endpoint against your policy, secrets are tokenized before
+            they leak, and every decision is audited — security, governance, and cost control you run on
+            your own infrastructure, with every feature included.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
-            <Link href="/contact" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">
-              Request a demo <ArrowRight className="h-4 w-4" />
+            <Link href="/open-source#self-host" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">
+              Self-host for free <ArrowRight className="h-4 w-4" />
             </Link>
-            <Link href="/how-it-works" className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-6 py-3 text-sm font-semibold shadow-card transition-colors hover:bg-muted">
-              See how it works
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-6 py-3 text-sm font-semibold shadow-card transition-colors hover:bg-muted">
+              <Github className="h-4 w-4" /> View on GitHub
+            </a>
+            <Link href="/how-it-works" className="inline-flex items-center gap-1.5 px-3 py-3 text-sm font-semibold text-primary hover:underline">
+              See how it works <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
           <div className="mx-auto mt-14 flex max-w-3xl flex-wrap items-center justify-center gap-3 text-sm">
@@ -131,7 +148,7 @@ export default function Home() {
         <div className="mx-auto max-w-2xl text-center">
           <Eyebrow className="justify-center">Capabilities</Eyebrow>
           <Heading className="mt-4">Containment, not restriction</Heading>
-          <Lead className="mt-3">Enterprise guardrails that keep agents fast and useful — while making sure they can't read a secret, wipe a disk, or exfiltrate data without you knowing.</Lead>
+          <Lead className="mt-3">Guardrails that keep agents fast and useful — while making sure they can't read a secret, wipe a disk, or exfiltrate data without you knowing. All of it ships in the open-source release.</Lead>
         </div>
         <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {CAPS.map((c) => <FeatureCard key={c.title} icon={c.icon} title={c.title}>{c.body}</FeatureCard>)}
@@ -145,18 +162,18 @@ export default function Home() {
       <section className="border-y border-border bg-muted/40">
         <Section>
           <div className="mx-auto max-w-2xl text-center">
-            <Eyebrow className="justify-center">Outcomes, not seats</Eyebrow>
-            <Heading className="mt-4">Priced on the risk you remove</Heading>
-            <Lead className="mt-3">CAGIS surfaces the value it delivers — leaks prevented, incidents caught, spend saved, and the quality and ROI of the work — and prices on the protection you get, not the number of people who log in.</Lead>
+            <Eyebrow className="justify-center">Outcomes you can measure</Eyebrow>
+            <Heading className="mt-4">See the risk you remove</Heading>
+            <Lead className="mt-3">CAGIS surfaces the value it delivers — leaks prevented, incidents caught, spend saved, and the quality and ROI of the work — on your own dashboard, computed from your own data.</Lead>
           </div>
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat value="100%" label="Actions governed" sub="every tool call, on-device" />
-            <Stat value="0" label="Secrets to the model" sub="tokenized before they leak" />
+            <Stat value="100%" label="Gated actions evaluated" sub="on-device, before they run" />
+            <Stat value="0" label="Vendor clouds" sub="endpoints report only to your server" />
             <Stat value="60+" label="Threat rules" sub="+ multi-step chains" />
-            <Stat value="1" label="Command to deploy" sub="Node-free, offline-capable" />
+            <Stat value="1" label="Command to deploy" sub="dependency-free, offline-capable" />
           </div>
           <div className="mt-8 text-center">
-            <Link href="/pricing" className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">See outcome-driven pricing <ArrowRight className="h-4 w-4" /></Link>
+            <Link href="/features#quality" className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">See the quality &amp; ROI view <ArrowRight className="h-4 w-4" /></Link>
           </div>
         </Section>
       </section>
@@ -173,17 +190,17 @@ export default function Home() {
                 <Pill tone="primary"><Terminal className="h-3.5 w-3.5" /> Claude Code</Pill>
                 <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Codex</Pill>
                 <Pill tone="primary"><Network className="h-3.5 w-3.5" /> Hosted surfaces</Pill>
-                <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dep binary</Pill>
+                <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dependency gate</Pill>
               </div>
             </div>
             <div>
               <CommandBlock
                 lines={[
-                  "# one command — installs the gate, wires Claude Code + Codex,",
-                  "# then asks for your server URL + agent token, and verifies.",
-                  "curl -fsSL https://get.cagis.ai/install.sh | sh",
+                  "# one command, served by your own CAGIS server — installs the gate,",
+                  "# wires Claude Code + Codex, asks for your server URL + agent token, verifies.",
+                  "curl -fsSL https://<your-cagis-host>/install.sh | sh",
                 ]}
-                copyText={"curl -fsSL https://get.cagis.ai/install.sh | sh"}
+                copyText={"curl -fsSL https://<your-cagis-host>/install.sh | sh"}
               />
               <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
                 <span className="font-medium text-foreground">Where the URL + token go:</span> the installer <b className="text-foreground">prompts</b> for your CAGIS
@@ -195,7 +212,7 @@ export default function Home() {
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                 Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add cagis-ai/cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.
               </p>
-              <div className="mt-3 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed — Node-free, offline-capable</div>
+              <div className="mt-3 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed — dependency-free, offline-capable</div>
             </div>
           </div>
         </div>
@@ -206,18 +223,18 @@ export default function Home() {
         <Section>
           <div className="mx-auto max-w-2xl text-center">
             <Eyebrow className="justify-center">Open source</Eyebrow>
-            <Heading className="mt-4">Own it. Self-host it. Or let us run it.</Heading>
+            <Heading className="mt-4">Own it. Self-host it. Shape it.</Heading>
             <Lead className="mt-3">
               CAGIS is open source under AGPL-3.0 — read every line, run it in your own environment with full
-              control of your data, and never get locked in. Prefer not to operate it yourself? We offer
-              managed hosting and enterprise support.
+              control of your data, and never get locked in. One edition, every feature: no license fee, no
+              seat cap, nothing held back.
             </Lead>
           </div>
           <div className="mt-10 grid gap-5 sm:grid-cols-3">
             {[
               { icon: Scale, t: "AGPL-3.0 licensed", d: "A security tool you can audit end to end — no black boxes. Fork it, extend it, verify exactly what runs on your endpoints." },
-              { icon: Server, t: "Self-host in one command", d: "Clone the repo and run it on your own infra (shell/systemd, Docker Compose, or Kubernetes). Your data never leaves your environment." },
-              { icon: ShieldCheck, t: "Managed hosting + support", d: "Want it run for you, with SLAs and onboarding? We offer a managed service and enterprise support — reach out any time." },
+              { icon: Server, t: "Self-host your way", d: "Clone the repo and run it on your own infra — a single host with systemd, Docker Compose, or Kubernetes. Your data never leaves your environment." },
+              { icon: UsersRound, t: "Built in the open", d: "Questions, bug reports, and pull requests are welcome on GitHub. The roadmap is shaped by the people who run it." },
             ].map((x) => (
               <div key={x.t} className="rounded-xl border border-border bg-card p-6 shadow-card">
                 <div className="grid h-11 w-11 place-items-center rounded-lg bg-primary/10 text-primary"><x.icon className="h-5 w-5" /></div>
@@ -228,16 +245,16 @@ export default function Home() {
           </div>
           <div className="mt-8 flex flex-col items-center gap-4">
             <div className="w-full max-w-xl rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
-              <div className="text-xs text-sidebar-muted"># self-host — clone, configure, run</div>
-              <div className="mt-2 break-all">git clone https://github.com/cagis-ai/cagis &amp;&amp; cd cagis &amp;&amp; sudo ./setup.sh</div>
+              <div className="text-xs text-sidebar-muted"># self-host — clone, set up, run</div>
+              <div className="mt-2 break-all">{SELF_HOST_CMD}</div>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-3">
-              <a href="https://github.com/cagis-ai/cagis" target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-6 py-3 text-sm font-semibold shadow-card transition-colors hover:bg-muted">
-                <Github className="h-4 w-4" /> View the code on GitHub
-              </a>
-              <Link href="/contact" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card transition-transform hover:-translate-y-0.5">
-                Talk about managed + support <ArrowRight className="h-4 w-4" />
+              <Link href="/open-source#self-host" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card transition-transform hover:-translate-y-0.5">
+                Read the self-hosting steps <ArrowRight className="h-4 w-4" />
               </Link>
+              <a href={REPO.discussions} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-6 py-3 text-sm font-semibold shadow-card transition-colors hover:bg-muted">
+                <Github className="h-4 w-4" /> Join the discussion
+              </a>
             </div>
           </div>
         </Section>
@@ -245,7 +262,7 @@ export default function Home() {
 
       <CTABand
         title="Bring your AI agents under control."
-        body="See CAGIS.ai govern a live agent — threat detection, DLP, and approval policy — in a 20-minute walkthrough. Or clone it and self-host today."
+        body="Clone the repo, run the setup scripts, and put threat detection, DLP, and approval policy in front of your first agent today — free and open source."
       />
     </>
   );
