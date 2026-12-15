@@ -209,7 +209,7 @@ db_init() {
 
 # --- seeding ---
 seed_admin() {
-  need node || die "node is required to seed (install Node >= 22.6)"
+  need node || die "node is required to seed (install Node >= 22.12)"
   say "Seeding first org + admin (idempotent; password printed once on creation)"
   DATABASE_URL="$(database_url)" node "$SEED_ADMIN_SCRIPT"
 }
@@ -217,7 +217,7 @@ seed_admin() {
 # and the SAME chain key the API uses (CAGIS_CHAIN_KEY, falling back to SESSION_SECRET) — both read from
 # the API .env. DEMO_RESEED=1 / DEMO_ADMIN_PASSWORD are honored via the inherited environment.
 seed_demo() {
-  need node || die "node is required to seed (install Node >= 22.6)"
+  need node || die "node is required to seed (install Node >= 22.12)"
   [ -f "$API_DIR/dist/common/chain.js" ] || die "demo seed needs the API built (missing $API_DIR/dist/common/chain.js). Run: npm --workspace @cagis/api run build  (or ./setup.sh), then retry."
   local ck ss; ck="$(env_val "$API_ENV" CAGIS_CHAIN_KEY)"; ss="$(env_val "$API_ENV" SESSION_SECRET)"
   say "Seeding demo tenant 'Demo Corp' (idempotent by slug; DEMO_RESEED=1 to rebuild)"

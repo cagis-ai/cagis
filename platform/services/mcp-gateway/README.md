@@ -66,9 +66,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now cagis-mcp-gateway
 curl -fsS http://127.0.0.1:8092/healthz   # -> ok
 ```
 
-**2) nginx location** (add to the same server block that proxies `/cagis/api`), then `sudo nginx -t && sudo systemctl reload nginx`:
+**2) nginx location** (add to the same server block that proxies `/api` — or let `sudo ./setup-nginx.sh <domain> --gateways` add it; canonical block in `platform/deploy/nginx/cagis.conf`), then `sudo nginx -t && sudo systemctl reload nginx`:
 ```nginx
-location /cagis/mcp {
+location /mcp {
     proxy_pass http://127.0.0.1:8092/;     # trailing slash → gateway sees "/"
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -78,7 +78,7 @@ location /cagis/mcp {
     proxy_buffering off;                    # for future SSE streaming
 }
 ```
-The connector URL employees add in claude.ai/Cowork is then `https://<host>/cagis/mcp`
+The connector URL employees add in claude.ai/Cowork is then `https://<host>/mcp`
 (shown on the dashboard **My Agent** page).
 
 ### Decision handling (bounded by the ~60s claude.ai / ~4min Cowork tool-call timeout)

@@ -40,15 +40,20 @@ test.describe("inventory MCP scope", () => {
   test("the MCP scope filter narrows the Assets table to one scope", async ({ page }) => {
     await signIn(page);
     await page.goto("/dashboard/inventory");
-    await expect(page.getByRole("cell", { name: "ticketing", exact: true })).toBeVisible();
-    await expect(page.getByRole("cell", { name: "gh-user", exact: true })).toBeVisible();
+    // Locate assets by ROW, not by an exact-named cell: an MCP server's name cell also holds its scope
+    // badge (asserted by the spec above), so that cell's accessible name is "ticketing Project" and an
+    // exact "ticketing" match can never resolve. The behaviour under test — which assets remain after
+    // filtering — is unchanged.
+    const asset = (name: string) => page.getByRole("row", { name: new RegExp(name) });
+    await expect(asset("ticketing")).toBeVisible();
+    await expect(asset("gh-user")).toBeVisible();
 
     await page.getByLabel("MCP scope").selectOption("project");
 
-    await expect(page.getByRole("cell", { name: "ticketing", exact: true })).toBeVisible();
+    await expect(asset("ticketing")).toBeVisible();
     // user- and desktop-scoped MCP, plus the non-MCP skill, are filtered out
-    await expect(page.getByRole("cell", { name: "gh-user", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("cell", { name: "desk-mcp", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("cell", { name: "pptx-skill", exact: true })).toHaveCount(0);
+    await expect(asset("gh-user")).toHaveCount(0);
+    await expect(asset("desk-mcp")).toHaveCount(0);
+    await expect(asset("pptx-skill")).toHaveCount(0);
   });
 });

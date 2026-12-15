@@ -8,7 +8,7 @@ export function CommandBlock({ lines, copyText }: { lines: string[]; copyText?: 
   const [copied, setCopied] = useState(false);
   const text = copyText ?? lines.join("\n");
   return (
-    <div className="relative rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
+    <div className="relative min-w-0 max-w-full rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
       <button
         type="button"
         onClick={() => { navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
@@ -17,7 +17,9 @@ export function CommandBlock({ lines, copyText }: { lines: string[]; copyText?: 
       >
         {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />} {copied ? "Copied" : "Copy"}
       </button>
-      <pre className="overflow-x-auto whitespace-pre-wrap break-words pr-16 leading-relaxed">
+      {/* overflow-wrap:anywhere (not break-word): only `anywhere` lowers the block's MIN-content width, so a
+          long URL or flag can wrap instead of forcing a grid/flex parent wider than a phone screen. */}
+      <pre className="overflow-x-auto whitespace-pre-wrap pr-16 leading-relaxed [overflow-wrap:anywhere]">
         {lines.map((l, i) => (
           <div key={i} className={l.trimStart().startsWith("#") ? "text-sidebar-muted" : undefined}>{l || " "}</div>
         ))}

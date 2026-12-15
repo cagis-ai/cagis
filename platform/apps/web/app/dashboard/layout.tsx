@@ -58,7 +58,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         // Per-tenant visibility set by a super admin — hides the item for this tenant's users, but NEVER
         // for a super admin (so they can't lock themselves out of Tenants / the menu editor).
         if (!isSuper && isMenuHidden(menuConfig, it.key)) return false;
-        if (it.enterprise && !isEnterprise) return false;         // enterprise-plan gate applies to all
+        if (it.enterprise && !isEnterprise) return false;         // needs the org's Claude Enterprise APIs
         if (it.teamLead) return isTeamLead;                       // team-lead items bypass the admin floor
         if ((it.min || "admin") === "admin" && !isAdmin) return false;
         return true;
@@ -67,7 +67,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     .filter((g) => g.items.length > 0);
 
   const roleLabel = me.role === "super_admin" ? "Super admin" : me.role === "tenant_admin" ? "Tenant admin" : isTeamLead ? "Team lead" : "Member";
-  const planLabel = isEnterprise ? "Enterprise" : me.plan === "team" ? "Team" : me.plan;
+  // The org's CLAUDE plan (it decides which Anthropic APIs the connectors can read) — not a CAGIS tier.
+  const planLabel = isEnterprise ? "Claude Enterprise" : me.plan === "team" ? "Claude Team / Pro" : me.plan;
 
   return (
     <div className="min-h-screen bg-background">

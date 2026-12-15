@@ -381,8 +381,9 @@ export class McpOauthCode extends Model {
   @Column(DataType.DATE) createdAt: Date;
 }
 
-// Inbound "request a demo" submissions from the public marketing site. Stored here (no CRM) so sales
-// can read them from the DB / an internal view; the endpoint is public + unauthenticated + validated.
+// Inbound contact-form messages from the public site. Stored here (no CRM) so the maintainers can read
+// them from the DB / an internal view; the endpoint is public + unauthenticated + validated. (The table
+// keeps its original `demo_requests` name — migrations are additive-only, so it is not renamed.)
 @Table({ tableName: "demo_requests", timestamps: false, underscored: true })
 export class DemoRequest extends Model {
   @PrimaryKey @Column(DataType.UUID) id: string;

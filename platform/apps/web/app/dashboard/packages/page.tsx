@@ -110,7 +110,7 @@ export default function PackagesPage() {
               <TBody>
                 {packages.length === 0 ? (
                   <TR>
-                    <TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No packages yet. Create a tier (e.g. Starter, Pro, Enterprise) and assign it to tenants.</TD>
+                    <TD colSpan={5} className="py-10 text-center text-sm text-muted-foreground">No packages yet. Create a package (e.g. Standard, Regulated) and assign it to tenants.</TD>
                   </TR>
                 ) : packages.map((p) => (
                   <TR key={p.id} className="transition-colors hover:bg-muted/40">
@@ -149,7 +149,7 @@ export default function PackagesPage() {
       <Dialog open={!!form} onClose={() => setForm(null)} title={form?.id ? "Edit package" : "New package"} description="A tier's baseline. Per-tenant settings still override it." className="max-w-2xl">
         {form && (
           <div className="space-y-5">
-            <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Starter" autoFocus /></div>
+            <div className="space-y-1.5"><Label>Name</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Standard" autoFocus /></div>
 
             <div>
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Functionality (server-enforced)</div>

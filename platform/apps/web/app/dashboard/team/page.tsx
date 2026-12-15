@@ -128,12 +128,12 @@ export default function TeamPage() {
       <Card id="plan" className="scroll-mt-24">
         <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between sm:space-y-0">
           <div className="space-y-1.5">
-            <CardTitle className="text-base">Plan</CardTitle>
-            <CardDescription className="max-w-2xl">Enterprise unlocks the Analytics &amp; Compliance connectors and the Adoption / Activity / Org governance dashboards (those Anthropic APIs require a Claude Enterprise plan). Set to Enterprise once your org is upgraded.</CardDescription>
+            <CardTitle className="text-base">Claude plan</CardTitle>
+            <CardDescription className="max-w-2xl">Your organization&apos;s plan with Anthropic — not a CAGIS tier; every CAGIS feature is included either way. Claude Enterprise adds the Analytics &amp; Compliance connectors and the Adoption / Hosted governance / Activity dashboards, because the Anthropic APIs they read exist only on that plan. Set this to Enterprise once your org is on Claude Enterprise.</CardDescription>
           </div>
           <Select value={plan} onChange={(e) => changePlan(e.target.value)} className="h-9 w-full shrink-0 sm:w-[200px]">
-            <option value="team">Team / Pro</option>
-            <option value="enterprise">Enterprise</option>
+            <option value="team">Claude Team / Pro</option>
+            <option value="enterprise">Claude Enterprise</option>
           </Select>
         </CardHeader>
       </Card>

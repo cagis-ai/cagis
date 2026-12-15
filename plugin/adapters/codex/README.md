@@ -29,7 +29,7 @@ Prereq: Codex CLI **v0.117.0+** (PreToolUse hooks).
 **One command (recommended)** — wires Codex *and* Claude Code (CLI + desktop) in one pass:
 
 ```bash
-curl -fsSL https://get.cagis.ai | sh -s -- --token cagis_xxxxxxxx     # --codex is on by default
+curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-cagis-host>/api --token cagis_xxxxxxxx     # --codex is on by default
 ```
 
 Or, if CAGIS is already installed, add Codex to the existing setup:

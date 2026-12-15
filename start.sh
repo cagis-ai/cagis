@@ -75,13 +75,15 @@ else
   if [ "$MODE" = prod ]; then
     if [ "$BUILD" = 1 ]; then
       say "Building web (next build)"
-      ( cd "$WEB_DIR" && npx --no-install next build ) >"$RUN_DIR/web-build.log" 2>&1 \
+      ( cd "$WEB_DIR" && npm run --silent copy-installer && npx --no-install next build ) >"$RUN_DIR/web-build.log" 2>&1 \
         || { tail -n 30 "$RUN_DIR/web-build.log" >&2; die "web build failed (see $RUN_DIR/web-build.log)"; }
     fi
     say "Starting web (next start) on :$WEB_PORT"
     ( cd "$WEB_DIR" && nohup npx --no-install next start -p "$WEB_PORT" >"$RUN_DIR/web.log" 2>&1 & echo $! >"$RUN_DIR/web.pid" )
   else
     say "Starting web (next dev) on :$WEB_PORT"
+    # Publish plugin/install.sh as /install.sh first — `next dev` alone serves a 404 for the installer.
+    ( cd "$WEB_DIR" && npm run --silent copy-installer ) || warn "could not copy the endpoint installer — /install.sh will 404"
     ( cd "$WEB_DIR" && nohup npx --no-install next dev -p "$WEB_PORT" >"$RUN_DIR/web.log" 2>&1 & echo $! >"$RUN_DIR/web.pid" )
   fi
   if wait_http "http://127.0.0.1:$WEB_PORT" 60; then ok "Web up — http://localhost:$WEB_PORT"

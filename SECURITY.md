@@ -47,6 +47,7 @@ Because CAGIS is self-hosted, you own your deployment's security. A few essentia
 - Set strong, unique `SESSION_SECRET` / `CAGIS_GATEWAY_SECRET` / `CAGIS_CHAIN_KEY` and keep them stable
   (the chain key underpins the tamper-evident audit — rotating it after rows are chained breaks verify).
 - Terminate TLS at your edge; do not expose the raw gateway/API ports to the internet.
-- Keep the self-update **signing key offline** and generate your **own** keypair (never reuse the example
-  key in this repo).
+- Keep the self-update **signing key offline**. `plugin/hooks/update-key.pub` is the public key of the
+  upstream CAGIS release-signing key: keep it to accept upstream signed releases, or generate your **own**
+  keypair and replace it if you ship modified builds.
 - Keep `.env`, `*.pem`, `*.key`, and `.superadmin.json` out of version control (already in `.gitignore`).

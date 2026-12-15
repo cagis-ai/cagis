@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { REPO_URL } from "@/lib/site";
 
 // Shared marketing building blocks so every public page uses the same rhythm, type scale, and spacing.
 
@@ -58,8 +59,18 @@ export function Stat({ value, label, sub }: { value: string; label: string; sub?
   );
 }
 
+// A link that is internal (client-side <Link>) or external (new tab) depending on its href, so a CTA can
+// point at a site page or at the GitHub repo without the caller caring which.
+function SmartLink({ href, className, children }: { href: string; className?: string; children: React.ReactNode }) {
+  return /^https?:\/\//.test(href)
+    ? <a href={href} target="_blank" rel="noreferrer" className={className}>{children}</a>
+    : <Link href={href} className={className}>{children}</Link>;
+}
+
+// Closing call-to-action band. CAGIS is open source with no sales funnel, so the default actions are the
+// two things a visitor can actually do next: self-host it, or read the code.
 export function CTABand({
-  title, body, primaryHref = "/contact", primaryLabel = "Request a demo", secondaryHref = "/login", secondaryLabel = "Log in",
+  title, body, primaryHref = "/open-source#self-host", primaryLabel = "Self-host for free", secondaryHref = REPO_URL, secondaryLabel = "View on GitHub",
 }: {
   title: string; body: string; primaryHref?: string; primaryLabel?: string; secondaryHref?: string; secondaryLabel?: string;
 }) {
@@ -72,12 +83,12 @@ export function CTABand({
           <h2 className="font-display text-3xl font-bold tracking-tight text-white text-balance">{title}</h2>
           <p className="mx-auto mt-3 text-sidebar-foreground">{body}</p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-            <Link href={primaryHref} className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-sidebar transition-transform hover:-translate-y-0.5">
+            <SmartLink href={primaryHref} className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-sidebar transition-transform hover:-translate-y-0.5">
               {primaryLabel} <ArrowRight className="h-4 w-4" />
-            </Link>
-            <Link href={secondaryHref} className="inline-flex items-center gap-2 rounded-xl border border-white/20 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/10">
+            </SmartLink>
+            <SmartLink href={secondaryHref} className="inline-flex items-center gap-2 rounded-xl border border-white/20 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/10">
               {secondaryLabel}
-            </Link>
+            </SmartLink>
           </div>
         </div>
       </div>

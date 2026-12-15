@@ -3,16 +3,17 @@
 **One command — for a non-technical teammate on a fresh machine:**
 
 ```bash
-curl -fsSL https://get.cagis.ai | sh -s -- --token cagis_xxxxxxxx
+curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-cagis-host>/api --token cagis_xxxxxxxx
 ```
 
 That runs [`install.sh`](install.sh): stages the `cagis` CLI, wires Claude Code (terminal +
 desktop) and — unless `--no-codex` — OpenAI Codex, sets + verifies your token, and registers the
-endpoint. Prefers a zero-dependency binary (see [BINARY.md](BINARY.md)); falls back to Node, which
-Claude Code already ships. Admins/MDM: pass `--token`/`--url` for a fully non-interactive install.
+endpoint. Uses a compiled binary if your server publishes one (see [BINARY.md](BINARY.md));
+otherwise it runs on Node.js 22.6 or newer. Admins/MDM: pass `--token`/`--url` for a fully
+non-interactive install.
 
 The rest of this doc covers the **Claude Code plugin** path (`/plugin install`) — an alternative
-that wires the same governance and stores the token in your OS keychain.
+way to get the same code onto the machine; `cagis install` then turns governance on.
 
 Scope: **Security, Governance, and Cost.**
 
@@ -37,31 +38,33 @@ platform's native consent, which keeps the endpoint fast and the footprint small
    /plugin marketplace add cagis-ai/cagis
    /plugin install cagis@cagis
    ```
-   **Local / pilot** — point the marketplace at the repo path instead:
+   **Local checkout** — point the marketplace at the repo path instead:
    ```
    /plugin marketplace add /path/to/CAGIS
    /plugin install cagis@cagis
    ```
-3. When prompted (the form appears when the plugin is **enabled**), paste:
-   - **CAGIS agent token** → your `cagis_…` token
-   - **CAGIS server URL** → pre-filled with the pilot URL; change it only if yours differs
+3. Reopen Claude Code (installing the plugin puts the `cagis` CLI on your PATH), then run this in
+   a **terminal** — it is the step that actually turns governance on:
+   ```
+   cagis install
+   ```
+   It asks for your **server URL** (your own server's API URL, e.g. `https://<your-cagis-host>/api`)
+   and **agent token** (`cagis_…`), verifies them against the server, and writes the hooks into
+   `~/.claude/settings.json`. For MDM or scripts: `cagis install --url … --token …`.
 4. Restart Claude Code. Done.
 
 > **Already on an older version?** Run `/plugin marketplace update`, then `/plugin update cagis`,
-> then disable → re-enable the plugin to surface the prompt.
+> then `cagis install` again (it is idempotent).
 
 ## How config works
-The manifest declares `userConfig` with a **`sensitive` token field**, so Claude Code prompts
-for it when the plugin is enabled and stores it in the OS keychain — exposed to the bundled
-hooks as `${user_config.agent_token}` / `${user_config.api_base}`. Nothing is written to
-`settings.json`; policy is managed centrally in the dashboard.
-
-**Fallback:** if you leave the token blank, the hooks read `~/.cagis/config.json`
-(`{ "token": "...", "apiBase": "..." }`) instead — useful for scripted/unattended setups, since
-the CLI `claude plugin install` can't pre-fill `userConfig` (interactive `/plugin` only).
+The server URL and token live in `~/.cagis/config.json` (`{ "token": "...", "apiBase": "..." }`,
+mode 600), written by `cagis install` / `cagis config`. Environment variables `CAGIS_TOKEN` and
+`CAGIS_API_BASE` override it. `cagis install` writes the hooks into `~/.claude/settings.json` and
+disables the plugin's own copies, so there is one hook source and the hooks also run in the desktop
+app. Policy is managed centrally in the dashboard.
 
 ## Files
-- `.claude-plugin/plugin.json` — manifest (hooks + userConfig, inline)
+- `.claude-plugin/plugin.json` — manifest (hooks, inline)
 - `hooks/cagis-bin.mjs` — the single entrypoint; every hook/CLI runs via `cagis-bin.mjs <verb>`
 - `hooks/claude-approval-hook-v2.mjs` — PreToolUse approval gate logic (native-only: allow/deny/ask), dispatched by `cagis-bin.mjs hook approval`
 - `hooks/cagis-prompt-hook.mjs` / `cagis-output-hook.mjs` — DLP on prompts / tool output

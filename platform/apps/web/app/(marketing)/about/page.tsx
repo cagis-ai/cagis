@@ -3,38 +3,42 @@ import Link from "next/link";
 import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } from "@/components/marketing/sections";
 import {
   ArrowRight, Compass, Terminal, ShieldCheck, Wallet, Bot, Scale, Sparkles, Lock,
-  Cpu, EyeOff, DoorClosed, Target, Boxes,
+  Cpu, EyeOff, DoorClosed, BookOpen, Boxes,
 } from "lucide-react";
+import { JsonLd } from "@/components/marketing/json-ld";
+import { pageMetadata } from "@/lib/seo";
+import { breadcrumbLd } from "@/lib/structured-data";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "About — our mission to make AI adoption safe",
   description:
-    "CAGIS.ai exists to make enterprise AI adoption safe — on-device behavioral security, privacy-preserving DLP, and outcome-aligned governance for AI agents. Guardrails for AI agents.",
-  alternates: { canonical: "/about" },
+    "CAGIS exists to make AI agent adoption safe: on-device security, privacy-preserving DLP and auditable governance, built in the open under AGPL-3.0.",
+  path: "/about",
   keywords: [
-    "about CAGIS.ai", "AI security company", "AI agent governance", "enterprise AI safety",
+    "about CAGIS", "open source AI security project", "AI agent governance", "enterprise AI safety",
     "on-device AI security", "AI containment", "responsible AI adoption",
   ],
-};
+});
 
 const PILLARS = [
   { k: "C", word: "Cost", desc: "Token and spend metering, budgets, adoption analytics, and an ROI view — so AI value is measured, not assumed." },
-  { k: "A", word: "Agent", desc: "Governance that reaches every agent — Claude Code, Codex, and hosted surfaces — under one policy." },
+  { k: "A", word: "Agent", desc: "Claude Code and Codex on the endpoint, plus MCP tool calls from hosted surfaces through the optional gateway — under one policy." },
   { k: "G", word: "Governance", desc: "A native allow / ask / deny policy, every decision audited and attributed to a user and session." },
   { k: "I", word: "Intelligence", desc: "Detection that understands intent — chains, obfuscation, and behavior — plus session-quality scoring, not just keywords." },
-  { k: "S", word: "Security", desc: "A 60-rule behavioral catalog enforced on-device, offline, and fail-closed by default." },
+  { k: "S", word: "Security", desc: "A 60-rule behavioral catalog enforced on-device, even offline — and an error in the gate fails closed." },
 ];
 
 const PRINCIPLES = [
-  { icon: Cpu, title: "On-device by default", body: "Decisions are made on the endpoint, against your policy — so protection holds even offline. Online, CAGIS is defense-in-depth that can only tighten the org policy, never loosen it." },
-  { icon: EyeOff, title: "Privacy-preserving", body: "A detected secret is swapped for a reversible vault token before it can reach the model, your logs, or the wire. Only {detector, count} metadata ever leaves the machine." },
-  { icon: DoorClosed, title: "Fail closed", body: "A crashed gate is never an open door. When the boundary can't be sure, it refuses — so an evasion or an outage can't quietly become an approval." },
-  { icon: Target, title: "Outcome-aligned", body: "We measure ourselves on leaks prevented, incidents caught, spend saved, and the quality and ROI of the work — the value delivered — not seats sold. Price should track the risk removed." },
+  { icon: Cpu, title: "On-device by default", body: "Threat detection runs on the endpoint, and a local policy keeps enforcing even offline. Online, your server's policy decides — and the on-device checks can only tighten its verdict." },
+  { icon: EyeOff, title: "Privacy-preserving", body: "No vendor cloud: endpoints report only to the server you run. A secret typed into a prompt is blocked, and what your server stores is redacted — secrets tokenized, PII masked — and encrypted." },
+  { icon: DoorClosed, title: "Fail closed", body: "An error inside the gate denies rather than allows, and an unreachable server falls back to local policy, so an outage can't quietly become an approval. A hook that can't run at all is flagged, not hidden." },
+  { icon: BookOpen, title: "Open by default", body: "A security tool has to be auditable. Every rule, every decision path, and every line that runs on your endpoints is public under AGPL-3.0 — and you can run all of it yourself, with nothing held back." },
 ];
 
 export default function About() {
   return (
     <>
+      <JsonLd data={breadcrumbLd([{ name: "Home", path: "/" }, { name: "About", path: "/about" }])} />
       {/* Hero */}
       <section className="relative overflow-hidden border-b border-border/60">
         <div className="pointer-events-none absolute inset-0 bg-brand-gradient opacity-[0.05]" />
@@ -51,8 +55,8 @@ export default function About() {
             of your data, and never get locked in. Guardrails for AI agents.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
-            <Link href="/contact" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">
-              Request a demo <ArrowRight className="h-4 w-4" />
+            <Link href="/open-source" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">
+              Why open source <ArrowRight className="h-4 w-4" />
             </Link>
             <Link href="/how-it-works" className="inline-flex items-center gap-2 rounded-xl border border-border bg-card px-6 py-3 text-sm font-semibold shadow-card transition-colors hover:bg-muted">
               See how it works
@@ -144,7 +148,7 @@ export default function About() {
               {[
                 { t: "Fast by default", d: "The safe majority of agent actions never sees friction." },
                 { t: "Sharp at the edge", d: "Only genuinely risky actions meet a policy decision." },
-                { t: "Tighten, never loosen", d: "Online checks can only add protection to your local policy." },
+                { t: "On-device checks only tighten", d: "They can raise your server's verdict, never lower it." },
                 { t: "Always attributed", d: "Every decision is audited to a user and a session." },
               ].map((r) => (
                 <li key={r.t} className="flex gap-3">
@@ -166,7 +170,7 @@ export default function About() {
           <div className="mx-auto max-w-2xl text-center">
             <Eyebrow className="justify-center">Principles</Eyebrow>
             <Heading className="mt-4">The convictions we build on</Heading>
-            <Lead className="mt-3">Four commitments that shape every design decision — from where a check runs to how we choose to price.</Lead>
+            <Lead className="mt-3">Four commitments that shape every design decision — from where a check runs to how the code is licensed.</Lead>
           </div>
           <div className="mt-12 grid gap-5 sm:grid-cols-2">
             {PRINCIPLES.map((p) => <FeatureCard key={p.title} icon={p.icon} title={p.title}>{p.body}</FeatureCard>)}
@@ -185,10 +189,10 @@ export default function About() {
           </Lead>
         </div>
         <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Stat value="100%" label="Actions governed" sub="every tool call, on-device" />
-          <Stat value="0" label="Secrets to the model" sub="tokenized before they leak" />
+          <Stat value="100%" label="Gated actions evaluated" sub="on-device, before they run" />
+          <Stat value="0" label="Vendor clouds" sub="endpoints report only to your server" />
           <Stat value="60+" label="Threat rules" sub="+ multi-step chains" />
-          <Stat value="1" label="Command to deploy" sub="Node-free, offline-capable" />
+          <Stat value="1" label="Command to deploy" sub="dependency-free, offline-capable" />
         </div>
         <div className="mt-10">
           <div className="rounded-2xl border border-border bg-card p-8 shadow-card sm:p-10">
@@ -200,12 +204,12 @@ export default function About() {
                 <div className="mt-5 flex flex-wrap gap-3">
                   <Pill tone="primary"><Sparkles className="h-3.5 w-3.5" /> Intelligent detection</Pill>
                   <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Fleet governance</Pill>
-                  <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dep binary</Pill>
+                  <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dependency gate</Pill>
                 </div>
               </div>
               <div className="rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
-                <div className="text-xs text-sidebar-muted"># one command — Node-free, offline-capable</div>
-                <div className="mt-2 break-all">curl -fsSL https://get.cagis.ai/install.sh | sh</div>
+                <div className="text-xs text-sidebar-muted"># one command, from your own server — dependency-free</div>
+                <div className="mt-2 break-all">curl -fsSL https://&lt;your-cagis-host&gt;/install.sh | sh</div>
                 <div className="mt-4 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed</div>
               </div>
             </div>
@@ -215,7 +219,7 @@ export default function About() {
 
       <CTABand
         title="Let's bring your AI agents under control."
-        body="See the mission in action — CAGIS.ai governing a live agent with threat detection, DLP, and approval policy — in a 20-minute walkthrough."
+        body="See the mission in action on your own infrastructure — threat detection, DLP, and approval policy governing your agents, free and open source."
       />
     </>
   );

@@ -25,7 +25,7 @@ warn() { printf '  %s!%s %s\n'  "$c_y" "$c_0" "$*" >&2; }
 die()  { printf '%serror:%s %s\n' "$c_r" "$c_0" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-NGINX=1; POSTGRES=1; DRY_RUN=0; NODE_MAJOR=22; PG_MAJOR=16; SERVICE_USER=cagis
+NGINX=1; POSTGRES=1; DRY_RUN=0; NODE_MAJOR=22; NODE_MIN_MINOR=12; PG_MAJOR=16; SERVICE_USER=cagis
 for arg in "$@"; do
   case "$arg" in
     --no-nginx) NGINX=0 ;;
@@ -54,13 +54,16 @@ elif have brew; then PM=brew
 fi
 if [ -r /etc/os-release ]; then . /etc/os-release; OS_NAME="${PRETTY_NAME:-$ID}"; CODENAME="${VERSION_CODENAME:-}"; fi
 [ -n "$PM" ] || die "no supported package manager found (need apt, dnf/yum, or brew).
-  Install manually: Node >= ${NODE_MAJOR}, PostgreSQL ${PG_MAJOR} + client, nginx, git — then run ./setup.sh."
+  Install manually: Node >= ${NODE_MAJOR}.${NODE_MIN_MINOR}, PostgreSQL ${PG_MAJOR} + client, nginx, git — then run ./setup.sh."
 
 DRYLABEL=""; [ "$DRY_RUN" = 1 ] && DRYLABEL=", DRY-RUN"
 say "CAGIS.ai provisioning  (pkg manager: $PM${OS_NAME:+, $OS_NAME}$DRYLABEL)"
 [ "$PM" = brew ] && [ "$(id -u)" -eq 0 ] && die "do NOT run Homebrew as root — re-run ./provision.sh as your normal user."
 
-node_ok() { have node && [ "$(node -e 'process.stdout.write(String(process.versions.node.split(".")[0]))' 2>/dev/null || echo 0)" -ge "$NODE_MAJOR" ]; }
+# The API needs Node >= ${NODE_MAJOR}.${NODE_MIN_MINOR} (root package.json engines) — a major-only check would accept an old
+# 22.x and skip the upgrade. Takes a process.versions.node string ("22.12.0"); anything unparseable is too old.
+node_version_ok() { local v="${1:-}" a b; case "$v" in [0-9]*.[0-9]*) ;; *) return 1 ;; esac; a="${v%%.*}"; b="${v#*.}"; b="${b%%.*}"; case "$a$b" in *[!0-9]*) return 1 ;; esac; [ "$a" -gt "$NODE_MAJOR" ] || { [ "$a" -eq "$NODE_MAJOR" ] && [ "$b" -ge "$NODE_MIN_MINOR" ]; }; }
+node_ok() { have node && node_version_ok "$(node -p 'process.versions.node' 2>/dev/null)"; }
 
 # --- base packages (curl/gnupg/git/ca-certs) ---
 install_base() {
@@ -75,17 +78,17 @@ install_base() {
 
 # --- Node.js (NodeSource on Linux, brew on macOS) ---
 install_node() {
-  if node_ok; then ok "Node $(node -v) already present (>= ${NODE_MAJOR}) — skipping"; return; fi
+  if node_ok; then ok "Node $(node -v) already present (>= ${NODE_MAJOR}.${NODE_MIN_MINOR}) — skipping"; return; fi
   say "Node.js ${NODE_MAJOR}.x"
   case "$PM" in
     # NOTE: no `-E` after $SUDO — when running as root $SUDO is empty and `| -E bash -` would be an
     # orphaned invalid command. The NodeSource script reads /etc/os-release (a file), so it needs no env.
     apt) run "curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | $SUDO bash -"; run "DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y nodejs" ;;
-    dnf) run "curl -fsSL https://rpm.nodesource.com/setup_${NODE_MAJOR}.x | $SUDO bash -"; run "$SUDO dnf install -y nodejs" ;;
-    yum) run "curl -fsSL https://rpm.nodesource.com/setup_${NODE_MAJOR}.x | $SUDO bash -"; run "$SUDO yum install -y nodejs" ;;
-    brew) run "brew install node@${NODE_MAJOR}"; run "brew link --overwrite --force node@${NODE_MAJOR}" ;;
+    dnf) run "curl -fsSL https://rpm.nodesource.com/setup_${NODE_MAJOR}.x | $SUDO bash -"; run "$SUDO dnf install -y nodejs"; run "$SUDO dnf upgrade -y nodejs" ;;
+    yum) run "curl -fsSL https://rpm.nodesource.com/setup_${NODE_MAJOR}.x | $SUDO bash -"; run "$SUDO yum install -y nodejs"; run "$SUDO yum update -y nodejs" ;;
+    brew) run "brew install node@${NODE_MAJOR}"; run "brew upgrade node@${NODE_MAJOR} || true"; run "brew link --overwrite --force node@${NODE_MAJOR}" ;;
   esac
-  node_ok || [ "$DRY_RUN" = 1 ] || warn "node still not >= ${NODE_MAJOR} after install — check the NodeSource output above"
+  node_ok || [ "$DRY_RUN" = 1 ] || warn "node still not >= ${NODE_MAJOR}.${NODE_MIN_MINOR} after install — check the NodeSource output above"
 }
 
 # --- PostgreSQL server + client (PGDG on Linux for a pinned 16, brew on macOS) ---

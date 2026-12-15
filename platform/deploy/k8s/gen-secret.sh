@@ -85,4 +85,4 @@ echo "    username: ${SEED_USER}"
 echo "    password: ${SEED_PW}"
 echo
 echo "  Apply:  kubectl apply -f $OUT"
-echo "  (the migrate initContainer + seed Job run automatically on rollout — no manual DB steps)"
+echo "  (the migrate initContainer runs on every rollout; create the first admin ONCE with jobs.yaml — README.md step 4)"

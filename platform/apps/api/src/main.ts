@@ -78,12 +78,20 @@ export async function createApp(): Promise<NestExpressApplication> {
   return app;
 }
 
+// Where the API listens. Default :8091 — the port every doc, script, nginx config and the web's
+// NEXT_PUBLIC_API_URL default point at. A malformed API_PORT falls back to it rather than binding
+// somewhere nothing reaches. Bind loopback by default (single-host systemd deploy: nginx proxies from
+// the same host); in containers set API_HOST=0.0.0.0 so sibling services can reach it by DNS.
+export function listenAddress(env: NodeJS.ProcessEnv = process.env): { port: number; host: string } {
+  const raw = String(env.API_PORT ?? "").trim();
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  const port = n >= 1 && n <= 65535 ? n : 8091;
+  return { port, host: env.API_HOST || "127.0.0.1" };
+}
+
 async function bootstrap() {
   const app = await createApp();
-  const port = Number(process.env.API_PORT) || 4000;
-  // Bind loopback by default (single-host systemd deploy: nginx proxies from the same host). In
-  // containers set API_HOST=0.0.0.0 so sibling services (web, gateways, nginx) can reach it by DNS.
-  const host = process.env.API_HOST || "127.0.0.1";
+  const { port, host } = listenAddress();
   await app.listen(port, host);
 
   // HTTP socket tuning for running behind nginx. (The long-poll approval / ask endpoints that

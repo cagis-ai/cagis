@@ -31,10 +31,10 @@ done
 say "CAGIS.ai first-time setup"
 
 # 1) prerequisites -----------------------------------------------------------
-need node || die "Node.js is required (>= 22.6). On a fresh server run  sudo ./provision.sh  first (installs Node, PostgreSQL, nginx); or install Node yourself, then re-run ./setup.sh"
+need node || die "Node.js is required (>= 22.12). On a fresh server run  sudo ./provision.sh  first (installs Node, PostgreSQL, nginx); or install Node yourself, then re-run ./setup.sh"
 need npm  || die "npm is required. Install Node.js (bundles npm) — e.g.  sudo ./provision.sh  — then re-run ./setup.sh"
-NODE_OK="$(node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.stdout.write((a>22||(a===22&&b>=6))?"1":"0")')"
-[ "$NODE_OK" = 1 ] || warn "Node $(node -v) detected; CAGIS targets >= 22.6. Continuing, but upgrade if the API refuses to boot."
+NODE_OK="$(node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.stdout.write((a>22||(a===22&&b>=12))?"1":"0")')"
+[ "$NODE_OK" = 1 ] || warn "Node $(node -v) detected; the CAGIS API needs >= 22.12 and will not start on older releases. Continuing with setup — upgrade Node (e.g.  sudo ./provision.sh ) before ./start.sh."
 need psql || need docker || warn "no 'psql' and no docker found — the DB step needs one. Run  sudo ./provision.sh  (installs PostgreSQL + client), or install the postgres client, or run the DB via docker compose."
 gen_secret() { node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))'; }
 
@@ -118,7 +118,8 @@ say "Building API (tsc)"
 ( cd "$PLATFORM" && npm --workspace @cagis/api run build ) || die "API build failed"
 ok "API built"
 say "Building web (next build) — this can take a minute"
-( cd "$WEB_DIR" && npx --no-install next build ) || die "web build failed"
+# copy-installer first: it publishes plugin/install.sh as /install.sh (a bare `next build` skips it → 404).
+( cd "$WEB_DIR" && npm run --silent copy-installer && npx --no-install next build ) || die "web build failed"
 ok "web built"
 
 # 7) seed first org + admin --------------------------------------------------

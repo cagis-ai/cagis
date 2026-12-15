@@ -1,4 +1,4 @@
-# Local Postgres for the Phase 0 pilot.  `npm run db:up` to start.
+# Local-dev Postgres only (mapped to host 55432).  `npm run db:up` to start.  The whole stack: docker-compose.stack.yml.
 services:
   db:
     image: postgres:16

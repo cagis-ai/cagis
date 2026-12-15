@@ -4,8 +4,11 @@
 # by its `command:` — API, web dashboard, MCP gateway, LLM gateway — plus Postgres and an nginx front
 # door. Everything is reachable on http://localhost:8080/ (dashboard at /, API at /api).
 #
-# Secrets fall back to dev defaults so `up` works out of the box; OVERRIDE them for anything real:
-#   SESSION_SECRET=… CAGIS_GATEWAY_SECRET=… docker compose -f docker-compose.stack.yml up --build
+# Secrets fall back to dev defaults so `up` works out of the box. For anything real, write them ONCE to a
+# root .env (Compose reads it automatically; it is gitignored) and keep them stable — never generate
+# them inline on the `up` command: a new SESSION_SECRET on the next run makes stored secrets
+# undecryptable and a new chain key fails audit verification. See README → Docker Compose for the
+# one-line command that creates the file.
 # A fresh DB is bootstrapped by the API (DB_SYNC=1) but starts with NO org/user — create the first
 # tenant + admin before signing in (see README → "Run the whole platform with Docker Compose").
 

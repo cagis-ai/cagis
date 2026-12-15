@@ -5,29 +5,32 @@ import {
   ArrowRight, Radar, GitBranch, Fingerprint, ShieldAlert, Eye, EyeOff, Lock, Boxes,
   ScrollText, FileCheck2, UsersRound, Server, Terminal, Network, Download,
   Wallet, TrendingDown, TrendingUp, Gauge, BarChart3, LineChart, Activity, History,
-  ClipboardCheck, ShieldCheck, Bot, GitPullRequest, Trophy,
+  ClipboardCheck, ShieldCheck, Bot, GitPullRequest, Trophy, Scale,
 } from "lucide-react";
+import { JsonLd } from "@/components/marketing/json-ld";
+import { pageMetadata } from "@/lib/seo";
+import { breadcrumbLd } from "@/lib/structured-data";
 
-export const metadata: Metadata = {
-  title: "Features — AI agent security, governance & cost control",
+export const metadata: Metadata = pageMetadata({
+  title: "AI agent security, DLP & governance features",
   description:
-    "Explore CAGIS.ai features: on-device behavioral threat detection, chain detection, shell-AST de-obfuscation, secret DLP tokenization, native approval policy, fleet governance, cost metering, audit — plus session-quality scoring, an opt-in privacy-preserving AI judge, and an ROI & value view.",
-  alternates: { canonical: "/features" },
+    "Every CAGIS feature, all open source: threat detection, secret detection and PII DLP, approval policy, audit trail, MCP gateway and cost metering.",
+  path: "/features",
   keywords: [
     "AI agent security features", "behavioral threat detection", "secret DLP tokenization",
-    "AI approval policy", "AI governance platform", "AI cost management", "audit trail",
-    "Claude Code security", "Codex governance", "MCP gateway",
-    "AI session quality", "AI quality judge", "AI coding ROI", "developer productivity analytics",
+    "AI approval policy", "open source AI governance platform", "AI cost management", "AI audit trail",
+    "Codex governance", "AI session quality", "AI coding ROI", "developer productivity analytics",
   ],
-};
+});
 
 const SECURITY = [
   { icon: Radar, title: "60-rule behavioral catalog", body: "Detection across recon, execution, impact, privilege escalation, persistence, integrity, credential access, defense-evasion, C2, lateral movement, and supply-chain — with strong macOS coverage, enforced on-device." },
   { icon: GitBranch, title: "Multi-step chain detection", body: "Correlates the actions in a session to catch attacks that span calls: secret-read → egress, disable-defenses → egress, and credential-theft → lateral movement — patterns no single rule would flag." },
   { icon: Fingerprint, title: "Shell-AST de-obfuscation", body: "A POSIX shell tokenizer resolves quoting, ${IFS}, comments, and metacharacter tricks before evaluation, so an evasion can't smuggle a dangerous command past the rules." },
-  { icon: Lock, title: "Fails closed, offline-first", body: "The gate is enforced on the endpoint and works fully offline. A crashed or missing hook never means allow. Online, it's defense-in-depth that can only tighten org policy, never loosen it." },
-  { icon: Eye, title: "PII & secret DLP", body: "Detected secrets and PII are swapped for reversible vault tokens before the value reaches the model, your logs, or the wire — only {detector, count} metadata ever leaves the machine." },
-  { icon: ShieldAlert, title: "Reversible tokenization", body: "Tokenization is lossless: the vault re-hydrates values only where they're authorized, so agents keep working while raw secrets never traverse an untrusted boundary." },
+  { icon: Lock, title: "Fails closed, offline-first", body: "The gate runs on the endpoint and keeps enforcing a local policy with no network. An error inside the gate fails closed (deny). If the hook cannot run at all — removed, Node missing, timed out — the agent falls back to its own permission settings, and CAGIS flags sessions that report in without gate decisions." },
+  { icon: Eye, title: "PII & secret DLP", body: "A secret typed into a prompt is blocked before it is sent; PII in a prompt is flagged, and per-detector policy decides what blocks. Secrets and PII in tool output are detected and reported — the output itself is not rewritten. Each DLP event records the detector, the count and a short redacted snippet." },
+  { icon: ShieldAlert, title: "Redacted, encrypted retention", body: "Before your server keeps a flagged prompt or response, secrets are swapped for vault tokens, PII is masked and the body is encrypted at rest — kept 30 days by default, for forensic review." },
+  { icon: ShieldCheck, title: "Prompt-injection & jailbreak detection", body: "A rule catalog scans the user's prompt and — critically — tool output for injected instructions, including indirect injection hidden in fetched content. Prompts: reported, and blocking high-severity injection is opt-in. Tool output: reported, and the model is told to treat it as untrusted data." },
 ];
 
 const GOVERNANCE = [
@@ -35,25 +38,25 @@ const GOVERNANCE = [
   { icon: FileCheck2, title: "Every decision audited", body: "Each allow, ask, or deny is recorded locally and on the server, attributed to a user and session, with the rule that fired — a defensible record for security and compliance reviews." },
   { icon: UsersRound, title: "Per-user identity", body: "Decisions and events carry user and session identity via SSO, so you can answer who ran what, where, and when — across the whole fleet, not just one laptop." },
   { icon: Server, title: "Central policy push", body: "Author policy once in the multi-tenant console and push it to every endpoint over MDM/SSO. Rollouts are consistent and instant; no per-machine drift." },
-  { icon: ClipboardCheck, title: "Compliance-ready evidence", body: "Normalized events and tamper-resistant decision logs map to the controls you report against, turning day-to-day enforcement into audit evidence you can hand an assessor." },
-  { icon: ShieldCheck, title: "Policy that only tightens", body: "Online enforcement is layered on top of the on-device baseline as defense-in-depth — it can add controls but can never weaken what the endpoint already enforces." },
+  { icon: ClipboardCheck, title: "Compliance-ready evidence", body: "Normalized events and a tamper-evident, hash-chained decision log map to the controls you report against, turning day-to-day enforcement into audit evidence you can hand an assessor." },
+  { icon: ShieldCheck, title: "On-device checks only tighten", body: "Online, your server's policy decides. The endpoint's threat catalog and chain detection are layered on top: they can raise that verdict — a critical threat is denied, a high-risk one asks — but never lower it." },
 ];
 
 const AGENTS = [
-  { icon: Terminal, title: "Claude Code & Codex", body: "A PreToolUse gate governs Claude Code natively and Codex through an adapter — the same policy, audit, and DLP across both, with a normalized event schema underneath." },
-  { icon: Network, title: "Hosted surfaces via MCP gateway", body: "Extend governance to claude.ai and Cowork through a remote MCP gateway, so agents outside the terminal answer to the same allow / ask / deny policy." },
+  { icon: Terminal, title: "Claude Code & Codex", body: "A PreToolUse gate governs Claude Code natively — shell, file edits, web fetches, sub-agents and MCP calls — and Codex through an adapter that gates its shell commands (block-only). One policy and one audit trail, with a normalized event schema underneath." },
+  { icon: Network, title: "Hosted surfaces via MCP gateway", body: "Route MCP tool calls from claude.ai and Cowork through the optional MCP gateway and they are checked against your policy: allowed calls proceed, denied ones are refused, and so is \"ask\", which has no approval prompt there. The surfaces' built-in tools are not gated." },
   { icon: Boxes, title: "AI asset inventory", body: "See the agents, plugins, and MCP servers running on every endpoint — the shadow-AI surface most orgs can't currently enumerate — in one fleet-wide inventory." },
-  { icon: Download, title: "One-command deploy", body: "Ships as a zero-dependency, Node-free compiled binary. Install the endpoint gate with a single command — curl … | sh — and it's governing from first run." },
+  { icon: Download, title: "One-command deploy", body: "The endpoint gate is zero-dependency — Node.js built-ins only, nothing to npm install. Install it with a single command — curl … | sh — and it's governing from first run." },
 ];
 
 const COST = [
-  { icon: Wallet, title: "Per-agent metering", body: "Token usage and spend are metered per agent and per user, so cost is attributable instead of a single opaque line on an API bill." },
-  { icon: Gauge, title: "Budgets & guardrails", body: "Set budgets per team or agent and watch consumption against them, so runaway usage surfaces early instead of at month-end." },
+  { icon: Wallet, title: "Usage & spend metering", body: "Token usage is metered per user and team from agent telemetry. Spend is counted for traffic through the optional LLM gateway — or org-wide from Anthropic's admin API — so cost is attributable instead of one opaque line on a bill." },
+  { icon: Gauge, title: "Budgets & guardrails", body: "Set budgets per org, team or user. The optional LLM gateway counts spend against them and refuses requests once a budget is used up, so runaway usage stops early instead of surfacing at month-end." },
   { icon: TrendingDown, title: "Optimization insight", body: "Spot the agents and workflows driving spend and where an optional LLM proxy can route or right-size traffic to bring the bill down." },
 ];
 
 const QUALITY = [
-  { icon: Gauge, title: "Session quality scoring", body: "Every agent session gets a first-party health score from your own governance signals — clean-run rate, denials, tool errors — computed from metadata, with no transcript content ever leaving the machine." },
+  { icon: Gauge, title: "Session quality scoring", body: "Every agent session gets a first-party health score from your own governance signals — clean-run rate, denials, tool errors — computed from governance metadata, not from transcript content." },
   { icon: Bot, title: "Optional AI judge (Jev / TypeSafe)", body: "Opt in to an LLM judge that grades each session against a quality rubric for a deeper read. Off by default and fully org-controlled — point it at TypeSafe directly or a compatible endpoint you run." },
   { icon: EyeOff, title: "Privacy-preserving by design", body: "Before a transcript reaches the judge, detected secrets and PII — keys, tokens, emails, and card, Social-Security, and phone numbers — are replaced with stable tokens, so no matched value, not even a fragment, is sent. The model sees the shape of the work, not the raw values." },
   { icon: GitPullRequest, title: "PR & reviewer scoring", body: "Pull-request outcomes and review coverage — including CodeRabbit checks — fold into the same quality picture, so the code that ships is scored alongside the sessions that produced it." },
@@ -68,14 +71,15 @@ const INTELLIGENCE = [
 ];
 
 const MONITORING = [
-  { icon: Activity, title: "Every tool call evaluated", body: "Each agent action is assessed against policy at the boundary and recorded — continuous monitoring of what your AI is doing, not periodic sampling." },
-  { icon: History, title: "Attributed audit trail", body: "A durable, tamper-resistant log of every decision — local and server-side — attributed to user and session, ready for incident review or an audit." },
+  { icon: Activity, title: "Every gated action evaluated", body: "Each shell command, file write, web fetch, sub-agent and MCP call is assessed against policy at the boundary and recorded — continuous monitoring of what your AI is doing, not periodic sampling." },
+  { icon: History, title: "Attributed audit trail", body: "A durable log of every decision, on the endpoint and on the server — where it is hash-chained, so tampering is evident — attributed to user and session, ready for incident review or an audit." },
   { icon: ScrollText, title: "Defensible records", body: "Normalized, queryable events give security teams a straight answer to who did what, when, and why the gate decided the way it did." },
 ];
 
 export default function Features() {
   return (
     <>
+      <JsonLd data={breadcrumbLd([{ name: "Home", path: "/" }, { name: "Features", path: "/features" }])} />
       {/* Hero */}
       <Section className="text-center !pb-8">
         <Eyebrow className="justify-center">Features</Eyebrow>
@@ -83,12 +87,13 @@ export default function Features() {
           Everything it takes to run AI agents <span className="text-brand-gradient">under control</span>.
         </Heading>
         <Lead className="mx-auto mt-5 max-w-2xl">
-          CAGIS.ai is one control plane spanning security, governance, agent management, cost, and
-          intelligence — and it doesn't just contain risk, it measures the quality and ROI of the work.
-          Every capability enforces on the endpoint, works offline, and rolls up to a single console and
-          audit trail — so AI stays fast, useful, and accountable.
+          CAGIS is one open-source control plane spanning security, governance, agent management, cost,
+          and intelligence — and it doesn't just contain risk, it measures the quality and ROI of the work.
+          The endpoint gate enforces on-device and works offline, and everything rolls up to a single console
+          and audit trail. Everything on this page ships in the one AGPL-3.0 edition you self-host.
         </Lead>
         <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <Pill tone="success"><Scale className="h-3.5 w-3.5" /> Open source · every feature included</Pill>
           <Pill tone="primary"><ShieldCheck className="h-3.5 w-3.5" /> On-device enforcement</Pill>
           <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Fails closed</Pill>
           <Pill tone="primary"><Download className="h-3.5 w-3.5" /> One-command deploy</Pill>
@@ -100,9 +105,9 @@ export default function Features() {
         <Section className="!py-12">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Stat value="60+" label="Threat rules" sub="+ multi-step chains" />
-            <Stat value="100%" label="Actions governed" sub="every tool call, on-device" />
-            <Stat value="0" label="Secrets to the model" sub="tokenized before they leak" />
-            <Stat value="1" label="Command to deploy" sub="Node-free, offline-capable" />
+            <Stat value="100%" label="Gated actions evaluated" sub="on-device, before they run" />
+            <Stat value="0" label="Vendor clouds" sub="endpoints report only to your server" />
+            <Stat value="1" label="Command to deploy" sub="dependency-free, offline-capable" />
           </div>
         </Section>
       </section>
@@ -114,7 +119,7 @@ export default function Features() {
           <Heading className="mt-4">Threat detection that runs where the agent runs</Heading>
           <Lead className="mt-3">
             A behavioral engine on every endpoint reads intent, not just strings — catching dangerous
-            actions and multi-step attacks, and tokenizing secrets before they ever leave the machine.
+            actions and multi-step attacks, and blocking secrets before they are sent in a prompt.
           </Lead>
         </div>
         <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -157,8 +162,8 @@ export default function Features() {
             <div>
               <Heading as="h3" className="text-2xl sm:text-3xl">Deployed in one command</Heading>
               <Lead className="mt-3 text-base">
-                No runtime to provision, no agent SDK to bundle. The zero-dependency binary drops onto an
-                endpoint and starts governing on first run.
+                No agent SDK to bundle and nothing to npm install. The zero-dependency gate needs only
+                Node.js 22.6+ on the endpoint, and starts governing on first run.
               </Lead>
               <div className="mt-5 flex flex-wrap gap-3">
                 <Pill tone="primary"><Terminal className="h-3.5 w-3.5" /> Claude Code</Pill>
@@ -167,8 +172,8 @@ export default function Features() {
               </div>
             </div>
             <div className="rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">
-              <div className="text-xs text-sidebar-muted"># one command — Node-free, offline-capable</div>
-              <div className="mt-2 break-all">curl -fsSL https://get.cagis.ai/install.sh | sh</div>
+              <div className="text-xs text-sidebar-muted"># one command, from your own server — dependency-free</div>
+              <div className="mt-2 break-all">curl -fsSL https://&lt;your-cagis-host&gt;/install.sh | sh</div>
               <div className="mt-4 flex items-center gap-2 text-xs text-success"><ShieldCheck className="h-3.5 w-3.5" /> endpoint governed</div>
             </div>
           </div>
@@ -182,7 +187,7 @@ export default function Features() {
             <Eyebrow className="justify-center">Cost</Eyebrow>
             <Heading className="mt-4">Know what AI costs — and where to cut it</Heading>
             <Lead className="mt-3">
-              Token spend, metered per agent and per user, with budgets and optimization insight — so AI
+              Token usage per user and team, spend and budgets through the optional LLM gateway, and optimization insight — so AI
               adoption comes with a bill you can attribute, forecast, and bring down.
             </Lead>
           </div>
@@ -255,7 +260,7 @@ export default function Features() {
           </div>
           <div className="mt-9 flex flex-col items-stretch gap-3 lg:flex-row lg:items-center lg:justify-center">
             {[
-              { icon: Terminal, t: "Endpoint gate", d: "PreToolUse binary — on-device, offline, fails closed" },
+              { icon: Terminal, t: "Endpoint gate", d: "PreToolUse hook — on-device, works offline, fails closed on errors" },
               { icon: Server, t: "Platform API", d: "Policy engine + audit + DLP + inventory + metering" },
               { icon: BarChart3, t: "Dashboard", d: "Governance, analytics, and audit evidence" },
             ].map((n, i, arr) => (
@@ -279,9 +284,8 @@ export default function Features() {
       </Section>
 
       <CTABand
-        title="See every feature govern a live agent."
-        body="Threat detection, DLP, approval policy, cost, and audit — in a 20-minute walkthrough on your own workflow."
-        primaryLabel="Request a demo"
+        title="Run every feature on your own infrastructure."
+        body="Threat detection, DLP, approval policy, cost, and audit — all in the open-source release. Clone it and govern your first agent today."
       />
     </>
   );

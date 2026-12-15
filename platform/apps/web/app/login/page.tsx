@@ -5,7 +5,7 @@ import { api, apiJson, setToken } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardDescription } from "@/components/ui/card";
 import { Logo } from "@/components/brand/logo";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
@@ -81,12 +81,12 @@ export default function LoginPage() {
       <div className="pointer-events-none absolute -top-32 left-1/2 h-[32rem] w-[32rem] -translate-x-1/2 rounded-full bg-brand-gradient opacity-[0.14] blur-[120px]" />
       <div className="relative w-full max-w-md">
         <Link href="/" className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
-          <ArrowLeft className="h-4 w-4" /> Back to cagis.ai
+          <ArrowLeft className="h-4 w-4" /> Back to home
         </Link>
         <Card className="shadow-card-lg">
         <CardHeader className="space-y-2">
           <Link href="/" aria-label="CAGIS.ai home"><Logo /></Link>
-          <CardTitle className="text-xl">Sign in to your workspace</CardTitle>
+          <h1 className="text-xl font-semibold leading-none tracking-tight">Sign in to your workspace</h1>
           <CardDescription>Governance, security &amp; cost control for your AI coding agents.</CardDescription>
         </CardHeader>
         <CardContent>

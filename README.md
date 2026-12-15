@@ -3,11 +3,14 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Self-host](https://img.shields.io/badge/deploy-self--host-success.svg)](platform/DEPLOY.md)
 
+**Website:** [cagis.ai](https://cagis.ai) · [Features](https://cagis.ai/features) · [How it works](https://cagis.ai/how-it-works) · [Self-hosting](https://cagis.ai/open-source)
+
 **Guardrails for AI agents.** Govern every move your AI agents make.
 
 > **Open source (AGPL-3.0).** Run the whole control plane on your own infrastructure — audit every line,
-> keep your data in your environment, no license fee, no seat cap. Prefer not to operate it? Managed
-> hosting and enterprise support are available — [admin@cagis.ai](mailto:admin@cagis.ai).
+> keep your data in your environment. There is one edition and it has every feature: no license fee, no
+> seat cap, no paid tier. Questions? Start a [discussion](https://github.com/cagis-ai/cagis/discussions)
+> or email [admin@cagis.ai](mailto:admin@cagis.ai).
 
 CAGIS.ai is a governance and control plane for AI coding agents — Claude Code, Codex, and any agent
 that speaks a pre-tool-use hook. Every risky action an agent takes is evaluated **on the endpoint**
@@ -45,13 +48,13 @@ Agent wants to run Bash / Write / Edit / WebFetch / MCP call …
 
 | Path | What |
 |---|---|
-| **`plugin/`** | The **endpoint**. A zero-dependency Claude Code plugin (also a Codex adapter) + a compiled, Node-free binary. Runs the PreToolUse **gate**, the **behavioral threat catalog**, **prompt-injection / jailbreak** scanning, PII/secret **DLP** with tokenization, **inventory**, and usage hooks. One-command install. |
+| **`plugin/`** | The **endpoint**. A zero-dependency Claude Code plugin (also a Codex adapter) — Node built-ins only, nothing to `npm install`; an optional compiled binary can be built (see [`plugin/BINARY.md`](plugin/BINARY.md)). Runs the PreToolUse **gate**, the **behavioral threat catalog**, **prompt-injection / jailbreak** scanning, PII/secret **DLP** with tokenization, **inventory**, and usage hooks. One-command install. |
 | **`platform/apps/api`** | NestJS 11 API (`:8091`) — JWT auth + **SSO (OIDC & SAML 2.0)**, orgs/users/teams, the **policy engine** (`/v1/policy/evaluate`), **emergency kill switch**, **tamper-evident audit** (HMAC-keyed hash chain + `verify` + signed checkpoints), **injection / MCP-threat** findings, **compliance** crosswalk, DLP policy + forensic tier, outbound **SIEM connectors**, **inventory**, usage/cost + connectors, and the `/v1/*` hook gateway. Sequelize → Postgres. |
 | **`platform/apps/web`** | Next.js 16 + React 19 + Tailwind 4 dashboard (`:8090`) — login (password + SSO/SAML), My Agent, Team, Policy (+ kill switch), Threats, PII/DLP, Compliance, Usage & cost, Inventory, Audit, Org governance (SSO/SAML + SIEM connectors), Hosted governance, multi-tenant admin. |
 | **`platform/services/llm-gateway`** | Optional LLM proxy (`:8093`) — meters tokens/cost, enforces budgets, and can route/failover across providers. |
 | **`platform/services/mcp-gateway`** | Optional OAuth MCP connector (`:8092`) — extends governance to hosted surfaces (claude.ai, Cowork). |
 | **`schema/`** | Versioned JSON Schemas for the normalized governance events (request, decision, DLP finding, threat hit). |
-| **`platform/deploy`** | launchd service definitions + the staging deploy script. |
+| **`platform/deploy`** | `migrate.sql` (the schema), systemd units + installer, the nginx config, Kubernetes manifests (`k8s/`), MDM managed-settings template, macOS launchd examples, and the legacy sub-path deploy script. |
 
 ---
 
@@ -123,9 +126,11 @@ Agent wants to run Bash / Write / Edit / WebFetch / MCP call …
 
 ## Prerequisites
 
-- **Endpoint:** nothing — the published binary is self-contained (no Node required). For a source/dev
-  install, **Node ≥ 22.6**.
-- **Platform:** **Node ≥ 22.6**, **Postgres 14+** (Docker Compose config included), and npm.
+- **Endpoint:** macOS or Linux with **Node ≥ 22.6** — that is all the dependency-free hooks need. No
+  compiled binary is published by default; to ship one (no Node on the endpoint), build it with
+  `scripts/build-binary.sh` and serve it from your server — see [`plugin/BINARY.md`](plugin/BINARY.md).
+- **Platform:** **Node ≥ 22.12** (the API will not start on older 22.x), **Postgres 14+** (Docker
+  Compose config included), and npm.
 
 ---
 
@@ -134,13 +139,15 @@ Agent wants to run Bash / Write / Edit / WebFetch / MCP call …
 **One command** (for non-technical users — no config files, no `settings.json` editing):
 
 ```bash
-curl -fsSL https://get.cagis.ai/install.sh | sh -s -- --token cagis_YOUR_TOKEN
+curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-cagis-host>/api --token cagis_YOUR_TOKEN
 ```
 
-This resolves a runtime (published binary → system Node), installs the governance hooks for Claude Code
-(and, with `--codex`, wires the Codex adapter), self-verifies against `/v1/capabilities`, registers the
-endpoint, and prints a green **governed** line. Flags: `--url <api-base>`, `--codex`, `--no-codex`,
-`--dry-run`. The token can also be supplied via the `CAGIS_INSTALL_TOKEN` environment variable (for MDM).
+Your own CAGIS server serves the installer — there is no central download host. Run with no flags in a
+terminal and it prompts for the URL and token instead. It fetches the `cagis` runtime from the same
+server (`<url>/downloads`, SHA-256 verified: a version-matched Node bundle, or a compiled binary if you
+publish one), installs the governance hooks for Claude Code, wires the Codex adapter (skip with
+`--no-codex`), self-verifies against `/v1/capabilities`, registers the endpoint, and prints a green
+**governed** line. Flags: `--url <api-base>`, `--token <t>`, `--no-codex`, `--dry-run`. The token can also be supplied via the `CAGIS_INSTALL_TOKEN` environment variable (for MDM).
 
 **Or via the Claude Code plugin marketplace** — run these **one at a time**:
 
@@ -149,8 +156,10 @@ endpoint, and prints a green **governed** line. Flags: `--url <api-base>`, `--co
 /plugin install cagis@cagis
 ```
 
-On enable, paste your **token** (`cagis_…`, from the dashboard → **My Agent**) and your **server URL**
-(e.g. `https://your-host/api`), then restart Claude Code. The token is stored in your OS keychain.
+Then reopen Claude Code and run **`cagis install`** in a terminal — that is the step that turns
+governance on: it asks for your **server URL** (e.g. `https://<your-cagis-host>/api`) and **agent token**
+(`cagis_…`, from the dashboard → **My Agent**), verifies them, saves them to `~/.cagis/config.json`
+(mode 600), and wires the hooks into `~/.claude/settings.json` so they run in the CLI and the desktop app.
 See [`plugin/README.md`](plugin/README.md) and [`plugin/ONBOARDING.md`](plugin/ONBOARDING.md).
 
 ---
@@ -176,7 +185,7 @@ dev server; logs and pidfiles live in `.run/`. Then open **http://localhost:8090
 admin `setup.sh` seeded (it prints the username + generated password on first run), then generate an
 agent token under **My Agent**.
 
-Prereqs for the scripts: **Node ≥ 22.6**, **npm**, and either **Docker** (to run the bundled Postgres)
+Prereqs for the scripts: **Node ≥ 22.12**, **npm**, and either **Docker** (to run the bundled Postgres)
 or a reachable Postgres. `psql` (libpq) is used to apply migrations when present, otherwise the Docker
 `db` container's `psql` is used.
 
@@ -185,15 +194,15 @@ or a reachable Postgres. `psql` (libpq) is used to apply migrations when present
 A complete runbook for a fresh **Ubuntu 22.04 / 24.04 LTS** cloud VM (adapt `apt` for other distros).
 Run as a sudo-capable user.
 
-**1 — System packages + Node ≥ 22.6**
+**1 — System packages + Node ≥ 22.12**
 
 ```bash
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y git curl ca-certificates build-essential postgresql-client
-# Node 22.x (>= 22.6) from NodeSource:
+# Node 22.x (>= 22.12) from NodeSource:
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
-node -v            # confirm v22.6 or newer
+node -v            # confirm v22.12 or newer
 ```
 
 **2 — Docker (runs the bundled Postgres)**
@@ -230,6 +239,9 @@ behind an nginx front door, plus Postgres. The gateways are dependency-free scri
 same image, so there's only one image to build.
 
 ```bash
+# one time: stable secrets in .env (Compose reads it automatically; .env is gitignored)
+grep -q '^SESSION_SECRET=' .env 2>/dev/null || printf 'SESSION_SECRET=%s\nCAGIS_GATEWAY_SECRET=%s\nCAGIS_CHAIN_KEY=%s\n' \
+  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >> .env
 docker compose -f docker-compose.stack.yml up --build
 ```
 
@@ -252,8 +264,13 @@ docker compose -f docker-compose.stack.yml exec \
 ```
 
 Notes:
-- **Secrets:** `SESSION_SECRET` and `CAGIS_GATEWAY_SECRET` fall back to dev defaults so `up` works out
-  of the box — **override them** for anything real (`SESSION_SECRET=… CAGIS_GATEWAY_SECRET=… docker compose -f docker-compose.stack.yml up --build`).
+- **Secrets:** `SESSION_SECRET`, `CAGIS_GATEWAY_SECRET` and `CAGIS_CHAIN_KEY` fall back to dev defaults
+  if unset — the one-time step above writes real ones to `.env`. Keep them **stable**: do not generate
+  them inline on the `up` command, because a new `SESSION_SECRET` on the next run makes stored secrets
+  undecryptable and a new chain key fails audit verification.
+- **Upgrades:** Compose bootstraps the schema on a **fresh** database (`DB_SYNC=1`); it does not apply
+  `platform/deploy/migrate.sql` to an existing one. For a long-lived install use the single-host scripts
+  or Kubernetes, which migrate on every start.
 - **Port:** set `CAGIS_HTTP_PORT` if `8080` is taken (e.g. `CAGIS_HTTP_PORT=8088`).
 - **Base path:** the image serves the dashboard at the **root** by default. To host it under a sub-path
   instead (e.g. `https://host/cagis`), build with `--build-arg WEB_BASE_PATH=/cagis --build-arg
@@ -367,12 +384,14 @@ Open the dashboard, **log in with the seeded admin** (from step 3), and generate
 **My Agent**.
 
 **Updating later:** `git pull` then `./start.sh --prod` (re-applies migrations, rebuilds, restarts). On a
-systemd VM, use [`platform/deploy/deploy-staging.sh`](platform/deploy/deploy-staging.sh) instead — it
-pulls, runs the security unit tests as a gate, migrates, rebuilds, and restarts the services.
+systemd VM, run `sudo ./deploy.sh` from the repo root instead — it pulls, migrates, rebuilds the API and
+web, restarts the services and health-checks that the new commit is live (`--dry-run` to preview). The
+scripted path is in [`platform/DEPLOY.md`](platform/DEPLOY.md) → *Quick start*:
+`sudo platform/deploy/systemd/install-systemd.sh` replaces the hand-written units above.
 
 ### Configuration
 
-**Platform** (`platform/apps/api/.env`, see `.env.example`):
+**Platform** (`platform/apps/api/.env`, see `platform/apps/api/.env.example`):
 
 | Variable | Purpose |
 |---|---|
@@ -406,14 +425,22 @@ block (in `~/.cagis/config.json` or `policy.json`) tune local threat enforcement
 
 ## Deployment
 
-`platform/deploy/` holds launchd service definitions (`com.cagis.api.plist`, `com.cagis.web.plist`) and
-`deploy-staging.sh`, which builds the API + web, runs the controller/e2e checks, and (re)loads the
-services. `com.cagis.*.service` unit files are provided for the LLM/MCP gateways. See
-[`platform/DEPLOY.md`](platform/DEPLOY.md) and [`platform/docs/go-live-checklist.md`](platform/docs/go-live-checklist.md).
+Three supported modes, one image and one codebase — all documented in
+[`platform/DEPLOY.md`](platform/DEPLOY.md):
 
-To publish the endpoint binary, tag a release (`git tag vX.Y.Z && git push origin vX.Y.Z`) — CI builds
-and smoke-tests the binary for each platform and attaches it to the GitHub Release, which `install.sh`
-then downloads.
+- **Single host (shell + systemd):** `sudo ./provision.sh` → `./setup.sh` →
+  `sudo platform/deploy/systemd/install-systemd.sh` → `sudo ./setup-nginx.sh <your-domain> --email=you@<your-domain>`;
+  ship updates with `sudo ./deploy.sh` (pull → migrate → build → restart → health-check).
+- **Docker Compose:** `docker compose -f docker-compose.stack.yml up --build` (see above).
+- **Kubernetes / ArgoCD:** Kustomize manifests in [`platform/deploy/k8s/`](platform/deploy/k8s/).
+
+`platform/deploy/deploy-staging.sh` is only for the legacy layout that serves the dashboard under a
+`/cagis` sub-path; do not run it against the root layout.
+
+To publish a compiled endpoint binary (optional), tag a release (`git tag vX.Y.Z && git push origin
+vX.Y.Z`) on a repository with GitHub Actions enabled — the `release-binary` workflow builds and
+smoke-tests the binary for each platform and attaches it to the GitHub Release. Without one, `install.sh`
+uses the Node bundle your server serves.
 
 ---
 
@@ -439,7 +466,10 @@ local test gate every change must pass.
 CAGIS ships endpoint updates through a **signed self-update** channel: the server serves pre-signed bytes
 and each client verifies them against a public key pinned at install. The signing **private key is
 yours** and stays offline. When you self-host, generate **your own** keypair and ship **your own** public
-key — do not reuse the example key committed here:
+key. `plugin/hooks/update-key.pub` is the public half of the **upstream CAGIS release-signing key**:
+keep it if your endpoints should accept the signed releases published in this repo (`release/update/`);
+replace it with your own if you modify the plugin and ship your own builds, since clients accept only
+bundles signed by the key they pinned at install:
 
 ```bash
 # on an offline machine
@@ -448,14 +478,17 @@ cp update-key.pub plugin/hooks/update-key.pub                   # your clients p
 node scripts/sign-update.mjs --key update-key.pem --out release/update   # sign a release
 ```
 
-See [`platform/DEPLOY.md`](platform/DEPLOY.md) → *Shipping a plugin update to users* for the full flow.
+See [`CLAUDE.md`](CLAUDE.md) → *Shipping a plugin update to users (signed self-update)* for the full flow.
 
 ---
 
 ## Support
 
-- **Community:** open a [GitHub issue](https://github.com/cagis-ai/cagis/issues) or start a discussion.
-- **Commercial — managed hosting, SLAs, onboarding, custom work:** email **[admin@cagis.ai](mailto:admin@cagis.ai)**.
+- **Questions and how-tos:** start a [GitHub discussion](https://github.com/cagis-ai/cagis/discussions).
+- **Bugs and feature requests:** open a [GitHub issue](https://github.com/cagis-ai/cagis/issues).
+- **Anything private:** email **[admin@cagis.ai](mailto:admin@cagis.ai)**.
+
+CAGIS is self-hosted and fully open source — there is no paid edition and no hosted service.
 
 ## Security
 

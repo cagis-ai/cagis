@@ -1,0 +1,34 @@
+# CAGIS
+
+> CAGIS (cagis.ai) is a free, open-source (AGPL-3.0) control plane for AI coding agents such as Claude Code and Codex. It checks risky agent actions on the endpoint against your policy, blocks secrets typed into prompts, detects secrets and PII in tool output, detects prompt injection, audits every decision, inventories AI assets, and meters usage and cost. It is self-hosted: one edition with every feature, no license fee, no seat cap, and no vendor-operated cloud.
+
+Key facts:
+
+- License: AGPL-3.0-only. Source: https://github.com/cagis-ai/cagis
+- Deployment: self-hosted on a single host (shell scripts + systemd), with Docker Compose, or on Kubernetes (Kustomize / ArgoCD).
+- Requirements: for the server, Node.js 22.12+ and PostgreSQL 16, or Docker, or a Kubernetes cluster. Each endpoint runs the dependency-free gate on macOS or Linux and needs Node.js 22.6+.
+- Endpoint install: `curl -fsSL https://<your-cagis-host>/install.sh | sh` — the installer is served by your own CAGIS server and asks for its URL and an agent token.
+- Agents governed: on the endpoint, through a pre-tool-use gate, Claude Code (shell commands, file writes and edits, web fetches, sub-agents, MCP tool calls) and Codex (shell commands only, block-only); MCP tool calls from hosted surfaces such as claude.ai and Cowork through an optional MCP gateway (ask is refused there; their built-in tools are not gated).
+- Enforcement model: online, the CAGIS server's policy decides; the endpoint's threat catalog (critical→deny, high→ask by default) and multi-step chain detection can raise that verdict but never lower it. Offline, a local policy file decides. An error inside the gate fails closed (deny); a hook that cannot run at all falls back to the agent's own permissions, and such sessions are flagged.
+- Decisions: allow, ask (defers to Claude Code's own permission prompt), or deny. Codex honors only deny, so an unresolved ask is denied there.
+- Data: endpoints report only to the server you run, but they send it content: each gated action, and — with forensic capture, on by default — every turn's prompt and response text (in the Claude Code CLI, audit telemetry also sends model request and response bodies). The server tokenizes secrets, masks PII, keeps only bodies with a detection (30 days by default) and encrypts them. Turn content collection off with the Forensics capability (dashboard People page); CAGIS_NO_OTEL=1 or `cagis otel off` stops only the CLI telemetry.
+- DLP: a secret typed into a prompt is blocked. Secrets and PII in tool output are detected and reported but not removed — the output reaches the model unchanged.
+- Cost: token usage is metered per user and team; spend is counted for traffic through the optional LLM gateway (or org-wide via Anthropic's admin API), and budgets per org, team or user are enforced by that gateway.
+- Support: community support on GitHub (Discussions and Issues); email admin@cagis.ai.
+
+## Pages
+
+- [Features](https://cagis.ai/features): Behavioral threat detection (60-rule catalog, multi-step chains, shell-AST de-obfuscation), prompt-injection and jailbreak detection on prompts and tool output, secret and PII detection (DLP), approval policy, audit, inventory, cost metering, session-quality scoring, and the ROI view.
+- [How it works](https://cagis.ai/how-it-works): The five-step path of an agent action through the gate, the component architecture, and how server policy and on-device checks combine.
+- [Open source](https://cagis.ai/open-source): License summary, the three self-hosting modes with commands, community links, and FAQ.
+- [About](https://cagis.ai/about): The mission and the design principles — on-device detection, no vendor cloud, fail closed on errors, open by default.
+- [Contact](https://cagis.ai/contact): Community channels (GitHub Discussions and Issues) and email.
+
+## Source and docs
+
+- [Repository](https://github.com/cagis-ai/cagis): Full source for the endpoint plugin, API, dashboard, and gateways.
+- [Self-hosting guide](https://github.com/cagis-ai/cagis/blob/main/platform/DEPLOY.md): Server setup, systemd, nginx and TLS, updates, and environment variables.
+- [Kubernetes guide](https://github.com/cagis-ai/cagis/blob/main/platform/deploy/k8s/README.md): Manifests, migration, and first-admin seeding.
+- [License](https://github.com/cagis-ai/cagis/blob/main/LICENSE): GNU Affero General Public License v3.0.
+- [Contributing](https://github.com/cagis-ai/cagis/blob/main/CONTRIBUTING.md): Development setup, test requirements, and commit sign-off.
+- [Security policy](https://github.com/cagis-ai/cagis/blob/main/SECURITY.md): Private vulnerability reporting.

@@ -3,7 +3,8 @@ import { test, expect, type Page } from "@playwright/test";
 // e2e — the persona-based sidebar. The dashboard layout gates every nav group/item off /auth/me
 // ({ role, plan, leadsTeams }). We mock /auth/me per persona and assert the CLIENT gating renders the
 // right rail — an employee sees only "You", a team lead also sees "My team", an admin sees the domain
-// groups (enterprise items only on the enterprise plan), and only a super admin sees "Tenants".
+// groups — every first-party feature on every plan, because CAGIS has ONE edition; only the dashboards that
+// read Anthropic's Claude-Enterprise-only APIs wait for the org's Claude plan — and only a super admin sees "Tenants".
 // No backend: /auth/me is stubbed; the sidebar comes from the layout, which only needs that call.
 
 type Me = { username: string; role: string; plan: string; orgName?: string; leadsTeams: boolean; leadsTeamIds?: { id: string; name: string }[]; menuConfig?: Record<string, boolean> };
@@ -51,7 +52,7 @@ test.describe("persona sidebar", () => {
     await expect(nav(page).getByText("Team lead", { exact: true })).toBeVisible();
   });
 
-  test("admin (team plan) sees domain groups + renames, but no enterprise items", async ({ page }) => {
+  test("admin (team plan) sees domain groups + renames and every first-party feature", async ({ page }) => {
     await signIn(page, { username: "boss", role: "tenant_admin", plan: "team", leadsTeams: false });
     await page.goto("/dashboard");
     // Domain groups + the resolved renames.
@@ -65,24 +66,33 @@ test.describe("persona sidebar", () => {
     // Old confusing labels are gone.
     await expect(item(page, "Inventory")).toHaveCount(0);
     await expect(item(page, "Audit")).toHaveCount(0);
-    // Enterprise-only items are hidden on the team plan.
-    await expect(item(page, "LLM budgets")).toHaveCount(0);
-    await expect(item(page, "Compliance")).toHaveCount(0);
+    // First-party features are NOT plan-gated: a fresh self-host (plan defaults to "team") must be able to
+    // reach SSO/SAML (under Org governance), LLM budgets and the compliance crosswalk. None of them touches
+    // an Anthropic Enterprise API, and the site promises "no features reserved for a higher tier".
+    await expect(item(page, "LLM budgets")).toBeVisible();
+    await expect(item(page, "Compliance")).toBeVisible();
+    await expect(item(page, "Org governance")).toBeVisible();
+    // Only the dashboards that read Anthropic's Claude-Enterprise-only APIs stay hidden until the org's
+    // CLAUDE plan is set to Enterprise (there is nothing for them to show otherwise).
     await expect(item(page, "Adoption")).toHaveCount(0);
     await expect(item(page, "Hosted governance")).toHaveCount(0);
+    await expect(item(page, "Activity")).toHaveCount(0);
     // Not a lead, not a super admin.
     await expect(group(page, "My team")).toHaveCount(0);
     await expect(item(page, "Tenants")).toHaveCount(0);
   });
 
-  test("enterprise admin unlocks the enterprise-only items", async ({ page }) => {
+  test("an org on Claude Enterprise also gets the dashboards that read Anthropic's Enterprise APIs", async ({ page }) => {
     await signIn(page, { username: "boss", role: "tenant_admin", plan: "enterprise", leadsTeams: false });
     await page.goto("/dashboard");
     await expect(item(page, "LLM budgets")).toBeVisible();
     await expect(item(page, "Compliance")).toBeVisible();
     await expect(item(page, "Adoption")).toBeVisible();
     await expect(item(page, "Hosted governance")).toBeVisible();
+    await expect(item(page, "Activity")).toBeVisible();
     await expect(item(page, "Org governance")).toBeVisible();
+    // The badge under the username names WHOSE plan this is — it must not read as a CAGIS tier.
+    await expect(nav(page).getByText("Claude Enterprise", { exact: true })).toBeVisible();
   });
 
   test("super admin sees the Tenants (platform) surface", async ({ page }) => {

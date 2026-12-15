@@ -3,8 +3,8 @@ import { InjectModel } from "@nestjs/sequelize";
 import { DemoRequest } from "./models";
 import { randomUUID } from "node:crypto";
 
-// Public, unauthenticated endpoint for the marketing site's "Request a demo" form. Persists the
-// submission to Postgres (no CRM). Validated + length-capped + a honeypot to drop obvious bots.
+// Public, unauthenticated endpoint for the public site's contact form ("Send message" on /contact).
+// Persists the submission to Postgres (no CRM). Validated + length-capped + a honeypot to drop obvious bots.
 @Controller("v1/contact")
 export class ContactController {
   constructor(@InjectModel(DemoRequest) private readonly demo: typeof DemoRequest) {}
@@ -18,7 +18,7 @@ export class ContactController {
     const name = s(b?.name, 200);
     const email = s(b?.email, 320);
     if (!name) throw new BadRequestException("Your name is required.");
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new BadRequestException("A valid work email is required.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new BadRequestException("A valid email address is required.");
 
     await this.demo.create({
       id: randomUUID(),

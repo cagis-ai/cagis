@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { Github } from "@/components/brand/github-icon";
 import { Logo } from "@/components/brand/logo";
-
-const REPO = "https://github.com/cagis-ai/cagis";
+import { REPO, REPO_URL } from "@/lib/site";
 
 const COLS = [
   {
@@ -10,25 +9,27 @@ const COLS = [
     links: [
       { href: "/features", label: "Features" },
       { href: "/how-it-works", label: "How it works" },
-      { href: "/pricing", label: "Pricing" },
+      { href: "/open-source", label: "Open source" },
       { href: "/login", label: "Log in" },
     ],
   },
   {
-    title: "Open source",
+    title: "Source",
     links: [
-      { href: REPO, label: "Source on GitHub" },
-      { href: `${REPO}/blob/main/LICENSE`, label: "License (AGPL-3.0)" },
-      { href: `${REPO}/blob/main/platform/DEPLOY.md`, label: "Self-host guide" },
-      { href: `${REPO}/blob/main/SECURITY.md`, label: "Security policy" },
+      { href: REPO_URL, label: "Code on GitHub" },
+      { href: REPO.license, label: "License (AGPL-3.0)" },
+      { href: REPO.deploy, label: "Self-host guide" },
+      { href: REPO.contributing, label: "Contributing" },
+      { href: REPO.security, label: "Security policy" },
     ],
   },
   {
-    title: "Company",
+    title: "Project",
     links: [
       { href: "/about", label: "About us" },
       { href: "/contact", label: "Contact" },
-      { href: "/contact", label: "Request a demo" },
+      { href: REPO.discussions, label: "Discussions" },
+      { href: REPO.issues, label: "Report a bug" },
     ],
   },
   {
@@ -51,7 +52,7 @@ export function SiteFooter() {
           <Logo />
           <p className="mt-4 max-w-xs text-sm text-muted-foreground">
             The open-source control plane for AI agents — guardrails, governance, and cost control,
-            without slowing your teams down.
+            without slowing your teams down. Free to self-host under AGPL-3.0.
           </p>
         </div>
         {COLS.map((col) => (
@@ -73,7 +74,7 @@ export function SiteFooter() {
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 px-6 py-5 text-sm text-muted-foreground sm:flex-row">
           <span>© {new Date().getFullYear()} CAGIS.ai — Cost · Agent · Governance · Intelligence · Security.</span>
           <div className="flex items-center gap-4">
-            <a href={REPO} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 transition-colors hover:text-primary"><Github className="h-4 w-4" /> Open source · AGPL-3.0</a>
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 transition-colors hover:text-primary"><Github className="h-4 w-4" /> Open source · AGPL-3.0</a>
             <span>Guardrails for AI agents.</span>
           </div>
         </div>
