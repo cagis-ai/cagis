@@ -29,7 +29,7 @@ dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST 
 |---------|-----------|:--------------:|-------------|:--------------:|
 | Action inputs (command, file write, fetch, MCP args) | `PreToolUse` hook | ✅ | secret → escalate to `ask`; PII logged | none |
 | User prompt | `UserPromptSubmit` hook | ✅ | secret → **block**; PII logged | none |
-| Tool output (into model context) | `PostToolUse` hook | ✅ | secret → **tokenize** (default) or redact (`CAGIS_DLP_TOKENIZE=0`); PII logged | none |
+| Tool output (into model context) | `PostToolUse` hook | ✅ | secret → **tokenize** (default) or redact (`CAGIS_DLP_TOKENIZE=0`); PII logged. Rewrite applied by Claude Code ≥ 2.1.121 (built-in tools) or any version with `updatedMCPToolOutput` (MCP tools) — see *Output rewrite limits* | none |
 | Token put-back (reversible) | vault + detok-on-approve (default on) | ✅ | real value re-injected only on an approved action | none |
 | Full request/response — **audit** | OTEL raw bodies → local collector | daemon + setup script | visibility only | **none** (collector scans locally) |
 | Full request/response — **audit (direct)** | OTEL raw bodies → `/v1/otlp/v1/logs` | settings env | visibility only | **yes** (bodies hit the server, scan-and-discard) |
@@ -38,8 +38,28 @@ dashboard. Ingest endpoints: `POST /v1/policy/evaluate` (action overlay), `POST 
 Reversible tokenization is the **default** for output secrets (no env needed): `PostToolUse`
 swaps a secret for a stable token (`CGS_<hash>`) and stashes the real value in a session-local
 vault (`~/.cagis/vault/`, chmod 600); `PreToolUse` re-injects the real value via
-`updatedInput` **only on an approved action**; `SessionEnd` wipes the vault. The model and the
-server only ever see the token. Set `CAGIS_DLP_TOKENIZE=0` for destructive redaction instead.
+`updatedInput` **only on an approved action**; `SessionEnd` wipes the vault. When the client applies
+the rewrite, the model sees only the token, and the hook sends the server `{detector, count}` only. Set
+`CAGIS_DLP_TOKENIZE=0` for destructive redaction instead.
+
+### Output rewrite limits
+
+How the rewrite reaches the model, per the Claude Code hooks docs ("PostToolUse decision control"):
+
+- **Built-in tools** (Bash, Read, Grep, Glob, WebFetch, Task, …) → `hookSpecificOutput.updatedToolOutput`.
+  Claude Code applies it (since 2.1.121) **only when the value has the tool's own output shape**,
+  e.g. Bash `{stdout, stderr, interrupted, isImage}`. A plain string is dropped and the model reads the raw
+  result — which is what releases up to 2.1.4 sent. The hook therefore rewrites the string fields of the
+  tool's own response and keeps every key, type and array position. Image bytes are left alone.
+- **MCP tools** (`mcp__*`) → `hookSpecificOutput.updatedMCPToolOutput`: a string or a content-block array.
+- **`policy=block`** replaces each field that carries the match with
+  `[CAGIS DLP: tool output suppressed — contained <detector>]`. It cannot use `decision: "block"`: the
+  docs say Claude still sees the original output with that.
+- **What the rewrite cannot do:** the tool has already run, so its side effects stand; OpenTelemetry tool
+  spans capture the original output before the hook runs (so the OTEL audit tiers above see it); clients
+  older than 2.1.121 ignore a built-in tool rewrite. The hook cannot see whether the client applied the
+  rewrite, so its note to the model says what was detected, says not to repeat it, and says that a raw
+  value still visible means the replacement was not applied. It never claims the value is gone.
 
 OTEL collector setup is turnkey: `node <plugin>/hooks/cagis-otel-setup.mjs on` (and `off`).
 It points `ANTHROPIC`-unrelated `OTEL_*` env at a local collector daemon that scans bodies and
