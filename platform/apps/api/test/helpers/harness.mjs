@@ -14,6 +14,34 @@ const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", ".."); // pl
 // workspace root or nest them under apps/api; normal resolution from this file handles both.
 const { JwtService } = require("@nestjs/jwt");
 const { getConnectionToken } = require("@nestjs/sequelize");
+const { Client } = require("pg");
+
+// Schema bootstrap is serialised across test processes. `node --test` runs every *.int.test.mjs file in its
+// own process, and each boot runs Sequelize sync() (CREATE TABLE IF NOT EXISTS …). On an EMPTY database,
+// concurrent syncs race inside Postgres: two sessions both find a table missing, and the loser fails with
+// `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`. A session-level advisory
+// lock makes one process create the schema while the others wait, then sync as no-ops. Only the boot is
+// serialised: module loading and the tests themselves still run in parallel. Advisory locks are scoped to
+// one database, so suites pointed at different databases don't wait on each other.
+const SCHEMA_LOCK_KEY = "cagis:int-harness:schema-bootstrap"; // hashed to the lock's bigint id by hashtext()
+const SCHEMA_LOCK_TIMEOUT = "120s"; // a boot holds it for about a second; past this, a holder is stuck
+
+async function withSchemaLock(databaseUrl, fn) {
+  const lock = new Client({ connectionString: databaseUrl });
+  await lock.connect();
+  try {
+    await lock.query(`SET lock_timeout = '${SCHEMA_LOCK_TIMEOUT}'`);
+    try {
+      await lock.query("SELECT pg_advisory_lock(hashtext($1))", [SCHEMA_LOCK_KEY]);
+    } catch (e) {
+      throw new Error(`test harness: waited ${SCHEMA_LOCK_TIMEOUT} for the schema-bootstrap advisory lock (${e.message}); another test process is stuck mid-boot: stop stray \`node --test\` runs and retry`);
+    }
+    return await fn();
+  } finally {
+    // Closing the session releases the advisory lock, including when fn() threw.
+    await lock.end().catch(() => {}); // best-effort: the connection may already be gone, which also releases it
+  }
+}
 
 // Boot the app once per test file, on a random loopback port, against the test DB (schema synced from
 // the models via DB_SYNC=1). Returns { app, url, jwt, seq, close }.
@@ -24,20 +52,24 @@ export async function startTestApp() {
   process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || "postgres://cagis:cagis@127.0.0.1:55432/cagis";
   process.env.DB_SYNC = "1";
   const { createApp } = require(join(API_DIR, "dist", "main.js"));
-  const app = await createApp();
+  const app = await withSchemaLock(process.env.DATABASE_URL, async () => {
+    const app = await createApp(); // DB_SYNC=1 → sequelize.sync() inside createApp
+    const seq = app.get(getConnectionToken());
+    // DB_SYNC's sync() reliably creates missing TABLES but can miss a newly-added COLUMN on an existing one
+    // (a known quirk — prod uses the additive migrate.sql, not sync). Ensure the columns the suite depends on,
+    // idempotently, so every int test sees the current schema regardless of a leftover table from an old run.
+    await seq.query("ALTER TABLE orgs ADD COLUMN IF NOT EXISTS package_id uuid").catch(() => {});
+    // Transcript-forensic dedup: ext_id + its partial unique index (sync creates the column from the model but
+    // not the partial index, which the dedup — ON CONFLICT DO NOTHING — needs to actually fire).
+    await seq.query("ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text").catch(() => {});
+    await seq.query("CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL").catch(() => {});
+    await seq.query("CREATE INDEX IF NOT EXISTS audit_bodies_org_session ON audit_bodies(org_id, session_id) WHERE session_id IS NOT NULL").catch(() => {});
+    return app;
+  });
   await app.listen(0, "127.0.0.1");
   const url = await app.getUrl();
   const jwt = app.get(JwtService, { strict: false });
   const seq = app.get(getConnectionToken());
-  // DB_SYNC's sync() reliably creates missing TABLES but can miss a newly-added COLUMN on an existing one
-  // (a known quirk — prod uses the additive migrate.sql, not sync). Ensure the columns the suite depends on,
-  // idempotently, so every int test sees the current schema regardless of a leftover table from an old run.
-  await seq.query("ALTER TABLE orgs ADD COLUMN IF NOT EXISTS package_id uuid").catch(() => {});
-  // Transcript-forensic dedup: ext_id + its partial unique index (sync creates the column from the model but
-  // not the partial index, which the dedup — ON CONFLICT DO NOTHING — needs to actually fire).
-  await seq.query("ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text").catch(() => {});
-  await seq.query("CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL").catch(() => {});
-  await seq.query("CREATE INDEX IF NOT EXISTS audit_bodies_org_session ON audit_bodies(org_id, session_id) WHERE session_id IS NOT NULL").catch(() => {});
   return { app, url, jwt, seq, close: () => app.close() };
 }
 

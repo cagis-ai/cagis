@@ -46,7 +46,10 @@ chase the number by testing getters; cover the branches that carry risk.
 docker run -d --name cagis-db-test -e POSTGRES_USER=cagis -e POSTGRES_PASSWORD=cagis -e POSTGRES_DB=cagis -p 55432:5432 postgres:16
 TEST_DATABASE_URL=postgres://cagis:cagis@127.0.0.1:55432/cagis CAGIS_DEV=1 npm run test:int
 ```
-The harness sets `DB_SYNC=1` so the schema is created from the models — the test DB needs no migration. **First-time web setup:** `npx playwright install chromium` (downloads the browser once).
+The harness sets `DB_SYNC=1` so the schema is created from the models — the test DB needs no migration, and it may start
+empty (the harness serialises schema creation across the parallel test processes with an advisory lock). The role needs
+`CREATEDB`: `concurrent-boot.int.test.mjs` creates and drops its own scratch database (the `docker run` user above is a
+superuser, so it has it). **First-time web setup:** `npx playwright install chromium` (downloads the browser once).
 
 Before opening a PR: all suites green, and coverage ≥ 90% for any area you touched (never let the
 number regress).
