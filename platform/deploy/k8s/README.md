@@ -18,7 +18,7 @@ so there's no `setup.sh` to run.
 | `jobs.yaml` | Standalone `migrate` Job + one-shot `seed` Job (first admin) |
 | `ingress.yaml` | ingress-nginx front door → `https://<host>/` (API at `/api`) |
 | `seed-demo.yaml` | Optional demo-tenant seed Job (sync-wave 2). **Inert unless `DEMO_SEED=1` is in the `cagis-seed` Secret** — see below |
-| `kustomization.yaml` | Ties it together + the image override point |
+| `kustomization.yaml` | Ties it together + the image override point (default: `ghcr.io/cagis-ai/cagis`, pinned to a `sha-<commit>` tag) |
 
 ## How schema + seed work (the setup.sh replacement)
 
@@ -41,7 +41,9 @@ so there's no `setup.sh` to run.
 ## Deploy
 
 ```bash
-# 1. Build + push the ONE image, then set it in kustomization.yaml (images: newName/newTag).
+# 1. The image. kustomization.yaml deploys ghcr.io/cagis-ai/cagis at the sha-<commit> tag it pins, which
+#    the publish workflow (.github/workflows/docker-publish.yml) pushes. To run your own build instead,
+#    push it and set it in kustomization.yaml (images: newName/newTag):
 docker build -t <registry>/cagis:<tag> .
 docker push <registry>/cagis:<tag>
 
@@ -56,8 +58,9 @@ kubectl apply -f secret.yaml
 #    nothing here is a manual step. (Opt out by deleting chain-key-bootstrap.yaml from kustomization.yaml.)
 kubectl apply -k .
 
-# 4. Create the first admin (run once). jobs.yaml is applied outside kustomize, so point it at the image
-#    you pushed in step 1 (a bare `kubectl apply -f jobs.yaml` runs the unresolvable `cagis:stack` ref).
+# 4. Create the first admin (run once). jobs.yaml is applied outside kustomize, so point it at the same
+#    image kustomization.yaml deploys (a bare `kubectl apply -f jobs.yaml` runs the unresolvable
+#    `cagis:stack` ref).
 sed 's|image: cagis:stack|image: <registry>/cagis:<tag>|' jobs.yaml | kubectl apply -f -
 kubectl -n cagis wait --for=condition=complete job/cagis-seed --timeout=120s
 kubectl -n cagis logs job/cagis-seed        # prints the org/username (+ password if you didn't set one)

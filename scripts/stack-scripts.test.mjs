@@ -168,3 +168,51 @@ test("nginx: the gateway and API paths still reach their backends", () => {
     assert.match(at("/mcp/authorize"), /^\/mcp\/?$/, name);
   }
 });
+
+// ── Kubernetes image ─────────────────────────────────────────────────────────────────────────────────
+// kustomization.yaml rewrites the manifests' `cagis:stack` ref to the published image, and the publish
+// workflow both pushes that image and advances the pin. The two must name the SAME image, or a cluster
+// deploys something the pipeline never built (or the pin job quietly rewrites the name back).
+const PUBLISHED_IMAGE = "ghcr.io/cagis-ai/cagis";
+
+function kustomizeImage() {
+  const kz = read("platform/deploy/k8s/kustomization.yaml");
+  const entry = kz.match(/^\s*-\s*name:\s*cagis\s*\n\s*newName:\s*(\S+)\s*\n\s*newTag:\s*(\S+)/m);
+  assert.ok(entry, "kustomization.yaml has an images entry named cagis with newName and newTag");
+  return { newName: entry[1], newTag: entry[2] };
+}
+
+test("k8s: kustomization deploys the project's own published image, pinned to an immutable commit tag", () => {
+  const { newName, newTag } = kustomizeImage();
+  assert.equal(newName, PUBLISHED_IMAGE);
+  // A moving tag (latest) leaves the manifest byte-identical across builds, so ArgoCD never rolls.
+  assert.match(newTag, /^sha-[0-9a-f]{40}$/);
+});
+
+test("k8s: the publish workflow pushes the image the manifest deploys, and pins that same name", () => {
+  const wf = read(".github/workflows/docker-publish.yml");
+  assert.equal(wf.match(/^\s*IMAGE:\s*(\S+)\s*$/m)?.[1], kustomizeImage().newName, "workflow IMAGE matches newName");
+  // The `tags: |` block scalar: every following line indented deeper than the key.
+  const lines = wf.split("\n");
+  const at = lines.findIndex((l) => /^\s*tags:\s*\|\s*$/.test(l));
+  const indent = at >= 0 ? lines[at].search(/\S/) : 0;
+  const tags = [];
+  for (let i = at + 1; at >= 0 && i < lines.length && (lines[i].trim() === "" || lines[i].search(/\S/) > indent); i++) {
+    if (lines[i].trim()) tags.push(lines[i].trim());
+  }
+  assert.ok(tags.length > 0, "the build step lists the tags it pushes");
+  for (const t of tags) assert.match(t, /^\$\{\{ env\.IMAGE \}\}:/, `pushed tag ${t} uses IMAGE`);
+  assert.ok(tags.some((t) => t.endsWith(":sha-${{ github.sha }}")), "pushes the immutable sha-<commit> tag the pin uses");
+  assert.match(wf, /newName = "'"\$IMAGE"'"/, "the pin job writes IMAGE as newName");
+  // GHCR accepts the workflow's own token only with packages: write on the job that pushes.
+  assert.match(wf, /registry:\s*ghcr\.io[\s\S]*?password:\s*\$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  assert.match(wf.split(/^\s{2}pin-and-deploy:/m)[0], /packages:\s*write/);
+});
+
+test("no deploy file or workflow still points at the old personal Docker Hub image", () => {
+  const r = spawnSync("git", ["grep", "-l", "-E", "rkamle369|hragents", "--", ".", ":!scripts/stack-scripts.test.mjs"], {
+    cwd: ROOT, encoding: "utf8",
+  });
+  // git grep: 0 = matches found, 1 = none, anything else = git itself failed (not a pass).
+  assert.equal(r.status, 1, `files still naming the old image:\n${r.stdout}${r.stderr}`);
+});

@@ -17,9 +17,10 @@ resources:
 # image. newTag is an IMMUTABLE per-commit tag (sha-<git-sha>) — NOT a moving tag: with the default
 # IfNotPresent pull policy a reused tag would not re-pull, and (the real trap) a moving tag leaves this
 # manifest byte-identical across builds so ArgoCD sees no diff and never rolls. The `pin-and-deploy` job
-# in .github/workflows/docker-publish.yml advances newTag to each merge's sha automatically; the value
-# committed here is just the current known-good build for a manual `kubectl apply -k` / first sync.
+# in .github/workflows/docker-publish.yml publishes ghcr.io/cagis-ai/cagis and advances newTag to each
+# merge's sha automatically; the value committed here is the pin for a manual `kubectl apply -k` / first
+# sync. Running your own build instead? Push it and point newName/newTag at it (README.md, step 1).
 images:
   - name: cagis
-    newName: rkamle369/hragents
-    newTag: sha-a38e5c2289f1e63ffe6d253cacbc522f53548f75
+    newName: ghcr.io/cagis-ai/cagis
+    newTag: sha-20df207adacddc764f9dedb7cc3012b54721eeb1
