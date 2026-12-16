@@ -12,10 +12,18 @@ on:
 permissions:
   contents: read
 
+env:
+  # The ONE image every service runs. Must match newName in platform/deploy/k8s/kustomization.yaml
+  # (scripts/stack-scripts.test.mjs checks they agree). GHCR repositories are lowercase.
+  IMAGE: ghcr.io/cagis-ai/cagis
+
 jobs:
   build-and-push:
     name: Build & Push Docker Image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to GHCR with the workflow's own token — no registry secret to manage
 
     steps:
       - name: Checkout repository
@@ -27,12 +35,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Log in to Docker Hub
+      - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME || secrets.DOCKER_USERNAME || secrets.DOCKER_HUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_PASSWORD || secrets.DOCKER_HUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
@@ -40,11 +49,15 @@ jobs:
           context: .
           file: ./Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
+          # sha-<commit> is what the pin job below deploys; latest is a convenience for `docker run`.
           tags: |
-            rkamle369/hragents:sha-${{ github.sha }}
-            rkamle369/hragents:gagis-${{ github.run_id }}
-            rkamle369/hragents:gagis-latest
-            rkamle369/hragents:latest
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          # Links the package to this repo on GHCR (it shows on the repo page and inherits its access).
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
           # Baked into the image → surfaced by GET /healthz (.commit) so a deploy is verifiable.
           build-args: |
             GIT_SHA=${{ github.sha }}
@@ -105,7 +118,7 @@ jobs:
           fi
 
           echo "advancing pin ${CUR:0:12} → ${NEW:0:12}"
-          yq -i '(.images[] | select(.name == "cagis")).newName = "rkamle369/hragents"
+          yq -i '(.images[] | select(.name == "cagis")).newName = "'"$IMAGE"'"
                  | (.images[] | select(.name == "cagis")).newTag = "sha-'"$NEW"'"' "$KZ"
           # Assert the edit actually landed — yq silently no-ops (exit 0) if no image is named 'cagis'
           # (e.g. after a manifest rename), which would otherwise "succeed" while deploying nothing.
