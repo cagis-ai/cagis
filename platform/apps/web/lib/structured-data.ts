@@ -73,7 +73,7 @@ export function siteGraphLd() {
           "Multi-step attack chain detection",
           "Shell-AST de-obfuscation",
           "Prompt-injection and jailbreak detection on prompts and tool output",
-          "Secret and PII detection (DLP) for prompts and tool output; secrets in prompts are blocked",
+          "Secret and PII detection (DLP) for prompts and tool output; secrets in prompts are blocked, and secrets in tool output are tokenized for built-in tools on Claude Code 2.1.121 or later and for MCP tools",
           "Native allow / ask / deny approval policy; errors in the gate fail closed",
           "Tamper-evident audit trail",
           "Fleet inventory of AI agents, plugins, and MCP servers",

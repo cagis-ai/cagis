@@ -70,7 +70,7 @@ const PRINCIPLES = [
   {
     icon: Eye,
     title: "DLP: detect, then tokenize",
-    body: "A secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and anything your server keeps is redacted and encrypted. Each DLP event records the detector, the count and a short redacted snippet.",
+    body: "A secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. Anything your server keeps is redacted and encrypted.",
   },
   {
     icon: Building2,

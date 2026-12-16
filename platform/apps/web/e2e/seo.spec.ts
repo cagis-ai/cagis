@@ -282,10 +282,16 @@ test.describe("crawl directives", () => {
     // Facts an assistant will repeat verbatim — they have to be the true ones.
     expect(txt).toContain("Node.js 22.12+");                       // server floor (the API cannot boot below it)
     expect(txt).not.toMatch(/single binary|get\.cagis\.ai/i);
-    // Same facts as the site (see UNBACKED in marketing-open-source.spec.ts): tool output is not rewritten
-    // before the model sees it, the server policy is authoritative online, and errors — not a missing hook —
-    // fail closed.
-    expect(txt).not.toMatch(/before the model|reversible tokenization|never loosen|only tighten the on-device|leaves the machine/i);
+    // Same facts as the site (see UNBACKED and OUTPUT_DLP in marketing-open-source.spec.ts): the server policy
+    // is authoritative online, and errors — not a missing hook — fail closed.
+    expect(txt).not.toMatch(/never loosen|only tighten the on-device|leaves the machine/i);
+    // Tool output: since the signed 2.1.5 release, a secret becomes a CGS_ token in what Claude reads on
+    // Claude Code 2.1.121+ and for MCP tools, so "before the model" / "reversible tokenization" are no longer
+    // banned here. What is required instead is the claim WITH its limits, and none of the old "not removed".
+    expect(txt).toMatch(/CGS_[^.\n]*Claude Code 2\.1\.121 or later[^.\n]*MCP tools/);
+    expect(txt).toMatch(/older clients[^.\n]*reaches the model unchanged/i);
+    expect(txt).toMatch(/Codex isn't covered/);
+    expect(txt).not.toMatch(/not removed|not rewritten|never (reach|reaches|enter|enters) the model/i);
     expect(txt).toMatch(/Forensics/);
     expect(txt).toMatch(/Codex[^.\n]*shell commands only/i);
     expect(txt).toMatch(/prompt-injection/i);

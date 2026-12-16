@@ -53,9 +53,14 @@ test.describe("structured-data builders", () => {
     const app = graph.find((n) => n["@type"] === "SoftwareApplication");
     // Features people search for by name must be listed — and only the ones the product ships.
     expect(app.featureList.some((f: string) => /prompt-injection/i.test(f))).toBe(true);
-    // Markup must not claim more than the page: tool output is detected, not rewritten; spend needs the gateway.
+    // Markup must not claim more than the page: spend needs the gateway. Tool output tokenization shipped in
+    // the signed 2.1.5 release, so "reversible tokenization" is no longer banned — but an entry that says
+    // tool-output secrets are tokenized must carry the same client limit the pages state.
     const claims = [app.description, ...app.featureList].join(" | ");
-    expect(claims).not.toMatch(/reversible tokenization|per-agent/i);
+    expect(claims).not.toMatch(/per-agent/i);
+    const outputDlp = app.featureList.filter((f: string) => /tool output[^|]*tokeniz/i.test(f));
+    expect(outputDlp.length).toBe(1);
+    expect(outputDlp[0]).toMatch(/Claude Code 2\.1\.121 or later[^|]*MCP tools/);
     // Codex coverage is shell commands only; the markup must not imply parity with Claude Code.
     expect(app.featureList.some((f: string) => /Codex \(shell commands\)/.test(f))).toBe(true);
   });
