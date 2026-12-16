@@ -31,10 +31,14 @@ async function hydrated(page: Page, selector: string) {
 //  • the endpoint gate is dependency-free Node — NOT a "single binary" / "Node-free" / "no runtime" install;
 //  • the installer is served by the operator's OWN server — get.cagis.ai does not exist;
 //  • only some tool calls are gated, and telemetry does leave the machine (to the operator's own server);
-//  • tool output is NOT rewritten before the model sees it on installed clients — plugin ≤ 2.1.4 sent a string
-//    where Claude Code needs the built-in tool's own output shape, so the rewrite was dropped. 2.1.5 sends the
-//    shape (DLP.md, "Output rewrite limits"); relax this only after that signed release is out AND verified live.
-//    Until then no page may say secrets in tool output are tokenized "before the model";
+//  • tool output is rewritten only where the client applies it, so it is never "not rewritten" and never
+//    unconditionally gone. Plugin ≤ 2.1.4 sent a string, which Claude Code drops, so the model read the raw
+//    result. 2.1.5 sends the tool's own shape (DLP.md, "Output rewrite limits"): Claude Code 2.1.121+ applies it
+//    to built-in tools, and MCP tools take `updatedMCPToolOutput`; older clients still pass the output through.
+//    "before the model", "model's context" and "reversible tokenization" were banned while no installed client
+//    got the rewrite. They are allowed again deliberately, because the signed 2.1.5 release was published and
+//    verified live (a secret echoed through Bash came back as a CGS_ token). OUTPUT_DLP below now makes every
+//    page that states the rewrite also state its limits, and the absolute forms stay banned;
 //  • prompt/response text is sent to the operator's server by default (forensic capture);
 //  • the gate fails closed on ERRORS only — a removed or broken hook falls back to the agent's own permissions;
 //  • online, the SERVER policy is authoritative; on-device checks tighten it, not the other way round;
@@ -42,12 +46,22 @@ async function hydrated(page: Page, selector: string) {
 const UNBACKED = new RegExp([
   "node-free", "no runtime to install", "single binary", "zero-dep binary", "compiled binary", "get\\.cagis\\.ai",
   "every tool call, on-device", "ever leaves the machine", "sent anywhere",
-  "before the model", "secrets to the model", "model's context", "no transcript content", "leaves the machine",
+  "secrets to the model", "no transcript content", "leaves the machine",
+  // Output DLP, both ways: it is applied on current clients (so not "not rewritten"), and not on older ones or
+  // Codex (so never "never reaches the model").
+  "not rewritten", "not removed", "never (reach|reaches|enter|enters) the model", "model never sees",
   "never means allow", "treated as deny", "open door", "never loosen", "can't remove them", "verdict is the floor",
   "every capability enforces", "per team or agent", "metered per agent", "per-agent", "carry only",
-  "report-only by default", "reversible tokenization", "same allow ?/ ?ask ?/ ?deny (policy|rules)", "read a file",
+  "report-only by default", "same allow ?/ ?ask ?/ ?deny (policy|rules)", "read a file",
   "PreToolUse binary",
 ].join("|"), "i");
+
+// Where a page says secrets in tool output become a CGS_ token, the same sentence names where that holds
+// (Claude Code 2.1.121+, MCP tools) and the next says what older clients do. Pages that don't explain DLP
+// must not make the claim at all, so its limits can't be dropped by moving it to a page without them.
+const OUTPUT_DLP_PAGES = ["/", "/features", "/how-it-works", "/open-source"];
+const OUTPUT_DLP_CLAIM = /CGS_[^.]*Claude Code 2\.1\.121 or later[^.]*MCP tools/;
+const OUTPUT_DLP_OLDER = /older clients[^.]*reaches the model unchanged[^.]*not to repeat/i;
 const INSTALL_COMMAND = "curl -fsSL https://<your-cagis-host>/install.sh | sh";
 
 test.describe("no commercial framing", () => {
@@ -80,6 +94,22 @@ test.describe("claims match what the code does", () => {
       await expect(page.locator("h1")).toBeVisible();
       expect(await page.locator("body").innerText()).not.toMatch(UNBACKED);
       expect(await page.locator('meta[name="description"]').getAttribute("content")).not.toMatch(UNBACKED);
+    });
+  }
+
+  for (const path of OUTPUT_DLP_PAGES) {
+    test(`${path} says secrets in tool output become a CGS_ token, and where that does not hold`, async ({ page }) => {
+      await page.goto(path);
+      const text = await page.locator("main").innerText();
+      expect(text).toMatch(OUTPUT_DLP_CLAIM);
+      expect(text).toMatch(OUTPUT_DLP_OLDER);
+    });
+  }
+
+  for (const path of PAGES.filter((p) => !OUTPUT_DLP_PAGES.includes(p))) {
+    test(`${path} makes no tool-output tokenization claim without its limits`, async ({ page }) => {
+      await page.goto(path);
+      expect(await page.locator("main").innerText()).not.toMatch(/CGS_/);
     });
   }
 
@@ -258,7 +288,13 @@ test.describe("open-source page", () => {
     await expect(answer).toContainText(/30 days/);                       // the default retention
     await expect(answer).toContainText("Forensics");                     // the real off switch (capability)
     await expect(answer).toContainText(/CAGIS_NO_OTEL=1[^.]*only/);     // …and what the OTEL opt-out does NOT stop
-    await expect(answer).toContainText(/not (removed|rewritten)/i);      // tool output reaches the model as-is
+    // Tool output: replaced where the client applies the rewrite (2.1.5 + Claude Code 2.1.121, or MCP tools),
+    // passed through on older clients, absent for Codex — and never before the tool runs or telemetry sees it.
+    await expect(answer).toContainText(OUTPUT_DLP_CLAIM);
+    await expect(answer).toContainText(OUTPUT_DLP_OLDER);
+    await expect(answer).toContainText(/Codex isn't covered/);
+    await expect(answer).toContainText(/tool has already run/i);
+    await expect(answer).toContainText(/telemetry[^.]*original output/i);
   });
 
   test("states the real requirements and the real limits", async ({ page }) => {
