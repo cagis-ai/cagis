@@ -82,7 +82,7 @@ telemetry; only per-user **cost** attribution needs the gateway.
 ## What CAGIS does once configured
 
 - **Approval gating** — risky tool calls are auto-approved / auto-denied / sent for explicit approval (Claude Code's own prompt) per your org policy. Every decision is audited.
-- **PII / DLP** — secrets in tool output are tokenized (`CGS_…`) before the model/server see them; recover locally with `cagis reveal CGS_…`.
+- **PII / DLP** — secrets in tool output are replaced with `CGS_…` tokens in what Claude reads (Claude Code ≥ 2.1.121; MCP tools on any version that supports `updatedMCPToolOutput`); the server only gets `{detector, count}`. Recover a value locally with `cagis reveal CGS_…`.
 - **Audit** — if your org enables it, prompts/responses are captured (redacted) for review.
 - **Usage & cost** — your token usage (and, via the gateway, your cost) is metered. **You can see your own** at the CAGIS dashboard → **My usage**.
 

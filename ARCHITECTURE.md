@@ -108,7 +108,9 @@ secrets (keys / tokens / assignment-style values), plus admin-defined custom det
 
 - **UserPromptSubmit** scans the prompt (secret → block; PII → log).
 - **PostToolUse** scans tool output and applies the per-detector action
-  (`allow | log | mask | redact | tokenize | block`). Secrets are swapped for a stable,
+  (`allow | log | mask | redact | tokenize | block`), rewriting the tool's own response shape
+  (`updatedToolOutput` for built-in tools, Claude Code ≥ 2.1.121; `updatedMCPToolOutput` for MCP tools —
+  limits in DLP.md). Secrets are swapped for a stable,
   reversible token (`CGS_<sha256[:10]>`); the real value is stashed in a local session **vault**
   (`~/.cagis/vault/`, mode 0600) and re-injected only when a subsequent action is **approved**.
   The vault is wiped at SessionEnd.

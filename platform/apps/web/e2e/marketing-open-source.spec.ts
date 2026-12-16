@@ -31,8 +31,10 @@ async function hydrated(page: Page, selector: string) {
 //  • the endpoint gate is dependency-free Node — NOT a "single binary" / "Node-free" / "no runtime" install;
 //  • the installer is served by the operator's OWN server — get.cagis.ai does not exist;
 //  • only some tool calls are gated, and telemetry does leave the machine (to the operator's own server);
-//  • tool output is NOT rewritten before the model sees it — Claude Code ignores a PostToolUse rewrite of a
-//    built-in tool's output — so no page may say secrets in tool output are tokenized "before the model";
+//  • tool output is NOT rewritten before the model sees it on installed clients — plugin ≤ 2.1.4 sent a string
+//    where Claude Code needs the built-in tool's own output shape, so the rewrite was dropped. 2.1.5 sends the
+//    shape (DLP.md, "Output rewrite limits"); relax this only after that signed release is out AND verified live.
+//    Until then no page may say secrets in tool output are tokenized "before the model";
 //  • prompt/response text is sent to the operator's server by default (forensic capture);
 //  • the gate fails closed on ERRORS only — a removed or broken hook falls back to the agent's own permissions;
 //  • online, the SERVER policy is authoritative; on-device checks tighten it, not the other way round;

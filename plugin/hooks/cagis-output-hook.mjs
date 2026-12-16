@@ -4,9 +4,19 @@
 // ~/.cagis/dlp-policy.json by the SessionStart hook). Per detector:
 //   tokenize → CGS_ token + local vault (default for secrets; re-injectable on approval)
 //   mask     → partial reveal (AKIA***5c)      redact → [REDACTED:<id>]
-//   block    → the whole output is suppressed   log → recorded only      allow → ignored
+//   block    → the field carrying the match becomes a placeholder   log → recorded only   allow → ignored
 // PII defaults to log. Only {detector,count} metadata is reported — the value never leaves the
 // machine. CAGIS_DLP_TOKENIZE=0 makes the secret default redact instead of tokenize.
+//
+// How the rewrite reaches the model (Claude Code hooks docs, "PostToolUse decision control"):
+//   • built-in tools → `updatedToolOutput`, honoured since Claude Code 2.1.121 ONLY when the value has the
+//     tool's own output shape (Bash {stdout,stderr,interrupted,isImage}, Read {type,file:{…}}, …). A plain
+//     string is dropped and the model reads the raw result — so we rewrite the string LEAVES of the tool's
+//     own response and keep every key, type and array position.
+//   • MCP tools (`mcp__*`) → `updatedMCPToolOutput`: a string or a content-block array.
+// Limits the hook cannot remove: the tool has already run; older clients ignore built-in rewrites; and
+// `decision:"block"` does NOT hide output (the docs say Claude still sees it). The hook cannot tell whether
+// the client applied the rewrite, so its note to the model never claims it did.
 // Fail-open: any error leaves the output untouched.
 
 import { readFileSync } from "node:fs";
@@ -59,6 +69,76 @@ function outputText(out) {
   try { return JSON.stringify(out); } catch { return String(out); }
 }
 
+const isMcpTool = (name) => String(name).startsWith("mcp__");
+const suppressed = (ids) => `[CAGIS DLP: tool output suppressed — contained ${ids.join(", ")}]`;
+
+// Image bytes are base64: a false match would corrupt them, and they carry no text for the model.
+const isBinaryNode = (o) => o.type === "image" || o.type === "audio";
+const isBinaryLeaf = (key, parent) => key === "base64" || key === "blob" || (key === "stdout" && parent?.isImage === true);
+
+// Apply the per-detector policy to every string leaf of `value` and keep its shape (every key, type and
+// array position stays the tool's own), so Claude Code accepts the result as that tool's output. A leaf
+// with a policy=block match becomes a placeholder. Hits are merged to one entry per detector+action.
+function rewriteValue(value, policy, baseline) {
+  const merged = new Map();
+  const map = {};
+  const blocked = new Set();
+  let changed = false;
+  const leaf = (s) => {
+    const r = processOutput(s, policy, baseline);
+    for (const h of r.hits) {
+      const k = `${h.detector}\u0000${h.action}`;
+      const seen = merged.get(k);
+      if (seen) seen.count += h.count; else merged.set(k, { ...h });
+    }
+    if (r.block) {
+      const ids = r.hits.filter((h) => h.action === "block").map((h) => h.detector);
+      for (const id of ids) blocked.add(id);
+      changed = true;
+      return suppressed(ids);
+    }
+    Object.assign(map, r.map);
+    if (r.text !== s) changed = true;
+    return r.text;
+  };
+  const walk = (v, key, parent) => {
+    if (typeof v === "string") return isBinaryLeaf(key, parent) ? v : leaf(v);
+    if (Array.isArray(v)) return v.map((x) => walk(x, null, v));
+    if (v && typeof v === "object") {
+      if (isBinaryNode(v)) return v;
+      // fromEntries DEFINES own keys: `o[k] = …` with k = "__proto__" would set the prototype instead,
+      // drop the key, break the shape, and so make Claude Code fall back to the raw output.
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k, v)]));
+    }
+    return v;
+  };
+  const out = walk(value, null, null);
+  return { value: out, hits: [...merged.values()], map, block: blocked.size > 0, changed };
+}
+
+// MCP output must be a string or a content-block array. Keep the blocks when the result has them (scanning
+// the whole result, so a match elsewhere still replaces it); any other object goes back as its rewritten
+// JSON text, which also keeps a key such as "password" next to its value for the detectors.
+function rewriteMcp(resp, policy, baseline) {
+  if (resp && typeof resp === "object" && !Array.isArray(resp)) {
+    if (!Array.isArray(resp.content)) return rewriteValue(outputText(resp), policy, baseline);
+    const r = rewriteValue(resp, policy, baseline);
+    return { ...r, value: r.value.content };
+  }
+  return rewriteValue(resp, policy, baseline);
+}
+
+// The model's note. The hook cannot see whether the client applied the rewrite (older clients and shape
+// mismatches silently keep the raw result), so it states the detection and the request, never that the
+// value is gone, and tells the model not to propagate it either way.
+function dlpNote(hits, block) {
+  const acted = hits.filter((h) => h.action !== "log");
+  const kind = acted.some((h) => h.category === "secret") ? "a secret" : "personal data";
+  const list = acted.map((h) => `${h.detector}×${h.count}→${h.action}`).join(", ");
+  const ask = block ? "replace the output field(s) containing it with a placeholder" : "replace each match in the output you read";
+  return `CAGIS DLP detected ${kind} in this tool output (${list}). Do not repeat, store or send it. CAGIS asked Claude Code to ${ask}; if a raw value is still visible here, that replacement was not applied.`;
+}
+
 async function main() {
   let payload = {};
   try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); }
@@ -70,19 +150,25 @@ async function main() {
   // installed. Metadata only (tool name + "error", never the error text); the server gates on `inventory`.
   if (isToolError(payload)) await postJson(FAILURE_URL, { toolName, outcome: "error", sessionId: payload.session_id, cwd: payload.cwd || null });
   if (!dlpOn && !gateOn) process.exit(0); // nothing enabled → leave output untouched
-  const raw = outputText(payload.tool_output ?? payload.tool_response);
+  // `tool_response` is the documented field and the shape Claude Code checks a rewrite against; the
+  // undocumented `tool_output` is only a fallback for payloads that carry nothing else.
+  const resp = payload.tool_response ?? payload.tool_output;
+  const raw = outputText(resp);
+  const mcp = isMcpTool(toolName);
+  const field = mcp ? "updatedMCPToolOutput" : "updatedToolOutput";
 
-  // --- DLP on the tool result (rewrite/suppress) ---
-  let text = raw, hits = [], map = {}, block = false;
+  // --- DLP on the tool result (shape-preserving rewrite / suppress) ---
+  let dlp = { hits: [], block: false, changed: false };
   if (dlpOn) {
     setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
-    ({ text, hits, map, block } = processOutput(raw, readDlpPolicy(), SECRET_BASELINE));
-    if (Object.keys(map).length) mergeVault(payload.session_id, map); // tokenized values → local vault
-    if (hits.length) {
+    const policy = readDlpPolicy();
+    dlp = mcp ? rewriteMcp(resp, policy, SECRET_BASELINE) : rewriteValue(resp, policy, SECRET_BASELINE);
+    if (Object.keys(dlp.map).length) mergeVault(payload.session_id, dlp.map); // tokenized values → local vault
+    if (dlp.hits.length) {
       const groups = {};
-      for (const h of hits) (groups[h.action] = groups[h.action] || []).push(h);
+      for (const h of dlp.hits) (groups[h.action] = groups[h.action] || []).push(h);
       for (const [action, hs] of Object.entries(groups)) await report(`output:${toolName}`, hs, action);
-      log("info", "dlp.output", { tool: toolName, actions: hits.map((h) => `${h.detector}:${h.action}`), block });
+      log("info", "dlp.output", { sessionId: payload.session_id, tool: toolName, actions: dlp.hits.map((h) => `${h.detector}:${h.action}`), block: dlp.block, rewrite: dlp.changed ? field : null });
     }
   }
 
@@ -101,14 +187,9 @@ async function main() {
   const hookOut = { hookEventName: "PostToolUse" };
   const notes = [];
   let emit = false;
-  if (block) {
-    const blocked = hits.filter((h) => h.action === "block").map((h) => h.detector).join(", ");
-    hookOut.updatedToolOutput = `[CAGIS DLP: tool output suppressed — contained ${blocked}]`;
-    notes.push(`CAGIS DLP blocked this tool output (policy=block: ${blocked}).`);
-    emit = true;
-  } else if (text !== raw) {
-    hookOut.updatedToolOutput = text;
-    notes.push(`CAGIS DLP applied (${hits.map((h) => `${h.detector}→${h.action}`).join(", ")}).`);
+  if (dlp.changed) {
+    hookOut[field] = dlp.value;
+    notes.push(dlpNote(dlp.hits, dlp.block));
     emit = true;
   }
   if (injFindings.length) {
