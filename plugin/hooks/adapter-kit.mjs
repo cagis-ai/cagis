@@ -1,0 +1,171 @@
+// adapter-kit.mjs — shared, PURE helpers for the agent adapters (agent-<id>.mjs) and the gate core.
+//
+//   degradeApproval(result, caps)   turn a decision into one the agent can ENFORCE (ask→deny, drop updatedInput)
+//   claudeStyleApproval(result)     the PreToolUse JSON the gate has always printed (Claude Code, Codex today)
+//   dualFormDeny(reason)            a deny valid for BOTH JSON-reading and exit-2 agents (no adapter resolved)
+//   passThrough()                   the "no objection" result
+//   stableSessionId(fields, cwd?)   the agent's session id, else a stable hash — never the shared "default"
+//   claudeShapedEvent(agent, hook, payload, toCanonical)  NormalizedEvent from Claude-style field names
+//   plannedAdapter(spec)            a complete, inert adapter for an agent CAGIS does not support yet
+//   detectPresence(ctx, {paths, bins})  "is it installed?" from a config path under home or a binary on PATH
+//
+// Imports only Node built-ins, runs nothing at import time (a load-time error here would break the gate for
+// every agent — cagis-bin.mjs statically imports the whole adapter graph). Never imports agent-registry.mjs
+// (the registry imports the adapters, which import this).
+
+import { createHash } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { win32, posix } from "node:path";
+
+export const APPROVAL_DECISIONS = Object.freeze(["allow", "deny", "ask"]);
+// Appended when an ask is turned into a deny for an agent that cannot prompt (today's exact wording).
+export const DENY_ONLY_SUFFIX = " (blocked — this agent cannot prompt for approval)";
+const DEFAULT_REASON = {
+  allow: "CAGIS: allowed by policy.",
+  deny: "CAGIS: blocked by policy.",
+  ask: "CAGIS: explicit approval required.",
+};
+// Caps of an agent we know nothing about: the most restrictive set.
+const NO_CAPS = Object.freeze({ ask: false, updatedInput: false });
+
+export const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+export function parseJsonSafe(text, dflt) {
+  try {
+    const v = JSON.parse(String(text ?? "").replace(/^\uFEFF/, ""));
+    return v === null || v === undefined ? dflt : v;
+  } catch {
+    return dflt;
+  }
+}
+
+export function readTextSafe(p) {
+  try { return readFileSync(p, "utf8"); } catch { return ""; }
+}
+
+const str = (v) => (typeof v === "string" ? v : v === null || v === undefined ? "" : typeof v === "object" ? "" : String(v));
+
+// Degrade a gate decision to the agent's capabilities. FAIL CLOSED: an invalid decision becomes deny; an ask
+// the agent cannot show becomes deny (never allow); updatedInput survives only on an allow the agent can apply.
+// A reason is never empty after trim (Codex/Devin treat an empty deny reason as a failed — i.e. open — run).
+export function degradeApproval(result, caps) {
+  const c = isPlainObject(caps) ? caps : NO_CAPS;
+  const r = isPlainObject(result) ? result : {};
+  let decision = r.decision;
+  let reason = str(r.reason);
+  if (!APPROVAL_DECISIONS.includes(decision)) {
+    reason = `${reason.trim() || "CAGIS: no decision"} (blocked — invalid decision ${JSON.stringify(String(decision))}, failing closed)`;
+    decision = "deny";
+  } else if (decision === "ask" && c.ask !== true) {
+    reason = (reason.trim() ? reason : DEFAULT_REASON.ask) + DENY_ONLY_SUFFIX;
+    decision = "deny";
+  }
+  if (!reason.trim()) reason = DEFAULT_REASON[decision];
+  const out = { decision, reason };
+  if (decision === "allow" && c.updatedInput === true && isPlainObject(r.updatedInput)) out.updatedInput = r.updatedInput;
+  return out;
+}
+
+// The gate's historical output: one line of PreToolUse JSON on stdout, exit 0. Key order is part of the
+// contract (byte-for-byte with the pre-adapter gate).
+export function claudeStyleApproval({ decision, reason, updatedInput } = {}) {
+  const out = { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason };
+  if (updatedInput) out.updatedInput = updatedInput;
+  return { stdout: JSON.stringify({ hookSpecificOutput: out }), stderr: "", exitCode: 0 };
+}
+
+// When no adapter could be resolved we don't know the caller's protocol, so deny in a form every supported
+// agent enforces: Claude-style JSON deny on stdout (agents that read JSON) AND exit 2 with the reason on
+// stderr (agents that read the exit code; Claude Code also blocks on exit 2).
+export function dualFormDeny(reason) {
+  const r = str(reason).trim() || "CAGIS: blocked (fail closed) — the calling agent could not be identified.";
+  const json = claudeStyleApproval({ decision: "deny", reason: r }).stdout;
+  return { stdout: json, stderr: r + "\n", exitCode: 2 };
+}
+
+export const passThrough = () => ({ stdout: "", stderr: "", exitCode: 0 });
+
+// The agent's own session id; otherwise a stable hash of the transcript path, the cwd, or (last resort) the
+// hook process's cwd. Never the literal "default", which would merge chain trails / vaults across sessions.
+export function stableSessionId(fields, fallbackCwd = process.cwd()) {
+  const f = isPlainObject(fields) ? fields : {};
+  const own = str(f.sessionId).trim();
+  if (own) return own;
+  const key = str(f.transcriptPath) || str(f.cwd) || str(fallbackCwd);
+  return "anon-" + createHash("sha256").update(key).digest("hex").slice(0, 24);
+}
+
+function responseText(v) {
+  if (v === undefined || v === null) return null;
+  if (typeof v === "string") return v;
+  try { return JSON.stringify(v); } catch { return String(v); }
+}
+
+// NormalizedEvent from a payload that uses Claude Code's field names (Claude Code, Codex, and the generic
+// best-effort parse of planned stubs). Total: odd input yields toolName "unknown", never a throw.
+export function claudeShapedEvent(agent, hook, payload, toCanonical) {
+  const p = isPlainObject(payload) ? payload : {};
+  const rawToolName = p.tool_name ?? null;
+  const rawToolInput = p.tool_input ?? null;
+  let canon;
+  try { canon = toCanonical(rawToolName, rawToolInput); } catch { canon = null; }
+  if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) {
+    canon = { toolName: rawToolName ? String(rawToolName) : "unknown", toolInput: rawToolInput || {} };
+  }
+  const roots = Array.isArray(p.workspace_roots) ? p.workspace_roots : [];
+  const cwd = str(p.cwd) || str(roots[0]) || null;
+  const transcriptPath = str(p.transcript_path) || null;
+  return {
+    agent, hook,
+    sessionId: stableSessionId({ sessionId: p.session_id, transcriptPath, cwd }),
+    cwd,
+    toolName: canon.toolName,
+    toolInput: canon.toolInput ?? {},
+    rawToolName, rawToolInput,
+    prompt: typeof p.prompt === "string" ? p.prompt : null,
+    toolResponseText: responseText(p.tool_response ?? p.tool_output),
+    isError: p.is_error === true,
+    transcriptPath,
+    raw: payload,
+  };
+}
+
+// Installed = a config path (relative to home) exists, or one of `bins` is on PATH. Best-effort: a throwing
+// exists() counts as absent. Returns { installed, via } with a human-readable `via`.
+export function detectPresence({ home, exists = existsSync, env = process.env, platform = process.platform } = {}, { paths = [], bins = [] } = {}) {
+  const has = (p) => { try { return Boolean(exists(p)); } catch { return false; } };
+  const pj = platform === "win32" ? win32.join : posix.join;
+  for (const rel of paths) if (home && has(pj(home, rel))) return { installed: true, via: `~/${rel}` };
+  const dirs = String(env?.PATH || "").split(platform === "win32" ? ";" : ":").filter(Boolean);
+  const exts = platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  for (const b of bins) for (const d of dirs) for (const e of exts) if (has(pj(d, b + e))) return { installed: true, via: `${b} on PATH` };
+  return { installed: false, via: null };
+}
+
+// A complete, inert adapter for an agent CAGIS lists but does not support yet. It claims no hook
+// capabilities, so the gate denies (fail closed) if anything routes an approval to it; it never renders an
+// approval as allow; it refuses to wire; detect only reports installation.
+export function plannedAdapter({ id, label, paths = [], bins = [] } = {}) {
+  if (!id) throw new TypeError("plannedAdapter: id is required");
+  if (!label) throw new TypeError("plannedAdapter: label is required");
+  const toCanonical = (rawName, rawInput) => ({ toolName: rawName ? String(rawName) : "unknown", toolInput: rawInput || {} });
+  const notice = `CAGIS does not support ${label} yet (adapter planned) — not governed`;
+  return Object.freeze({
+    id, label, status: "planned",
+    caps: Object.freeze({ approval: null, prompt: null, output: null }),
+    toCanonical,
+    parse: (hook, payload) => claudeShapedEvent(id, hook, payload, toCanonical),
+    render: (hook, result) => (hook === "approval"
+      ? dualFormDeny(`CAGIS: ${label} is not supported by this CAGIS version yet — blocked (fail closed). ${str(result?.reason)}`.trim())
+      : passThrough()),
+    wirePlan: () => ({ files: [], hooks: {} }),
+    wire: () => { throw new Error(`cagis: wiring ${label} (${id}) is not yet supported — its adapter is planned.`); },
+    unwire: () => ({ changed: false }),
+    detect: (ctx = {}) => {
+      const { installed, via } = detectPresence({ home: ctx.home ?? homedir(), exists: ctx.exists, env: ctx.env, platform: ctx.platform }, { paths, bins });
+      return { installed, governed: false, via, problems: installed ? [notice] : [] };
+    },
+    docs: Object.freeze({ coverage: `Planned — ${label} is detected but not governed yet.`, limits: Object.freeze(["no CAGIS hooks are wired for this agent"]), minVersion: null, capture: "" }),
+  });
+}

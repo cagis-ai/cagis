@@ -1,0 +1,231 @@
+// adapter-kit.mjs — shared, pure helpers for the agent adapters and the gate core: degrading a decision
+// to what an agent can enforce, the canonical renders, the session-id fallback, the Claude-shaped event
+// normaliser, and the factory for "planned" (not-yet-supported) adapter stubs.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import {
+  APPROVAL_DECISIONS, DENY_ONLY_SUFFIX, degradeApproval, claudeStyleApproval, dualFormDeny, passThrough,
+  stableSessionId, claudeShapedEvent, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
+} from "./adapter-kit.mjs";
+
+const FULL = { ask: true, updatedInput: true };
+const DENY_ONLY = { ask: false, updatedInput: false };
+
+// ---- degradeApproval -------------------------------------------------------------------------------
+
+test("degradeApproval: an ask-capable agent keeps ask; a deny-only agent turns ask into deny with today's suffix", () => {
+  assert.deepEqual(degradeApproval({ decision: "ask", reason: "r" }, FULL), { decision: "ask", reason: "r" });
+  assert.deepEqual(degradeApproval({ decision: "ask", reason: "r" }, DENY_ONLY), { decision: "deny", reason: "r" + DENY_ONLY_SUFFIX });
+  assert.equal(DENY_ONLY_SUFFIX, " (blocked — this agent cannot prompt for approval)");
+});
+
+test("degradeApproval: allow and deny pass through unchanged for every capability set", () => {
+  for (const caps of [FULL, DENY_ONLY]) {
+    assert.deepEqual(degradeApproval({ decision: "allow", reason: "a" }, caps), { decision: "allow", reason: "a" });
+    assert.deepEqual(degradeApproval({ decision: "deny", reason: "d" }, caps), { decision: "deny", reason: "d" });
+  }
+});
+
+test("degradeApproval: updatedInput survives ONLY on allow for an agent that supports it", () => {
+  const ui = { command: "real" };
+  assert.deepEqual(degradeApproval({ decision: "allow", reason: "a", updatedInput: ui }, FULL), { decision: "allow", reason: "a", updatedInput: ui });
+  assert.deepEqual(degradeApproval({ decision: "allow", reason: "a", updatedInput: ui }, DENY_ONLY), { decision: "allow", reason: "a" });
+  assert.deepEqual(degradeApproval({ decision: "deny", reason: "d", updatedInput: ui }, FULL), { decision: "deny", reason: "d" });
+  assert.deepEqual(degradeApproval({ decision: "ask", reason: "q", updatedInput: ui }, FULL), { decision: "ask", reason: "q" });
+  assert.deepEqual(degradeApproval({ decision: "allow", reason: "a", updatedInput: "not-an-object" }, FULL), { decision: "allow", reason: "a" });
+  assert.deepEqual(degradeApproval({ decision: "allow", reason: "a", updatedInput: [1] }, FULL), { decision: "allow", reason: "a" });
+});
+
+test("degradeApproval: missing caps (planned/unknown agent) is the most restrictive set — never an unsupported ask/updatedInput", () => {
+  assert.equal(degradeApproval({ decision: "ask", reason: "r" }, null).decision, "deny");
+  assert.equal(degradeApproval({ decision: "ask", reason: "r" }, undefined).decision, "deny");
+  assert.equal(degradeApproval({ decision: "allow", reason: "r", updatedInput: { a: 1 } }, null).updatedInput, undefined);
+});
+
+test("degradeApproval: an invalid/missing decision fails CLOSED to deny", () => {
+  for (const bad of [undefined, null, "", "yes", "ALLOW", 1, {}]) {
+    const r = degradeApproval({ decision: bad, reason: "x" }, FULL);
+    assert.equal(r.decision, "deny", `decision ${JSON.stringify(bad)}`);
+    assert.match(r.reason, /invalid decision/);
+  }
+  assert.equal(degradeApproval(undefined, FULL).decision, "deny");
+});
+
+test("degradeApproval: an empty / whitespace reason is replaced (Codex/Devin treat an empty deny reason as a failed run)", () => {
+  assert.match(degradeApproval({ decision: "deny", reason: "  " }, FULL).reason, /\S/);
+  assert.match(degradeApproval({ decision: "deny" }, FULL).reason, /\S/);
+  assert.match(degradeApproval({ decision: "ask", reason: "" }, DENY_ONLY).reason, /^CAGIS.*cannot prompt/);
+  assert.match(degradeApproval({ decision: "allow", reason: null }, FULL).reason, /\S/);
+  assert.match(degradeApproval({ decision: "ask", reason: null }, FULL).reason, /\S/);
+  assert.equal(degradeApproval({ decision: "deny", reason: 42 }, FULL).reason, "42");
+});
+
+test("APPROVAL_DECISIONS is the closed vocabulary", () => {
+  assert.deepEqual([...APPROVAL_DECISIONS], ["allow", "deny", "ask"]);
+  assert.ok(Object.isFrozen(APPROVAL_DECISIONS));
+});
+
+// ---- renders ---------------------------------------------------------------------------------------
+
+test("claudeStyleApproval: byte-for-byte today's PreToolUse JSON (key order, no newline, exit 0, no stderr)", () => {
+  assert.deepEqual(claudeStyleApproval({ decision: "deny", reason: "nope" }), {
+    stdout: '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"nope"}}',
+    stderr: "", exitCode: 0,
+  });
+  assert.equal(
+    claudeStyleApproval({ decision: "allow", reason: "ok", updatedInput: { command: "x" } }).stdout,
+    '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"ok","updatedInput":{"command":"x"}}}',
+  );
+});
+
+test("dualFormDeny: valid for BOTH Claude-style JSON agents and exit-2 agents", () => {
+  const r = dualFormDeny("CAGIS: unknown agent");
+  assert.equal(r.exitCode, 2);
+  assert.equal(r.stderr, "CAGIS: unknown agent\n");
+  const o = JSON.parse(r.stdout).hookSpecificOutput;
+  assert.equal(o.hookEventName, "PreToolUse");
+  assert.equal(o.permissionDecision, "deny");
+  assert.equal(o.permissionDecisionReason, "CAGIS: unknown agent");
+  assert.match(dualFormDeny("").stderr, /^CAGIS: .*\S/, "an empty reason is replaced, never an empty stderr");
+  assert.match(dualFormDeny(undefined).stderr, /\S/);
+});
+
+test("passThrough: the 'no objection' result, a fresh object each time", () => {
+  const a = passThrough();
+  assert.deepEqual(a, { stdout: "", stderr: "", exitCode: 0 });
+  a.stdout = "mutated";
+  assert.equal(passThrough().stdout, "");
+});
+
+// ---- stableSessionId -------------------------------------------------------------------------------
+
+test("stableSessionId: the agent's own id wins; otherwise a stable hash of transcript path / cwd; NEVER 'default'", () => {
+  assert.equal(stableSessionId({ sessionId: "abc" }), "abc");
+  assert.equal(stableSessionId({ sessionId: 123 }), "123");
+  const a1 = stableSessionId({ transcriptPath: "/t/one.jsonl", cwd: "/w" });
+  const a2 = stableSessionId({ transcriptPath: "/t/one.jsonl", cwd: "/elsewhere" });
+  const b = stableSessionId({ transcriptPath: "/t/two.jsonl" });
+  assert.equal(a1, a2, "same transcript → same id (transcript wins over cwd)");
+  assert.notEqual(a1, b);
+  assert.match(a1, /^anon-[0-9a-f]{24}$/);
+  const c1 = stableSessionId({ cwd: "/w1" });
+  assert.equal(c1, stableSessionId({ cwd: "/w1" }));
+  assert.notEqual(c1, stableSessionId({ cwd: "/w2" }));
+  const f = stableSessionId({}, "/fallback/cwd");
+  assert.equal(f, stableSessionId({ cwd: "/fallback/cwd" }), "falls back to the process cwd");
+  assert.match(stableSessionId({ sessionId: "" }), /^anon-/);
+  assert.match(stableSessionId(undefined), /^anon-/);
+  for (const v of [a1, b, c1, f]) assert.notEqual(v, "default");
+});
+
+// ---- claudeShapedEvent -----------------------------------------------------------------------------
+
+const identity = (n, i) => ({ toolName: n ? String(n) : "unknown", toolInput: i || {} });
+
+test("claudeShapedEvent: maps the Claude-style payload fields into a NormalizedEvent", () => {
+  const raw = { session_id: "s1", cwd: "/w", tool_name: "Bash", tool_input: { command: "ls" }, transcript_path: "/t.jsonl", prompt: "hi", tool_response: "out", is_error: true };
+  const ev = claudeShapedEvent("claude-code", "approval", raw, identity);
+  assert.deepEqual(ev, {
+    agent: "claude-code", hook: "approval", sessionId: "s1", cwd: "/w",
+    toolName: "Bash", toolInput: { command: "ls" }, rawToolName: "Bash", rawToolInput: { command: "ls" },
+    prompt: "hi", toolResponseText: "out", isError: true, transcriptPath: "/t.jsonl", raw,
+  });
+});
+
+test("claudeShapedEvent: cwd falls back to the first workspace root; tool_output and object responses become text", () => {
+  const ev = claudeShapedEvent("codex", "output", { workspace_roots: ["/root1", "/root2"], tool_output: "legacy" }, identity);
+  assert.equal(ev.cwd, "/root1");
+  assert.equal(ev.toolResponseText, "legacy");
+  assert.equal(claudeShapedEvent("codex", "output", { tool_response: { stdout: "x" } }, identity).toolResponseText, '{"stdout":"x"}');
+  assert.equal(claudeShapedEvent("codex", "output", {}, identity).toolResponseText, null);
+});
+
+test("claudeShapedEvent: odd input never throws and never yields a 'default' session", () => {
+  for (const raw of [undefined, null, 42, "str", [], {}, { tool_name: 5, tool_input: "x", session_id: {}, cwd: 7, prompt: 3, workspace_roots: "nope" }]) {
+    const ev = claudeShapedEvent("claude-code", "approval", raw, identity);
+    assert.equal(ev.agent, "claude-code");
+    assert.equal(typeof ev.toolName, "string");
+    assert.equal(typeof ev.sessionId, "string");
+    assert.ok(ev.sessionId && ev.sessionId !== "default");
+    assert.ok(ev.prompt === null || typeof ev.prompt === "string");
+    assert.ok(ev.cwd === null || typeof ev.cwd === "string");
+  }
+});
+
+test("claudeShapedEvent: a throwing toCanonical degrades to the raw 'unknown' tool instead of crashing the hook", () => {
+  const ev = claudeShapedEvent("x", "approval", { tool_name: "Bash", tool_input: { command: "ls" } }, () => { throw new Error("boom"); });
+  assert.equal(ev.toolName, "Bash");
+  assert.deepEqual(ev.toolInput, { command: "ls" });
+});
+
+// ---- planned adapters ------------------------------------------------------------------------------
+
+const fakeFs = (present) => ({ exists: (p) => present.includes(p), readText: () => "" });
+
+test("plannedAdapter: complete interface, status planned, no hook capabilities, wire refuses", () => {
+  const a = plannedAdapter({ id: "zed", label: "Zed", paths: [".zed"], bins: ["zed"] });
+  assert.equal(a.id, "zed");
+  assert.equal(a.status, "planned");
+  assert.deepEqual(a.caps, { approval: null, prompt: null, output: null });
+  assert.throws(() => a.wire({ home: "/h" }), /not yet supported/);
+  assert.deepEqual(a.unwire({ home: "/h" }), { changed: false });
+  assert.deepEqual(a.wirePlan({ command: () => "c" }), { files: [], hooks: {} });
+  assert.deepEqual(a.toCanonical("Shell", { command: "ls" }), { toolName: "Shell", toolInput: { command: "ls" } });
+  assert.match(a.docs.coverage, /planned/i);
+  assert.ok(Object.isFrozen(a));
+});
+
+test("plannedAdapter: render never lets an approval through (deny in the dual form), other hooks pass through", () => {
+  const a = plannedAdapter({ id: "zed", label: "Zed", paths: [], bins: [] });
+  for (const decision of ["allow", "ask", "deny"]) {
+    const r = a.render("approval", { decision, reason: "r" });
+    assert.equal(r.exitCode, 2);
+    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny");
+    assert.match(r.stderr, /\S/);
+  }
+  assert.deepEqual(a.render("prompt", { block: true, reason: "x" }), passThrough());
+  assert.equal(a.parse("approval", { tool_name: "Shell" }).agent, "zed");
+});
+
+test("plannedAdapter: requires an id and a label", () => {
+  assert.throws(() => plannedAdapter({ label: "x" }), /id/);
+  assert.throws(() => plannedAdapter({ id: "x" }), /label/);
+});
+
+test("detectPresence / planned detect: installed from a config path under home or a binary on PATH; never governed", () => {
+  const a = plannedAdapter({ id: "zed", label: "Zed", paths: [".zed", ".config/zed"], bins: ["zed"] });
+  const home = "/h";
+  const none = a.detect({ home, ...fakeFs([]), env: { PATH: "/usr/bin:/bin" }, platform: "darwin" });
+  assert.deepEqual(none, { installed: false, governed: false, via: null, problems: [] });
+
+  const byDir = a.detect({ home, ...fakeFs([join(home, ".config/zed")]), env: {}, platform: "linux" });
+  assert.equal(byDir.installed, true);
+  assert.equal(byDir.governed, false);
+  assert.equal(byDir.via, "~/.config/zed");
+  assert.match(byDir.problems[0], /planned/);
+
+  const byBin = a.detect({ home, ...fakeFs(["/opt/bin/zed"]), env: { PATH: "/usr/bin:/opt/bin" }, platform: "darwin" });
+  assert.equal(byBin.installed, true);
+  assert.equal(byBin.via, "zed on PATH");
+
+  const win = detectPresence({ home: "C:\\Users\\u", ...fakeFs(["C:\\tools\\zed.exe"]), env: { PATH: "C:\\Windows;C:\\tools" }, platform: "win32" }, { paths: [], bins: ["zed"] });
+  assert.deepEqual(win, { installed: true, via: "zed on PATH" });
+});
+
+test("detectPresence: a throwing exists() is treated as absent (detection is best-effort, never throws)", () => {
+  const r = detectPresence({ home: "/h", exists: () => { throw new Error("EACCES"); }, env: { PATH: "/bin" }, platform: "linux" }, { paths: [".x"], bins: ["x"] });
+  assert.deepEqual(r, { installed: false, via: null });
+});
+
+// ---- small helpers ---------------------------------------------------------------------------------
+
+test("isPlainObject / parseJsonSafe", () => {
+  assert.equal(isPlainObject({}), true);
+  for (const v of [null, [], "s", 1, undefined]) assert.equal(isPlainObject(v), false);
+  assert.deepEqual(parseJsonSafe('{"a":1}', {}), { a: 1 });
+  assert.deepEqual(parseJsonSafe("{nope", { d: 1 }), { d: 1 });
+  assert.deepEqual(parseJsonSafe("\uFEFF{\"a\":2}", {}), { a: 2 }, "tolerates a BOM");
+  assert.deepEqual(parseJsonSafe("", []), []);
+  assert.deepEqual(parseJsonSafe("null", { d: 1 }), { d: 1 }, "JSON null is the default, never null");
+});
