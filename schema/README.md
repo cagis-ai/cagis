@@ -20,8 +20,14 @@ event to this shape can be gated, audited, and DLP-scanned by the same server.
 agent pre-tool event ──(adapter maps to governance-request)──▶ POST /v1/policy/evaluate ──▶ governance-decision
 ```
 
-`source` identifies the harness (`claude-code`, `codex`, …) and is recorded on every audit row, so a
-CISO can attribute activity per agent across the fleet.
+`source` identifies the agent (`claude-code`, `codex`, `cursor`, …) from a closed vocabulary — the
+server's `AGENT_IDS` (`platform/apps/api/src/common/agent-source.ts`), which the schema enum mirrors.
+The server normalises it (trimmed, case-insensitive, aliases such as `gemini` → `gemini-cli`; an
+unrecognised value → `other`; a missing one → `claude-code`, for older plugins) and records it on every
+audit row, on the session attestation, on the DLP detections and injection findings the hooks report,
+and in webhook/SIEM payloads (as `agent`), so a CISO can attribute activity per agent across the fleet
+and filter the audit log by it (`GET /approvals?source=<id>`). It is **attribution only**: self-asserted, never used for authorization,
+and an unknown value can change the label but never the decision.
 
 ## Adapters map to this
 
@@ -31,8 +37,11 @@ CISO can attribute activity per agent across the fleet.
 - **Retroactive** — `plugin/hooks/cagis-scan.mjs` reconstructs the same request shape from on-disk
   transcripts for a read-only backfill.
 
-A new harness needs only: read its pre-tool event → build a `governance-request` → POST it → enforce
-the `governance-decision`. The server is already agent-agnostic; nothing server-side changes.
+A new harness needs: read its pre-tool event → build a `governance-request` with **canonical** tool
+names (org rules match on them) → POST it → enforce the `governance-decision`. The decision path is
+agent-agnostic; the only server-side change is giving the agent an id — add it to `AGENT_IDS` and to the
+`source` enum here together (`schema.test.mjs` fails if they drift). Until then the agent is governed the
+same way but recorded as `other`.
 
 ## Privacy
 
@@ -43,6 +52,6 @@ lets org-wide visibility coexist with secrets staying on the machine.
 ## Versioning
 
 Breaking changes get a new `schemaVersion` and a new `v{N}/` directory; `v1/` stays frozen. The enums
-(`risk`, `severity`, `category`, `decision`) are kept in sync with the code by `schema.test.mjs`,
-which fails if a detector/threat introduces a value the schema doesn't declare — so these are a live
+(`source`, `risk`, `severity`, `category`, `decision`) are kept in sync with the code by `schema.test.mjs`,
+which fails if the code (a detector, a threat, an agent id) introduces a value the schema doesn't declare — so these are a live
 contract, not stale docs.

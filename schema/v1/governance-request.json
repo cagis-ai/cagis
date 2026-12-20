@@ -2,21 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cagis.ai/schema/v1/governance-request.json",
   "title": "CAGIS Governance Request (v1)",
-  "description": "The agent-agnostic request an endpoint adapter sends to govern ONE tool call. Any AI coding agent (Claude Code, Codex, OpenCode, …) is governed by mapping its native pre-tool event to this shape and POSTing it to /v1/policy/evaluate (for the decision) and, on an `ask`, /v1/approvals (for human escalation). Only metadata leaves the endpoint — a raw secret value is never sent (secrets are tokenized first).",
+  "description": "The agent-agnostic request an endpoint adapter sends to govern ONE tool call. Any AI coding agent (Claude Code, Codex, Cursor, Gemini CLI, …) is governed by mapping its native pre-tool event to this shape and POSTing it to /v1/policy/evaluate for the decision (governance-decision.json). On an `ask`, the adapter defers to the agent's own permission prompt, or denies for an agent that has none (deny-only). Only metadata leaves the endpoint — a raw secret value is never sent (secrets are tokenized first).",
   "type": "object",
   "required": ["source", "toolName"],
   "additionalProperties": true,
   "properties": {
     "schemaVersion": { "type": "string", "const": "1.0", "description": "Wire-format version. Bump on a breaking change; a new major gets its own /schema/vN/ directory." },
-    "source": { "type": "string", "minLength": 1, "description": "The requesting agent/harness identity — recorded on every audit row so a CISO can attribute activity per agent.", "examples": ["claude-code", "codex", "opencode"] },
-    "toolName": { "type": "string", "minLength": 1, "description": "Canonical tool name.", "examples": ["Bash", "Write", "Edit", "MultiEdit", "WebFetch", "Task", "mcp__server__tool"] },
+    "source": {
+      "type": "string",
+      "enum": ["claude-code", "codex", "cursor", "copilot", "gemini-cli", "antigravity", "devin", "windsurf", "droid", "junie", "auggie", "kiro", "cline", "mcp-gateway", "other"],
+      "description": "The reporting agent's id, from a closed vocabulary shared with the server (AGENT_IDS in platform/apps/api/src/common/agent-source.ts; schema.test.mjs keeps this enum in sync). Recorded on every audit row, on the session attestation, on DLP detections and in webhook/SIEM payloads (as `agent`), so a CISO can attribute activity per agent. ATTRIBUTION ONLY: it is self-asserted and never used for authorization — an unknown value can change the label, never the decision. The server is lenient: it trims, ignores case, maps aliases (claude → claude-code, gemini → gemini-cli, agy → antigravity, grok → cursor, …), records an unrecognised value as `other`, and records a missing value as `claude-code` (older plugins send none). `mcp-gateway` and `other` are server-side labels; an adapter sends its own id.",
+      "examples": ["claude-code", "codex", "cursor"]
+    },
+    "toolName": { "type": "string", "minLength": 1, "description": "Canonical (Claude Code) tool name. Org policy rules match on these names, so an adapter MUST translate its agent's native tool names (e.g. a shell tool → Bash) or those rules silently stop applying. Stored truncated to 200 characters; the decision uses the full value.", "examples": ["Bash", "Write", "Edit", "MultiEdit", "WebFetch", "Task", "mcp__server__tool"] },
     "subject": { "type": "string", "description": "The primary action content — the shell command, target file path, or URL. Secrets are tokenized (CGS_…) before this is populated, so a raw secret is never transmitted." },
     "summary": { "type": "string", "description": "Short human-readable description of the action, shown in the approval prompt." },
     "risk": { "type": "string", "enum": ["low", "medium", "high"], "description": "Adapter-computed risk hint. The server may RAISE it (behavioral threat catalog) but never lowers it." },
     "dlp": { "type": "array", "description": "Metadata-only DLP findings from the endpoint's local scan of the tool input.", "items": { "$ref": "dlp-finding.json" } },
-    "cwd": { "type": "string", "description": "Working directory of the agent session." },
-    "sessionId": { "type": "string", "description": "Agent session id, for correlating the audit trail." },
+    "cwd": { "type": "string", "description": "Working directory of the agent session. Stored truncated to 500 characters." },
+    "sessionId": { "type": "string", "description": "Agent session id, for correlating the audit trail. Must be stable per conversation. Stored truncated to 200 characters." },
     "toolUseId": { "type": "string", "description": "Optional per-call correlation id (e.g. Codex tool_use_id)." },
-    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Escalation budget for /v1/approvals — how long the adapter will block for a human decision." }
+    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 600000, "description": "Reserved; the server ignores it. It was the escalation budget of a remote-approval endpoint that no longer exists — on an `ask` the adapter now defers to the agent's own permission prompt." }
   }
 }
