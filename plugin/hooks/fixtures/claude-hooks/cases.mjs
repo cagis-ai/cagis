@@ -2,13 +2,17 @@
 // install, stageCli and the signed bundle copy only top-level plugin/hooks/*.mjs).
 //
 // Each case runs `node <cagis-bin.mjs> hook <hook> [args]` in a fresh temp HOME, with no CAGIS_* variables
-// from the parent and no token (so nothing goes to the network), and records stdout, stderr and the exit code.
+// from the parent, and records stdout, stderr and the exit code. With a recorder (startRecorder) the case also
+// gets its own agent token and CAGIS_API_BASE pointing at that loopback server, which records every request
+// the hook makes — so what goes to the server is pinned too. Without one, CAGIS_API_BASE is empty and no token
+// is set (nothing leaves the process).
 // snapshot.json holds what the hooks on `main` (06dc38d) printed for these cases — see README.md; the
 // snapshot test runs the current hooks and demands the same bytes.
 //
 // Secret-shaped values are assembled at runtime so no file in the repo carries one.
 
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,13 +61,16 @@ export const CASES = [
   { name: "output/redact-mode", hook: "output", env: { CAGIS_DLP_TOKENIZE: "0" }, stdin: post("Bash", bashObj(`key ${KEY}`)) },
   { name: "output/missing-tool-name", hook: "output", stdin: { ...S, tool_response: `k=${KEY}` } },
   { name: "output/image-stdout-untouched", hook: "output", stdin: post("Bash", { stdout: `iVBOR${KEY}`, stderr: "", interrupted: false, isImage: true }) },
-  { name: "output/tool-error-no-token", hook: "output", stdin: post("Bash", { stdout: "", stderr: "boom", interrupted: false, isImage: false }, { is_error: true }) },
+  { name: "output/tool-error", hook: "output", stdin: post("Bash", { stdout: "", stderr: "boom", interrupted: false, isImage: false }, { is_error: true }) },
+  { name: "output/tool-error-no-session-id", hook: "output", stdin: { cwd: "/w", hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {}, tool_response: { stdout: "", stderr: "boom", interrupted: false, isImage: false }, is_error: true } },
   { name: "output/capabilities-off", hook: "output", caps: { dlp: false, gate: false }, stdin: post("Bash", bashObj(`${OUT_INJECTION} ${KEY}`)) },
   { name: "output/garbage-stdin", hook: "output", stdin: "{nope" },
 
   // ---- usage / session-end: never print anything ----
   { name: "usage/skill", hook: "usage", stdin: { ...S, tool_name: "Skill", tool_input: { skill: "pptx" } } },
+  { name: "usage/mcp-no-session-id", hook: "usage", stdin: { cwd: "/w", tool_name: "mcp__github__create_pr", tool_input: { title: "x" } } },
   { name: "session-end/basic", hook: "session-end", stdin: { ...S, hook_event_name: "SessionEnd" } },
+  { name: "session-end/no-session-id", hook: "session-end", stdin: { cwd: "/w", hook_event_name: "SessionEnd" } },
 ];
 
 // What a snapshot keeps: the exact bytes as a hash, plus a readable copy with the deterministic CGS_ tokens
@@ -74,7 +81,35 @@ export const sha256 = (s) => createHash("sha256").update(String(s)).digest("hex"
 // The child must not see this machine's CAGIS_* settings (token, URLs, source, fail mode…).
 const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
 
-export function runCase(bin, c) {
+// A loopback CAGIS API: answers {} to everything and records each request under the bearer token that sent it,
+// so concurrent cases never see each other's requests.
+export async function startRecorder() {
+  const byToken = new Map();
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      let parsed = body;
+      try { parsed = JSON.parse(body); } catch { /* keep the raw text */ }
+      const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
+      if (!byToken.has(token)) byToken.set(token, []);
+      byToken.get(token).push({ method: req.method, path: req.url, body: parsed });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    take: (token) => byToken.get(token) || [],
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+
+let runs = 0;
+export function runCase(bin, c, recorder = null) {
+  const token = recorder ? `snap-${process.pid}-${++runs}` : null;
+  const net = recorder ? { CAGIS_TOKEN: token, CAGIS_API_BASE: recorder.url } : { CAGIS_API_BASE: "" };
   const home = mkdtempSync(join(tmpdir(), "cagis-snap-"));
   const dir = join(home, ".cagis");
   mkdirSync(dir, { recursive: true });
@@ -83,17 +118,25 @@ export function runCase(bin, c) {
   if (c.detectors) writeFileSync(join(dir, "custom-detectors.json"), JSON.stringify(c.detectors));
   return new Promise((resolve) => {
     const ch = spawn(process.execPath, [bin, "hook", c.hook, ...(c.args || [])], {
-      env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_API_BASE: "", ...(c.env || {}) },
+      env: { ...BASE_ENV, HOME: home, USERPROFILE: home, ...net, ...(c.env || {}) },
     });
     let stdout = "", stderr = "";
     ch.stdout.on("data", (d) => (stdout += d));
     ch.stderr.on("data", (d) => (stderr += d));
     ch.on("close", (code) => {
       rmSync(home, { recursive: true, force: true });
-      resolve({ stdout, stderr, code });
+      resolve({ stdout, stderr, code, posts: recorder ? recorder.take(token) : [] });
     });
     ch.stdin.end(typeof c.stdin === "string" ? c.stdin : JSON.stringify(c.stdin));
   });
 }
 
-export const snapshotOf = ({ stdout, stderr, code }) => ({ sha256: sha256(stdout), stdout: maskTokens(stdout), stderr: maskTokens(stderr), code });
+// The requests a hook made, as a snapshot keeps them: method, path and body with keys sorted and CGS_ tokens
+// masked, the list sorted (a hook sends some requests concurrently, so arrival order is not part of the contract).
+const canon = (v) => (Array.isArray(v) ? v.map(canon)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])]))
+    : typeof v === "string" ? maskTokens(v) : v);
+export const postsOf = (posts = []) => posts.map((p) => canon({ method: p.method, path: p.path, body: p.body }))
+  .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+export const snapshotOf = ({ stdout, stderr, code, posts }) => ({ sha256: sha256(stdout), stdout: maskTokens(stdout), stderr: maskTokens(stderr), code, posts: postsOf(posts) });
