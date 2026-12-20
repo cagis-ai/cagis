@@ -58,8 +58,13 @@ async function withStubs({ caps = null, policy = null, detectors = null, stdin =
   process.exit = (c) => { exitCode = c; }; // main() calls process.exit(0) — must not kill the runner
   const out = [];
   // node:test's own reporter also writes to stdout; capture ONLY the hook's decision JSON so a
-  // concurrently-flushing reporter line can never corrupt what we parse.
-  process.stdout.write = (s) => { const str = String(s); if (str.startsWith('{"decision"')) { out.push(str); return true; } return saved.write.call(process.stdout, s); };
+  // concurrently-flushing reporter line can never corrupt what we parse. The hook exits from the write
+  // callback (hook-io writeAndExit waits for the flush), so the capture must invoke it like a real stream.
+  process.stdout.write = (s, ...rest) => {
+    const str = String(s);
+    if (str.startsWith('{"decision"')) { out.push(str); const cb = rest.find((f) => typeof f === "function"); if (cb) cb(); return true; }
+    return saved.write.call(process.stdout, s, ...rest);
+  };
   // reset the cached-policy files, then write only what this test declares (absent → the hook's fallback)
   for (const f of [CAP_FILE, POL_FILE, DET_FILE]) { try { rmSync(f, { force: true }); } catch { /* ignore */ } }
   if (caps) writeFileSync(CAP_FILE, JSON.stringify(caps));

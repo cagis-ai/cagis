@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code UserPromptSubmit hook — DLP + prompt-injection/jailbreak scan on the user's prompt
+// UserPromptSubmit hook (Claude Code, Codex, …) — DLP + prompt-injection/jailbreak scan on the user's prompt
 // BEFORE it reaches the model. DLP applies the org's per-detector policy (cached at
 // ~/.cagis/dlp-policy.json by SessionStart): a prompt can't be rewritten, so per detector "block" →
 // block; else log+allow; "allow" → ignore (baseline secret→block, PII→log). Injection scanning
@@ -7,6 +7,11 @@
 // mode", …) and reports them; it only BLOCKS when CAGIS_INJECTION_BLOCK=1 and a high/critical rule
 // hits (the user is the trusted party, so blocking their own prompt is opt-in). Only metadata leaves
 // the machine ({detector,count} / injection rule ids + severity). Fail-open: any error allows.
+//
+// Agents: `hook prompt [--agent <id>]`. The agent's adapter parses the payload (prompt, session id, cwd) and
+// renders the {block, reason} result in that agent's protocol; every POST names the agent (beacon `source`,
+// DLP event / injection finding `agent` — their `source` / `surface` stay "prompt"). An agent CAGIS cannot
+// speak for (unknown, planned, or without a prompt hook) gets no output and nothing is sent.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,6 +20,9 @@ import { processPrompt, setCustomDetectors, setEmailAllowlist } from "./detector
 import { scanInjection, topInjection } from "./injection.mjs";
 import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { log } from "./log.mjs";
+import { readStdin, writeAndExit } from "./hook-io.mjs";
+import { isAnonSessionId } from "./adapter-kit.mjs";
+import { resolveHookEvent } from "./agent-registry.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -42,26 +50,29 @@ async function postJson(url, body) {
   } catch { /* fail-open */ }
 }
 
-const report = (hits, action) => hits.length ? postJson(DLP_URL, { source: "prompt", action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })) }) : undefined;
-const reportInjection = (findings) => findings.length ? postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })) }) : undefined;
+// `source` on /v1/dlp/event is the SURFACE ("prompt"); the agent goes in its own `agent` field.
+const report = (agent, hits, action) => hits.length ? postJson(DLP_URL, { source: "prompt", action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent }) : undefined;
+const reportInjection = (agent, findings) => findings.length ? postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent }) : undefined;
 
-async function readStdin() {
-  const chunks = [];
-  for await (const c of process.stdin) chunks.push(c);
-  return Buffer.concat(chunks).toString("utf8");
-}
+const isRendered = (o) => o !== null && typeof o === "object" && typeof o.stdout === "string" && typeof o.stderr === "string" && Number.isInteger(o.exitCode);
 
-async function main() {
-  let payload = {};
-  try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); } // unparseable → allow
+// `args` = what follows `hook prompt` (cagis-bin passes them). The second parameter is a test seam only.
+async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
+  let payload;
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { return process.exit(0); } // unparseable → allow
+  const h = resolveHookEvent({ hook: "prompt", cap: "prompt", args, payload, adapters });
+  if (!h) return process.exit(0); // an agent CAGIS cannot speak for: allow, print nothing, send nothing
+  const { id: agent, adapter, ev } = h;
   const caps = readCapabilities();
   const dlpOn = capEnabled(caps, "dlp");
   const gateOn = capEnabled(caps, "gate");
-  if (!dlpOn && !gateOn) process.exit(0); // nothing enabled → work as normal
+  if (!dlpOn && !gateOn) return process.exit(0); // nothing enabled → work as normal
   // #3 — enroll/heartbeat this session for gate-coverage attestation (so a session that runs but never
-  // gates a tool — a stripped hook — is detectable). Fire-and-forget; gated on the gate capability.
-  if (gateOn && payload.session_id) postJson(BEACON_URL, { sessionId: payload.session_id, cwd: payload.cwd });
-  const prompt = payload.prompt || "";
+  // gates a tool — a stripped hook — is detectable). Gated on the gate capability and on a session id the
+  // agent sent itself. Started now (it overlaps the scan) and awaited before exit: process.exit would kill
+  // the request in flight.
+  const beacon = gateOn && !isAnonSessionId(ev.sessionId) ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
+  const prompt = ev.prompt || "";
 
   // --- DLP ---
   let dlpBlock = false, dlpBlocked = [];
@@ -72,7 +83,7 @@ async function main() {
     if (hits.length) {
       const groups = {};
       for (const h of hits) (groups[h.action] = groups[h.action] || []).push(h);
-      for (const [action, hs] of Object.entries(groups)) await report(hs, action);
+      for (const [action, hs] of Object.entries(groups)) await report(agent, hs, action);
       dlpBlocked = hits.filter((h) => h.action === "blocked").map((h) => h.detector);
     }
   }
@@ -82,30 +93,31 @@ async function main() {
   if (gateOn) {
     injFindings = scanInjection(prompt);
     if (injFindings.length) {
-      await reportInjection(injFindings);
-      log("warn", "injection.prompt", { rules: injFindings.map((f) => f.id) }); // metadata only
+      await reportInjection(agent, injFindings);
+      log("warn", "injection.prompt", { agent, sessionId: ev.sessionId, rules: injFindings.map((f) => f.id) }); // metadata only
     }
   }
   const worstInj = topInjection(injFindings);
   const injBlock = INJECTION_BLOCK && worstInj && (worstInj.severity === "high" || worstInj.severity === "critical");
 
   // DLP block takes precedence (a leaked secret is the more urgent stop), then opt-in injection block.
+  let result = { block: false, reason: "" };
   if (dlpBlock) {
-    log("warn", "dlp.prompt_blocked", { detectors: dlpBlocked });
-    process.stdout.write(JSON.stringify({
-      decision: "block",
-      reason: `CAGIS DLP blocked this prompt — it contains ${dlpBlocked.join(", ")}. Remove it and resend; rotate the credential if it was a secret.`,
-    }));
+    log("warn", "dlp.prompt_blocked", { agent, sessionId: ev.sessionId, detectors: dlpBlocked });
+    result = { block: true, reason: `CAGIS DLP blocked this prompt — it contains ${dlpBlocked.join(", ")}. Remove it and resend; rotate the credential if it was a secret.` };
   } else if (injBlock) {
-    process.stdout.write(JSON.stringify({
-      decision: "block",
-      reason: `CAGIS blocked this prompt — it looks like a prompt-injection / jailbreak attempt (${worstInj.id}). If this is legitimate, rephrase without instruction-override language.`,
-    }));
+    result = { block: true, reason: `CAGIS blocked this prompt — it looks like a prompt-injection / jailbreak attempt (${worstInj.id}). If this is legitimate, rephrase without instruction-override language.` };
   }
-  process.exit(0);
+  await beacon;
+  // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
+  // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt.
+  let out = null;
+  try { out = adapter.render("prompt", result); } catch { out = null; }
+  if (!isRendered(out)) return process.exit(0);
+  return writeAndExit(out, io); // exits only after stdout/stderr have flushed
 }
 
 // Export only — never self-executes. cagis-bin.mjs is the sole entrypoint and runs this as
-// `cagis hook prompt`; main() is fail-open (any error exits 0), so importing it for tests is
+// `cagis hook prompt [--agent <id>]`; main() is fail-open (any error exits 0), so importing it for tests is
 // side-effect-free.
 export { main };
