@@ -214,6 +214,21 @@ test("evaluate DLP rows carry the call's agent in `agent`; `source` stays the to
   assert.equal(row.source, "Bash");
 });
 
+test("evaluate DLP rows clamp a hostile count instead of overflowing the int column (the row is not lost)", async () => {
+  const org = await seedOrgAdmin(ctx);
+  await pinCaps(org.orgId);
+  const a = await seedAgent(org.orgId, "countdev");
+  const res = await agentPost("/v1/policy/evaluate", a.agentToken, {
+    source: "codex", toolName: "Bash", subject: "ls", risk: "low", dlp: [{ detector: "email", category: "pii", count: 1e12 }],
+  });
+  assert.equal(res.status, 201);
+  const [row] = await waitFor(async () => {
+    const r = await q("SELECT detector, count, agent FROM detections WHERE org_id=:o", { o: org.orgId });
+    return r.length ? r : null;
+  }, "the clamped evaluate DLP row");
+  assert.deepEqual({ ...row }, { detector: "email", count: 1_000_000, agent: "codex" });
+});
+
 test("/v1/dlp/event stores the agent from the new `agent` field; `source` stays the surface; missing → claude-code", async () => {
   const org = await seedOrgAdmin(ctx);
   await pinCaps(org.orgId);

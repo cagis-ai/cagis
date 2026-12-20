@@ -64,6 +64,10 @@ function boundedCount(v: unknown): number {
   return Math.min(n, 1_000_000); // also caps Infinity
 }
 
+// Most detection rows one client call may store (a hook sends one entry per detector, so real batches are
+// far smaller). Bounds storage only — never which hits a decision considers.
+const MAX_DLP_ROWS = 100;
+
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
 // (`req.agent`), not the dashboard JWT.
 @Controller("v1")
@@ -218,17 +222,28 @@ export class GatewayController {
         decision = "ask";
         reason = `DLP: ${[...escSet].join(", ")} → review`;
       }
-      const toRows = (hs: any[]) => hs.map((h: any) => ({ detector: h.detector, count: Number(h.count) || 1 }));
-      const esc = hits.filter((h: any) => escSet.has(h.detector));
-      const logged = hits.filter((h: any) => !escSet.has(h.detector));
+      // STORED rows are bounded like /v1/dlp/event: the detector cut and made storable (a hit with no storable
+      // detector is not stored), the count clamped (an out-of-range count would fail the whole insert and
+      // lose the row), at most MAX_DLP_ROWS per record call. Storage only: the escalation above used every hit.
+      const toRows = (hs: any[]) => {
+        const rows: { detector: string; count: number }[] = [];
+        for (const h of hs) {
+          if (rows.length >= MAX_DLP_ROWS) break;
+          const detector = bounded(h.detector, 120);
+          if (detector) rows.push({ detector, count: boundedCount(h.count) });
+        }
+        return rows;
+      };
+      const esc = toRows(hits.filter((h: any) => escSet.has(h.detector)));
+      const logged = toRows(hits.filter((h: any) => !escSet.has(h.detector)));
       // #3 — attach a redacted snippet of the governed action's subject so the operator can confirm on
       // row-click what triggered the detection. redactedSample derives from redactForStorage, so secrets
       // are tokenized and PII masked — never a raw value.
       const dlpSample = redactedSample(String(b?.subject || b?.summary || ""), DETECTORS, allow);
       // Surface = the tool name (legacy fallback label when absent); the agent goes to its own column.
       const surface = toolName || "claude-code";
-      if (esc.length) this.dlp.record(req.agent.orgId, surface, req.agent.username || null, toRows(esc), "escalated", dlpSample, agent).catch(() => {});
-      if (logged.length) this.dlp.record(req.agent.orgId, surface, req.agent.username || null, toRows(logged), "logged", dlpSample, agent).catch(() => {});
+      if (esc.length) this.dlp.record(req.agent.orgId, surface, req.agent.username || null, esc, "escalated", dlpSample, agent).catch(() => {});
+      if (logged.length) this.dlp.record(req.agent.orgId, surface, req.agent.username || null, logged, "logged", dlpSample, agent).catch(() => {});
     }
 
     // Redact the subject BEFORE it enters the tamper-evident audit chain or leaves to a SIEM webhook.
@@ -302,7 +317,7 @@ export class GatewayController {
     const raw = Array.isArray(b?.dlp) ? b.dlp : Array.isArray(b?.hits) ? b.hits : [];
     const overrides = await this.dlp.getPolicy(req.agent.orgId);
     const hits: { detector: string; count: number }[] = [];
-    for (const h of raw.slice(0, 100)) {
+    for (const h of raw.slice(0, MAX_DLP_ROWS)) {
       const detector = bounded(h?.detector, 120);
       if (detector && overrides[detector] !== "allow") hits.push({ detector, count: boundedCount(h.count) });
     }

@@ -207,6 +207,25 @@ test("evaluate: a 'block' override escalates a PII detector; a deny stays a deny
   assert.equal(calls.dlpRecord[0][1], "Write");
 });
 
+test("evaluate: DLP rows are bounded like /v1/dlp/event (count clamped, detector cut, rows capped); the DECISION still sees every hit", async () => {
+  const { c, calls } = mk();
+  const many = [{ detector: { not: "a string" }, category: "pii", count: 1 }]; // an unstorable detector is not stored
+  for (let i = 0; i < 150; i++) many.push({ detector: "pii" + i, category: "pii", count: i % 2 ? 1e12 : "NaN" });
+  many.push({ detector: "S".repeat(500), category: "secret", count: Infinity }); // past any storage cap
+  const out = await c.evaluate(agentReq(), { source: "codex", toolName: "Bash", subject: "x", dlp: many });
+  await tick();
+  assert.equal(out.decision, "ask", "a secret after 150 other hits still escalates: the storage cap never fails open");
+  assert.equal(out.dlp.hits.length, 152, "the hook still gets every hit back");
+  const [esc, logged] = calls.dlpRecord;
+  assert.deepEqual(esc[3], [{ detector: "S".repeat(120), count: 1_000_000 }]);
+  assert.equal(logged[3].length, 100, "at most 100 rows per record call");
+  for (const h of logged[3]) {
+    assert.equal(typeof h.detector, "string");
+    assert.ok(Number.isInteger(h.count) && h.count >= 1 && h.count <= 1_000_000, `count ${h.count}`);
+  }
+  assert.deepEqual(logged[3].slice(0, 2), [{ detector: "pii0", count: 1 }, { detector: "pii1", count: 1_000_000 }]);
+});
+
 test("evaluate: DLP rows with no tool name keep the legacy surface label", async () => {
   const { c, calls } = mk();
   await c.evaluate(agentReq(), { source: "codex", subject: "x", dlp: [{ detector: "email", category: "pii" }] });
