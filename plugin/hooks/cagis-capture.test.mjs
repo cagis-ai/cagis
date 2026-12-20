@@ -11,10 +11,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setEmailAllowlist } from "./detectors.mjs";
-import { CAPTURE_MAX_BYTES, redactForCapture, captureEvent, main, capturesCmd } from "./cagis-capture.mjs";
+import { CAPTURE_MAX_BYTES, redactForCapture, captureEvent, main, capturesCmd, writeCapture } from "./cagis-capture.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const AWS = "AKIA" + "Q".repeat(16);
@@ -73,6 +73,18 @@ test("redactForCapture: admin custom detectors apply; a runaway nesting depth is
   while (r && typeof r === "object") { r = r.d; depth++; }
   assert.equal(r, "<truncated:depth>");
   assert.ok(depth >= 32 && depth < 100, `cut at ${depth}`);
+});
+
+// A card number sent as a JSON NUMBER (a payment API's request body) is as sensitive as the string form: every
+// safe integer is scanned through its decimal text. An integer past 2^53 cannot be scanned faithfully (JSON.parse
+// already rounded it), so it is replaced outright. Other scalars are kept as they are.
+const CARD = Number("4111" + "1111" + "1111" + "1111");      // Visa test number, assembled at runtime
+const AMEX = Number("3782" + "8224" + "6310" + "005");       // Amex test number (15 digits)
+test("redactForCapture: numbers are scanned too — a card number sent as a JSON number is redacted", () => {
+  const r = redactForCapture({ card: CARD, amex: [AMEX], amount: 42, ms: 1734567890123, neg: -7.5, big: 12345678901234567890, ok: true, nil: null });
+  assert.deepEqual(r, { card: "<redacted:credit_card>", amex: ["<redacted:credit_card>"], amount: 42, ms: 1734567890123, neg: -7.5, big: "<redacted:long_number>", ok: true, nil: null });
+  assert.equal(redactForCapture(CARD), "<redacted:credit_card>");
+  for (const v of [NaN, Infinity, 0, -0]) assert.ok(Object.is(redactForCapture(v), v), String(v));
 });
 
 test("captureEvent: --event, else the payload's hook_event_name, else 'event'; sanitised to [A-Za-z0-9_-] (≤ 64)", () => {
@@ -136,6 +148,53 @@ test("hook capture: a capture that cannot be written still answers pass-through,
   assert.equal(io.code, 0);
   assert.equal(io.out, "");
   assert.match(io.err, /capture not written/);
+}));
+
+test("hook capture: a card number in a JSON number field never reaches the capture file", () => withHome(async (home) => {
+  const io = await capture(home, ["--agent", "codex", "--event", "PreToolUse"], JSON.stringify({ tool_input: { card: CARD } }));
+  assert.equal(io.code, 0);
+  const [f] = readdirSync(capDir(home));
+  const text = readFileSync(join(capDir(home), f), "utf8");
+  assert.doesNotMatch(text, new RegExp(String(CARD)));
+  assert.deepEqual(readJson(join(capDir(home), f)), { tool_input: { card: "<redacted:credit_card>" } });
+}));
+
+// writeCapture with an injected fs: concurrent hooks race for the next number (exclusive create → EEXIST).
+function fakeFs({ existing = [], failWith = () => null } = {}) {
+  const writes = [];
+  return {
+    writes,
+    mkdirSync: () => {}, chmodSync: () => {}, readdirSync: () => existing,
+    writeFileSync: (path, text, opts) => {
+      writes.push({ path, flag: opts?.flag, mode: opts?.mode });
+      const code = failWith(path, writes.length);
+      if (code) throw Object.assign(new Error(code), { code });
+    },
+  };
+}
+
+test("writeCapture: a name taken by a concurrent hook (EEXIST) moves on to the next number", () => {
+  const fs = fakeFs({ existing: ["codex-Stop-4.json", "codex-Stop-x.json", "other-Stop-9.json"], failWith: (_p, n) => (n <= 2 ? "EEXIST" : null) });
+  const path = writeCapture("/h", "codex", "Stop", { a: 1 }, fs);
+  assert.equal(path, join("/h", ".cagis", "captures", "codex-Stop-7.json"));
+  assert.deepEqual(fs.writes.map((w) => basename(w.path)), ["codex-Stop-5.json", "codex-Stop-6.json", "codex-Stop-7.json"]);
+  assert.ok(fs.writes.every((w) => w.flag === "wx" && w.mode === 0o600), "exclusive create, 0600");
+});
+
+test("writeCapture: 20 taken names in a row → EEXIST 'no free capture file name'; any other error is thrown at once", () => {
+  const busy = fakeFs({ failWith: () => "EEXIST" });
+  assert.throws(() => writeCapture("/h", "codex", "Stop", {}, busy), (e) => e.code === "EEXIST" && /no free capture file name/.test(e.message));
+  assert.equal(busy.writes.length, 20);
+  const denied = fakeFs({ failWith: () => "EACCES" });
+  assert.throws(() => writeCapture("/h", "codex", "Stop", {}, denied), (e) => e.code === "EACCES");
+  assert.equal(denied.writes.length, 1);
+});
+
+test("hook capture: no free capture name is reported on stderr and the tool call still proceeds", () => withHome(async (home) => {
+  const io = await capture(home, ["--agent", "codex", "--event", "Stop"], "{}", { fs: fakeFs({ failWith: () => "EEXIST" }) });
+  assert.equal(io.code, 0);
+  assert.equal(io.out, "");
+  assert.match(io.err, /capture not written \(EEXIST\) — the tool call proceeds/);
 }));
 
 test("hook capture: reading stdin failing is a pass-through too", () => withHome(async (home) => {

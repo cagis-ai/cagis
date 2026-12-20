@@ -7,7 +7,8 @@
 //
 // Redaction is local and total: every string — values AND keys — goes through the DLP scanner with every
 // category on (secrets and PII, plus the org's custom detectors, ignoring the email allowlist), each match
-// becoming <redacted:detector>; any string over 2 KB is dropped entirely as <truncated:N bytes>. Files are
+// becoming <redacted:detector>; numbers are scanned through their decimal text (an integer too large to
+// scan faithfully becomes <redacted:long_number>); any string over 2 KB is dropped entirely as <truncated:N bytes>. Files are
 // 0600 in a 0700 directory and never overwritten. The hook is best-effort: it never blocks the agent — a
 // capture it cannot write is reported on stderr and the tool call proceeds.
 //
@@ -33,8 +34,19 @@ function redactString(s) {
   return redact(s, ["secret", "pii"]).text.replace(/\[REDACTED:([^\]]+)\]/g, "<redacted:$1>");
 }
 
+// A number is scanned through its decimal text (a card number sent as a JSON number is still a card number) and
+// kept as a number when nothing matched. An integer past 2^53 was already rounded by JSON.parse, so its digits
+// cannot be scanned faithfully — it is replaced outright.
+function redactNumber(v) {
+  if (Number.isInteger(v) && !Number.isSafeInteger(v)) return "<redacted:long_number>";
+  const text = String(v);
+  const out = redactString(text);
+  return out === text ? v : out;
+}
+
 function walk(v, depth) {
   if (typeof v === "string") return redactString(v);
+  if (typeof v === "number") return redactNumber(v);
   if (v === null || typeof v !== "object") return v;
   if (depth >= MAX_DEPTH) return "<truncated:depth>";
   if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
@@ -59,8 +71,12 @@ export function captureEvent(flag, payload) {
   return clean || "event";
 }
 
-// Write one capture: next free <id>-<event>-<n>.json (exclusive create, so concurrent hooks never clobber).
-function writeCapture(home, id, event, body) {
+const realFs = { mkdirSync, chmodSync, readdirSync, writeFileSync };
+
+// Write one capture: next free <id>-<event>-<n>.json (exclusive create, so concurrent hooks never clobber; a
+// name another hook took first moves on to the next, up to 20 tries). `fs` is injectable for tests.
+export function writeCapture(home, id, event, body, fs = realFs) {
+  const { mkdirSync, chmodSync, readdirSync, writeFileSync } = fs;
   const dir = capturesDir(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700); // an existing, looser directory is tightened
@@ -84,7 +100,7 @@ function writeCapture(home, id, event, body) {
   throw Object.assign(new Error("no free capture file name"), { code: "EEXIST" });
 }
 
-// `cagis hook capture`. deps (tests): home, readInput, io, env, customDetectors.
+// `cagis hook capture`. deps (tests): home, readInput, io, env, customDetectors, fs.
 export async function main(args = [], deps = {}) {
   const { home = homedir(), readInput = () => readStdin(), io, env = process.env } = deps;
   const parsed = parseArgs(args);
@@ -101,7 +117,7 @@ export async function main(args = [], deps = {}) {
     try {
       const customDetectors = deps.customDetectors ?? readCustomDetectors();
       const body = payload === undefined ? { parseError: true, raw: text } : payload;
-      writeCapture(home, id, captureEvent(parsed.event, payload), redactForCapture(body, { customDetectors }));
+      writeCapture(home, id, captureEvent(parsed.event, payload), redactForCapture(body, { customDetectors }), deps.fs);
     } catch (e) {
       note = `cagis capture: capture not written (${e?.code || "error"}) — the tool call proceeds.\n`; // best-effort
     }
