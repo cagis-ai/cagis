@@ -1,0 +1,72 @@
+// plugin/install.sh — the one-command installer's flag pass-through (DESIGN §2.5): default Claude + Codex
+// (`--codex`, which skips cleanly when Codex is absent), `--no-codex`, `--all-agents`, `--agent <id>` /
+// `--agent=<id>` (repeatable, validated). Driven with CAGIS_BIN = a fake `cagis` that only prints its argv,
+// so nothing is downloaded and no real install runs; HOME is a throwaway directory.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "install.sh");
+const shAvailable = spawnSync("sh", ["-c", "exit 0"]).status === 0;
+
+function run(args, { fake = true } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "cagis-install-sh-"));
+  try {
+    const bin = join(home, "fake-cagis");
+    writeFileSync(bin, '#!/bin/sh\nprintf "ARGV:"; for a in "$@"; do printf " [%s]" "$a"; done; printf "\\nTOKEN_ENV:%s\\n" "${CAGIS_INSTALL_TOKEN:-}"\n');
+    chmodSync(bin, 0o755);
+    const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home };
+    if (fake) env.CAGIS_BIN = bin;
+    const r = spawnSync("sh", [SCRIPT, ...args], { env, encoding: "utf8", input: "" });
+    return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const argvOf = (out) => (out.match(/^ARGV:(.*)$/m) || [])[1]?.trim() ?? null;
+
+test("install.sh default: Claude Code + Codex-if-installed (`install --codex`); token via env, never argv", { skip: !shAvailable }, () => {
+  const r = run(["--token", "cagis_tok", "--url", "https://h.example/api"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(argvOf(r.stdout), "[install] [--codex] [--url] [https://h.example/api]");
+  assert.match(r.stdout, /TOKEN_ENV:cagis_tok/);
+});
+
+test("install.sh --no-codex drops --codex", { skip: !shAvailable }, () => {
+  assert.equal(argvOf(run(["--token=t", "--no-codex"]).stdout), "[install]");
+});
+
+test("install.sh --all-agents and repeated --agent <id> / --agent=<id> are passed through", { skip: !shAvailable }, () => {
+  const r = run(["--token", "t", "--all-agents", "--agent", "codex", "--agent=gemini-cli"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(argvOf(r.stdout), "[install] [--codex] [--all-agents] [--agent] [codex] [--agent] [gemini-cli]");
+});
+
+test("install.sh rejects an --agent id that is empty or not [a-z0-9-] (no shell metacharacters reach the CLI)", { skip: !shAvailable }, () => {
+  for (const bad of [["--agent"], ["--agent="], ["--agent", "co dex"], ["--agent=x;rm -rf /"], ["--agent", "--all-agents"]]) {
+    const r = run(["--token", "t", ...bad]);
+    assert.equal(r.code, 1, `should reject ${JSON.stringify(bad)}`);
+    assert.match(r.stderr, /--agent needs an agent id/);
+    assert.equal(argvOf(r.stdout), null, "the CLI never ran");
+  }
+});
+
+test("install.sh --dry-run lists the agents it would wire", { skip: !shAvailable }, () => {
+  const def = run(["--token", "t", "--dry-run"], { fake: false });
+  assert.equal(def.code, 0, def.stderr);
+  assert.match(def.stdout, /agents\s*: Claude Code \+ Codex \(if installed\)/);
+  const many = run(["--token", "t", "--dry-run", "--no-codex", "--all-agents", "--agent", "codex"], { fake: false });
+  assert.match(many.stdout, /agents\s*: Claude Code \+ every supported agent that is installed \(--all-agents\) \+ codex/);
+  const none = run(["--token", "t", "--dry-run", "--no-codex"], { fake: false });
+  assert.match(none.stdout, /agents\s*: Claude Code only \(--no-codex\)/);
+});
+
+test("install.sh --help documents --agent and --all-agents", { skip: !shAvailable }, () => {
+  const r = run(["--help"]);
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /--agent <id>/);
+  assert.match(r.stdout, /--all-agents/);
+  assert.match(r.stdout, /Codex if it is installed/);
+});

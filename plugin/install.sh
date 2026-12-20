@@ -7,18 +7,20 @@
 #   curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<host>/api --token cagis_xxx
 #
 # What it does: puts the `cagis` CLI on this machine, wires CAGIS into Claude Code (CLI + desktop)
-# and — unless --no-codex — OpenAI Codex, sets your agent token, verifies it against the server, and
-# registers this endpoint. One command; nothing to hand-edit. Safe to re-run (idempotent).
+# and — unless --no-codex — OpenAI Codex if it is installed (plus any --agent <id> / --all-agents), sets
+# your agent token, verifies it against the server, and registers this endpoint. One command; nothing to
+# hand-edit. Safe to re-run (idempotent). Wired agents are remembered and re-wired by every update.
 #
 # Non-technical teammates: paste the line your admin gave you. Admins/MDM: pass --token/--url (and
-# --no-codex if you don't use Codex); everything is non-interactive.
+# --no-codex / --agent <id> / --all-agents as needed); everything is non-interactive.
 #
 # Runtime: prefers a published zero-dependency `cagis` binary (SHA-256 verified); otherwise uses
 # Node (>= 22.6), which Claude Code already ships. To point at a bundled runtime/binary without a
 # network fetch: CAGIS_BIN=/path/to/cagis or CAGIS_NODE=/path/to/node. Pilot/local install from a
 # repo checkout: CAGIS_SRC=/path/to/CAGIS.
 #
-#   Flags:  --token <t>   --url <u>   --codex (default) / --no-codex   --dry-run   -h|--help
+#   Flags:  --token <t>   --url <u>   --codex (default) / --no-codex   --agent <id> (repeatable)
+#           --all-agents   --dry-run   -h|--help
 #   Env:    CAGIS_BIN  CAGIS_NODE  CAGIS_SRC  CAGIS_RELEASE_BASE
 
 set -eu
@@ -26,6 +28,8 @@ set -eu
 TOKEN=""
 URL=""
 WANT_CODEX=1
+WANT_ALL=0
+AGENTS=""   # space-separated ids from --agent (each validated as [a-z0-9-], so word-splitting is safe)
 DRY_RUN=0
 # Where the `cagis` runtime is fetched from. Precedence (resolved below, after we know --url):
 #   1. CAGIS_RELEASE_BASE, if you set it (a mirror/CDN you run) — always wins.
@@ -45,12 +49,15 @@ CAGIS one-command installer
   curl -fsSL https://<your-cagis-host>/install.sh | sh                       # interactive (prompts)
   curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<host>/api --token cagis_xxx
 
-Wires Claude Code (CLI + desktop) and OpenAI Codex through CAGIS, sets + verifies your token,
-and registers this endpoint. Idempotent. With no --token/--url it PROMPTS for them (needs a terminal).
+Wires Claude Code (CLI + desktop) — and OpenAI Codex if it is installed — through CAGIS, sets +
+verifies your token, and registers this endpoint. Idempotent. With no --token/--url it PROMPTS for
+them (needs a terminal). Wired agents are remembered and re-wired by every update.
 
   --token <t>          your CAGIS agent token (Dashboard → My Agent → Generate token)
   --url <u>            your CAGIS server URL, e.g. https://<host>/api (required; prompted for in a terminal)
   --no-codex           don't wire OpenAI Codex
+  --agent <id>         also wire this agent (repeatable; see `cagis agents` for ids, e.g. codex)
+  --all-agents         wire every supported agent that is installed on this machine
   --dry-run            print the plan; download nothing, change nothing
   -h, --help           this help
 
@@ -58,6 +65,15 @@ and registers this endpoint. Idempotent. With no --token/--url it PROMPTS for th
        CAGIS_RELEASE_BASE=https://…
 EOF
   exit 0
+}
+
+# An agent id is lower-case letters, digits and dashes (the registry's ids) — anything else is rejected
+# here, so no shell metacharacter ever reaches the CLI's argv.
+add_agent() {
+  case "$1" in
+    ''|-*|*[!a-z0-9-]*) die "--agent needs an agent id: lower-case letters, digits and dashes (e.g. --agent codex; see \`cagis agents\`)" ;;
+  esac
+  AGENTS="${AGENTS:+$AGENTS }$1"
 }
 
 # ---- args ----
@@ -69,6 +85,9 @@ while [ $# -gt 0 ]; do
     --url=*) URL="${1#--url=}"; shift ;;
     --codex) WANT_CODEX=1; shift ;;
     --no-codex) WANT_CODEX=0; shift ;;
+    --all-agents) WANT_ALL=1; shift ;;
+    --agent) add_agent "${2:-}"; [ $# -ge 2 ] && shift 2 || shift ;;
+    --agent=*) add_agent "${1#--agent=}"; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage ;;
     *) die "unknown option: $1 (try --help)" ;;
@@ -208,7 +227,12 @@ dry_plan() {
   fi
   say "cagis-install plan (dry run — nothing downloaded, nothing changed)"
   say "  runtime : $_desc"
-  say "  codex   : $([ "$WANT_CODEX" = 1 ] && echo 'wire (--codex)' || echo 'skip (--no-codex)')"
+  _agents="Claude Code"
+  [ "$WANT_CODEX" = 1 ] && _agents="$_agents + Codex (if installed)"
+  [ "$WANT_ALL" = 1 ] && _agents="$_agents + every supported agent that is installed (--all-agents)"
+  [ -n "$AGENTS" ] && _agents="$_agents + $AGENTS"
+  [ "$_agents" = "Claude Code" ] && _agents="Claude Code only (--no-codex)"
+  say "  agents  : $_agents"
   say "  url     : ${URL:-(not set - pass --url)}"
   if [ -n "$TOKEN" ]; then say "  token   : $(printf '%s' "$TOKEN" | cut -c1-8)… (passed via CAGIS_INSTALL_TOKEN env, not argv)"
   else say "  token   : (none — provide --token)"; fi
@@ -224,6 +248,8 @@ resolve_runtime
 
 set -- install
 [ "$WANT_CODEX" = "1" ] && set -- "$@" --codex
+[ "$WANT_ALL" = "1" ] && set -- "$@" --all-agents
+for _a in $AGENTS; do set -- "$@" --agent "$_a"; done
 [ -n "$URL" ] && set -- "$@" --url "$URL"
 
 say "Installing CAGIS…"
