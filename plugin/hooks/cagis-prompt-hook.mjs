@@ -34,6 +34,7 @@ const SECURITY_URL = process.env.CAGIS_SECURITY_URL || (BASE && `${BASE}/v1/secu
 const BEACON_URL = process.env.CAGIS_BEACON_URL || (BASE && `${BASE}/v1/session/beacon`) || "http://127.0.0.1:8091/v1/session/beacon";
 const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
 const INJECTION_BLOCK = process.env.CAGIS_INJECTION_BLOCK === "1"; // opt-in: hard-block high-severity prompt injection
+const BEACON_GRACE_MS = 300; // how long a prompt may wait for its session beacon (see main)
 
 async function postJson(url, body) {
   if (!TOKEN) return;
@@ -69,8 +70,8 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   if (!dlpOn && !gateOn) return process.exit(0); // nothing enabled → work as normal
   // #3 — enroll/heartbeat this session for gate-coverage attestation (so a session that runs but never
   // gates a tool — a stripped hook — is detectable). Gated on the gate capability and on a session id the
-  // agent sent itself. Started now (it overlaps the scan) and awaited before exit: process.exit would kill
-  // the request in flight.
+  // agent sent itself. Started now (it overlaps the scan) and given a short grace before exit: process.exit
+  // would kill the request in flight.
   const beacon = gateOn && !isAnonSessionId(ev.sessionId) ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const prompt = ev.prompt || "";
 
@@ -108,7 +109,10 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   } else if (injBlock) {
     result = { block: true, reason: `CAGIS blocked this prompt — it looks like a prompt-injection / jailbreak attempt (${worstInj.id}). If this is legitimate, rephrase without instruction-override language.` };
   }
-  await beacon;
+  // The beacon gets a short bounded grace, not its 4 s fetch timeout: it is sent on EVERY prompt, so a slow
+  // or unreachable server must not stall the user's prompt (main fired it and forgot it). Within the grace it
+  // usually lands; past it, process exit drops it — attestation is best-effort.
+  if (beacon) await Promise.race([beacon, new Promise((r) => { const t = setTimeout(r, BEACON_GRACE_MS); t?.unref?.(); })]);
   // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
   // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt.
   let out = null;

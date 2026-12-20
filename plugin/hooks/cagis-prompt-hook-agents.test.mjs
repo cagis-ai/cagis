@@ -3,7 +3,7 @@
 // adapter without a prompt hook, and an unknown agent all mean exit 0, nothing printed, nothing sent.
 // The Claude Code bytes are pinned by claude-hooks-snapshot.test.mjs and cagis-prompt-hook-cov.test.mjs.
 // HOME and the token are fixed BEFORE the hook (which freezes them at import) is loaded.
-import { test, after } from "node:test";
+import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -49,6 +49,8 @@ test("codex: the block is rendered by the Codex adapter and written through the 
   assert.deepEqual(Object.keys(JSON.parse(r.stdout)), ["decision", "reason"]);
   assert.equal(JSON.parse(r.stdout).decision, "block");
   assert.equal(r.stderr, "");
+  // Was `posts.every(…)` alone, which passes vacuously when nothing is sent: pin the POSTs themselves.
+  assert.deepEqual(r.posts.map((p) => new URL(p.url).pathname).sort(), ["/v1/dlp/event", "/v1/session/beacon"]);
   assert.ok(r.posts.every((p) => (p.url.endsWith("/v1/session/beacon") ? p.body.source === "codex" : p.body.agent === "codex")), JSON.stringify(r.posts));
 });
 
@@ -84,5 +86,36 @@ test("a JSON value that is not an object parses to an empty prompt: nothing bloc
     const r = await run([], raw);
     assert.deepEqual([r.stdout, r.code], ["", 0], raw);
     assert.equal(r.posts.length, 0);
+  }
+});
+
+// The session beacon is sent on EVERY prompt. main fired it and forgot it; awaiting it for its whole 4 s fetch
+// timeout would stall every prompt behind a slow or unreachable server. It gets a short bounded grace instead.
+// Mocked timers make this deterministic: the hook must finish well inside 1 s of (mocked) time.
+test("a hanging beacon endpoint delays the prompt by a short bounded grace, never the 4 s fetch timeout", async () => {
+  const saved = globalThis.fetch;
+  const sent = [];
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const hang = (url, opts) => { sent.push(String(url)); return new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted")))); };
+    const out = { stdout: "", code: null };
+    const io = { stdout: { write: (s, cb) => { out.stdout += s; cb?.(); return true; } }, stderr: { write: (_s, cb) => { cb?.(); return true; } }, exit: (c) => { out.code = c; } };
+    const exitSaved = process.exit;
+    process.exit = (c) => { throw { __exit: c ?? 0 }; };
+    globalThis.fetch = hang;
+    let done = false;
+    const p = main(["--agent", "codex"], { stdin: Readable.from([Buffer.from(JSON.stringify({ session_id: "p-hang", cwd: "/w", prompt: "hello" }))]), io })
+      .catch((e) => { if (!(e && e.__exit !== undefined)) throw e; out.code = e.__exit; })
+      .finally(() => { done = true; process.exit = exitSaved; });
+    let elapsed = 0;
+    while (!done && elapsed < 1000) { await new Promise((r) => setImmediate(r)); mock.timers.tick(10); elapsed += 10; }
+    assert.equal(done, true, `still waiting on the beacon after ${elapsed} ms of (mocked) time`);
+    await p;
+    assert.equal(out.code, 0);
+    assert.equal(out.stdout, "", "a clean prompt is not blocked");
+    assert.deepEqual(sent.map((u) => new URL(u).pathname), ["/v1/session/beacon"], "the beacon was sent");
+  } finally {
+    mock.timers.reset();
+    globalThis.fetch = saved;
   }
 });
