@@ -519,7 +519,10 @@ async function configCmd(args) {
   } catch (e) { console.log(`  ⚠ couldn't reach the server: ${String(e?.message || e)}`); }
   if (verified) {
     await registerEndpoint(url, token); // show up in the console right away (best-effort)
-    console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
+    // `cagis install --token` reaches here after wiring: a failed wiring (exitCode already 1) means some agent
+    // is NOT governed, so the success banner would be a false claim — say what is true instead.
+    if (process.exitCode) console.error("\n✖ CAGIS is NOT governing everything on this machine — fix the wiring error(s) above, then re-run `cagis install`.");
+    else console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
     // #B — enable raw-body OTLP telemetry by DEFAULT so LLM request/response bodies reach CAGIS (for
     // Forensic Review + Capture=Flagged/All) WITHOUT the LLM Gateway. Skippable with --no-otel /
     // CAGIS_NO_OTEL=1, and never clobbers a telemetry setup the user already chose (e.g. a zero-egress

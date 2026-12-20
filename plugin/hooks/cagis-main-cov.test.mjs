@@ -510,6 +510,27 @@ test("install --codex: a hooks.json Codex cannot use is left untouched and the i
   }
 });
 
+// A wiring failure already set exit 1; the verified-config banner must not then claim the machine is governed.
+test("install --codex --token: a FAILED wiring never prints 'CAGIS is governing this machine', even when the server verifies", async () => {
+  const home = makeHome();
+  const { server, port } = await startServer({ status: 200 });
+  try {
+    const cdir = join(home, ".codex");
+    mkdirSync(cdir, { recursive: true });
+    writeFileSync(join(cdir, "config.toml"), "");
+    writeFileSync(join(cdir, "hooks.json"), "{ not json");
+    const r = await cliAsync(["install", "--codex", "--no-otel", "--url", `http://127.0.0.1:${port}`, "--token", "cagis_wirefail_tok"], home, NO_CODEX_ENV);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stdout, /verified against the server/);
+    assert.doesNotMatch(r.stdout, /CAGIS is governing this machine/);
+    assert.match(r.stderr, /Could not wire Codex/);
+    assert.match(r.stderr, /CAGIS is NOT governing everything on this machine — fix the wiring error\(s\) above, then re-run `cagis install`/);
+  } finally {
+    await stop(server);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("install --codex: warnings from wiring (an explicit hooks=false) are printed, the setting is not flipped", () => {
   const home = makeHome();
   try {
