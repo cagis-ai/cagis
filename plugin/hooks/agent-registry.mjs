@@ -47,8 +47,10 @@ const boundId = (v) => normId(v).replace(/[^\x20-\x7e]/g, "").slice(0, 64);
 // Which adapter handles this invocation (DESIGN §2.1):
 //   1. `--agent <id>` (our own wiring) — an UNKNOWN or empty explicit id returns adapter null: the gate must
 //      deny (fail closed) and best-effort hooks exit 0. It never falls back to another agent's format.
-//   2. CAGIS_SOURCE env (the existing `CAGIS_SOURCE=codex …` Codex wiring). An unrecognised value is ignored:
-//      before adapters it simply meant the Claude Code behaviour, which the default reproduces.
+//   2. CAGIS_SOURCE env (the existing `CAGIS_SOURCE=codex …` Codex wiring). An unrecognised OR planned value
+//      is ignored: before adapters it simply meant the Claude Code behaviour (plugin/adapters/codex/README.md
+//      told users to wire other harnesses as `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), which the default
+//      reproduces. Only an explicit `--agent <planned>` fails closed.
 //   3. sniff — the first adapter whose sniff(payload) is true (payloads arriving through hooks another agent
 //      imported from ~/.claude/settings.json). A throwing sniff counts as false.
 //   4. claude-code.
@@ -62,7 +64,8 @@ export function resolveAgent({ args, env = process.env, payload, adapters = ADAP
     return { adapter: get(id), id, via: "arg" };
   }
   const envId = normId(env?.CAGIS_SOURCE);
-  if (envId && get(envId)) return { adapter: get(envId), id: envId, via: "env" };
+  const envAdapter = envId ? get(envId) : null;
+  if (envAdapter && envAdapter.status !== "planned") return { adapter: envAdapter, id: envId, via: "env" };
   if (isPlainObject(payload)) {
     for (const [id, a] of Object.entries(adapters)) {
       if (typeof a?.sniff !== "function") continue;

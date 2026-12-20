@@ -79,6 +79,14 @@ test("resolveAgent: an unrecognised CAGIS_SOURCE is ignored (today it meant the 
   assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "" } }).via, "default");
 });
 
+test("resolveAgent: a PLANNED CAGIS_SOURCE falls through like an unknown one (README DIY recipe `CAGIS_SOURCE=<harness>` keeps working)", () => {
+  // plugin/adapters/codex/README.md told users to wire other harnesses as `CAGIS_SOURCE=<harness>
+  // CAGIS_DENY_ONLY=1 …`; those wirings must keep today's Claude-format output, not start denying everything.
+  const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: "cursor" }, payload: {} });
+  assert.equal(r.id, "claude-code");
+  assert.equal(r.via, "default");
+});
+
 test("resolveAgent: CAGIS_SOURCE wins over a sniff; a sniff wins over the default", () => {
   const adapters = { ...ADAPTERS, sniffy: sniffer("sniffy", (p) => p && p.hook_event_name === "beforeShellExecution") };
   const payload = { hook_event_name: "beforeShellExecution", command: "ls" };
