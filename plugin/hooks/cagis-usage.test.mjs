@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -139,4 +139,58 @@ test("main: ordinary tool → no beacon; malformed stdin → no throw", async ()
   try { await main(); assert.equal(s.calls.length, 0, "Bash is not a usage signal"); } finally { s.restore(); }
   s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: "not json{" });
   try { await main(); assert.equal(s.calls.length, 0, "malformed payload is swallowed, never crashes the session"); } finally { s.restore(); }
+});
+
+// Best-effort on every network failure (in-process, so these branches count toward coverage): a POST that rejects,
+// a fetch that throws synchronously, and one that hangs (bounded by the 4 s abort timer) all end the hook quietly.
+const skillPayload = JSON.stringify({ tool_name: "Skill", tool_input: { skill: "pptx" }, session_id: "s9", cwd: "/w" });
+
+test("main: a usage POST that REJECTS is swallowed — the hook still ends (exit 0)", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  let exited = null;
+  process.exit = (c) => { exited = c; };
+  globalThis.fetch = async (url, opts) => { s.calls.push({ url, opts }); throw new Error("ECONNREFUSED"); };
+  try {
+    await main();
+    assert.equal(s.calls.length, 1);
+    assert.equal(exited, 0);
+  } finally { s.restore(); }
+});
+
+test("main: a fetch that THROWS synchronously is caught by main's best-effort guard (exit 0)", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  let exited = null;
+  process.exit = (c) => { exited = c; };
+  globalThis.fetch = () => { throw new TypeError("fetch is broken"); };
+  try {
+    await main();
+    assert.equal(exited, 0);
+  } finally { s.restore(); }
+});
+
+test("main: a HANGING usage POST is aborted by its 4 s timer — the hook never waits forever", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  let signal = null;
+  globalThis.fetch = (_url, opts) => { signal = opts.signal; return new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted")))); };
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let done = false;
+    const p = main().finally(() => { done = true; });
+    let elapsed = 0;
+    while (!done && elapsed < 6000) { await new Promise((r) => setImmediate(r)); mock.timers.tick(100); elapsed += 100; }
+    assert.equal(done, true, `still waiting after ${elapsed} ms of (mocked) time`); // before awaiting: fail, never hang
+    await p;
+    assert.equal(signal.aborted, true);
+    assert.ok(elapsed >= 4000, `aborted only after the 4 s bound (at ${elapsed} ms)`);
+  } finally {
+    mock.timers.reset();
+    s.restore();
+  }
+});
+
+test("main: garbage stdin and an unknown agent send nothing", async () => {
+  for (const [stdin, args] of [["{{nope", []], ["", []], [skillPayload, ["--agent", "bogus"]]]) {
+    const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin });
+    try { await main(args); assert.equal(s.calls.length, 0, JSON.stringify([stdin, args])); } finally { s.restore(); }
+  }
 });
