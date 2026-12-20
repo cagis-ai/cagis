@@ -114,6 +114,16 @@ test("a canonical MultiEdit is DLP-scanned across all its edits; only detector m
 // Codex (rust-v0.179.0): a bare JSON allow marks the hook run Failed, so allow is EMPTY stdout; a deny is
 // exit 2 + the reason on stderr (Codex ignores stdout on exit 2), with the JSON deny still on stdout.
 const codexDeny = (reason) => ({ code: 2, stdout: json("deny", reason), stderr: reason + "\n" });
+// A Codex deny is ENFORCED only as exit 2 with a non-empty reason on stderr (Codex ignores stdout for PreToolUse;
+// an exit-0 JSON deny is a "Failed" hook run, i.e. fail-OPEN). Asserting the JSON alone would miss exactly that.
+function assertCodexDeny(r, reasonRe) {
+  assert.equal(r.code, 2, `exit code (stderr: ${r.stderr})`);
+  assert.notEqual(r.stderr.trim(), "", "a non-empty reason on stderr");
+  const o = decisionOf(r);
+  assert.equal(o.permissionDecision, "deny");
+  assert.equal(r.stderr, o.permissionDecisionReason + "\n", "stderr carries the same reason");
+  if (reasonRe) assert.match(o.permissionDecisionReason, reasonRe);
+}
 
 test("codex (legacy CAGIS_SOURCE=codex wiring and --agent codex): ask → deny (exit 2 + stderr); allow → empty stdout", async () => {
   for (const how of [{ env: { CAGIS_SOURCE: "codex" } }, { args: ["--agent", "codex"] }]) {
@@ -334,9 +344,16 @@ test("fail closed: CAGIS_FAIL_MODE=ask is honoured on Claude Code but still DENI
   const claude = await runGate({ home: homeWithCorruptDetectors(), env: { CAGIS_FAIL_MODE: "ask" } });
   assert.equal(decisionOf(claude).permissionDecision, "ask");
   const codex = await runGate({ home: homeWithCorruptDetectors(), args: ["--agent", "codex"], env: { CAGIS_FAIL_MODE: "ask" } });
-  const o = decisionOf(codex);
-  assert.equal(o.permissionDecision, "deny");
-  assert.ok(o.permissionDecisionReason.endsWith(SUFFIX));
+  assertCodexDeny(codex, /^CAGIS: hook error \(.+\)\. Falling back to '/);
+  assert.ok(decisionOf(codex).permissionDecisionReason.endsWith(SUFFIX));
+});
+
+test("fail closed (Codex, default fail mode): an internal error is an ENFORCED deny — exit 2 + reason on stderr", async () => {
+  // (An invalid mode still denies; its reason names the invalid value — pre-existing wording, unchanged here.)
+  for (const env of [{}, { CAGIS_FAIL_MODE: "yolo" }]) {
+    const r = await runGate({ home: homeWithCorruptDetectors(), args: ["--agent", "codex"], env });
+    assertCodexDeny(r, /^CAGIS: hook error \(.+\)\. Falling back to '/);
+  }
 });
 
 test("fail mode: an operator's explicit CAGIS_FAIL_MODE=allow is honoured (deliberate soft fail)", async () => {
@@ -392,7 +409,7 @@ test("chain: secret read earlier in the session + egress now → a server allow 
   assert.equal(o.permissionDecision, "ask");
   assert.match(o.permissionDecisionReason, /multi-step chain detected \(chain\.secret_read_then_egress\)/);
   const codex = await runGate({ args: ["--agent", "codex"], home: homeWithSecretTrail("chain-s"), stdin: JSON.stringify(bash(cmd, "chain-s")) });
-  assert.equal(decisionOf(codex).permissionDecision, "deny");
+  assertCodexDeny(codex, /multi-step chain detected \(chain\.secret_read_then_egress\)/);
   // A different session has no such history → the same command stays allowed.
   const other = await runGate({ home: homeWithSecretTrail("chain-s"), stdin: JSON.stringify(bash(cmd, "other-session")) });
   assert.equal(decisionOf(other).permissionDecision, "allow");
