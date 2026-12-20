@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,4 +49,170 @@ test("install refuses to overwrite a corrupt settings.json: exit 1, reason on st
   assert.equal(r.code, 1);
   assert.match(r.stderr, /Could not wire Claude Code: .*settings\.json is not valid JSON — left untouched/);
   assert.equal(readFileSync(settingsPath(home), "utf8"), "{ not json");
+}));
+
+// ---- other agents: --agent <id> (repeatable), --codex, --all-agents ------------------------------------
+
+const configPath = (home) => join(home, ".cagis", "config.json");
+const hooksJson = (home) => join(home, ".codex", "hooks.json");
+function installCodex(home) {
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "config.toml"), 'model = "o4"\n');
+}
+
+test("install --agent codex: wires an installed Codex and remembers it in ~/.cagis/config.json (0600)", () => withHome((home) => {
+  installCodex(home);
+  const r = cli(["install", "--agent", "codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Codex governance → .*hooks\.json/);
+  assert.match(r.stdout, /deny-only/);
+  assert.match(r.stdout, /run \/hooks/);
+  assert.match(readFileSync(hooksJson(home), "utf8"), /hook approval --agent codex/);
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"]);
+  assert.equal(statSync(configPath(home)).mode & 0o777, 0o600);
+}));
+
+test("install: --codex and --agent=codex are the same request; a repeat is not stacked", () => withHome((home) => {
+  installCodex(home);
+  const r = cli(["install", "--codex", "--agent=codex", "--agent", "codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.match(/Wired Codex governance/g).length, 1);
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"]);
+}));
+
+test("install --no-config (what self-update runs) re-wires every remembered agent, keeping the other config keys", () => withHome((home) => {
+  installCodex(home);
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(configPath(home), JSON.stringify({ apiBase: "http://x", token: "cagis_t", agents: ["codex"] }));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Codex governance/);
+  assert.match(readFileSync(hooksJson(home), "utf8"), /--agent codex/);
+  assert.deepEqual(readJson(configPath(home)), { apiBase: "http://x", token: "cagis_t", agents: ["codex"] });
+}));
+
+test("install --agent codex with Codex absent: one-line skip, nothing created, not remembered, exit 0", () => withHome((home) => {
+  const r = cli(["install", "--agent", "codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Codex was not found on this machine — skipped/);
+  assert.equal(existsSync(join(home, ".codex")), false);
+  assert.equal(existsSync(configPath(home)), false, "no config.json written just to remember nothing");
+}));
+
+test("install: a requested wiring that FAILS exits 1 with the reason (was: a warning and exit 0); still remembered", () => withHome((home) => {
+  installCodex(home);
+  writeFileSync(hooksJson(home), "{ not json");
+  const r = cli(["install", "--agent", "codex", "--no-config"], home);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /Could not wire Codex: .*not valid JSON — left untouched/);
+  assert.match(r.stderr, /NOT governed/);
+  assert.equal(readFileSync(hooksJson(home), "utf8"), "{ not json");
+  assert.ok(existsSync(settingsPath(home)), "Claude Code is still wired");
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"], "remembered, so the next install retries it");
+}));
+
+test("install: an unknown, empty or planned --agent fails loudly (exit 1) and names the known ids; Claude is still wired", () => withHome((home) => {
+  const unknown = cli(["install", "--agent", "bogus", "--no-config"], home);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /unknown agent 'bogus' \(known: claude-code, codex, /);
+  assert.ok(existsSync(settingsPath(home)));
+  const empty = cli(["install", "--agent", "--no-config"], home);
+  assert.equal(empty.code, 1);
+  assert.match(empty.stderr, /--agent needs an agent id/);
+  const emptyEq = cli(["install", "--agent=", "--no-config"], home);
+  assert.equal(emptyEq.code, 1);
+  mkdirSync(join(home, ".cursor"), { recursive: true });
+  const planned = cli(["install", "--agent", "cursor", "--no-config"], home);
+  assert.equal(planned.code, 1);
+  assert.match(planned.stderr, /Cursor \(cursor\) is not supported by this CAGIS version yet/);
+  assert.equal(existsSync(configPath(home)), false);
+}));
+
+test("install --agent claude-code is accepted (Claude Code is always wired) and not remembered as an extra agent", () => withHome((home) => {
+  const r = cli(["install", "--agent", "claude-code", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(existsSync(settingsPath(home)));
+  assert.equal(existsSync(configPath(home)), false);
+}));
+
+test("install --all-agents: wires every supported agent that is installed, never a planned one", () => withHome((home) => {
+  mkdirSync(join(home, ".cursor"), { recursive: true }); // a planned agent that is installed
+  const none = cli(["install", "--all-agents", "--no-config"], home);
+  assert.equal(none.code, 0, none.stderr);
+  assert.doesNotMatch(none.stdout, /Codex|Cursor/);
+  assert.match(none.stdout, /--all-agents: no other supported agent is installed/);
+  installCodex(home);
+  const r = cli(["install", "--all-agents", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Codex governance/);
+  assert.doesNotMatch(r.stdout + r.stderr, /Cursor/);
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"]);
+}));
+
+test("install: a hand-edited config.json `agents` is read defensively (junk ignored, planned skipped with a note)", () => withHome((home) => {
+  installCodex(home);
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(configPath(home), JSON.stringify({ agents: [5, "bogus", "cursor", "codex", null] }));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Codex governance/);
+  assert.match(r.stdout, /ignoring unknown agent 'bogus'/);
+  assert.match(r.stdout, /Cursor is not supported by this CAGIS version yet — skipped/);
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex", "cursor"], "known ids kept in registry order, junk dropped");
+  writeFileSync(configPath(home), JSON.stringify({ agents: "codex" }));
+  const r2 = cli(["install", "--no-config"], home);
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.doesNotMatch(r2.stdout, /Codex/, "a non-array `agents` is ignored");
+}));
+
+// ---- cagis unwire <id> -------------------------------------------------------------------------------
+
+test("unwire codex: removes only the CAGIS entries and forgets the agent (self-update will not re-wire it)", () => withHome((home) => {
+  installCodex(home);
+  const user = { matcher: "^Bash$", hooks: [{ type: "command", command: "node /my/own.mjs" }] };
+  writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [user] } }));
+  assert.equal(cli(["install", "--agent", "codex", "--no-config"], home).code, 0);
+  const r = cli(["unwire", "codex"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Removed 3 CAGIS hook\(s\) from Codex → .*hooks\.json/);
+  assert.deepEqual(readJson(hooksJson(home)), { hooks: { PreToolUse: [user] } });
+  assert.deepEqual(readJson(configPath(home)).agents, []);
+  const again = cli(["unwire", "codex"], home);
+  assert.equal(again.code, 0);
+  assert.match(again.stdout, /Codex: no CAGIS hooks to remove/);
+  const rewire = cli(["install", "--no-config"], home);
+  assert.doesNotMatch(rewire.stdout, /Codex/, "forgotten agents are not re-wired by install --no-config");
+}));
+
+test("unwire claude-code strips the CAGIS hooks from settings.json and says a later install re-adds them", () => withHome((home) => {
+  assert.equal(cli(["install", "--no-config"], home).code, 0);
+  const r = cli(["unwire", "claude-code"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Removed 7 CAGIS hook\(s\) from Claude Code/);
+  assert.match(r.stdout, /cagis install/);
+  assert.deepEqual(readJson(settingsPath(home)).hooks, {});
+}));
+
+test("unwire: usage errors, unknown ids and failures exit 1; a planned agent has nothing to remove", () => withHome((home) => {
+  const none = cli(["unwire"], home);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /usage: cagis unwire <agent>/);
+  const bogus = cli(["unwire", "bogus"], home);
+  assert.equal(bogus.code, 1);
+  assert.match(bogus.stderr, /unknown agent 'bogus'/);
+  const planned = cli(["uninstall-agent", "cursor"], home);
+  assert.equal(planned.code, 0, planned.stderr);
+  assert.match(planned.stdout, /Cursor: no CAGIS hooks to remove/);
+  installCodex(home);
+  writeFileSync(hooksJson(home), "{ broken");
+  const broken = cli(["unwire", "codex"], home);
+  assert.equal(broken.code, 1);
+  assert.match(broken.stderr, /Could not unwire Codex: .*not valid JSON/);
+}));
+
+test("help lists the multi-agent install flags and unwire", () => withHome((home) => {
+  const r = cli(["help"], home);
+  assert.match(r.stdout, /--agent <id>/);
+  assert.match(r.stdout, /--all-agents/);
+  assert.match(r.stdout, /cagis unwire <agent>/);
 }));

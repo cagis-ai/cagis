@@ -490,7 +490,9 @@ test("install --codex: Codex not installed → a one-line skip, nothing created 
   }
 });
 
-test("install --codex: a hooks.json Codex cannot use is left untouched with a warning (best-effort, not a failure)", () => {
+// Was "…with a warning (best-effort, not a failure)" and exit 0: a requested wiring that fails now makes the
+// install exit non-zero with the reason on stderr (DESIGN §2.5) — the file is still left untouched.
+test("install --codex: a hooks.json Codex cannot use is left untouched and the install FAILS (exit 1, reason on stderr)", () => {
   const home = makeHome();
   try {
     const cdir = join(home, ".codex");
@@ -499,8 +501,8 @@ test("install --codex: a hooks.json Codex cannot use is left untouched with a wa
     writeFileSync(join(cdir, "hooks.json"), "{ not json");
 
     const r = cli(["install", "--codex", "--no-config"], home, NO_CODEX_ENV);
-    assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /Could not wire Codex: .*not valid JSON/);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, /Could not wire Codex: .*not valid JSON/);
     assert.equal(readFileSync(join(cdir, "hooks.json"), "utf8"), "{ not json");
     assert.ok(existsSync(join(home, ".claude", "settings.json")), "settings.json still written");
   } finally {
