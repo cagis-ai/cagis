@@ -90,8 +90,9 @@ export const passThrough = () => ({ stdout: "", stderr: "", exitCode: 0 });
 // hook process's cwd. Never the literal "default", which would merge chain trails / vaults across sessions.
 export function stableSessionId(fields, fallbackCwd = process.cwd()) {
   const f = isPlainObject(fields) ? fields : {};
-  const own = str(f.sessionId).trim();
-  if (own) return own;
+  // Verbatim, not trimmed: vault/trail files are keyed on it, and every hook must derive the same key.
+  const own = str(f.sessionId);
+  if (own.trim()) return own;
   const key = str(f.transcriptPath) || str(f.cwd) || str(fallbackCwd);
   return "anon-" + createHash("sha256").update(key).digest("hex").slice(0, 24);
 }

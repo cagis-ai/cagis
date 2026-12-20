@@ -103,6 +103,10 @@ test("passThrough: the 'no objection' result, a fresh object each time", () => {
 test("stableSessionId: the agent's own id wins; otherwise a stable hash of transcript path / cwd; NEVER 'default'", () => {
   assert.equal(stableSessionId({ sessionId: "abc" }), "abc");
   assert.equal(stableSessionId({ sessionId: 123 }), "123");
+  // The agent's own id is used VERBATIM (not trimmed): the vault/trail files are keyed on it, and the hooks
+  // not yet on the adapter layer (output, session-end) still key on the raw session_id.
+  assert.equal(stableSessionId({ sessionId: " s1 " }), " s1 ");
+  assert.match(stableSessionId({ sessionId: "   " }), /^anon-/);
   const a1 = stableSessionId({ transcriptPath: "/t/one.jsonl", cwd: "/w" });
   const a2 = stableSessionId({ transcriptPath: "/t/one.jsonl", cwd: "/elsewhere" });
   const b = stableSessionId({ transcriptPath: "/t/two.jsonl" });
