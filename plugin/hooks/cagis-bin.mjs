@@ -4,8 +4,9 @@
 // the Node prerequisite on the endpoint (Claude Code / Codex invoke the hooks as `<binary> hook …`
 // instead of `node …`). Dispatch:
 //
-//   cagis hook <approval|prompt|output|inventory|session-end> [--agent <id>]   run that hook (stdin→stdout)
-//   cagis <config|status|agents|install|scan|reveal|otel|sync|help>    the CLI (cagis.mjs)
+//   cagis hook <approval|prompt|output|inventory|session-end|usage|forensic|capture> [--agent <id>] [--event <e>]
+//                                                       run that hook (stdin→stdout)
+//   cagis <config|status|agents|install|unwire|captures|scan|reveal|otel|sync|help>    the CLI (cagis.mjs)
 //
 // This is the SOLE self-executing entrypoint: it unconditionally dispatches on argv. Every other
 // module in the bundle ONLY exports (no `import.meta.main`, no self-run) — so in BOTH plain Node
@@ -21,10 +22,12 @@ import { main as inventory } from "./cagis-inventory.mjs";
 import { main as sessionEnd } from "./cagis-session-end.mjs";
 import { main as usage } from "./cagis-usage.mjs";
 import { main as forensic } from "./cagis-forensic-hook.mjs";
+import { main as capture } from "./cagis-capture.mjs";
 import { runCli } from "./cagis.mjs";
 
-// hook name → entrypoint. Names match buildHooksConfig() in cagis.mjs and the wired commands.
-export const HOOKS = { approval, prompt, output, inventory, "session-end": sessionEnd, usage, forensic };
+// hook name → entrypoint. Names match buildHooksConfig() in cagis.mjs and the wired commands; `capture` is
+// the exception — never wired by `cagis install`, only by hand to record payloads (cagis-capture.mjs).
+export const HOOKS = { approval, prompt, output, inventory, "session-end": sessionEnd, usage, forensic, capture };
 
 export function dispatch(argv) {
   const [cmd, ...rest] = argv;

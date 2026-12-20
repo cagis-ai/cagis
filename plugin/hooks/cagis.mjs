@@ -21,6 +21,7 @@ import { createInterface } from "node:readline/promises";
 import { applyOtelDirect, otelEnabled } from "./cagis-otel-lib.mjs";
 import claudeAdapter, { claudeHookCommand } from "./agent-claude.mjs";
 import { ADAPTERS, AGENT_IDS, getAdapter } from "./agent-registry.mjs";
+import { capturesCmd } from "./cagis-capture.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -534,6 +535,7 @@ function help() {
   console.log("                                 installed). Wired agents are remembered and re-wired by every later install / update.");
   console.log("                                 --token/--url configure non-interactively (MDM); --no-config to skip; --no-otel to skip telemetry");
   console.log("  cagis unwire <agent>         remove CAGIS's hooks from one agent (your own hooks stay) and stop re-wiring it");
+  console.log("  cagis captures [--clear]     list (or delete) redacted hook payloads recorded by `cagis hook capture --agent <id>`");
   console.log("  cagis help");
 }
 
@@ -552,6 +554,7 @@ export function runCli(argv = process.argv.slice(2)) {
     case "install": return install(rest);
     case "unwire":
     case "uninstall-agent": return unwireCmd(rest);
+    case "captures": process.exitCode = capturesCmd(rest, { home: HOME }); return;
     default: return help();
   }
 }
