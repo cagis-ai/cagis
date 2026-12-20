@@ -1,0 +1,340 @@
+// The approval gate end-to-end through cagis-bin (`hook approval [--agent <id>]`), per agent, with a
+// throwaway HOME and loopback policy servers. Pins: Claude Code output unchanged byte-for-byte; Codex
+// deny-only (ask → deny); an unknown/planned explicit agent DENIES in the dual form (JSON + exit 2) without a
+// policy call; garbage stdin; the source sent to the server; and the fail-closed paths of the gate.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BIN = join(HERE, "cagis-bin.mjs");
+const SUFFIX = " (blocked — this agent cannot prompt for approval)";
+const json = (d, r, extra = "") => `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"${d}","permissionDecisionReason":"${r}"${extra}}}`;
+
+// The child must not inherit this machine's live CAGIS_* settings (token, policy URL, source, fail mode…).
+const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
+
+// Loopback policy server answering a fixed decision and recording every request body.
+async function policyServer(decision, reason = `server: ${decision}`) {
+  const seen = [];
+  const headers = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      headers.push(req.headers);
+      try { seen.push(JSON.parse(body)); } catch { seen.push(body); }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ decision, reason }));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}/v1/policy/evaluate`, seen, headers, server };
+}
+const ALLOW = await policyServer("allow");
+const DENY = await policyServer("deny");
+const ASK = await policyServer("ask");
+const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens on the discard port
+after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
+
+const newHome = () => mkdtempSync(join(tmpdir(), "cagis-gate-agents-"));
+
+function runGate({ args = [], env = {}, stdin, home = newHome(), policyUrl = ALLOW.url } = {}) {
+  return new Promise((resolve) => {
+    const ch = spawn(process.execPath, [BIN, "hook", "approval", ...args], {
+      env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, ...env },
+    });
+    let stdout = "", stderr = "";
+    ch.stdout.on("data", (d) => (stdout += d));
+    ch.stderr.on("data", (d) => (stderr += d));
+    ch.on("close", (code) => resolve({ code, stdout, stderr, home }));
+    ch.stdin.end(stdin === undefined ? JSON.stringify(bash("echo hi")) : stdin);
+  });
+}
+const bash = (command, session_id = "s1") => ({ session_id, cwd: "/w", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+const decisionOf = (r) => JSON.parse(r.stdout).hookSpecificOutput;
+const logLines = (home) => {
+  const p = join(home, ".cagis", "logs", "cagis.log");
+  return existsSync(p) ? readFileSync(p, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+};
+
+// ---- Claude Code: unchanged ------------------------------------------------------------------------
+
+test("claude-code (default wiring): allow / deny / ask are byte-for-byte today's output, exit 0, no stderr", async () => {
+  for (const [srv, d] of [[ALLOW, "allow"], [DENY, "deny"], [ASK, "ask"]]) {
+    const r = await runGate({ policyUrl: srv.url });
+    assert.deepEqual({ code: r.code, stdout: r.stdout, stderr: r.stderr }, { code: 0, stdout: json(d, `server: ${d}`), stderr: "" }, d);
+  }
+});
+
+test("claude-code: an explicit --agent claude-code is identical to the default wiring", async () => {
+  for (const [srv, d] of [[ALLOW, "allow"], [ASK, "ask"]]) {
+    const r = await runGate({ args: ["--agent", "claude-code"], policyUrl: srv.url });
+    assert.equal(r.stdout, json(d, `server: ${d}`));
+    assert.equal(r.code, 0);
+  }
+});
+
+test("claude-code: the policy call carries source 'claude-code' and today's audit fields", async () => {
+  const before = ALLOW.seen.length;
+  await runGate({ policyUrl: ALLOW.url });
+  const body = ALLOW.seen[before];
+  assert.deepEqual(body, { source: "claude-code", sessionId: "s1", cwd: "/w", toolName: "Bash", subject: "echo hi", risk: "low" });
+});
+
+test("the agent token reaches the policy server as Bearer + x-cagis-token (both agents)", async () => {
+  const tok = "agent-token-for-tests";
+  for (const args of [[], ["--agent", "codex"]]) {
+    const before = ALLOW.headers.length;
+    await runGate({ args, env: { CAGIS_TOKEN: tok }, policyUrl: ALLOW.url });
+    assert.equal(ALLOW.headers[before].authorization, `Bearer ${tok}`);
+    assert.equal(ALLOW.headers[before]["x-cagis-token"], tok);
+  }
+});
+
+test("a canonical MultiEdit is DLP-scanned across all its edits; only detector metadata reaches the server", async () => {
+  const key = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
+  const payload = { session_id: "me", cwd: "/w", tool_name: "MultiEdit", tool_input: { file_path: "/w/a.env", edits: [{ old_string: "x", new_string: "y" }, { old_string: "k=", new_string: `k=${key}` }] } };
+  const before = ALLOW.seen.length;
+  await runGate({ stdin: JSON.stringify(payload), policyUrl: ALLOW.url });
+  const body = ALLOW.seen[before];
+  assert.equal(body.toolName, "MultiEdit");
+  assert.equal(body.subject, "/w/a.env");
+  assert.ok(Array.isArray(body.dlp) && body.dlp.some((h) => h.category === "secret"), JSON.stringify(body.dlp));
+  assert.doesNotMatch(JSON.stringify(body), new RegExp(key), "the secret value itself never leaves the machine");
+});
+
+// ---- Codex: deny-only ------------------------------------------------------------------------------
+
+test("codex (legacy CAGIS_SOURCE=codex wiring and --agent codex): ask → deny with today's suffix; allow/deny pass", async () => {
+  for (const how of [{ env: { CAGIS_SOURCE: "codex" } }, { args: ["--agent", "codex"] }]) {
+    const ask = await runGate({ ...how, policyUrl: ASK.url });
+    assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, { code: 0, stdout: json("deny", "server: ask" + SUFFIX), stderr: "" });
+    assert.equal((await runGate({ ...how, policyUrl: DENY.url })).stdout, json("deny", "server: deny"));
+    assert.equal((await runGate({ ...how, policyUrl: ALLOW.url })).stdout, json("allow", "server: allow"));
+  }
+});
+
+test("codex: the policy call carries source 'codex' (from --agent and from CAGIS_SOURCE)", async () => {
+  for (const how of [{ env: { CAGIS_SOURCE: "codex" } }, { args: ["--agent", "codex"] }]) {
+    const before = ALLOW.seen.length;
+    await runGate({ ...how, policyUrl: ALLOW.url });
+    assert.equal(ALLOW.seen[before].source, "codex");
+  }
+});
+
+test("CAGIS_DENY_ONLY=1 makes even Claude Code deny-only (ask → deny)", async () => {
+  const r = await runGate({ env: { CAGIS_DENY_ONLY: "1" }, policyUrl: ASK.url });
+  assert.equal(r.stdout, json("deny", "server: ask" + SUFFIX));
+});
+
+// ---- unknown / planned / malformed agent: fail closed ----------------------------------------------
+
+test("--agent bogus → DENY in the dual form (JSON deny + reason on stderr + exit 2), and no policy call", async () => {
+  const before = ALLOW.seen.length;
+  const r = await runGate({ args: ["--agent", "bogus"], policyUrl: ALLOW.url });
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /unknown agent 'bogus'/);
+  const o = decisionOf(r);
+  assert.equal(o.permissionDecision, "deny");
+  assert.equal(o.permissionDecisionReason + "\n", r.stderr);
+  assert.equal(ALLOW.seen.length, before, "an unidentified caller is never evaluated (or allowed)");
+  const logged = logLines(r.home).find((l) => l.event === "gate.decision");
+  assert.equal(logged.decision, "deny");
+  assert.equal(logged.source, "bogus");
+});
+
+test("--agent with no value, and a planned agent (cursor), also deny in the dual form", async () => {
+  for (const args of [["--agent"], ["--agent", "cursor"]]) {
+    const r = await runGate({ args, policyUrl: ALLOW.url });
+    assert.equal(r.code, 2, JSON.stringify(args));
+    assert.equal(decisionOf(r).permissionDecision, "deny");
+    assert.match(r.stderr, /\S/);
+  }
+  assert.match((await runGate({ args: ["--agent", "cursor"] })).stderr, /not supported/);
+});
+
+test("an unrecognised CAGIS_SOURCE keeps today's Claude Code behaviour (no deny-only, no dual form)", async () => {
+  const r = await runGate({ env: { CAGIS_SOURCE: "some-wrapper" }, policyUrl: ASK.url });
+  assert.equal(r.stdout, json("ask", "server: ask"));
+  assert.equal(r.code, 0);
+});
+
+test("the README's DIY wiring `CAGIS_SOURCE=cursor CAGIS_DENY_ONLY=1` keeps working (deny-only Claude format, exit 0)", async () => {
+  const env = { CAGIS_SOURCE: "cursor", CAGIS_DENY_ONLY: "1" };
+  const ask = await runGate({ env, policyUrl: ASK.url });
+  assert.deepEqual({ code: ask.code, stdout: ask.stdout }, { code: 0, stdout: json("deny", "server: ask" + SUFFIX) });
+  assert.equal((await runGate({ env, policyUrl: ALLOW.url })).stdout, json("allow", "server: allow"));
+});
+
+// ---- unparseable stdin -----------------------------------------------------------------------------
+
+test("garbage stdin: Claude Code asks (today's bytes); Codex denies; no policy call", async () => {
+  const before = ALLOW.seen.length;
+  const claude = await runGate({ stdin: "{not json" });
+  assert.deepEqual({ code: claude.code, stdout: claude.stdout }, { code: 0, stdout: json("ask", "CAGIS could not parse the tool request; asking for confirmation.") });
+  const codex = await runGate({ args: ["--agent", "codex"], stdin: "{not json" });
+  assert.equal(codex.stdout, json("deny", "CAGIS could not parse the tool request; asking for confirmation." + SUFFIX));
+  assert.equal(ALLOW.seen.length, before);
+});
+
+test("a JSON payload that is not an object (null / array / number) is treated as unparseable, not evaluated", async () => {
+  for (const stdin of ["null", "[]", "42", '"str"']) {
+    const r = await runGate({ stdin });
+    assert.equal(decisionOf(r).permissionDecision, "ask", stdin);
+    assert.match(decisionOf(r).permissionDecisionReason, /could not parse/);
+  }
+});
+
+test("garbage stdin with an unknown explicit agent still denies in the dual form", async () => {
+  const r = await runGate({ args: ["--agent", "bogus"], stdin: "{not json" });
+  assert.equal(r.code, 2);
+  assert.equal(decisionOf(r).permissionDecision, "deny");
+});
+
+// ---- fail-closed paths inside the gate -------------------------------------------------------------
+
+// A corrupt custom-detector cache (an object, not a list) makes the DLP setup throw inside the gate.
+function homeWithCorruptDetectors() {
+  const home = newHome();
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify({ not: "a list" }));
+  return home;
+}
+
+test("fail closed: an internal error denies by default (CAGIS_FAIL_MODE unset / invalid)", async () => {
+  for (const env of [{}, { CAGIS_FAIL_MODE: "yolo" }]) {
+    const r = await runGate({ home: homeWithCorruptDetectors(), env });
+    assert.equal(r.code, 0);
+    const o = decisionOf(r);
+    assert.equal(o.permissionDecision, "deny", JSON.stringify(env));
+    assert.match(o.permissionDecisionReason, /^CAGIS: hook error \(.+\)\. Falling back to '/);
+  }
+});
+
+test("fail closed: CAGIS_FAIL_MODE=ask is honoured on Claude Code but still DENIES on deny-only Codex", async () => {
+  const claude = await runGate({ home: homeWithCorruptDetectors(), env: { CAGIS_FAIL_MODE: "ask" } });
+  assert.equal(decisionOf(claude).permissionDecision, "ask");
+  const codex = await runGate({ home: homeWithCorruptDetectors(), args: ["--agent", "codex"], env: { CAGIS_FAIL_MODE: "ask" } });
+  const o = decisionOf(codex);
+  assert.equal(o.permissionDecision, "deny");
+  assert.ok(o.permissionDecisionReason.endsWith(SUFFIX));
+});
+
+test("fail mode: an operator's explicit CAGIS_FAIL_MODE=allow is honoured (deliberate soft fail)", async () => {
+  const r = await runGate({ home: homeWithCorruptDetectors(), env: { CAGIS_FAIL_MODE: "allow" } });
+  assert.equal(decisionOf(r).permissionDecision, "allow");
+});
+
+// ---- offline floor + emergency stop ----------------------------------------------------------------
+
+function offlineAllowHome({ killSwitch } = {}) {
+  const home = newHome();
+  writeFileSync(join(home, "policy.json"), JSON.stringify({ autoAllowTools: ["Bash"] }));
+  if (killSwitch) {
+    mkdirSync(join(home, ".cagis"), { recursive: true });
+    writeFileSync(join(home, ".cagis", "killswitch.json"), JSON.stringify({ armed: killSwitch === "armed", exp: Date.now() + 600_000, base: "" }));
+  }
+  return home;
+}
+
+test("offline floor: control plane unreachable + stop state unknown → a high-risk auto-allow becomes ask", async () => {
+  const home = offlineAllowHome();
+  const r = await runGate({ home, policyUrl: OFFLINE_URL, env: { CAGIS_POLICY_FILE: join(home, "policy.json") }, stdin: JSON.stringify(bash("git push origin main")) });
+  const o = decisionOf(r);
+  assert.equal(o.permissionDecision, "ask");
+  assert.match(o.permissionDecisionReason, /control plane unreachable/);
+  const low = await runGate({ home, policyUrl: OFFLINE_URL, env: { CAGIS_POLICY_FILE: join(home, "policy.json") } });
+  assert.equal(decisionOf(low).permissionDecision, "allow", "low risk keeps working through an outage");
+});
+
+test("offline floor: a fresh cached 'stop NOT armed' lets the high-risk auto-allow through; an ARMED stop denies", async () => {
+  const off = offlineAllowHome({ killSwitch: "disarmed" });
+  const r = await runGate({ home: off, policyUrl: OFFLINE_URL, env: { CAGIS_POLICY_FILE: join(off, "policy.json") }, stdin: JSON.stringify(bash("git push origin main")) });
+  assert.equal(decisionOf(r).permissionDecision, "allow");
+  const armed = offlineAllowHome({ killSwitch: "armed" });
+  const d = await runGate({ home: armed, policyUrl: OFFLINE_URL, env: { CAGIS_POLICY_FILE: join(armed, "policy.json") } });
+  assert.equal(decisionOf(d).permissionDecision, "deny");
+  assert.match(decisionOf(d).permissionDecisionReason, /emergency stop/);
+});
+
+// ---- multi-step chain tightening -------------------------------------------------------------------
+
+function homeWithSecretTrail(sid) {
+  const home = newHome();
+  mkdirSync(join(home, ".cagis", "trails"), { recursive: true });
+  writeFileSync(join(home, ".cagis", "trails", `${sid}.json`), JSON.stringify({ actions: [["secret_access"]] }));
+  return home;
+}
+
+test("chain: secret read earlier in the session + egress now → a server allow is tightened to ask (Claude) / deny (Codex)", async () => {
+  const cmd = "rclone copy ./data remote:bucket"; // egress, medium severity (observe-only on its own)
+  const claude = await runGate({ home: homeWithSecretTrail("chain-s"), stdin: JSON.stringify(bash(cmd, "chain-s")) });
+  const o = decisionOf(claude);
+  assert.equal(o.permissionDecision, "ask");
+  assert.match(o.permissionDecisionReason, /multi-step chain detected \(chain\.secret_read_then_egress\)/);
+  const codex = await runGate({ args: ["--agent", "codex"], home: homeWithSecretTrail("chain-s"), stdin: JSON.stringify(bash(cmd, "chain-s")) });
+  assert.equal(decisionOf(codex).permissionDecision, "deny");
+  // A different session has no such history → the same command stays allowed.
+  const other = await runGate({ home: homeWithSecretTrail("chain-s"), stdin: JSON.stringify(bash(cmd, "other-session")) });
+  assert.equal(decisionOf(other).permissionDecision, "allow");
+});
+
+test("chain: a session without session_id is NOT merged into a shared 'default' trail", async () => {
+  const home = homeWithSecretTrail("default");
+  const payload = { cwd: "/w", tool_name: "Bash", tool_input: { command: "rclone copy ./data remote:bucket" } };
+  const r = await runGate({ home, stdin: JSON.stringify(payload) });
+  assert.equal(decisionOf(r).permissionDecision, "allow");
+});
+
+// ---- detokenization (vault) ------------------------------------------------------------------------
+
+const TOKEN = "CGS_" + "0a1b2c3d4e"; // built at runtime: a vault key, not a secret
+function homeWithVault(sid, value) {
+  const home = newHome();
+  mkdirSync(join(home, ".cagis", "vault"), { recursive: true });
+  writeFileSync(join(home, ".cagis", "vault", `${sid}.json`), JSON.stringify({ [TOKEN]: value }));
+  return home;
+}
+
+test("detokenize: on allow, Claude Code gets the real value back as updatedInput; Codex never gets updatedInput", async () => {
+  const stdin = JSON.stringify(bash(`echo ${TOKEN}`, "vs"));
+  const claude = await runGate({ home: homeWithVault("vs", "real-value"), stdin });
+  assert.equal(claude.stdout, json("allow", "server: allow", ',"updatedInput":{"command":"echo real-value"}'));
+  const codex = await runGate({ args: ["--agent", "codex"], home: homeWithVault("vs", "real-value"), stdin });
+  assert.equal(codex.stdout, json("allow", "server: allow"));
+});
+
+test("detokenize: on deny the real value is NOT attached, and the skip is logged (metadata only)", async () => {
+  const r = await runGate({ home: homeWithVault("vs", "real-value"), stdin: JSON.stringify(bash(`echo ${TOKEN}`, "vs")), policyUrl: DENY.url });
+  assert.equal(r.stdout, json("deny", "server: deny"));
+  const lines = logLines(r.home);
+  assert.ok(lines.some((l) => l.event === "gate.detokenize_skipped" && l.decision === "deny"));
+  assert.doesNotMatch(readFileSync(join(r.home, ".cagis", "logs", "cagis.log"), "utf8"), /real-value/, "the secret never reaches the log");
+});
+
+test("a large decision (200 KB updatedInput) reaches the agent COMPLETE through the pipe", async () => {
+  const big = "v".repeat(200_000);
+  const r = await runGate({ home: homeWithVault("big", big), stdin: JSON.stringify(bash(`echo ${TOKEN}`, "big")) });
+  const o = decisionOf(r); // throws if truncated at the 64 KB pipe buffer
+  assert.equal(o.updatedInput.command, `echo ${big}`);
+});
+
+// ---- cagis-bin passes args through -----------------------------------------------------------------
+
+test("cagis-bin: other hooks receive (and tolerate) the args after the hook name", async () => {
+  const home = newHome();
+  const r = await new Promise((resolve) => {
+    const ch = spawn(process.execPath, [BIN, "hook", "prompt", "--agent", "claude-code"], { env: { ...BASE_ENV, HOME: home, USERPROFILE: home } });
+    let stdout = "";
+    ch.stdout.on("data", (d) => (stdout += d));
+    ch.on("close", (code) => resolve({ code, stdout }));
+    ch.stdin.end(JSON.stringify({ prompt: "hello" }));
+  });
+  assert.deepEqual(r, { code: 0, stdout: "" });
+});

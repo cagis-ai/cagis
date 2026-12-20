@@ -4,7 +4,7 @@
 // the Node prerequisite on the endpoint (Claude Code / Codex invoke the hooks as `<binary> hook …`
 // instead of `node …`). Dispatch:
 //
-//   cagis hook <approval|prompt|output|inventory|session-end>          run that hook (stdin→stdout)
+//   cagis hook <approval|prompt|output|inventory|session-end> [--agent <id>]   run that hook (stdin→stdout)
 //   cagis <config|status|agents|install|scan|reveal|otel|sync|help>    the CLI (cagis.mjs)
 //
 // This is the SOLE self-executing entrypoint: it unconditionally dispatches on argv. Every other
@@ -31,7 +31,9 @@ export function dispatch(argv) {
   if (cmd === "hook") {
     const h = HOOKS[rest[0]];
     if (!h) { process.stderr.write(`cagis: unknown hook '${rest[0] ?? ""}'\n  known: ${Object.keys(HOOKS).join(", ")}\n`); process.exit(2); }
-    return h(); // each hook owns its own stdin/stdout/exit (inventory has no exit — natural drain)
+    // The args after the hook name (`--agent <id>`, `--event <name>`) go to the hook. Each hook owns its
+    // own stdin/stdout/exit (inventory has no exit — natural drain).
+    return h(rest.slice(1));
   }
   return runCli(argv);
 }
