@@ -554,6 +554,21 @@ test("detect: the managed folder defaults to /etc/codex, or %ProgramData%\\OpenA
   assert.ok(seen("win32", {}).includes("C:\\ProgramData\\OpenAI\\Codex\\requirements.toml"));
 });
 
+// Tests (and an operator checking a staged policy) point detect at another managed folder; the real /etc/codex
+// is never read then. An explicit managedDir argument still wins; a blank value means "unset".
+test("detect: CAGIS_CODEX_MANAGED_DIR overrides the managed folder (absolute only; blank = default)", () => {
+  const seen = (env, extra = {}) => {
+    const reads = [];
+    codex.detect({ home: "/home/u", env: { PATH: "", ...env }, platform: "linux", exists: () => true, readText: (p) => { reads.push(p); return ""; }, ...extra });
+    return reads;
+  };
+  const r = seen({ CAGIS_CODEX_MANAGED_DIR: "/srv/codex-policy" });
+  assert.ok(r.includes("/srv/codex-policy/hooks.json") && r.includes("/srv/codex-policy/requirements.toml"));
+  assert.ok(!r.some((p) => p.startsWith("/etc/codex")), "the real managed folder is not read");
+  assert.ok(seen({ CAGIS_CODEX_MANAGED_DIR: "/srv/x" }, { managedDir: "/arg" }).includes("/arg/hooks.json"), "the argument wins");
+  for (const v of ["", "  ", "relative/dir"]) assert.ok(seen({ CAGIS_CODEX_MANAGED_DIR: v }).includes("/etc/codex/hooks.json"), JSON.stringify(v));
+});
+
 // ---- the shipped docs (plugin/adapters/codex) ---------------------------------------------------------
 
 const DOCS = join(dirname(fileURLToPath(import.meta.url)), "..", "adapters", "codex");

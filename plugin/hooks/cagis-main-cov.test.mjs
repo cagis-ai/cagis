@@ -438,7 +438,7 @@ test("status: a corrupt installed_plugins.json falls through to the bundled plug
 // ---------------------------------------------------------------------------
 
 // The child must not see a CODEX_HOME from the developer's shell, and must not find a real `codex` binary.
-const NO_CODEX_ENV = { CODEX_HOME: "", PATH: "" };
+const NO_CODEX_ENV = { CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(tmpdir(), "cagis-no-managed-codex-policy") };
 
 test("install --codex --no-config: wires ~/.codex/hooks.json (gate + prompt + output), leaves config.toml alone, idempotent", () => {
   const home = makeHome();

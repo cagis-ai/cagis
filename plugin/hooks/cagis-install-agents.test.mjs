@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HOOKS_DIR, "cagis-bin.mjs");
-const ISOLATED = { CODEX_HOME: "", PATH: "", CAGIS_INSTALL_TOKEN: "", CAGIS_TOKEN: "", CAGIS_UPDATE_PUBKEY: "# none\n" };
+// CAGIS_CODEX_MANAGED_DIR: a folder that never exists, so the machine's real /etc/codex policy cannot leak in.
+const ISOLATED = { CODEX_HOME: "", PATH: "", CAGIS_INSTALL_TOKEN: "", CAGIS_TOKEN: "", CAGIS_UPDATE_PUBKEY: "# none\n", CAGIS_CODEX_MANAGED_DIR: join(tmpdir(), "cagis-no-managed-codex-policy") };
 
 function cli(argv, home, extraEnv = {}) {
   const r = spawnSync(process.execPath, [BIN, ...argv], {

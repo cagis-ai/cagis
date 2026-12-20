@@ -224,7 +224,12 @@ const APPROVAL_CMD = /\bhook\s+approval\b|claude-approval-hook-v2\.mjs/;
 const isGate = (h) => isCagisHandler(h) && APPROVAL_CMD.test(`${str(h.command)} ${str(h.commandWindows)}`);
 const SAMPLE_MCP = "mcp__server__tool";
 
+// Codex's managed (MDM) policy folder. CAGIS_CODEX_MANAGED_DIR (an absolute path) points detect elsewhere — test
+// isolation and checking a staged policy — so a machine's real /etc/codex never decides a test's result.
 function defaultManagedDir(platform, env) {
+  const p = platform === "win32" ? win32 : posix;
+  const override = str(env?.CAGIS_CODEX_MANAGED_DIR).trim();
+  if (override && p.isAbsolute(override)) return override;
   return platform === "win32" ? win32.join(str(env?.ProgramData) || "C:\\ProgramData", "OpenAI", "Codex") : "/etc/codex";
 }
 

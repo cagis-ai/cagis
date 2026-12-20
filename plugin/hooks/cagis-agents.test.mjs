@@ -60,7 +60,7 @@ test("CLI (temp HOME, no CODEX_HOME, empty PATH): a wired-but-untrusted Codex is
     const plan = codexHookPlan((h) => codexCommand(h, { cliDir: join(home, ".cagis", "cli"), platform: "linux" }));
     writeFileSync(join(home, ".codex", "hooks.json"), JSON.stringify({ hooks: plan }));
     const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
-    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "" }, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     // Was /codex\s+yes\s+NO — not gated/: the governed column now distinguishes "wired, waiting for trust".
     assert.match(r.stdout, /codex\s+yes\s+needs trust\s+stable/);
@@ -145,6 +145,36 @@ test("formatAgents: an ungoverned Claude Code, an untrusted Codex and a non-plan
   assert.match(out, /future-agent → run 'cagis install --agent future-agent'/);
 });
 
+// A managed (MDM) hooks.json governs without any user trust; requirements.toml can force hooks off. The CLI
+// reads them from CAGIS_CODEX_MANAGED_DIR here, so the machine's real /etc/codex never leaks into the result.
+test("CLI: a managed hooks.json governs Codex; requirements.toml turning hooks off un-governs it", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { codexHookPlan, codexCommand } = await import("./codex-wire.mjs");
+  const hooksDir = dirname(fileURLToPath(import.meta.url));
+  const home = mkdtempSync(join(tmpdir(), "cagis-agents-"));
+  try {
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "config.toml"), "");
+    const managed = join(home, "etc-codex");
+    mkdirSync(managed);
+    writeFileSync(join(managed, "hooks.json"), JSON.stringify({ hooks: codexHookPlan((h) => codexCommand(h, { cliDir: hooksDir, platform: "linux" })) }));
+    const run = () => spawnSync(process.execPath, [join(hooksDir, "cagis-agents.mjs")], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: managed }, encoding: "utf8" });
+    const r = run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /codex\s+yes\s+yes \(managed hooks\.json/);
+    writeFileSync(join(managed, "requirements.toml"), "[features]\nhooks = false\n");
+    const off = run();
+    assert.match(off.stdout, /codex\s+yes\s+NO/);
+    assert.match(off.stdout, /turned off by .*etc-codex.*requirements\.toml/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("CLI: a planned agent that is installed is listed as NOT governed with the capture hint", async () => {
   const { spawnSync } = await import("node:child_process");
   const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs");
@@ -155,7 +185,7 @@ test("CLI: a planned agent that is installed is listed as NOT governed with the 
   try {
     mkdirSync(join(home, ".cursor"), { recursive: true });
     const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
-    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "" }, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /cursor\s+yes\s+NO — not supported yet\s+planned/);
     assert.match(r.stdout, /claude-code\s+no\s+—\s+stable/);
