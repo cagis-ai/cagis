@@ -156,7 +156,8 @@ function detokenize(toolInput, vault) {
 // Platform policy. Returns 'allow'|'deny'|'ask', or null if unreachable. `dlp` is the metadata-only
 // DLP findings ([{detector,category,count}]) — the server records them (audit) and may upgrade the
 // decision (e.g. secret detected → ask). source (the agent id) / sessionId / cwd give the audit
-// attribution; the agent id is attribution only, never authorization.
+// attribution; the agent id is attribution only, never authorization. reviewOnly:true marks a call the
+// agent only reviewed (Codex review_only) — it was decided, not executed.
 async function serverEvaluate(ev, source, toolName, subject, risk, dlp) {
   try {
     const ctrl = new AbortController();
@@ -164,7 +165,7 @@ async function serverEvaluate(ev, source, toolName, subject, risk, dlp) {
     const res = await fetch(EVALUATE_URL, {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ source, sessionId: ev.sessionId, cwd: ev.cwd || undefined, toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined }),
+      body: JSON.stringify({ source, sessionId: ev.sessionId, cwd: ev.cwd || undefined, toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined, reviewOnly: ev.reviewOnly === true ? true : undefined }),
       signal: ctrl.signal,
     });
     clearTimeout(t);
@@ -316,7 +317,9 @@ async function decide(ev, source, st) {
   }
   const currentTags = [...new Set(subjects.flatMap((s) => tagAction({ subject: s, toolName, dlpSecret: nSec > 0 })))];
   const chainHits = scanChains(ev.sessionId, currentTags);
-  recordAction(ev.sessionId, currentTags);
+  // A review-only event (Codex review_only:true) never executes: it must not seed the trail, or a read that
+  // never happened would tighten a later real call in this session.
+  if (ev.reviewOnly !== true) recordAction(ev.sessionId, currentTags);
   if (chainHits.length) {
     st.ctx.chain = chainHits.map((c) => c.id); // audit the chain regardless of the decision
     // A chain only TIGHTENS: upgrade an auto-allow to `ask`. If the policy already said deny/ask,

@@ -141,6 +141,11 @@ test("toCanonical: apply_patch CAGIS cannot fully read is flagged (problem) — 
   assert.equal(codex.toCanonical("apply_patch", fixture("pre-tool-use-apply-patch").tool_input, "/w").problem, undefined);
 });
 
+test("parse: review_only:true (a recorded review — nothing runs) becomes ev.reviewOnly; otherwise absent", () => {
+  assert.equal(codex.parse("approval", { ...fixture("pre-tool-use-bash"), review_only: true }).reviewOnly, true);
+  for (const v of [false, "true", 1, undefined]) assert.equal("reviewOnly" in codex.parse("approval", { ...fixture("pre-tool-use-bash"), review_only: v }), false, String(v));
+});
+
 test("parse: a flagged apply_patch reaches the gate as ev.parseProblem; a readable one carries none", () => {
   const bad = codex.parse("approval", { tool_name: "apply_patch", tool_input: { command: "not a patch" }, cwd: "/w" });
   assert.match(bad.parseProblem, /no file section/);

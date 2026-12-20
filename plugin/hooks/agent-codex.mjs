@@ -163,11 +163,15 @@ function sniff(payload) {
     && typeof payload.model === "string" && CODEX_EVENT_NAMES.has(payload.hook_event_name);
 }
 
+// `reviewOnly` (present only when true): Codex's review_only:true — a recorded review where nothing executes and
+// no PostToolUse follows. The gate still decides it and audits it (tagged reviewOnly), but does not record it in
+// the session's chain trail as an action that ran.
 function parse(hook, payload) {
   const p = isPlainObject(payload) ? payload : {};
   const roots = Array.isArray(p.workspace_roots) ? p.workspace_roots : [];
   const cwd = str(p.cwd) || str(roots[0]) || null;
-  return claudeShapedEvent(ID, hook, payload, (n, i) => toCanonical(n, i, cwd));
+  const ev = claudeShapedEvent(ID, hook, payload, (n, i) => toCanonical(n, i, cwd));
+  return p.review_only === true ? { ...ev, reviewOnly: true } : ev;
 }
 
 // ---- render ----------------------------------------------------------------------------------------

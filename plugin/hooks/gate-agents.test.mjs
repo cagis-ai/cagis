@@ -387,6 +387,25 @@ test("chain: secret read earlier in the session + egress now → a server allow 
   assert.equal(decisionOf(other).permissionDecision, "allow");
 });
 
+// Codex review_only:true = a recorded review: nothing executes and no PostToolUse follows. It still gets a
+// decision, but it is not recorded as an action that ran (chain trail) and the audit says it was review-only.
+test("codex review_only: decided and audited as reviewOnly, but never recorded in the chain trail", async () => {
+  const sid = "review-s";
+  const home = newHome();
+  const review = { ...codexFixture("pre-tool-use-bash"), session_id: sid, review_only: true, tool_input: { command: "cat ~/.aws/credentials" } };
+  const before = ALLOW.seen.length;
+  const r = await runGate({ home, args: ["--agent", "codex"], stdin: JSON.stringify(review), policyUrl: ALLOW.url });
+  assert.equal(r.code, 0);
+  assert.equal(ALLOW.seen.length, before + 1, "still evaluated");
+  assert.equal(ALLOW.seen[before].reviewOnly, true, "the audit row says it never ran");
+  assert.equal(existsSync(join(home, ".cagis", "trails", `${sid}.json`)), false, "a review that never ran leaves no trail");
+  // So a later REAL egress in the same session is not tightened by a secret read that never happened.
+  const egress = { ...codexFixture("pre-tool-use-bash"), session_id: sid, tool_input: { command: "rclone copy ./data remote:bucket" } };
+  const later = await runGate({ home, args: ["--agent", "codex"], stdin: JSON.stringify(egress), policyUrl: ALLOW.url });
+  assert.deepEqual({ code: later.code, stdout: later.stdout }, { code: 0, stdout: "" });
+  assert.equal("reviewOnly" in ALLOW.seen[ALLOW.seen.length - 1], false, "an ordinary call carries no reviewOnly flag");
+});
+
 test("chain: a session without session_id is NOT merged into a shared 'default' trail", async () => {
   const home = homeWithSecretTrail("default");
   const payload = { cwd: "/w", tool_name: "Bash", tool_input: { command: "rclone copy ./data remote:bucket" } };
