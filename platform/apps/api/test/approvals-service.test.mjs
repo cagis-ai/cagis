@@ -452,3 +452,98 @@ test("get: delegates to findByPk with the id", async () => {
   assert.equal(asked, "ap_abc");
   assert.equal(r.id, "ap_abc");
 });
+
+// =================== agent attribution (source) ===================
+// `source` is the self-reported agent id. logAuto must record the NORMALISED id (closed vocabulary) and
+// it must be part of the chained row hash (contentString binds it), so the label is tamper-evident.
+test("logAuto: records the normalised agent id and binds it into the row hash", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", toolName: "Bash", decision: "allow", source: "  Codex " });
+  const row = created[0];
+  assert.equal(row.source, "codex");
+  assert.equal(row.rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, row), "hash computed over the normalised id");
+  // Relabelling the agent after the fact breaks the hash → caught by verify.
+  assert.notEqual(computeRowHash(CHAIN_ALG, GENESIS, 1, { ...row, source: "claude-code" }), row.rowHash);
+});
+
+test("logAuto: missing source → claude-code (old plugins); alias → canonical; garbage → other", async () => {
+  const cases = [[undefined, "claude-code"], ["", "claude-code"], ["gemini", "gemini-cli"], ["grok-build", "cursor"], ["opencode", "other"], [{ evil: 1 }, "other"], ["x".repeat(5000), "other"]];
+  for (const [input, want] of cases) {
+    const { svc, created } = logAutoMocks({ head: null });
+    await svc.logAuto({ orgId: "o1", userId: "u1", decision: "deny", source: input });
+    assert.equal(created[0].source, want, `source ${JSON.stringify(input)?.slice(0, 30)}`);
+  }
+});
+
+test("logAuto: an unchained fallback row still carries the normalised agent id", async () => {
+  const { svc, created } = logAutoMocks({ throwInTxn: true });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow", source: "cursor" });
+  assert.equal(created[0].source, "cursor");
+});
+
+test("logAuto: toolName is bounded and coerced to a string at the boundary", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "ask", toolName: "T".repeat(1000) });
+  assert.equal(created[0].toolName.length, 200);
+  const m2 = logAutoMocks({ head: null });
+  await m2.svc.logAuto({ orgId: "o1", userId: "u1", decision: "ask", toolName: 12345 });
+  assert.equal(m2.created[0].toolName, "12345");
+});
+
+test("verifyChain: a chain of MIXED-agent rows verifies (the agent id is ordinary chained content)", async () => {
+  const sources = ["claude-code", "codex", "cursor", "other", "gemini-cli"];
+  const rows = [];
+  let prev = GENESIS;
+  sources.forEach((source, i) => { const r = makeRow(i + 1, prev, { source }); rows.push(r); prev = r.rowHash; });
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, true);
+  assert.equal(r.chained, 5);
+  // and a relabelled agent on an interior row is caught
+  const tampered = rows.map((x) => ({ ...x }));
+  tampered[2].source = "claude-code";
+  const bad = await verifyMocks(tampered, { anchor: anchorFor(rows) }).verifyChain("o1");
+  assert.equal(bad.ok, false);
+  assert.equal(bad.brokenAtSeq, 3);
+});
+
+test("list: a source filter narrows BOTH the rows and the tab counts", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "cursor" });
+  assert.equal(calls.where.source, "cursor");
+  assert.equal(calls.counts.length, 4);
+  for (const w of calls.counts) assert.equal(w.source, "cursor", "every count honours the agent filter");
+});
+
+test("list: claude-code also matches legacy rows with no recorded source (missing ≡ claude-code)", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "claude-code" });
+  const orSym = Object.getOwnPropertySymbols(calls.where.source).find((s) => s.toString().includes("or"));
+  assert.ok(orSym, "an Op.or over the source column");
+  const alts = calls.where.source[orSym];
+  assert.ok(alts.includes("claude-code"));
+  assert.ok(alts.includes(null), "NULL (unattributed legacy) rows count as claude-code");
+});
+
+test("list: a source value outside the vocabulary matches NOTHING (defence in depth — never widens)", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "bogus" });
+  const inVals = Object.getOwnPropertySymbols(calls.where.source).map((s) => calls.where.source[s]);
+  assert.deepEqual(inVals[0], []);
+  for (const w of calls.counts) assert.deepEqual(Object.getOwnPropertySymbols(w.source).map((s) => w.source[s])[0], []);
+});
+
+test("list: no source filter leaves the source column unconstrained", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1" });
+  assert.equal(calls.where.source, undefined);
+  await svc.list({ orgId: "o1", source: null });
+  assert.equal(calls.where.source, undefined);
+});
+
+test("list: a member's source filter stays pinned to their own rows", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ userId: "u2", source: "codex" });
+  assert.equal(calls.where.userId, "u2");
+  assert.equal(calls.where.source, "codex");
+});
