@@ -284,17 +284,19 @@ export class DlpService {
     return scanWith(text, await this.allDetectorRx(orgId), await this.emailAllowlistRx(orgId));
   }
 
-  async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged", sample: string | null = null) {
+  // `source` is the SURFACE (prompt / output / tool name / otel:*). `agent` is the reporting agent id, already
+  // normalised by the caller (common/agent-source) — attribution only; null where no agent reported it.
+  async record(orgId: string, source: string, userEmail: string | null, hits: { detector: string; count: number }[], action = "logged", sample: string | null = null, agent: string | null = null) {
     const now = new Date();
     // `sample` is an ALREADY-REDACTED snippet (see redactedSample) captured only on paths that legitimately
     // hold the text; the metadata-only hook path passes null. Bound it defensively even so.
     const samp = sample ? String(sample).slice(0, 280) : null;
-    const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action, count: h.count, userEmail, sample: samp, meta: null }));
+    const rows = hits.map((h) => ({ id: generateId(), orgId, ts: now, source, channel: source, detector: h.detector, action, count: h.count, userEmail, sample: samp, meta: null, agent: agent || null }));
     if (!rows.length) return;
     await this.detections.bulkCreate(rows as any);
     // Emit a PII-detection event to client webhooks (Integrations). Metadata ONLY (detector + count)
     // — the matched value never reaches here, so the scan-and-discard guarantee holds end to end.
-    this.webhooks.deliver(orgId, "pii.detected", { source, action, detectors: hits, user: userEmail || null }).catch(() => {});
+    this.webhooks.deliver(orgId, "pii.detected", { source, action, detectors: hits, user: userEmail || null, ...(agent ? { agent } : {}) }).catch(() => {});
   }
 
   // Paginated + filtered detections, plus distinct facet values for the filter dropdowns.
