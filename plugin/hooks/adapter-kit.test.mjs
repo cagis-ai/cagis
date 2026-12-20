@@ -183,6 +183,15 @@ test("claudeShapedEvent: a throwing toCanonical degrades to the raw 'unknown' to
   const ev = claudeShapedEvent("x", "approval", { tool_name: "Bash", tool_input: { command: "ls" } }, () => { throw new Error("boom"); });
   assert.equal(ev.toolName, "Bash");
   assert.deepEqual(ev.toolInput, { command: "ls" });
+  assert.match(ev.parseProblem, /could not interpret/, "the gate must not treat an uninterpreted call as understood");
+});
+
+test("claudeShapedEvent: a canonical `problem` from the adapter becomes ev.parseProblem (absent when there is none)", () => {
+  const flagging = (n, i) => ({ toolName: "MultiEdit", toolInput: { file_path: "" }, problem: "no file section" });
+  assert.equal(claudeShapedEvent("codex", "approval", { tool_name: "apply_patch" }, flagging).parseProblem, "no file section");
+  assert.equal("parseProblem" in claudeShapedEvent("codex", "approval", { tool_name: "Bash" }, identity), false);
+  const blank = (n, i) => ({ toolName: "Bash", toolInput: {}, problem: "" });
+  assert.equal("parseProblem" in claudeShapedEvent("codex", "approval", {}, blank), false, "an empty problem is no problem");
 });
 
 // ---- planned adapters ------------------------------------------------------------------------------

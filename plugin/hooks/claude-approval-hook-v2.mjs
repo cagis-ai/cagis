@@ -189,6 +189,18 @@ function localEvaluate(toolName, subject) {
   return "ask";
 }
 
+// The subjects a tool call's subject-dependent checks (local threat scan, policy.json, chain tags) run on. A
+// file tool whose file_path names several files (one per line — Codex's multi-file apply_patch) gets one
+// subject per path PLUS the joined text: an anchored rule like `^/repo/src/` then has to hold for every file,
+// not just the first, and the joined subject keeps the result never looser than evaluating it whole. Every
+// other call — including every Claude Code call — has exactly one subject, its describe() subject.
+const PATH_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+function subjectsOf(toolName, subject) {
+  if (!PATH_TOOLS.has(toolName) || !subject.includes("\n")) return [subject];
+  return [...new Set([subject, ...subject.split("\n").filter((p) => p !== "")])];
+}
+const strictest = (effects) => effects.reduce((a, b) => ((DECISION_RANK[b] || 0) > (DECISION_RANK[a] || 0) ? b : a));
+
 // Per-invocation state: the audit context (metadata only) and, when tokenization re-injected real
 // values, the detokenized tool input. That input is attached (updatedInput) ONLY on an "allow" for an
 // agent that supports it. Native-only approval has no re-inject callback for `ask`, so a token-bearing
@@ -207,7 +219,11 @@ async function decide(ev, source, st) {
   // server, and DLP sends only match metadata (detector/count). (A raw secret typed inline still
   // rides in `subject` to your OWN policy server — never to the model, never to logs.)
   let { subject, risk } = describe(toolName, toolInput);
+  const subjects = subjectsOf(toolName, subject);
   st.ctx = { tool: toolName, risk, dlp: 0, offline: false };
+  // An adapter that could not fully interpret the call (e.g. a Codex apply_patch it cannot read) must not be
+  // auto-allowed on a partial reading: raise the risk the server sees, and tighten to ask below.
+  if (ev.parseProblem) { risk = "high"; st.ctx.risk = "high"; st.ctx.parseProblem = true; }
 
   // Tokenize mode: resolve any CGS_ tokens against the session vault, scan the RESOLVED input for
   // DLP (so a real secret heading to an exfil sink is still detected), attach detokenized input only
@@ -233,7 +249,8 @@ async function decide(ev, source, st) {
   // detects dangerous ACTIONS offline and independent of the server's deploy freshness. Computed
   // BEFORE the server call so an elevated risk enriches the server's audit + risk→effect policy.
   const threatPol = threatPolicy();
-  const threats = scanThreats(toolName, subject);
+  const seenThreat = new Set();
+  const threats = subjects.flatMap((s) => scanThreats(toolName, s)).filter((t) => !seenThreat.has(t.id) && seenThreat.add(t.id));
   if (threats.length) {
     st.ctx.threats = threats.map((t) => t.id); // audit EVERY match, even in observe mode
     // Observe mode reports/audits only — it must tighten NOTHING, including via the risk it sends the
@@ -254,7 +271,7 @@ async function decide(ev, source, st) {
     // still fresh) is ARMED, deny — a network outage cannot silently lift an org-wide emergency stop.
     const ks = readKillSwitch(CFG_BASE); // { armed } when fresh, else null (state unknown)
     if (ks && ks.armed) return { decision: "deny", reason: "CAGIS emergency stop is active (last confirmed by your control plane) — blocked while it's unreachable." };
-    effect = localEvaluate(toolName, subject);
+    effect = strictest(subjects.map((s) => localEvaluate(toolName, s))); // every file of a multi-file edit
     if (effect === "allow" && nSec) effect = "ask"; // offline: don't auto-allow a secret leak
     // Fail-closed floor: with the control plane unreachable AND no fresh confirmation that the stop is
     // OFF, never auto-ALLOW a high-risk action — require explicit approval. (Low/medium keep working so
@@ -293,7 +310,11 @@ async function decide(ev, source, st) {
   // it upgrades an auto-allow to `ask` (human-in-the-loop) and is audited; it never loosens one. On a
   // deny-only agent (Codex), that `ask` is degraded to a block before rendering. The trail is keyed on
   // the adapter's stable session id (never a shared "default").
-  const currentTags = tagAction({ subject, toolName, dlpSecret: nSec > 0 });
+  if (ev.parseProblem && (DECISION_RANK[effect] || 0) < DECISION_RANK.ask) {
+    effect = "ask";
+    reason = `CAGIS: ${ev.parseProblem} — approve only if you expect it.`;
+  }
+  const currentTags = [...new Set(subjects.flatMap((s) => tagAction({ subject: s, toolName, dlpSecret: nSec > 0 })))];
   const chainHits = scanChains(ev.sessionId, currentTags);
   recordAction(ev.sessionId, currentTags);
   if (chainHits.length) {

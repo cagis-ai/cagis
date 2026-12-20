@@ -5,8 +5,10 @@
 //   toCanonical  shell tools (Codex reports them to hooks as `Bash`; exec_command/shell kept defensively) →
 //                Bash {command}; apply_patch → MultiEdit, one edit per file section with the raw section text
 //                in new_string (so DLP scans the patch) and every affected path (moves included) on its own
-//                line of file_path, resolved against cwd; mcp__* passes through (JSON-string args parsed);
-//                anything else keeps its raw name and input (the gate then scans the whole input).
+//                line of file_path, resolved against cwd — headers read the way Codex's own parser reads
+//                them, and a patch it cannot fully read carries a `problem` (the gate fails closed on it);
+//                mcp__* passes through (JSON-string args parsed); anything else keeps its raw name and input
+//                (the gate then scans the whole input).
 //   render       approval: allow → empty stdout (a bare JSON allow marks Codex's hook run Failed); deny → exit 2
 //                with the reason on stderr (Codex ignores stdout on exit 2, so shell-profile noise cannot turn a
 //                deny into "no decision"), the JSON deny kept on stdout for other readers. prompt: block →
@@ -58,20 +60,63 @@ function patchText(input) {
 
 // apply_patch's freeform grammar: *** Begin Patch / *** Add File: p / *** Update File: p [*** Move to: q] /
 // *** Delete File: p / *** End Patch. One section per file header; a Move belongs to its Update.
-const FILE_HEADER = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$/;
+//
+// Read EXACTLY as Codex reads it (apply-patch/src/streaming_parser.rs @ rust-v0.179.0): lines split on "\n"
+// with one trailing "\r" dropped; outside an Update hunk a header is matched on line.trim() (Unicode
+// whitespace), inside one on line.trim_end() — so " *** Add File: x" after an Add File body IS a new file to
+// Codex, and must be one to CAGIS. Where CAGIS's reading could differ from some Codex version it takes the
+// SUPERSET (an indented header-looking context line inside an Update hunk still adds its path): an extra path
+// can only make the gate stricter. What it cannot read with confidence it flags as `problem` (no file section
+// in a non-empty patch, a header-like line no Codex parser takes, a control character inside a path) and the
+// gate fails closed on it.
+const WS = "\\s\\u0085"; // JS \s ∪ Rust char::is_whitespace (U+0085 NEL is Rust whitespace, not JS)
+const TRIM_START = new RegExp(`^[${WS}]+`);
+const TRIM_END = new RegExp(`[${WS}]+$`);
+const trimEnd = (s) => s.replace(TRIM_END, "");
+const trimAll = (s) => trimEnd(s).replace(TRIM_START, "");
+const HEADERS = Object.freeze([["add", "*** Add File: "], ["delete", "*** Delete File: "], ["update", "*** Update File: "]]);
+const MOVE_TO = "*** Move to: ";
+const HEADERISH = /^\*{2,}\s*(?:(?:add|delete|update)\s*file|move\s*to)\s*:/i; // what a header looks like, any spelling
+const PATH_CONTROL = /[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]/;
+
+function headerIn(s) {
+  for (const [kind, marker] of HEADERS) if (s.startsWith(marker)) return { kind, path: s.slice(marker.length) };
+  return null;
+}
+
 function splitPatch(text) {
   const sections = [];
+  const problems = [];
   let cur = null;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\*\*\* (Begin|End) Patch\s*$/.test(line)) { if (line.includes("End")) cur = null; continue; }
-    const m = line.match(FILE_HEADER);
-    if (m && m[1] !== "Move to") { cur = { paths: [m[2]], lines: [line] }; sections.push(cur); continue; }
-    if (!cur) continue;
-    if (m) cur.paths.push(m[2]);
-    cur.lines.push(line);
+  let inUpdate = false;
+  const addPath = (path) => {
+    if (PATH_CONTROL.test(path)) problems.push("a file path contains a control character");
+    else if (!trimAll(path)) problems.push("a file header names no path");
+    cur.paths.push(path);
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const full = trimAll(line);
+    const probe = inUpdate ? trimEnd(line) : full; // Codex: trim_end inside an Update hunk, trim elsewhere
+    const header = headerIn(probe);
+    if (header) {
+      cur = { paths: [], lines: [line] };
+      sections.push(cur);
+      addPath(header.path);
+      inUpdate = header.kind === "update";
+      continue;
+    }
+    if (probe === "*** End Patch") { cur = null; inUpdate = false; continue; }
+    if (probe === "*** Begin Patch") continue;
+    // Superset: a Move (any indentation) and, inside an Update hunk, an indented header-looking context line.
+    const loose = full.startsWith(MOVE_TO) ? { path: full.slice(MOVE_TO.length) } : inUpdate ? headerIn(full) : null;
+    if (loose && cur) addPath(loose.path);
+    else if (loose || HEADERISH.test(full)) problems.push(`a header-like line Codex would not read as a file header (${JSON.stringify(full.slice(0, 40))})`);
+    if (cur) cur.lines.push(line);
   }
   for (const s of sections) while (s.lines.length > 1 && s.lines[s.lines.length - 1] === "") s.lines.pop();
-  return sections;
+  if (!sections.length && trimAll(text)) problems.push("no file section (*** Add/Update/Delete File: <path>) in the patch text");
+  return { sections, problem: problems.length ? problems[0] : null };
 }
 
 function resolvePath(p, cwd) {
@@ -80,12 +125,14 @@ function resolvePath(p, cwd) {
   return api.resolve(cwd, p);
 }
 
-function patchToMultiEdit(input, cwd) {
-  const text = patchText(input);
-  const sections = splitPatch(text);
-  if (!sections.length) return { file_path: "", edits: [{ old_string: "", new_string: text }] };
+// → { input: canonical MultiEdit input, problem: string|null }. file_path lists every path on its own line;
+// the gate evaluates each one as its own subject.
+function patchToMultiEdit(rawInput, cwd) {
+  const text = patchText(rawInput);
+  const { sections, problem } = splitPatch(text);
+  if (!sections.length) return { input: { file_path: "", edits: [{ old_string: "", new_string: text }] }, problem };
   const paths = [...new Set(sections.flatMap((s) => s.paths.map((p) => resolvePath(p, cwd))))];
-  return { file_path: paths.join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) };
+  return { input: { file_path: paths.join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) }, problem };
 }
 
 function mcpInput(input) {
@@ -99,7 +146,10 @@ function mcpInput(input) {
 function toCanonical(rawName, rawInput, cwd = null) {
   const name = typeof rawName === "string" && rawName ? rawName : rawName === undefined || rawName === null || rawName === "" ? "unknown" : String(rawName);
   if (SHELL_TOOLS.has(name)) return { toolName: "Bash", toolInput: { command: shellCommand(rawInput) } };
-  if (name === "apply_patch") return { toolName: "MultiEdit", toolInput: patchToMultiEdit(rawInput, cwd) };
+  if (name === "apply_patch") {
+    const { input, problem } = patchToMultiEdit(rawInput, cwd);
+    return problem ? { toolName: "MultiEdit", toolInput: input, problem: `could not fully read this apply_patch: ${problem}` } : { toolName: "MultiEdit", toolInput: input };
+  }
   if (name.startsWith("mcp__")) return { toolName: name, toolInput: mcpInput(rawInput) };
   return { toolName: name, toolInput: rawInput ?? {} };
 }
@@ -280,7 +330,7 @@ export default Object.freeze({
       "detokenized input is never re-injected (no updatedInput)",
       "user hooks run only after a one-time trust review in Codex (/hooks), and again after CAGIS changes them; managed hooks (/etc/codex) need none",
       "not gated: write_stdin to a running exec session, view_image, hosted web search, and other non-shell built-ins",
-      "a multi-file apply_patch is ONE MultiEdit whose file_path lists every path on its own line — an anchored (^…$) path rule only sees the first/last path",
+      "a multi-file apply_patch is ONE MultiEdit (one audit row) whose file_path lists every path on its own line; local path rules, the threat scan and chain tags are applied to EACH path (the strictest result wins), and a patch CAGIS cannot fully read is denied",
       "onFailure:block (a crashed or timed-out gate blocks the tool) needs Codex 0.173+; older Codex runs the tool",
       "SessionStart is not wired: capability / DLP-policy caches refresh only when Claude Code starts a session or on `cagis sync`",
       "SessionEnd is not wired: a Codex session's local token vault and chain trail are not wiped when it ends",

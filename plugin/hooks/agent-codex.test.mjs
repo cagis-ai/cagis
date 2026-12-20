@@ -49,7 +49,7 @@ test("codex: stable, deny-only gate; prompt blocking; output replaced via block"
   assert.equal(codex.docs.minVersion, "0.124");
   assert.match(codex.docs.coverage, /apply_patch/);
   assert.ok(codex.docs.limits.some((l) => /trust/.test(l)));
-  assert.ok(codex.docs.limits.some((l) => /anchored/.test(l)));
+  assert.ok(codex.docs.limits.some((l) => /EACH path/.test(l)));
   assert.match(codex.docs.capture, /hook capture --agent codex/);
 });
 
@@ -84,11 +84,67 @@ test("toCanonical: apply_patch path handling — no cwd keeps raw paths; absolut
   assert.equal(codex.toCanonical("apply_patch", { command: w }, "C:\\repo").toolInput.file_path, "C:\\repo\\src\\a.ts");
 });
 
-test("toCanonical: an unparseable or non-string patch is still scanned as ONE edit with the whole text", () => {
-  assert.deepEqual(codex.toCanonical("apply_patch", { command: "not a patch" }, "/w"), { toolName: "MultiEdit", toolInput: { file_path: "", edits: [{ old_string: "", new_string: "not a patch" }] } });
+test("toCanonical: an unparseable or non-string patch is still scanned as ONE edit with the whole text (and flagged)", () => {
+  const bad = codex.toCanonical("apply_patch", { command: "not a patch" }, "/w");
+  assert.deepEqual([bad.toolName, bad.toolInput], ["MultiEdit", { file_path: "", edits: [{ old_string: "", new_string: "not a patch" }] }]);
+  assert.match(bad.problem, /no file section/);
   assert.deepEqual(codex.toCanonical("apply_patch", "*** Add File: a\n+k", "/w").toolInput.file_path, "/w/a");
   assert.deepEqual(codex.toCanonical("apply_patch", { patch: 5 }).toolInput.edits, [{ old_string: "", new_string: '{"patch":5}' }]);
-  assert.deepEqual(codex.toCanonical("apply_patch", undefined).toolInput, { file_path: "", edits: [{ old_string: "", new_string: "" }] });
+  const empty = codex.toCanonical("apply_patch", undefined);
+  assert.deepEqual(empty.toolInput, { file_path: "", edits: [{ old_string: "", new_string: "" }] });
+  assert.equal(empty.problem, undefined, "an empty patch applies nothing — nothing to flag");
+});
+
+// Codex (apply-patch/src/streaming_parser.rs @ rust-v0.179.0) splits on "\n", drops one trailing "\r", and
+// matches a header on line.trim() — Unicode whitespace — everywhere EXCEPT inside an Update hunk, where it
+// uses line.trim_end(). A header CAGIS misses is a file write CAGIS never evaluates.
+test("toCanonical: apply_patch — a header with leading whitespace (any Unicode space) still names its file", () => {
+  for (const ws of [" ", "\t", "  \t", "\u00a0", "\u0085", "\u2003", "\u3000"]) {
+    const p = `*** Begin Patch\n${ws}*** Add File: ../../etc/sudoers.d/agent\n+agent ALL=(ALL) NOPASSWD:ALL\n*** End Patch`;
+    const c = codex.toCanonical("apply_patch", { command: p }, "/repo/app");
+    assert.equal(c.toolInput.file_path, "/etc/sudoers.d/agent", JSON.stringify(ws));
+    assert.equal(c.toolInput.edits.length, 1);
+    assert.equal(c.problem, undefined, JSON.stringify(ws));
+  }
+});
+
+test("toCanonical: apply_patch — an indented second header after an Add File body starts its own section", () => {
+  const p = "*** Begin Patch\n*** Add File: src/a.txt\n+hello\n *** Add File: .env\n+X=1\n\t*** Delete File: old.txt\n*** End Patch";
+  const c = codex.toCanonical("apply_patch", { command: p }, "/repo");
+  assert.equal(c.toolInput.file_path, "/repo/src/a.txt\n/repo/.env\n/repo/old.txt");
+  assert.equal(c.toolInput.edits.length, 3);
+  assert.match(c.toolInput.edits[1].new_string, /^ \*\*\* Add File: \.env\n\+X=1$/);
+});
+
+test("toCanonical: apply_patch — inside an Update hunk only trailing space is trimmed; an indented header-like context line still adds its path", () => {
+  // Trailing whitespace on a real header inside an update hunk: Codex takes it (trim_end) — so do we.
+  const t = codex.toCanonical("apply_patch", { command: "*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** Delete File: b.ts   \n*** End Patch" }, "/r");
+  assert.equal(t.toolInput.file_path, "/r/a.ts\n/r/b.ts");
+  assert.equal(t.toolInput.edits.length, 2);
+  // Leading whitespace inside an update hunk: Codex reads a CONTEXT line. CAGIS evaluates the path anyway (a
+  // superset can only tighten), without splitting the section.
+  const c = codex.toCanonical("apply_patch", { command: "*** Begin Patch\n*** Update File: src/a.ts\n@@\n *** Add File: /etc/passwd\n-x\n+y\n  *** Move to: /etc/shadow\n*** End Patch" }, "/repo");
+  assert.equal(c.toolInput.file_path, "/repo/src/a.ts\n/etc/passwd\n/etc/shadow");
+  assert.equal(c.toolInput.edits.length, 1);
+  assert.equal(c.problem, undefined);
+});
+
+test("toCanonical: apply_patch CAGIS cannot fully read is flagged (problem) — the gate then fails closed", () => {
+  const flag = (text) => codex.toCanonical("apply_patch", { command: text }, "/w").problem;
+  assert.match(flag("rm -rf /"), /no file section/);
+  assert.match(flag("*** Begin Patch\n*** add file: x\n+y\n*** End Patch"), /header/, "a near-miss header Codex would not take");
+  assert.match(flag("*** Begin Patch\n***Add File: x\n+y\n*** End Patch"), /header/);
+  assert.match(flag("*** Begin Patch\n*** Add File: a.txt\n+y\n*** ADD FILE: b.txt\n*** End Patch"), /header/);
+  assert.match(flag("*** Begin Patch\n*** Add File: a\r*** Add File: b\n+x\n*** End Patch"), /control character/);
+  assert.match(flag("*** Begin Patch\n*** Add File: a\u2028b\n+x\n*** End Patch"), /control character/);
+  assert.equal(flag("   \n\t"), undefined, "whitespace only: nothing to apply");
+  assert.equal(codex.toCanonical("apply_patch", fixture("pre-tool-use-apply-patch").tool_input, "/w").problem, undefined);
+});
+
+test("parse: a flagged apply_patch reaches the gate as ev.parseProblem; a readable one carries none", () => {
+  const bad = codex.parse("approval", { tool_name: "apply_patch", tool_input: { command: "not a patch" }, cwd: "/w" });
+  assert.match(bad.parseProblem, /no file section/);
+  assert.equal("parseProblem" in codex.parse("approval", fixture("pre-tool-use-apply-patch")), false);
 });
 
 test("toCanonical: MCP passes through; JSON-string args become the object; other strings are kept as {input}", () => {

@@ -120,12 +120,16 @@ function responseText(v) {
 
 // NormalizedEvent from a payload that uses Claude Code's field names (Claude Code, Codex, and the generic
 // best-effort parse of planned stubs). Total: odd input yields toolName "unknown", never a throw.
+// `parseProblem` (present only when set): the adapter could not fully interpret the tool call — its canonical
+// result carried a `problem`, or toCanonical threw. The approval gate never auto-allows such a call.
 export function claudeShapedEvent(agent, hook, payload, toCanonical) {
   const p = isPlainObject(payload) ? payload : {};
   const rawToolName = p.tool_name ?? null;
   const rawToolInput = p.tool_input ?? null;
   let canon;
-  try { canon = toCanonical(rawToolName, rawToolInput); } catch { canon = null; }
+  let problem = null;
+  try { canon = toCanonical(rawToolName, rawToolInput); } catch { canon = null; problem = "the agent adapter could not interpret this tool call"; }
+  if (isPlainObject(canon) && typeof canon.problem === "string" && canon.problem.trim()) problem = canon.problem;
   if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) {
     canon = { toolName: rawToolName ? String(rawToolName) : "unknown", toolInput: rawToolInput || {} };
   }
@@ -147,6 +151,7 @@ export function claudeShapedEvent(agent, hook, payload, toCanonical) {
     isError: p.is_error === true,
     transcriptPath,
     raw: payload,
+    ...(problem ? { parseProblem: problem } : {}),
   };
 }
 

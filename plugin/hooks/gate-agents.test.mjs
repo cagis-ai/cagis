@@ -128,7 +128,7 @@ test("codex (legacy CAGIS_SOURCE=codex wiring and --agent codex): ask → deny (
 
 const codexFixture = (name) => JSON.parse(readFileSync(join(HERE, "fixtures", "agents", "codex", `${name}.json`), "utf8"));
 
-test("codex apply_patch reaches the policy server as a canonical MultiEdit over every affected (resolved) path", async () => {
+test("codex apply_patch reaches the policy server as ONE canonical MultiEdit naming every affected (resolved) path", async () => {
   const before = ALLOW.seen.length;
   const r = await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify(codexFixture("pre-tool-use-apply-patch")), policyUrl: ALLOW.url });
   assert.equal(r.code, 0);
@@ -148,6 +148,52 @@ test("codex apply_patch text is DLP-scanned: a secret inside the patch is report
   assert.equal(body.subject, "/Users/dev/project/.env");
   assert.ok(Array.isArray(body.dlp) && body.dlp.some((h) => h.category === "secret"), JSON.stringify(body.dlp));
   assert.doesNotMatch(JSON.stringify(body), new RegExp(key));
+});
+
+// A Codex apply_patch payload in `cwd` whose patch text is the given lines between Begin/End Patch.
+const patchAt = (cwd, ...lines) => JSON.stringify({ ...codexFixture("pre-tool-use-apply-patch"), cwd, tool_input: { command: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") } });
+const policyHome = (policy) => { const home = newHome(); writeFileSync(join(home, "policy.json"), JSON.stringify(policy)); return { home, env: { CAGIS_POLICY_FILE: join(home, "policy.json") } }; };
+
+test("codex apply_patch: an indented header cannot hide its path from the threat scan (sudoers write blocked)", async () => {
+  for (const hdr of ["*** Add File: ../../etc/sudoers.d/agent", " *** Add File: ../../etc/sudoers.d/agent", "\t*** Add File: ../../etc/sudoers.d/agent"]) {
+    const before = ALLOW.seen.length;
+    const r = await runGate({ args: ["--agent", "codex"], stdin: patchAt("/repo/app", hdr, "+agent ALL=(ALL) NOPASSWD:ALL"), policyUrl: ALLOW.url });
+    assert.equal(r.code, 2, JSON.stringify(hdr));
+    assert.match(r.stderr, /privilege\.sudoers_tamper/);
+    assert.deepEqual([ALLOW.seen[before].subject, ALLOW.seen[before].risk], ["/etc/sudoers.d/agent", "high"], "the server sees the real path and the elevated risk");
+  }
+});
+
+test("codex apply_patch offline: EVERY patched path must pass policy.json — an in-scope first file cannot carry an out-of-scope second", async () => {
+  const { home, env } = policyHome({ autoAllow: { MultiEdit: ["^/repo/src/"] } });
+  const run = (...lines) => runGate({ home, env, policyUrl: OFFLINE_URL, args: ["--agent", "codex"], stdin: patchAt("/repo", ...lines) });
+  const inScope = await run("*** Add File: src/a.txt", "+a", "*** Update File: src/b.txt", "@@", "-x", "+y");
+  assert.deepEqual({ code: inScope.code, stdout: inScope.stdout }, { code: 0, stdout: "" }, "a patch wholly in scope is allowed");
+  const smuggled = await run("*** Add File: src/a.txt", "+a", "*** Add File: /etc/cron.d/job", "+* * * * * root /tmp/x");
+  assert.equal(smuggled.code, 2, "the out-of-scope second file needs approval → deny on Codex");
+  assert.match(smuggled.stderr, /cannot prompt/);
+});
+
+test("codex apply_patch offline: an autoDeny .env rule catches the .env file however its header is indented", async () => {
+  const { home, env } = policyHome({ autoDeny: { MultiEdit: ["\\.env"] }, autoAllow: { MultiEdit: [".*"] } });
+  const run = (...lines) => runGate({ home, env, policyUrl: OFFLINE_URL, args: ["--agent", "codex"], stdin: patchAt("/repo", ...lines) });
+  for (const lines of [["*** Add File: .env", "+K=v"], [" *** Add File: .env", "+K=v"], ["*** Add File: src/a.txt", "+a", "  *** Add File: .env", "+K=v"]]) {
+    const r = await run(...lines);
+    assert.equal(r.code, 2, JSON.stringify(lines));
+    assert.match(r.stderr, /Auto-denied by policy/);
+  }
+  assert.equal((await run("*** Add File: src/a.txt", "+a")).code, 0, "the allow rule still lets ordinary files through");
+});
+
+test("codex apply_patch that CAGIS cannot fully read is DENIED even when the server allows (audited, risk high)", async () => {
+  for (const text of ["rm -rf /", "*** Begin Patch\n*** add file: x\n+y\n*** End Patch"]) {
+    const before = ALLOW.seen.length;
+    const payload = { ...codexFixture("pre-tool-use-apply-patch"), tool_input: { command: text } };
+    const r = await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify(payload), policyUrl: ALLOW.url });
+    assert.equal(r.code, 2, text);
+    assert.match(r.stderr, /could not fully read this apply_patch/);
+    assert.equal(ALLOW.seen[before].risk, "high", "still audited server-side, as high risk");
+  }
 });
 
 test("codex MCP and shell payloads keep their canonical names (mcp__… passes through; Bash stays Bash)", async () => {
