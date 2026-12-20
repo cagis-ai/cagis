@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { discoverAgents } from "./cagis-agents.mjs";
+import { discoverAgents, formatAgents } from "./cagis-agents.mjs";
+import { AGENT_IDS } from "./agent-registry.mjs";
 
 const byAgent = (list) => Object.fromEntries(list.map((a) => [a.agent, a]));
 
@@ -59,7 +60,8 @@ test("CLI (temp HOME, no CODEX_HOME, empty PATH): a wired-but-untrusted Codex is
     const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
     const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "" }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /codex\s+yes\s+NO — not gated/);
+    // Was /codex\s+yes\s+NO — not gated/: the governed column now distinguishes "wired, waiting for trust".
+    assert.match(r.stdout, /codex\s+yes\s+needs trust\s+stable/);
     assert.match(r.stdout, /needs trust in Codex \(\/hooks\)/);
     assert.match(r.stdout, /Codex → run 'cagis install --codex'/);
   } finally {
@@ -74,4 +76,89 @@ test("not installed → not governed, via null; empty env is null-safe", () => {
   assert.equal(a["claude-code"].via, null);
   assert.equal(a["codex"].installed, false);
   assert.equal(a["codex"].governed, false);
+});
+
+// ---- over the registry (DESIGN §2.5): every adapter, honest "governed" ----------------------------------
+
+test("one row per registry adapter, in registry order, each with the same shape", () => {
+  const rows = discoverAgents({});
+  assert.deepEqual(rows.map((r) => r.agent), [...AGENT_IDS]);
+  for (const r of rows) assert.deepEqual(Object.keys(r), ["agent", "installed", "governed", "via", "needsTrust", "problems"]);
+});
+
+test("detected[id] feeds each row; a planned agent is never governed, whatever its detect says", () => {
+  const a = byAgent(discoverAgents({ detected: {
+    cursor: { installed: true, governed: true, via: "x", problems: ["CAGIS does not support Cursor yet"] },
+    "gemini-cli": { installed: true },
+    codex: { installed: true, governed: true, via: "hooks.json", needsTrust: false, problems: [] },
+  } }));
+  assert.equal(a.cursor.installed, true);
+  assert.equal(a.cursor.governed, false);
+  assert.equal(a.cursor.via, null);
+  assert.deepEqual(a.cursor.problems, ["CAGIS does not support Cursor yet"]);
+  assert.equal(a["gemini-cli"].governed, false);
+  assert.equal(a.codex.governed, true, "detected.codex is used when there is no legacy `codex` key");
+});
+
+test("claude-code is honest: a CAGIS hook that is not a Bash-covering gate does not count as governed", () => {
+  const onlyInventory = byAgent(discoverAgents({ claudeInstalled: true, claudeSettings: { hooks: { SessionStart: [{ hooks: [{ command: 'node "/h/.cagis/cli/cagis-bin.mjs" hook inventory' }] }] } } }));
+  assert.equal(onlyInventory["claude-code"].governed, false, "was governed: any hook mentioning cagis counted");
+  assert.match(onlyInventory["claude-code"].problems.join("\n"), /approval gate is not wired/);
+  const off = byAgent(discoverAgents({ claudeInstalled: true, claudePluginEnabled: true, claudeSettings: { disableAllHooks: true } }));
+  assert.equal(off["claude-code"].governed, false);
+  const viaDetect = byAgent(discoverAgents({ claudeInstalled: false, detected: { "claude-code": { installed: true, governed: true, via: "plugin", problems: [] } } }));
+  assert.equal(viaDetect["claude-code"].governed, true, "detected['claude-code'] wins over the legacy fields");
+});
+
+test("formatAgents: columns agent · installed · governed · status, problems under the row, advice per ungoverned agent", () => {
+  const rows = discoverAgents({ detected: {
+    "claude-code": { installed: true, governed: true, via: "settings.json hooks", problems: [] },
+    codex: { installed: true, governed: false, needsTrust: false, problems: ["no CAGIS gate in hooks.json"] },
+    cursor: { installed: true, governed: false, problems: ["CAGIS does not support Cursor yet (adapter planned) — not governed"] },
+  } });
+  const out = formatAgents(rows);
+  assert.match(out, /agent\s+installed\s+governed by CAGIS\s+status/);
+  assert.match(out, /claude-code\s+yes\s+yes \(settings\.json hooks\)\s+stable/);
+  assert.match(out, /codex\s+yes\s+NO — not gated\s+stable\n\s+· no CAGIS gate in hooks\.json/);
+  assert.match(out, /cursor\s+yes\s+NO — not supported yet\s+planned/);
+  assert.match(out, /copilot\s+no\s+—\s+planned/);
+  assert.match(out, /2 installed agent\(s\) NOT governed: codex, cursor/);
+  assert.match(out, /Codex → run 'cagis install --codex'/);
+  assert.match(out, /Cursor → not supported by this CAGIS version yet .*cagis hook capture --agent cursor/);
+  assert.doesNotMatch(out, /Claude Code →/);
+  assert.match(out, /Read-only/);
+  const allGood = formatAgents(discoverAgents({ detected: { "claude-code": { installed: true, governed: true, via: "plugin", problems: [] } } }));
+  assert.doesNotMatch(allGood, /NOT governed/);
+});
+
+test("formatAgents: an ungoverned Claude Code, an untrusted Codex and a non-planned agent each get their own advice", () => {
+  const rows = discoverAgents({ detected: {
+    "claude-code": { installed: true, governed: false, problems: [] },
+    codex: { installed: true, governed: false, needsTrust: true, problems: [] },
+  } });
+  rows.push({ agent: "future-agent", installed: true, governed: false, via: null, needsTrust: false, problems: [] });
+  const out = formatAgents(rows);
+  assert.match(out, /Claude Code → run 'cagis install'/);
+  assert.match(out, /codex\s+yes\s+needs trust/);
+  assert.match(out, /future-agent → run 'cagis install --agent future-agent'/);
+});
+
+test("CLI: a planned agent that is installed is listed as NOT governed with the capture hint", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const home = mkdtempSync(join(tmpdir(), "cagis-agents-"));
+  try {
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
+    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "" }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /cursor\s+yes\s+NO — not supported yet\s+planned/);
+    assert.match(r.stdout, /claude-code\s+no\s+—\s+stable/);
+    assert.match(r.stdout, /cagis hook capture --agent cursor/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

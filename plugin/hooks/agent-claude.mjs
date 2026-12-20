@@ -222,30 +222,37 @@ function gateProblem(hooks) {
   return "the CAGIS approval gate is not wired in ~/.claude/settings.json — run `cagis install`";
 }
 
-// governed = Claude Code will run a CAGIS PreToolUse gate on Bash: wired in settings.json (sync, matcher
-// covering Bash) or via the enabled cagis plugin (its hooks include that gate) — and hooks not disabled.
+// Pure: classify Claude Code from its (already parsed) settings. governed = Claude Code will run a CAGIS
+// PreToolUse gate on Bash: wired in settings.json (sync, matcher covering Bash) or via the enabled cagis
+// plugin (its hooks include that gate) — and hooks not disabled. `invalid` = settings.json did not parse.
+export function classifyClaude({ installed = false, settings, pluginEnabled = false, invalid = false } = {}) {
+  if (installed !== true) return { installed: false, governed: false, via: null, problems: [] };
+  const problems = [];
+  if (invalid) problems.push("~/.claude/settings.json is not valid JSON — Claude Code cannot load its hooks; fix it, then run `cagis install`");
+  const s = isPlainObject(settings) ? settings : {};
+  if (s.disableAllHooks === true) {
+    problems.push("all hooks are turned off (disableAllHooks: true in ~/.claude/settings.json) — CAGIS cannot gate anything");
+    return { installed: true, governed: false, via: null, problems };
+  }
+  const hooksProblem = gateProblem(s.hooks);
+  const viaHooks = hooksProblem === null;
+  const governed = viaHooks || pluginEnabled === true;
+  if (!governed) problems.push(hooksProblem);
+  return { installed: true, governed, via: governed ? (viaHooks ? "settings.json hooks" : "plugin") : null, problems };
+}
+
 function detect({ home = homedir(), readText = readTextSafe, exists = existsSync } = {}) {
   const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
   let installed = false;
   try { installed = Boolean(exists(join(home, ".claude"))); } catch { installed = false; }
-  if (!installed) return { installed: false, governed: false, via: null, problems: [] };
-  const problems = [];
+  if (!installed) return classifyClaude({ installed: false });
   const text = read(settingsFile(home));
   const settings = parseJsonSafe(text, undefined);
-  if (text.trim() && !isPlainObject(settings)) problems.push("~/.claude/settings.json is not valid JSON — Claude Code cannot load its hooks; fix it, then run `cagis install`");
   const s = isPlainObject(settings) ? settings : {};
   const plugins = parseJsonSafe(read(join(home, ".claude", "plugins", "installed_plugins.json")), {});
   const pluginPresent = Object.keys(isPlainObject(plugins?.plugins) ? plugins.plugins : {}).some((k) => /cagis/i.test(k));
   const pluginEnabled = pluginPresent && (isPlainObject(s.enabledPlugins) ? s.enabledPlugins : {})["cagis@cagis"] !== false;
-  const hooksProblem = gateProblem(s.hooks);
-  const viaHooks = hooksProblem === null;
-  if (s.disableAllHooks === true) {
-    problems.push("all hooks are turned off (disableAllHooks: true in ~/.claude/settings.json) — CAGIS cannot gate anything");
-    return { installed, governed: false, via: null, problems };
-  }
-  const governed = viaHooks || pluginEnabled;
-  if (!governed) problems.push(hooksProblem);
-  return { installed, governed, via: governed ? (viaHooks ? "settings.json hooks" : "plugin") : null, problems };
+  return classifyClaude({ installed: true, settings: s, pluginEnabled, invalid: Boolean(text.trim()) && !isPlainObject(settings) });
 }
 
 export default Object.freeze({
