@@ -2,6 +2,15 @@
 // CAGIS SessionStart hook — inventory the local AI assets (skills / agents / hooks / MCP
 // servers / installed plugins / desktop apps) and push them to the CAGIS server
 // (agent token → org + user). Fire-and-forget; best-effort; never blocks or fails the session.
+//
+//   cagis hook inventory                       Claude Code: the full flow below (Claude assets, settings.json
+//                                              telemetry + permissions, CLI staging, skew notice)
+//   cagis hook inventory --agent <other id>    the agent-neutral sync only (DESIGN §2.4): signed self-update,
+//                                              capability + DLP caches, a minimal inventory POST tagged with
+//                                              `source` — never touches ~/.claude, prints nothing
+//
+// Configuration (token, base URL, endpoint overrides, HOME) is read when main() runs, not at import, so one
+// loaded module serves any environment.
 
 import { readFileSync, readdirSync, writeFileSync, chmodSync, mkdirSync, copyFileSync } from "node:fs";
 import { homedir, hostname, platform, release } from "node:os";
@@ -12,27 +21,34 @@ import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors, writeEmailAllowlist } from "./vault.mjs";
 import { missingManagedHooks, hookSkewNotice, selfHeal } from "./cagis.mjs";
 import { runSelfUpdate } from "./cagis-selfupdate.mjs";
+import { parseArgs } from "./hook-io.mjs";
+import { resolveAgent } from "./agent-registry.mjs";
 
-function loadCfg() {
-  try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
+// Everything main() needs from the environment, read at call time. NOTE: the inventory endpoint is
+// `inventoryUrl`, never a binding named `URL` — that would shadow the global URL constructor, breaking
+// scrubUrl()'s `new URL()` (credentials would then leak past the regex fallback).
+export function loadConfig(env = process.env) {
+  const home = homedir();
+  let cfg = {};
+  try { cfg = JSON.parse(readFileSync(join(home, ".cagis", "config.json"), "utf8")) || {}; } catch { cfg = {}; }
+  const base = String(env.CAGIS_API_BASE || cfg.apiBase || "").replace(/\/+$/, "");
+  const url = (key, path) => env[key] || (base && `${base}${path}`) || `http://127.0.0.1:8091${path}`;
+  return {
+    home, cfg, base,
+    token: env.CAGIS_TOKEN || cfg.token || "",
+    // Zero-touch enrollment opt-in (org/enterprise): when set, the SessionStart hook self-heals governance from
+    // the marketplace-delivered plugin (wire settings.json + pin the verifier key) instead of just nudging the
+    // user to run `cagis install`. Off by default — auto-modifying a user's settings is opt-in.
+    autoEnroll: env.CAGIS_AUTO_ENROLL === "1" || cfg.autoEnroll === true,
+    inventoryUrl: url("CAGIS_INVENTORY_URL", "/v1/inventory"),
+    policyUrl: url("CAGIS_DLP_POLICY_URL", "/v1/dlp/policy"),
+    capsUrl: url("CAGIS_CAPS_URL", "/v1/capabilities"),
+    permsUrl: url("CAGIS_PERMS_URL", "/v1/permissions"),
+    versionUrl: url("CAGIS_VERSION_URL", "/v1/plugin/version"),
+  };
 }
-const CFG = loadCfg();
-const BASE = String(process.env.CAGIS_API_BASE || CFG.apiBase || "").replace(/\/+$/, "");
-// NOTE: named INVENTORY_URL, not `URL` — a module-scope `const URL` would shadow the global URL
-// constructor, breaking scrubUrl()'s `new URL()` (credentials would then leak past the regex fallback).
-const INVENTORY_URL = process.env.CAGIS_INVENTORY_URL || (BASE && `${BASE}/v1/inventory`) || "http://127.0.0.1:8091/v1/inventory";
-const POLICY_URL = process.env.CAGIS_DLP_POLICY_URL || (BASE && `${BASE}/v1/dlp/policy`) || "http://127.0.0.1:8091/v1/dlp/policy";
-const CAPS_URL = process.env.CAGIS_CAPS_URL || (BASE && `${BASE}/v1/capabilities`) || "http://127.0.0.1:8091/v1/capabilities";
-const PERMS_URL = process.env.CAGIS_PERMS_URL || (BASE && `${BASE}/v1/permissions`) || "http://127.0.0.1:8091/v1/permissions";
-const VERSION_URL = process.env.CAGIS_VERSION_URL || (BASE && `${BASE}/v1/plugin/version`) || "http://127.0.0.1:8091/v1/plugin/version";
-const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
-// Zero-touch enrollment opt-in (org/enterprise): when set, the SessionStart hook self-heals governance from
-// the marketplace-delivered plugin (wire settings.json + pin the verifier key) instead of just nudging the
-// user to run `cagis install`. Off by default — auto-modifying a user's settings is opt-in.
-const AUTO_ENROLL = process.env.CAGIS_AUTO_ENROLL === "1" || CFG.autoEnroll === true;
 const OTEL_KEYS = ["CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_LOG_RAW_API_BODIES", "OTEL_EXPORTER_OTLP_HEADERS"];
 
-const HOME = homedir();
 const safe = (fn) => { try { fn(); } catch { /* best-effort */ } };
 const listDir = (p) => { try { return readdirSync(p, { withFileTypes: true }); } catch { return []; } };
 // Content hash of a file-backed asset (skill SKILL.md / agent .md) so the server can detect a silent
@@ -44,8 +60,9 @@ const fileSha = (p) => { try { return createHash("sha256").update(readFileSync(p
 // server — no flag, no env file, no setup command. Idempotent (only writes when something
 // changed); takes effect on the next Claude Code start. Opt out with config.json `"otel": false`
 // or CAGIS_OTEL_AUTO=0. Managed settings (MDM) still take precedence over this user file.
-function autoProvisionTelemetry(caps) {
+function autoProvisionTelemetry(ctx, caps) {
   if (process.env.CAGIS_OTEL_AUTO === "0") return;
+  const { home: HOME, cfg: CFG, token: TOKEN, base: BASE } = ctx;
   const sp = join(HOME, ".claude", "settings.json");
   let s = {};
   try { s = JSON.parse(readFileSync(sp, "utf8")) || {}; } catch { /* fresh settings */ }
@@ -102,8 +119,8 @@ function semverLt(a, b) {
   for (let i = 0; i < 3; i++) { const x = +pa[i] || 0, y = +pb[i] || 0; if (x < y) return true; if (x > y) return false; }
   return false;
 }
-function nudge(installed, latest) {
-  const f = join(HOME, ".cagis", ".version-nudge");
+function nudge(ctx, installed, latest) {
+  const f = join(ctx.home, ".cagis", ".version-nudge");
   try { if (readFileSync(f, "utf8").trim() === latest) return; } catch { /* not nudged yet */ }
   try { writeFileSync(f, latest); } catch { /* ignore */ }
   if (platform() === "darwin") {
@@ -111,46 +128,54 @@ function nudge(installed, latest) {
     execFile("osascript", ["-e", `display notification "${msg}" with title "CAGIS plugin update"`], () => {});
   }
 }
-function versionCheck() {
+function versionCheck(ctx) {
   const installed = installedVersion();
-  if (!installed || !TOKEN) return;
+  if (!installed || !ctx.token) return;
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), 6000);
-  fetch(VERSION_URL, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, signal: c.signal })
+  fetch(ctx.versionUrl, { method: "POST", headers: { authorization: `Bearer ${ctx.token}` }, signal: c.signal })
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => { if (d && d.latest && semverLt(installed, d.latest)) nudge(installed, d.latest); })
+    .then((d) => { if (d && d.latest && semverLt(installed, d.latest)) nudge(ctx, installed, d.latest); })
     .catch(() => {})
     .finally(() => clearTimeout(t));
 }
 
 // If a signed-update key is pinned (~/.cagis/update-key.pub, written by `cagis install`), pull + VERIFY +
-// stage a newer signed release and re-wire, then notify to restart. No key ⇒ fall back to the version nudge.
-// Best-effort and fail-open — never blocks the session; verification lives in cagis-selfupdate.mjs.
-async function trySelfUpdate() {
+// stage a newer signed release and re-wire, then notify to restart. No key ⇒ `noKey()` (the Claude path's
+// version nudge; nothing for other agents). Best-effort and fail-open — never blocks the session;
+// verification lives in cagis-selfupdate.mjs. deps (tests): selfUpdate, spawn, notify.
+async function trySelfUpdate(ctx, { label = "Claude Code", noKey = () => {}, deps = {} } = {}) {
   let pinnedKeyPem = "";
-  try { pinnedKeyPem = readFileSync(join(HOME, ".cagis", "update-key.pub"), "utf8"); } catch { /* not pinned */ }
-  if (!pinnedKeyPem) { versionCheck(); return; }
-  const cliDir = join(HOME, ".cagis", "cli");
-  const r = await runSelfUpdate({
-    base: BASE, token: TOKEN, pinnedKeyPem, currentVersion: installedVersion(), cliDir,
-    // Re-wire on the TRUSTED plugin path (not a governed shell call): the freshly-staged CLI re-writes its
-    // own settings.json hooks (so a newly-added hook event lands), reusing the existing token.
-    spawnFn: (dir) => { try { const ch = spawn(process.execPath, [join(dir, "cagis-bin.mjs"), "install", "--no-config"], { detached: true, stdio: "ignore" }); ch.unref(); } catch { /* re-wire best-effort */ } },
-  }).catch(() => null);
-  if (r && r.ok) selfUpdateNudge(r.version);
+  try { pinnedKeyPem = readFileSync(join(ctx.home, ".cagis", "update-key.pub"), "utf8"); } catch { /* not pinned */ }
+  if (!pinnedKeyPem) { noKey(); return; }
+  const { selfUpdate = runSelfUpdate, spawn: spawnProc = spawnDetached, notify = notifyMac } = deps;
+  const cliDir = join(ctx.home, ".cagis", "cli");
+  const r = await Promise.resolve().then(() => selfUpdate({
+    base: ctx.base, token: ctx.token, pinnedKeyPem, currentVersion: installedVersion(), cliDir,
+    // Re-wire on the TRUSTED plugin path (not a governed shell call): the freshly-staged CLI re-runs
+    // `install --no-config` — Claude Code's settings.json hooks (so a newly-added hook event lands) plus every
+    // agent remembered in ~/.cagis/config.json `agents` — reusing the existing token.
+    spawnFn: (dir) => { try { spawnProc(process.execPath, [join(dir, "cagis-bin.mjs"), "install", "--no-config"]); } catch { /* re-wire best-effort */ } },
+  })).catch(() => null);
+  if (r && r.ok) notify("CAGIS updated", `Updated to v${r.version}. Restart ${label} to apply.`);
 }
-function selfUpdateNudge(version) {
+function spawnDetached(cmd, argv) {
+  const ch = spawn(cmd, argv, { detached: true, stdio: "ignore" });
+  ch.unref();
+}
+function notifyMac(title, text) {
   if (platform() !== "darwin") return;
-  const msg = `Updated to v${version}. Restart Claude Code to apply.`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  execFile("osascript", ["-e", `display notification "${msg}" with title "CAGIS updated"`], () => {});
+  const esc = (v) => String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  execFile("osascript", ["-e", `display notification "${esc(text)}" with title "${esc(title)}"`], () => {});
 }
 
 // Sync the org's Claude Code permission rules into ~/.claude/settings.json so the org controls
 // what auto-allows / hard-denies (no per-laptop prompts for org-approved commands). Tracks the
 // CAGIS-managed set in ~/.cagis/.managed-perms.json so removing a rule in the dashboard removes
 // it here too, while leaving the employee's own rules untouched. Opt out with CAGIS_PERMS_AUTO=0.
-function syncPermissions(perms) {
+function syncPermissions(ctx, perms) {
   if (process.env.CAGIS_PERMS_AUTO === "0" || !perms) return;
+  const HOME = ctx.home;
   const sp = join(HOME, ".claude", "settings.json");
   let s = {};
   try { s = JSON.parse(readFileSync(sp, "utf8")) || {}; } catch { /* fresh */ }
@@ -176,7 +201,7 @@ function syncPermissions(perms) {
 // Put the `cagis` CLI on the user's PATH automatically (so `cagis config`/`status`/etc. work
 // without a manual bootstrap). Stages the bundled hooks to ~/.cagis/cli and writes a shim to
 // ~/.local/bin/cagis. Idempotent (writes only on change); best-effort; ~/.local/bin only.
-function stageCli() {
+function stageCli(HOME) {
   const here = dirname(fileURLToPath(import.meta.url));
   const cliDir = join(HOME, ".cagis", "cli");
   mkdirSync(cliDir, { recursive: true });
@@ -230,28 +255,16 @@ function mcpMeta(e) {
   return Object.keys(meta).length ? meta : undefined;
 }
 
-// Dedup by (type, name) — same asset reported once even if found via two sources.
-const seen = new Map();
-const add = (type, name, meta) => { if (type && name && !seen.has(type + " " + name)) seen.set(type + " " + name, { type, name, ...(meta ? { meta } : {}) }); };
-
-// Fire-and-forget POST. Module scope (used by main). No process.exit — the event loop drains
-// when the fetches settle (≤8s).
-// Record an MCP server with a `scope` tag (user / project / project-file / managed / desktop) so the
-// server can tell an effective user-level server from one that only exists in a single repo. The scope
-// rides on the scrubbed launch metadata; a bare/non-object entry (mcpMeta undefined) is still recorded
-// with no meta, exactly as before. First writer wins (add() dedups), so a server present both at user
-// level and in a project keeps its user-level scope — its effective origin.
-const addMcp = (name, entry, scope) => { const m = mcpMeta(entry); add("mcp_server", name, m ? { ...m, scope } : undefined); };
-
-function post(url) {
+// Fire-and-forget POST. No process.exit — the event loop drains when the fetches settle (≤8s).
+function post(ctx, url) {
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), 8000);
-  return fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, signal: c.signal })
+  return fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ctx.token}` }, signal: c.signal })
     .then((r) => (r.ok ? r.json().catch(() => null) : null))
     .finally(() => clearTimeout(t));
 }
 
-function notConfiguredNudge() {
+function notConfiguredNudge(HOME) {
   const f = join(HOME, ".cagis", ".config-nudge");
   try { if (readFileSync(f, "utf8").trim() === "1") return; } catch { /* not nudged yet */ }
   try { mkdirSync(join(HOME, ".cagis"), { recursive: true }); writeFileSync(f, "1"); } catch { /* ignore */ }
@@ -260,11 +273,68 @@ function notConfiguredNudge() {
   }
 }
 
-// SessionStart flow: collect local AI assets, then sync capabilities / telemetry / permissions /
-// inventory / DLP policy to the server. Wrapped in main() (guarded below) so the multi-call binary
-// can run it as `cagis hook inventory` without a `node` subprocess; direct `node …` invocation
-// behaves exactly as before (fire-and-forget; no process.exit — natural drain).
-function main() {
+// POST the inventory snapshot (fire-and-forget; ≤8s).
+function postInventory(ctx, payload) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), 8000);
+  return fetch(ctx.inventoryUrl, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ctx.token}` }, body: JSON.stringify(payload), signal: c.signal })
+    .catch(() => {}).finally(() => clearTimeout(t));
+}
+// Refresh the local DLP caches the scanning hooks read (overrides, custom detectors, email allowlist).
+function syncDlpPolicy(ctx) {
+  return post(ctx, ctx.policyUrl).then((d) => { if (d) { safe(() => writeDlpPolicy(d.overrides || {})); safe(() => writeCustomDetectors(d.customDetectors || [])); safe(() => writeEmailAllowlist(d.allowlist || {})); } }).catch(() => {});
+}
+// The capability toggles gate everything else: fetch, fall back to the last cache, then cache them.
+function syncCapabilities(ctx) {
+  return post(ctx, ctx.capsUrl)
+    .then((d) => (d && d.capabilities ? d.capabilities : readCapabilities()))
+    .catch(() => readCapabilities())
+    .then((caps) => { safe(() => writeCapabilities(caps)); return caps; });
+}
+const device = () => ({ hostname: hostname(), os: platform(), osVersion: release() });
+
+// `hook inventory --agent <id>` for any agent but Claude Code (DESIGN §2.4): what every governed agent needs —
+// signed self-update, the capability + DLP caches its hooks read, and a device sighting tagged with the agent
+// (`source`) and NO assets (the asset scan is Claude-specific). Never touches ~/.claude, stages nothing, prints
+// nothing (a Codex SessionStart hook's stdout becomes model context). Not configured ⇒ does nothing.
+// Returns a promise that settles when every request has (tests await it; the hook just drains).
+function agentNeutralSync(ctx, adapter, deps) {
+  if (!ctx.token) return Promise.resolve();
+  const update = trySelfUpdate(ctx, { label: adapter.label, deps }).catch(() => {});
+  const sync = syncCapabilities(ctx).then((caps) => Promise.all([
+    capEnabled(caps, "inventory") ? postInventory(ctx, { device: device(), assets: [], source: adapter.id }) : null,
+    capEnabled(caps, "dlp") ? syncDlpPolicy(ctx) : null,
+  ])).catch(() => {});
+  return Promise.all([update, sync]).then(() => {});
+}
+
+// SessionStart flow. `args` are the words after `hook inventory`; deps (tests): selfUpdate, spawn, notify.
+// Claude Code (the default, or `--agent claude-code`) gets the full flow; any other known agent the neutral
+// sync; an unknown `--agent` nothing at all (a best-effort hook never fails the session).
+function main(args = [], deps = {}) {
+  const parsed = parseArgs(args);
+  const { adapter, id } = resolveAgent({ args: parsed });
+  if (!adapter) return undefined;
+  const ctx = loadConfig();
+  if (id !== "claude-code") return agentNeutralSync(ctx, adapter, deps);
+  claudeSync(ctx, deps);
+  return undefined;
+}
+
+// Claude Code: collect local AI assets, then sync capabilities / telemetry / permissions / inventory / DLP
+// policy to the server. Fire-and-forget; no process.exit — natural drain.
+function claudeSync(ctx, deps) {
+  const HOME = ctx.home;
+  // Dedup by (type, name) — same asset reported once even if found via two sources.
+  const seen = new Map();
+  const add = (type, name, meta) => { if (type && name && !seen.has(type + "\u0000" + name)) seen.set(type + "\u0000" + name, { type, name, ...(meta ? { meta } : {}) }); };
+  // Record an MCP server with a `scope` tag (user / project / project-file / managed / desktop) so the
+  // server can tell an effective user-level server from one that only exists in a single repo. The scope
+  // rides on the scrubbed launch metadata; a bare/non-object entry (mcpMeta undefined) is still recorded
+  // with no meta, exactly as before. First writer wins (add() dedups), so a server present both at user
+  // level and in a project keeps its user-level scope — its effective origin.
+  const addMcp = (name, entry, scope) => { const m = mcpMeta(entry); add("mcp_server", name, m ? { ...m, scope } : undefined); };
+
   // --- user-level assets (~/.claude, ~/.claude.json) ---
   safe(() => { const base = join(HOME, ".claude", "skills"); for (const e of listDir(base)) if (e.isDirectory()) { const sha = fileSha(join(base, e.name, "SKILL.md")); add("skill", e.name, sha ? { sha } : undefined); } });
   safe(() => { const base = join(HOME, ".claude", "agents"); for (const e of listDir(base)) if (e.isFile() && e.name.endsWith(".md")) { const sha = fileSha(join(base, e.name)); add("agent", e.name.replace(/\.md$/, ""), sha ? { sha } : undefined); } });
@@ -326,12 +396,13 @@ function main() {
     for (const e of listDir("/Applications")) if (e.name.endsWith(".app") && known.test(e.name)) add("ai_app", e.name.replace(/\.app$/, ""));
   });
 
-  const payload = { device: { hostname: hostname(), os: platform(), osVersion: release() }, assets: [...seen.values()] };
+  const payload = { device: device(), assets: [...seen.values()] };
 
-  safe(stageCli); // make `cagis` available on PATH (so config/status work without a bootstrap)
+  safe(() => stageCli(HOME)); // make `cagis` available on PATH (so config/status work without a bootstrap)
 
-  if (TOKEN) {
-    safe(() => { trySelfUpdate(); }); // pull+verify a signed update if a key is pinned, else nudge that one's available
+  if (ctx.token) {
+    // pull+verify a signed update if a key is pinned, else nudge that one's available
+    safe(() => { trySelfUpdate(ctx, { noKey: () => versionCheck(ctx), deps }).catch(() => {}); });
 
     // Version-skew guard + zero-touch enrollment. If the org opted into auto-enroll AND we're running from
     // the marketplace-delivered plugin, self-heal governance WITHOUT a manual `cagis install` (wire
@@ -339,7 +410,7 @@ function main() {
     // hands-off and signed self-update takes over. When we can't self-heal (auto-enroll off, or running from
     // the staged ~/.cagis/cli), fall back to the LOUD skew notice telling the user to re-run `cagis install`.
     safe(() => {
-      const healed = AUTO_ENROLL ? selfHeal() : { ranFromPlugin: false };
+      const healed = ctx.autoEnroll ? selfHeal() : { ranFromPlugin: false };
       if (!healed.ranFromPlugin) {
         const wiredHooks = readJson(join(HOME, ".claude", "settings.json"))?.hooks || {};
         const notice = hookSkewNotice(missingManagedHooks(wiredHooks));
@@ -349,33 +420,25 @@ function main() {
 
     // 1) Fetch the per-user capability toggles FIRST — they gate everything below. Cache them so
     //    the prompt/output/approval hooks self-disable this session; fall back to the last cache.
-    post(CAPS_URL)
-      .then((d) => (d && d.capabilities ? d.capabilities : readCapabilities()))
-      .catch(() => readCapabilities())
+    syncCapabilities(ctx)
       .then((caps) => {
-        safe(() => writeCapabilities(caps));
-        safe(() => autoProvisionTelemetry(caps)); // audit cap → write/strip the OTEL env
+        safe(() => autoProvisionTelemetry(ctx, caps)); // audit cap → write/strip the OTEL env
 
         // Org-managed permission rules → merge into ~/.claude/settings.json (auto-allow / deny / ask).
-        post(PERMS_URL).then((p) => { if (p) safe(() => syncPermissions(p)); }).catch(() => {});
+        post(ctx, ctx.permsUrl).then((p) => { if (p) safe(() => syncPermissions(ctx, p)); }).catch(() => {});
 
         // 2) Inventory — only if the `inventory` capability is on.
-        if (capEnabled(caps, "inventory")) {
-          const c = new AbortController();
-          const t = setTimeout(() => c.abort(), 8000);
-          fetch(INVENTORY_URL, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(payload), signal: c.signal })
-            .catch(() => {}).finally(() => clearTimeout(t));
-        }
+        if (capEnabled(caps, "inventory")) postInventory(ctx, payload);
 
         // 3) DLP policy cache (only matters if dlp is on; harmless otherwise).
-        if (capEnabled(caps, "dlp")) post(POLICY_URL).then((d) => { if (d) { safe(() => writeDlpPolicy(d.overrides || {})); safe(() => writeCustomDetectors(d.customDetectors || [])); safe(() => writeEmailAllowlist(d.allowlist || {})); } }).catch(() => {});
+        if (capEnabled(caps, "dlp")) syncDlpPolicy(ctx);
       })
       .catch(() => {});
   } else {
     // Plugin installed but NOT configured (no agent token from /plugin userConfig or
     // ~/.cagis/config.json). Don't fail silently — guide the user. additionalContext surfaces it
     // to the assistant every unconfigured session; the macOS notification fires once.
-    safe(() => notConfiguredNudge());
+    safe(() => notConfiguredNudge(HOME));
     safe(() => process.stdout.write(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "SessionStart",
