@@ -490,6 +490,54 @@ test("logAuto: toolName is bounded and coerced to a string at the boundary", asy
   assert.equal(m2.created[0].toolName, "12345");
 });
 
+// What Postgres hands back for a row logAuto wrote: text columns hold strings (a number is stored as its
+// digits), a lone UTF-16 surrogate arrives as U+FFFD, and Sequelize escapes NUL to a backslash + "0".
+// verifyChain recomputes each row hash over THIS, so every hashed value must already be a fixed point.
+const TEXT_COLS = ["source", "toolName", "subject", "risk", "status", "decidedBy", "reason", "matchedRuleId", "policyHash", "cwd", "sessionId"];
+const pgText = (s) =>
+  s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD").replace(/\u0000/g, "\\0");
+const readBack = (row) => {
+  const out = { ...row };
+  for (const k of TEXT_COLS) if (out[k] != null) out[k] = pgText(String(out[k]));
+  return out;
+};
+
+test("logAuto: every chained text value reads back from Postgres exactly as hashed (emoji cut at 200, lone surrogates, NUL, numeric risk)", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({
+    orgId: "o1", userId: "u1", decision: "ask", source: "codex",
+    toolName: "A".repeat(199) + "\u{1F600}x",   // the 200-unit cut lands inside the emoji
+    subject: "echo \u0000 then \uD83D",          // NUL + a lone high surrogate, as a JSON body can carry
+    risk: 5,                                    // stored as "5" — hashed as the number 5 it would never verify
+    reason: "DLP: aws\u0000key → review",        // detector names from the client reach the reason
+    matchedRuleId: "rule\uDE00", policyHash: "ph1",
+    cwd: "/w\u0000", sessionId: "s\uD83D",
+  });
+  const row = created[0];
+  assert.equal(row.rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, row));
+  assert.equal(computeRowHash(CHAIN_ALG, GENESIS, 1, readBack(row)), row.rowHash, "verify recomputes the same hash over the stored row");
+  assert.equal(row.toolName, "A".repeat(199), "the half emoji is dropped, not stored as a lone surrogate");
+  assert.equal(row.subject, "echo \uFFFD then \uFFFD");
+  assert.equal(row.risk, "5");
+  assert.equal(row.reason, "DLP: aws\uFFFDkey → review");
+  assert.equal(row.matchedRuleId, "rule\uFFFD");
+  for (const k of TEXT_COLS) if (row[k] != null) assert.equal(readBack(row)[k], row[k], `${k} is stored unchanged`);
+});
+
+test("logAuto: a non-scalar risk is dropped (not stringified, not a failed insert that loses the decision)", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "deny", toolName: "Bash", risk: { level: "high" } });
+  assert.equal(created[0].risk, null);
+  assert.equal(created[0].rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, readBack(created[0])));
+});
+
+test("logAuto: the unchained fallback row is made storable the same way", async () => {
+  const { svc, created } = logAutoMocks({ throwInTxn: true });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow", toolName: "T\u0000", subject: "s\uDE00" });
+  assert.equal(created[0].toolName, "T\uFFFD");
+  assert.equal(created[0].subject, "s\uFFFD");
+});
+
 test("verifyChain: a chain of MIXED-agent rows verifies (the agent id is ordinary chained content)", async () => {
   const sources = ["claude-code", "codex", "cursor", "other", "gemini-cli"];
   const rows = [];

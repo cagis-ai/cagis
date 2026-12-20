@@ -265,3 +265,45 @@ test("beacon / asset-usage / tool-outcome store the normalised agent from the bo
   const [out] = await q("SELECT source FROM tool_outcomes WHERE org_id=:o", { o: org.orgId });
   assert.equal(out.source, "other");
 });
+
+// Chain safety of the client strings the gate stores. A row hash is computed over the in-memory values and
+// verify recomputes it over what Postgres returns, so a value Postgres changes on the way in reads back as
+// tampering — and verify stops at the first break, so one hostile request would blind the org's chain.
+// Two such values: half of an emoji (the 200-unit toolName cut can split a surrogate pair; a JSON body can
+// also carry a lone surrogate) is stored as U+FFFD, and NUL cannot be stored in Postgres text at all.
+test("client text that Postgres would alter (emoji cut at 200, lone surrogates, NUL, numeric risk) keeps /approvals/verify green", async () => {
+  const org = await seedOrgAdmin(ctx);
+  await pinCaps(org.orgId);
+  // Default allow, so the DLP secret below escalates allow → ask and its (client-named) detector is quoted
+  // in the chained reason.
+  await ctx.seq.query("UPDATE orgs SET default_effect='allow' WHERE id=:o", { replacements: { o: org.orgId } });
+  const a = await seedAgent(org.orgId, "textdev");
+  const bodies = [
+    { source: "codex", toolName: "Bash", subject: "ls", risk: "low" }, // an ordinary row first
+    { source: "codex", toolName: "A".repeat(199) + "\u{1F600}x", subject: "emoji at the cut", risk: "low" },
+    { source: "codex", toolName: "Bash\u0000x", subject: "nul \u0000 and a lone \uD83D surrogate", risk: 5 },
+    { source: "codex", toolName: "Read", subject: "secret here", risk: "low", dlp: [{ detector: "aws\u0000key", category: "secret", count: 1 }] },
+  ];
+  for (const body of bodies) {
+    const res = await agentPost("/v1/policy/evaluate", a.agentToken, body);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+  }
+  await waitFor(async () => (await q("SELECT count(*)::int n FROM approvals WHERE org_id=:o AND seq IS NOT NULL", { o: org.orgId }))[0].n === bodies.length, "all chained rows");
+
+  const v = await api(ctx, "/approvals/verify", { token: org.adminToken });
+  assert.equal(v.status, 200);
+  assert.equal(v.body.ok, true, JSON.stringify(v.body));
+  assert.equal(v.body.chained, bodies.length);
+
+  // The audit writes are fire-and-forget, so seq order need not match request order: find rows by subject.
+  const rows = await q("SELECT subject, tool_name, risk, reason, status FROM approvals WHERE org_id=:o", { o: org.orgId });
+  const bySubject = (prefix) => rows.find((r) => r.subject.startsWith(prefix));
+  assert.equal(bySubject("emoji").tool_name, "A".repeat(199), "the half emoji is dropped at the cut");
+  const nul = bySubject("nul");
+  assert.equal(nul.tool_name, "Bash\uFFFDx");
+  assert.equal(nul.subject, "nul \uFFFD and a lone \uFFFD surrogate");
+  assert.equal(nul.risk, "5");
+  const dlp = bySubject("secret");
+  assert.equal(dlp.status, "ask");
+  assert.match(dlp.reason, /aws\uFFFDkey/);
+});

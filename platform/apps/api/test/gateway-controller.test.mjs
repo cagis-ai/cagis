@@ -138,6 +138,30 @@ test("evaluate: non-string cwd / sessionId / toolName are coerced or dropped, ne
   assert.equal(calls.recordDecision[0][2], undefined);
 });
 
+test("evaluate: stored + emitted strings are Postgres-safe (no lone surrogate from the 200 cut, no NUL); policy sees the raw values", async () => {
+  const { c, calls } = mk();
+  const tool = "A".repeat(199) + "\u{1F600}x"; // the emoji straddles the 200-unit storage limit
+  await c.evaluate(agentReq(), { source: "codex", toolName: tool, subject: "x", sessionId: "s\u0000id", cwd: "/w\uD83D" });
+  await tick();
+  assert.equal(calls.evaluate[0].args.toolName, tool, "the decision path still gets the raw tool name");
+  const row = calls.logAuto[0];
+  assert.equal(row.toolName, "A".repeat(199), "the dangling half of the emoji is dropped");
+  assert.equal(row.sessionId, "s\uFFFDid");
+  assert.equal(row.cwd, "/w\uFFFD");
+  assert.deepEqual(calls.recordDecision[0].slice(2), ["s\uFFFDid", "codex", "/w\uFFFD"]);
+  for (const [, , p] of calls.deliver) assert.equal(p.tool, "A".repeat(199));
+});
+
+test("beacon + dlp/event: bounded client strings are Postgres-safe too", async () => {
+  const { c, calls } = mk();
+  await c.sessionBeacon(agentReq(), { sessionId: "S".repeat(199) + "\u{1F600}", cwd: "/c\u0000", hookVersion: "2\uDE00" });
+  assert.deepEqual(calls.beacon[0].d, { sessionId: "S".repeat(199), source: "claude-code", cwd: "/c\uFFFD", hookVersion: "2\uFFFD", ended: false });
+  await c.dlpEvent(agentReq(), { source: "out\u0000put", action: "logged", dlp: [{ detector: "d\u0000", count: 1 }] });
+  const [, surface, , hits] = calls.dlpRecord[0];
+  assert.equal(surface, "out\uFFFDput");
+  assert.equal(hits[0].detector, "d\uFFFD");
+});
+
 test("evaluate: missing optional fields → nulls on the row and payload", async () => {
   const { c, calls } = mk();
   await c.evaluate(agentReq(), {});

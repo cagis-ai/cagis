@@ -11,6 +11,7 @@ import { SessionAttestationService } from "../security/session-attestation.servi
 import { otlpLogRecords, otlpSource, isApiBody } from "../dlp/otlp";
 import { scanWith, redactForStorage, redactedSample, DETECTORS } from "../dlp/detectors";
 import { normalizeAgent } from "../common/agent-source";
+import { storableScalar } from "../common/storable-text";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -47,13 +48,12 @@ function updateArtifact(name: string): Buffer | null {
 }
 
 // A bounded copy of a client-supplied scalar, for STORAGE and EMISSION only (audit rows, sessions, DLP rows,
-// webhooks). Strings are sliced, numbers/booleans stringified; anything else (objects, arrays) and empty
+// webhooks). Strings are cut (never through a surrogate pair) and made Postgres-storable (no lone surrogate,
+// no NUL: common/storable-text), numbers/booleans stringified; anything else (objects, arrays) and empty
 // values → undefined, so a hostile body can never make String() throw or store "[object Object]". Never
 // used on the DECISION path: truncating a tool name before policy matching could make a deny rule miss.
 function bounded(v: unknown, max: number): string | undefined {
-  if (typeof v === "string") return v ? v.slice(0, max) : undefined;
-  if (typeof v === "number" || typeof v === "boolean") return String(v).slice(0, max);
-  return undefined;
+  return storableScalar(v, max);
 }
 
 // A detection count from the client: a positive integer, clamped so a hostile value (NaN, negative,

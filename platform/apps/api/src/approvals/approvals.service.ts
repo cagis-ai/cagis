@@ -6,6 +6,7 @@ import { Op } from "sequelize";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { GENESIS, CHAIN_ALG as SHARED_CHAIN_ALG, hashRow, signCheckpoint } from "../common/chain";
 import { DEFAULT_AGENT, isAgentId, normalizeAgent } from "../common/agent-source";
+import { storableScalar } from "../common/storable-text";
 
 // --- Tamper-evident hash chain over the governance-decision log (per org) ---
 // Rows are KEYED (HMAC, see common/chain.ts chainKey): a DB-only actor without the signing secret can't
@@ -168,27 +169,31 @@ export class ApprovalsService {
   // error the row is still recorded UNCHAINED so no decision is lost.
   // `source` is the agent id the client reported. It is normalised HERE, before the row hash is computed
   // (contentString binds it), so the chained value is always one of AGENT_IDS. Attribution only.
-  async logAuto(data: { orgId: string; userId: string; source?: unknown; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string; matchedRuleId?: string | null; policyHash?: string | null; sessionId?: string | null; cwd?: string | null }) {
+  // Every other text value is made STORABLE here too (common/storable-text), for the same reason: verify
+  // recomputes the hash over what Postgres returns, so a value Postgres would alter on the way in (a lone
+  // surrogate from cutting an emoji, a NUL, a number in a text column) must be fixed BEFORE it is hashed,
+  // or that row (and verify for the whole org from then on) reads as tampered.
+  async logAuto(data: { orgId: string; userId: string; source?: unknown; toolName?: unknown; subject?: unknown; risk?: unknown; decision: string; reason?: unknown; matchedRuleId?: string | null; policyHash?: string | null; sessionId?: unknown; cwd?: unknown }) {
     const now = new Date();
     const row: any = {
       id: "ap_" + randomBytes(12).toString("hex"),
       orgId: data.orgId,
       userId: data.userId,
       source: normalizeAgent(data.source),
-      toolName: data.toolName != null && data.toolName !== "" ? String(data.toolName).slice(0, 200) : null,
+      toolName: storableScalar(data.toolName, 200) ?? null,
       summary: null,
-      subject: data.subject || null,
-      risk: data.risk || null,
-      cwd: data.cwd ? String(data.cwd).slice(0, 500) : null,
-      sessionId: data.sessionId ? String(data.sessionId).slice(0, 200) : null, // #15 — correlate the decision to its session (powers coverage attestation)
+      subject: storableScalar(data.subject) ?? null,
+      risk: storableScalar(data.risk) ?? null,
+      cwd: storableScalar(data.cwd, 500) ?? null,
+      sessionId: storableScalar(data.sessionId, 200) ?? null, // #15 — correlate the decision to its session (powers coverage attestation)
       status: data.decision,
       decidedBy: "policy",
-      reason: data.reason || null,
+      reason: storableScalar(data.reason) ?? null, // may quote client-sent DLP detector names
       // #2 — bind the decision to the rule that fired + a content hash of the effective policy in force
       // at evaluate() time, so a past decision can be deterministically re-derived (the snapshot itself
       // is stored content-addressed in policy_snapshots). content_ver=2 pulls these into the row hash.
-      matchedRuleId: data.matchedRuleId || null,
-      policyHash: data.policyHash || null,
+      matchedRuleId: storableScalar(data.matchedRuleId) ?? null,
+      policyHash: storableScalar(data.policyHash) ?? null,
       contentVer: 2,
       createdAt: now,
       resolvedAt: now,
