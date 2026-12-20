@@ -212,6 +212,24 @@ test("codex: the policy call carries source 'codex' (from --agent and from CAGIS
   }
 });
 
+test("codex payload WITHOUT --agent (a Claude hook imported into Codex) is sniffed: ask → exit 2 deny, never Claude's ask", async () => {
+  for (const name of ["pre-tool-use-bash", "pre-tool-use-apply-patch"]) {
+    const before = ASK.seen.length;
+    const r = await runGate({ stdin: JSON.stringify(codexFixture(name)), policyUrl: ASK.url });
+    assert.equal(r.code, 2, name);
+    assert.match(r.stderr, /\S/);
+    assert.doesNotMatch(r.stdout, /"permissionDecision":"ask"/);
+    assert.equal(ASK.seen[before].source, "codex", "attributed to codex");
+  }
+  const allow = await runGate({ stdin: JSON.stringify(codexFixture("pre-tool-use-bash")), policyUrl: ALLOW.url });
+  assert.deepEqual({ code: allow.code, stdout: allow.stdout }, { code: 0, stdout: "" }, "allow is Codex's empty stdout, not a bare JSON allow");
+});
+
+test("a real Claude Code payload (even one carrying a model field) is not sniffed as Codex", async () => {
+  const r = await runGate({ stdin: JSON.stringify({ ...bash("echo hi"), model: "claude-opus-5-5", permission_mode: "default", tool_use_id: "toolu_1" }), policyUrl: ASK.url });
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: json("ask", "server: ask") });
+});
+
 test("CAGIS_DENY_ONLY=1 makes even Claude Code deny-only (ask → deny)", async () => {
   const r = await runGate({ env: { CAGIS_DENY_ONLY: "1" }, policyUrl: ASK.url });
   assert.equal(r.stdout, json("deny", "server: ask" + SUFFIX));

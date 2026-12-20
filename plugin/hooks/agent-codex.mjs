@@ -27,7 +27,7 @@ import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSa
 import { parseToml } from "./toml-lite.mjs";
 import {
   codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
-  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex,
+  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex, CODEX_EVENTS,
 } from "./codex-wire.mjs";
 
 const ID = "codex";
@@ -152,6 +152,15 @@ function toCanonical(rawName, rawInput, cwd = null) {
   }
   if (name.startsWith("mcp__")) return { toolName: name, toolInput: mcpInput(rawInput) };
   return { toolName: name, toolInput: rawInput ?? {} };
+}
+
+// A Codex turn event: `turn_id` and `model` are Codex-only stdin fields (Claude Code sends neither turn_id nor
+// both), plus a hook_event_name Codex emits. Catches a CAGIS Claude hook imported into Codex (`/import`), which
+// carries no --agent: without this the gate would answer in Claude's format, which Codex runs as Failed (open).
+const CODEX_EVENT_NAMES = new Set(CODEX_EVENTS);
+function sniff(payload) {
+  return isPlainObject(payload) && typeof payload.turn_id === "string" && payload.turn_id !== ""
+    && typeof payload.model === "string" && CODEX_EVENT_NAMES.has(payload.hook_event_name);
 }
 
 function parse(hook, payload) {
@@ -316,6 +325,7 @@ export default Object.freeze({
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: true, via: "block" }), // the model gets the redacted text instead of the result
   }),
+  sniff,
   toCanonical,
   parse,
   render,

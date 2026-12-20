@@ -164,6 +164,26 @@ test("toCanonical: any other tool keeps its raw name and input; odd names become
   assert.deepEqual(codex.toCanonical(7, null), { toolName: "7", toolInput: {} });
 });
 
+// ---- sniff -----------------------------------------------------------------------------------------
+
+// A CAGIS Claude hook imported into Codex (/import) has no --agent: the payload itself must route it to the
+// Codex renderer, or the gate answers in Claude's format (ask / a bare allow), which Codex runs as Failed → open.
+test("sniff: Codex turn events (turn_id + model + a Codex hook_event_name) are recognised", () => {
+  for (const name of ["pre-tool-use-bash", "pre-tool-use-apply-patch", "pre-tool-use-mcp", "user-prompt-submit", "post-tool-use-bash"]) {
+    assert.equal(codex.sniff(fixture(name)), true, name);
+  }
+});
+
+test("sniff: Claude Code payloads, partial look-alikes and junk are NOT Codex", () => {
+  const claude = { session_id: "s", transcript_path: "/t.jsonl", cwd: "/w", permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "toolu_1" };
+  assert.equal(codex.sniff(claude), false);
+  assert.equal(codex.sniff({ ...claude, model: "claude-opus-5-5" }), false, "a model field alone is not Codex");
+  assert.equal(codex.sniff({ ...fixture("pre-tool-use-bash"), turn_id: "" }), false);
+  assert.equal(codex.sniff({ ...fixture("pre-tool-use-bash"), model: 5 }), false);
+  assert.equal(codex.sniff({ ...fixture("pre-tool-use-bash"), hook_event_name: "beforeShellExecution" }), false);
+  for (const junk of [undefined, null, 7, "x", [], {}]) assert.equal(codex.sniff(junk), false, JSON.stringify(junk));
+});
+
 // ---- parse -----------------------------------------------------------------------------------------
 
 test("parse: PreToolUse Bash fixture", () => {
