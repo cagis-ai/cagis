@@ -28,15 +28,46 @@ function verdict(r) {
   if (!r.stdout.trim()) return "none";
   let o;
   try { o = JSON.parse(r.stdout); } catch { return "failed"; }
-  const d = o?.hookSpecificOutput?.permissionDecision ?? o?.permission ?? o?.decision;
+  if (o?.cancel === true) return "deny"; // Cline: {cancel:true} blocks (and ends the task)
+  // Claude-style hookSpecificOutput · Copilot top-level permissionDecision · Cursor permission · decision (Gemini, Antigravity, Junie, Devin)
+  const d = o?.hookSpecificOutput?.permissionDecision ?? o?.permissionDecision ?? o?.permission ?? o?.decision;
   if (d === "deny" || d === "block") return "deny";
-  if (d === "ask") return "ask";
+  if (d === "ask" || d === "force_ask") return "ask";
   if (d === "allow" || d === "approve") return "allow";
   return "none";
 }
 const reasonOf = (r) => {
-  try { const o = JSON.parse(r.stdout); return String(o?.hookSpecificOutput?.permissionDecisionReason ?? o?.reason ?? o?.user_message ?? ""); } catch { return ""; }
+  try {
+    const o = JSON.parse(r.stdout);
+    return String(o?.hookSpecificOutput?.permissionDecisionReason ?? o?.permissionDecisionReason ?? o?.reason ?? o?.user_message ?? o?.agent_message ?? o?.errorMessage ?? "");
+  } catch { return ""; }
 };
+
+// The oracle above must understand every block format a supported agent documents, or a correct adapter
+// would fail the gate rules below (and a wrong one could pass). Shapes from the verified vendor research.
+test("verdict oracle: understands every documented agent decision format", () => {
+  const out = (o, exitCode = 0, stderr = "") => ({ stdout: JSON.stringify(o), stderr, exitCode });
+  const cases = [
+    [{ stdout: "", stderr: "CAGIS: no\n", exitCode: 2 }, "deny", "CAGIS: no"], // exit-2 agents (Codex, Devin, Windsurf, Kiro)
+    [{ stdout: "", stderr: "", exitCode: 2 }, "failed", ""],
+    [out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "r1" } }), "deny", "r1"], // Claude Code, Droid
+    [out({ permissionDecision: "deny", permissionDecisionReason: "r2" }), "deny", "r2"], // Copilot (top level)
+    [out({ permissionDecision: "ask", permissionDecisionReason: "r3" }), "ask", "r3"],
+    [out({ permission: "deny", user_message: "r4", agent_message: "a4" }), "deny", "r4"], // Cursor
+    [out({ permission: "ask", agent_message: "a5" }), "ask", "a5"],
+    [out({ decision: "deny", reason: "r6" }), "deny", "r6"], // Gemini CLI, Antigravity, Junie
+    [out({ decision: "block", reason: "r7" }), "deny", "r7"], // Devin JSON form
+    [out({ decision: "force_ask", reason: "r8" }), "ask", "r8"], // Antigravity
+    [out({ decision: "allow" }), "allow", ""],
+    [out({ cancel: true, errorMessage: "r9" }), "deny", "r9"], // Cline
+    [out({ cancel: false }), "none", ""],
+    [out({}), "none", ""],
+  ];
+  for (const [r, v, reason] of cases) {
+    assert.equal(verdict(r), v, `verdict of ${r.stdout || "(exit " + r.exitCode + ")"}`);
+    assert.equal((reasonOf(r) || r.stderr).trim(), reason, `reason of ${r.stdout || "(exit " + r.exitCode + ")"}`);
+  }
+});
 
 test("registry is complete: exactly the DESIGN §0 plugin agent ids", () => {
   assert.deepEqual([...AGENT_IDS].sort(), [...EXPECTED_IDS].sort());
