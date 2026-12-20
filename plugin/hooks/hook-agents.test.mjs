@@ -73,12 +73,13 @@ const one = (r, path) => {
   return bodies[0];
 };
 
-// How each agent is wired, and its payloads (Codex shapes from the synthetic-from-docs fixtures).
+// How each agent is wired, and its payloads (Codex shapes from the synthetic-from-docs fixtures). The legacy
+// `CAGIS_SOURCE=codex` env only ever wired the approval gate (gate-agents.test.mjs): the best-effort hooks
+// identify Codex by --agent or by its payload, never by the environment (see the CAGIS_SOURCE test below).
 const AGENTS = [
   { id: "claude-code", how: "default wiring", args: [], env: {} },
   { id: "claude-code", how: "--agent claude-code", args: ["--agent", "claude-code"], env: {} },
   { id: "codex", how: "--agent codex", args: ["--agent", "codex"], env: {} },
-  { id: "codex", how: "legacy CAGIS_SOURCE=codex", args: [], env: { CAGIS_SOURCE: "codex" } },
 ];
 const promptPayload = (id, text) => (id === "codex" ? { ...codexFixture("user-prompt-submit"), prompt: text } : { session_id: "cc-1", cwd: "/w", hook_event_name: "UserPromptSubmit", prompt: text });
 const outputPayload = (id, response, extra = {}) => (id === "codex"
@@ -168,10 +169,20 @@ test("forensic: Claude Code posts the turn with source; Codex (no forensic suppo
   assert.equal(body.sessionId, "cc-f");
   assert.equal(body.source, "claude-code");
   assert.deepEqual(body.records.map((x) => x.kind), ["request", "response"]);
-  for (const how of [{ args: ["--agent", "codex"] }, { env: { CAGIS_SOURCE: "codex" } }]) {
-    const cx = await runHook("forensic", { home, stdin: payload, ...how });
-    assert.deepEqual([cx.code, cx.stdout, cx.stderr, cx.posts], [0, "", "", []], JSON.stringify(how));
-  }
+  const cx = await runHook("forensic", { home, stdin: payload, args: ["--agent", "codex"] });
+  assert.deepEqual([cx.code, cx.stdout, cx.stderr, cx.posts], [0, "", "", []]);
+});
+
+// A CAGIS_SOURCE leaked into Claude Code's environment must not switch Claude's hooks to Codex's protocol: on
+// Claude Code a Codex-style decision:block does NOT hide the output, so the raw secret would reach the model.
+test("CAGIS_SOURCE=codex in Claude Code's environment: the output hook still rewrites in Claude's shape", async () => {
+  const r = await runHook("output", { env: { CAGIS_SOURCE: "codex" }, stdin: outputPayload("claude-code", { stdout: `AWS_ACCESS_KEY_ID=${KEY}\n`, stderr: "", interrupted: false, isImage: false }) });
+  assert.equal(r.code, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.equal(o.decision, undefined, "no Codex-style block");
+  assert.deepEqual(Object.keys(o.hookSpecificOutput), ["hookEventName", "updatedToolOutput", "additionalContext"]);
+  assert.doesNotMatch(o.hookSpecificOutput.updatedToolOutput.stdout, new RegExp(KEY));
+  assert.equal(one(r, "/v1/dlp/event").agent, "claude-code");
 });
 
 // ---- Codex renders ---------------------------------------------------------------------------------

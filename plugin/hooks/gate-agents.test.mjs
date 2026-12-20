@@ -267,6 +267,17 @@ test("an unrecognised CAGIS_SOURCE keeps today's Claude Code behaviour (no deny-
   assert.equal(r.code, 0);
 });
 
+// main sent CAGIS_SOURCE verbatim as the audit `source`; the server normalises an unknown value to "other".
+// Rendering falls back to Claude Code, but the label must not be rewritten to "claude-code".
+test("an unrecognised or planned CAGIS_SOURCE is still the audit label (server POST and local log)", async () => {
+  for (const [env, label] of [[{ CAGIS_SOURCE: "cursor" }, "cursor"], [{ CAGIS_SOURCE: "foo", CAGIS_DENY_ONLY: "1" }, "foo"]]) {
+    const before = ALLOW.seen.length;
+    const r = await runGate({ env, policyUrl: ALLOW.url });
+    assert.equal(ALLOW.seen[before].source, label);
+    assert.equal(logLines(r.home).find((l) => l.event === "gate.decision").source, label);
+  }
+});
+
 test("the README's DIY wiring `CAGIS_SOURCE=cursor CAGIS_DENY_ONLY=1` keeps working (deny-only Claude format, exit 0)", async () => {
   const env = { CAGIS_SOURCE: "cursor", CAGIS_DENY_ONLY: "1" };
   const ask = await runGate({ env, policyUrl: ASK.url });

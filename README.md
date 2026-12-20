@@ -408,7 +408,7 @@ scripted path is in [`platform/DEPLOY.md`](platform/DEPLOY.md) → *Quick start*
 | `CAGIS_API_BASE` | Platform API base URL (or config `apiBase`). |
 | `CAGIS_POLICY_URL` | Policy-evaluate endpoint (defaults to `<apiBase>/v1/policy/evaluate`). |
 | `CAGIS_FAIL_MODE` | Decision when policy is unresolvable — `deny` (default, fail-closed) / `ask` / `allow`. |
-| `CAGIS_SOURCE` | Agent source label (`claude-code`, `codex`). |
+| `CAGIS_SOURCE` | Legacy agent label, read by the **approval gate only** (new wiring passes `--agent <id>`). `codex` selects the Codex adapter (deny-only); any other value keeps Claude Code's format but is still sent as the audit `source` (the server maps unknown labels to `other`). Ignored by the prompt/output/usage/session hooks. |
 | `CAGIS_DLP_TOKENIZE` | `0` disables secret tokenization (default on). |
 
 **Offline / on-device policy** — optional `policy.json` (auto-allow/deny lists) and a `threatPolicy`

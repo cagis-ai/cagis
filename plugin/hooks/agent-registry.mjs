@@ -47,34 +47,37 @@ const boundId = (v) => normId(v).replace(/[^\x20-\x7e]/g, "").slice(0, 64);
 // Which adapter handles this invocation (DESIGN §2.1):
 //   1. `--agent <id>` (our own wiring) — an UNKNOWN or empty explicit id returns adapter null: the gate must
 //      deny (fail closed) and best-effort hooks exit 0. It never falls back to another agent's format.
-//   2. CAGIS_SOURCE env (the existing `CAGIS_SOURCE=codex …` Codex wiring). An unrecognised OR planned value
-//      is ignored: before adapters it simply meant the Claude Code behaviour (plugin/adapters/codex/README.md
-//      told users to wire other harnesses as `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), which the default
-//      reproduces. Only an explicit `--agent <planned>` fails closed.
+//   2. CAGIS_SOURCE env (the existing `CAGIS_SOURCE=codex …` Codex wiring) — only when `useEnv` (the approval
+//      gate; the legacy wiring never wired anything else). An unrecognised OR planned value selects nothing:
+//      before adapters it simply meant the Claude Code behaviour (plugin/adapters/codex/README.md told users to
+//      wire other harnesses as `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), which the default reproduces — but
+//      it stays the audit label (`source`), as main sent it. Only an explicit `--agent <planned>` fails closed.
 //   3. sniff — the first adapter whose sniff(payload) is true (payloads arriving through hooks another agent
 //      imported from ~/.claude/settings.json). A throwing sniff counts as false.
 //   4. claude-code.
+// → { adapter, id, via, source }: `source` is the attribution label for the server and the log (the adapter
+// id, or the bounded CAGIS_SOURCE value it fell back from) — attribution only, never authorization.
 // `args` may be the raw argv after `hook <name>` or parseArgs() output. `adapters` is injectable for tests.
-export function resolveAgent({ args, env = process.env, payload, adapters = ADAPTERS } = {}) {
+export function resolveAgent({ args, env = process.env, payload, adapters = ADAPTERS, useEnv = true } = {}) {
   const parsed = Array.isArray(args) ? parseArgs(args) : isPlainObject(args) ? args : {};
   const get = (id) => (has(adapters, id) ? adapters[id] : null);
 
   if (parsed.agent !== undefined && parsed.agent !== null) {
     const id = boundId(parsed.agent);
-    return { adapter: get(id), id, via: "arg" };
+    return { adapter: get(id), id, via: "arg", source: id };
   }
-  const envId = normId(env?.CAGIS_SOURCE);
+  const envId = useEnv ? boundId(env?.CAGIS_SOURCE) : "";
   const envAdapter = envId ? get(envId) : null;
-  if (envAdapter && envAdapter.status !== "planned") return { adapter: envAdapter, id: envId, via: "env" };
+  if (envAdapter && envAdapter.status !== "planned") return { adapter: envAdapter, id: envId, via: "env", source: envId };
   if (isPlainObject(payload)) {
     for (const [id, a] of Object.entries(adapters)) {
       if (typeof a?.sniff !== "function") continue;
       let hit = false;
       try { hit = a.sniff(payload) === true; } catch { hit = false; } // a buggy sniff must not break resolution
-      if (hit) return { adapter: a, id, via: "sniff" };
+      if (hit) return { adapter: a, id, via: "sniff", source: id };
     }
   }
-  return { adapter: get(DEFAULT_AGENT), id: DEFAULT_AGENT, via: "default" };
+  return { adapter: get(DEFAULT_AGENT), id: DEFAULT_AGENT, via: "default", source: envId || DEFAULT_AGENT };
 }
 
 // The best-effort hooks (prompt / output / usage / session-end / forensic): the adapter that speaks for this
@@ -84,9 +87,12 @@ export function resolveAgent({ args, env = process.env, payload, adapters = ADAP
 // yields no event. Such a hook exits 0 with no output and sends nothing: a caller CAGIS cannot identify never
 // gets Claude Code's format, and a best-effort hook never blocks a session. Never throws. (The approval gate
 // does NOT use this: it must render a deny instead of staying silent.)
+// CAGIS_SOURCE is NOT consulted here: Claude Code's own hook commands carry no --agent, so an env value leaked
+// into Claude Code's environment would otherwise switch Claude's output hook to another agent's protocol (on
+// Claude Code, Codex's decision:block does not hide the output). Codex is identified by --agent or its payload.
 export function resolveHookEvent({ hook, cap, args, env = process.env, payload, adapters = ADAPTERS } = {}) {
   try {
-    const agent = resolveAgent({ args, env, payload, adapters });
+    const agent = resolveAgent({ args, env, payload, adapters, useEnv: false });
     const a = agent.adapter;
     if (!a || a.status === "planned") return null;
     if (cap && !isPlainObject(a.caps?.[cap])) return null;

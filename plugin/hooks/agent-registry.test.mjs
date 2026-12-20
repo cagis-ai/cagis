@@ -87,6 +87,27 @@ test("resolveAgent: a PLANNED CAGIS_SOURCE falls through like an unknown one (RE
   assert.equal(r.via, "default");
 });
 
+// `source` is the audit label the gate sends (attribution only): the env label survives even when it names no
+// adapter we can use — main sent CAGIS_SOURCE verbatim, and the README's DIY recipe relies on it.
+test("resolveAgent: `source` is the attribution label — the adapter id, or the raw CAGIS_SOURCE when it names no usable adapter", () => {
+  assert.equal(resolveAgent({ args: [], env: {} }).source, "claude-code");
+  assert.equal(resolveAgent({ args: ["--agent", "codex"], env: { CAGIS_SOURCE: "cursor" } }).source, "codex");
+  assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "codex" } }).source, "codex");
+  for (const [env, label] of [["cursor", "cursor"], ["My-Wrapper ", "my-wrapper"], ["foo", "foo"]]) {
+    const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: env } });
+    assert.deepEqual([r.id, r.via, r.source], ["claude-code", "default", label], env);
+  }
+  const garbage = resolveAgent({ args: [], env: { CAGIS_SOURCE: "x".repeat(300) + "\u0007\n" } }).source;
+  assert.ok(garbage.length <= 64 && !/[\u0000-\u001f]/.test(garbage), "bounded + printable before it reaches the server/log");
+  const adapters = { ...ADAPTERS, sniffy: sniffer("sniffy", () => true) };
+  assert.equal(resolveAgent({ args: [], env: {}, payload: {}, adapters }).source, "sniffy");
+});
+
+test("resolveAgent: useEnv:false ignores CAGIS_SOURCE entirely (adapter AND label)", () => {
+  const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: "codex" }, payload: { tool_name: "Bash" }, useEnv: false });
+  assert.deepEqual([r.id, r.via, r.source], ["claude-code", "default", "claude-code"]);
+});
+
 test("resolveAgent: CAGIS_SOURCE wins over a sniff; a sniff wins over the default", () => {
   const adapters = { ...ADAPTERS, sniffy: sniffer("sniffy", (p) => p && p.hook_event_name === "beforeShellExecution") };
   const payload = { hook_event_name: "beforeShellExecution", command: "ls" };
@@ -123,14 +144,27 @@ test("resolveHookEvent: default wiring → claude-code with the event parsed by 
   assert.equal(h.ev.sessionId, "s1");
 });
 
-test("resolveHookEvent: --agent codex / CAGIS_SOURCE=codex → the Codex adapter's canonical event", () => {
+test("resolveHookEvent: --agent codex, or a payload Codex sniffs as its own → the Codex adapter's canonical event", () => {
   const payload = { session_id: "c1", cwd: "/w", tool_name: "exec_command", tool_input: { cmd: ["ls", "-la"] }, tool_response: "ok" };
-  for (const how of [{ args: ["--agent", "codex"], env: {} }, { args: [], env: { CAGIS_SOURCE: "codex" } }]) {
-    const h = resolveHookEvent({ hook: "output", cap: "output", payload, ...how });
+  const turn = { ...payload, turn_id: "t1", model: "gpt-5.5-codex", hook_event_name: "PostToolUse" };
+  for (const how of [{ args: ["--agent", "codex"], env: {}, payload }, { args: [], env: {}, payload: turn }]) {
+    const h = resolveHookEvent({ hook: "output", cap: "output", ...how });
     assert.equal(h.id, "codex");
     assert.equal(h.ev.toolName, "Bash", "native shell tool → canonical Bash");
     assert.deepEqual(h.ev.toolInput, { command: "ls -la" });
     assert.equal(h.ev.toolResponse, "ok");
+  }
+});
+
+// Claude Code's own hook commands carry no --agent. A CAGIS_SOURCE that leaked into Claude Code's environment
+// (shell export, launchctl setenv, a settings.json env block) must not switch Claude's output hook to Codex's
+// decision:block — Claude Code does not hide output on block, so the raw secret would reach the model.
+// The legacy `CAGIS_SOURCE=codex` wiring only ever wired the approval gate, which still honours it.
+test("resolveHookEvent: CAGIS_SOURCE never selects the adapter of a best-effort hook (only the gate honours it)", () => {
+  const claudePayload = { session_id: "s1", cwd: "/w", hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "env" }, tool_response: { stdout: "x" } };
+  for (const [hook, cap] of [["output", "output"], ["prompt", "prompt"], ["usage", undefined], ["session-end", undefined]]) {
+    const h = resolveHookEvent({ hook, cap, args: [], env: { CAGIS_SOURCE: "codex" }, payload: claudePayload });
+    assert.equal(h.id, "claude-code", hook);
   }
 });
 
@@ -153,8 +187,11 @@ test("resolveHookEvent: never throws — a throwing resolver, sniff or parse, or
   const bad = (parse) => ({ "claude-code": { ...ADAPTERS["claude-code"], parse } });
   assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: {}, payload: {}, adapters: bad(() => { throw new Error("boom"); }) }), null);
   for (const ev of [null, undefined, "x", 42, []]) assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: {}, payload: {}, adapters: bad(() => ev) }), null);
+  const hostileTable = new Proxy({}, { getOwnPropertyDescriptor() { throw new Error("table exploded"); }, ownKeys() { throw new Error("table exploded"); } });
+  assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: {}, payload: {}, adapters: hostileTable }), null);
+  // The environment is never consulted by a best-effort hook (CAGIS_SOURCE is the gate's legacy wiring only).
   const hostileEnv = new Proxy({}, { get() { throw new Error("env exploded"); } });
-  assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: hostileEnv, payload: {} }), null);
+  assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: hostileEnv, payload: {} }).id, "claude-code");
 });
 
 test("resolveHookEvent: a non-object payload still resolves (no sniff) and parses to an empty event", () => {

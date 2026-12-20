@@ -360,7 +360,7 @@ function finish(agent, st, decision, reason) {
   const c = st.ctx;
   // Audit EVERY decision locally (metadata only — never the subject/secret). The server records the
   // authoritative audit at /v1/policy/evaluate; this is the on-box trail for debugging/forensics.
-  log(result.decision === "deny" ? "warn" : "info", "gate.decision", { tool: c.tool, risk: c.risk, decision: result.decision, source: agent.id, dlp: c.dlp, offline: c.offline, ...(c.threats ? { threats: c.threats } : {}), ...(c.chain ? { chain: c.chain } : {}), reason: result.reason });
+  log(result.decision === "deny" ? "warn" : "info", "gate.decision", { tool: c.tool, risk: c.risk, decision: result.decision, source: agent.source || agent.id, dlp: c.dlp, offline: c.offline, ...(c.threats ? { threats: c.threats } : {}), ...(c.chain ? { chain: c.chain } : {}), reason: result.reason });
   // updatedInput (detokenization put-back) is only rendered on allow for agents that support it; surface
   // a skipped put-back in the log rather than silently.
   if (st.resolved && result.decision !== "allow") log("info", "gate.detokenize_skipped", { tool: c.tool, decision: result.decision });
@@ -401,7 +401,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     else if (!parsed) out = finish(agent, st, "ask", PARSE_FAIL_REASON); // ask → deny on deny-only agents
     else {
       const ev = agent.adapter.parse("approval", payload);
-      const { decision, reason } = await decide(ev, agent.id, st);
+      const { decision, reason } = await decide(ev, agent.source || agent.id, st); // source = the attribution label
       out = finish(agent, st, decision, reason);
     }
   } catch (e) {
