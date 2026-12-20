@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readStdin } from "./hook-io.mjs";
 import { resolveHookEvent } from "./agent-registry.mjs";
+import { serverSessionId } from "./adapter-kit.mjs";
 
 // Pure classifier (exported for tests): map a tool call to a usage signal, or null for ordinary tools.
 //   Skill            → { kind:"skill",    name:<skill> }        (Claude Code Skill tool: input.skill)
@@ -54,7 +55,7 @@ async function main(args = [], { stdin = process.stdin, adapters } = {}) {
   try {
     const h = resolveHookEvent({ hook: "usage", args, payload, adapters });
     const asset = h && assetOf(h.ev.toolName, h.ev.toolInput || {});
-    if (asset) await beacon(asset, { tool_name: h.ev.toolName, session_id: h.ev.sessionId, cwd: h.ev.cwd ?? undefined }, h.id);
+    if (asset) await beacon(asset, { tool_name: h.ev.toolName, session_id: serverSessionId(h.ev.sessionId), cwd: h.ev.cwd ?? undefined }, h.id);
   } catch { /* best-effort — usage telemetry must never affect the session */ }
   process.exit(0);
 }

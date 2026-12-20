@@ -35,6 +35,7 @@ import { isToolError } from "./tool-outcome.mjs";
 import { log } from "./log.mjs";
 import { readStdin, writeAndExit } from "./hook-io.mjs";
 import { resolveHookEvent, DEFAULT_AGENT } from "./agent-registry.mjs";
+import { serverSessionId } from "./adapter-kit.mjs";
 
 function loadCfg() {
   try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; }
@@ -179,7 +180,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   const resp = ev.toolResponse ?? undefined;
   // Tool-failure telemetry — fire-and-forget, BEFORE the dlp/gate early-exit so it flows whenever CAGIS is
   // installed. Metadata only (tool name + "error", never the error text); the server gates on `inventory`.
-  if (isToolError({ is_error: ev.isError, tool_response: resp })) await postJson(FAILURE_URL, { toolName, outcome: "error", sessionId, cwd: ev.cwd, source: agent });
+  if (isToolError({ is_error: ev.isError, tool_response: resp })) await postJson(FAILURE_URL, { toolName, outcome: "error", sessionId: serverSessionId(sessionId), cwd: ev.cwd, source: agent });
   if (!dlpOn && !gateOn) return process.exit(0); // nothing enabled → leave output untouched
   const raw = outputText(resp);
   const mcp = isMcpTool(toolName);

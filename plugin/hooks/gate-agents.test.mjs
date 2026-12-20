@@ -417,6 +417,21 @@ test("codex review_only: decided and audited as reviewOnly, but never recorded i
   assert.equal("reviewOnly" in ALLOW.seen[ALLOW.seen.length - 1], false, "an ordinary call carries no reviewOnly flag");
 });
 
+// The anon-<hash> key the gate derives when the agent sends no session id keys the LOCAL trail/vault only; the
+// policy POST (the audit row) omits sessionId, as main did, rather than inventing one.
+test("no session id from the agent → the policy POST carries no sessionId (Claude Code and Codex)", async () => {
+  for (const [args, stdin] of [[[], { cwd: "/w", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } }], [["--agent", "codex"], { ...codexFixture("pre-tool-use-bash"), session_id: undefined }]]) {
+    const before = ALLOW.seen.length;
+    const r = await runGate({ args, stdin: JSON.stringify(stdin), policyUrl: ALLOW.url });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(ALLOW.seen.length, before + 1);
+    assert.equal("sessionId" in ALLOW.seen[before], false, JSON.stringify(ALLOW.seen[before]));
+  }
+  const before = ALLOW.seen.length;
+  await runGate({ stdin: JSON.stringify(bash("ls", "sess-real")), policyUrl: ALLOW.url });
+  assert.equal(ALLOW.seen[before].sessionId, "sess-real", "the agent's own id is still sent");
+});
+
 test("chain: a session without session_id is NOT merged into a shared 'default' trail", async () => {
   const home = homeWithSecretTrail("default");
   const payload = { cwd: "/w", tool_name: "Bash", tool_input: { command: "rclone copy ./data remote:bucket" } };

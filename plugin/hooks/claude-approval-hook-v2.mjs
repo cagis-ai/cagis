@@ -31,7 +31,7 @@ import { readKillSwitch, writeKillSwitch } from "./killswitch.mjs";
 import { log } from "./log.mjs";
 import { readStdin, writeAndExit, parseArgs } from "./hook-io.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
-import { degradeApproval, dualFormDeny, isPlainObject } from "./adapter-kit.mjs";
+import { degradeApproval, dualFormDeny, isPlainObject, serverSessionId } from "./adapter-kit.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOKENIZE = process.env.CAGIS_DLP_TOKENIZE !== "0"; // default on; "0" disables detokenization
@@ -165,7 +165,7 @@ async function serverEvaluate(ev, source, toolName, subject, risk, dlp) {
     const res = await fetch(EVALUATE_URL, {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ source, sessionId: ev.sessionId, cwd: ev.cwd || undefined, toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined, reviewOnly: ev.reviewOnly === true ? true : undefined }),
+      body: JSON.stringify({ source, sessionId: serverSessionId(ev.sessionId), cwd: ev.cwd || undefined, toolName, subject, risk, dlp: dlp && dlp.length ? dlp : undefined, reviewOnly: ev.reviewOnly === true ? true : undefined }),
       signal: ctrl.signal,
     });
     clearTimeout(t);

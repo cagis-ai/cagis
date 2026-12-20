@@ -274,6 +274,17 @@ test("the output hook's vault and session-end use the same key — the agent's i
   }
 });
 
+// main sent the agent's own session_id (absent → omitted). The synthesized anon-<hash> key is LOCAL (vault,
+// trail, log): sent to the server it would invent a session that never enrolled, keyed on a hash of a path.
+test("no session id from the agent → the usage and tool-outcome POSTs carry no sessionId (the anon key stays local)", async () => {
+  for (const args of [[], ["--agent", "codex"]]) {
+    const u = await runHook("usage", { args, stdin: { cwd: "/w", tool_name: "mcp__github__create_pr", tool_input: {} } });
+    assert.deepEqual(one(u, "/v1/asset-usage"), { kind: "mcp", name: "github", toolName: "mcp__github__create_pr", cwd: "/w", source: args.length ? "codex" : "claude-code" });
+    const o = await runHook("output", { args, stdin: { cwd: "/w", tool_name: "Bash", tool_input: { command: "false" }, tool_response: "boom", is_error: true } });
+    assert.deepEqual(one(o, "/v1/tool-outcome"), { toolName: "Bash", outcome: "error", cwd: "/w", source: args.length ? "codex" : "claude-code" });
+  }
+});
+
 // ---- delivery ----------------------------------------------------------------------------------------
 
 test("claude-code output: a rewrite larger than 64 KB reaches the agent whole (parseable, secret replaced)", async () => {

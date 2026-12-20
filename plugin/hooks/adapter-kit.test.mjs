@@ -7,7 +7,7 @@ import { join } from "node:path";
 import {
   APPROVAL_DECISIONS, DENY_ONLY_SUFFIX, degradeApproval, claudeStyleApproval, dualFormDeny, passThrough,
   stableSessionId, claudeShapedEvent, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
-  isCagisCommand, isAnonSessionId,
+  isCagisCommand, isAnonSessionId, serverSessionId,
 } from "./adapter-kit.mjs";
 import { isCagisCommand as registryIsCagisCommand } from "./agent-registry.mjs";
 
@@ -133,6 +133,12 @@ test("isAnonSessionId: true ONLY for the synthesized fallback (the agent sent no
   for (const v of ["s1", "anon-", "anon-xyz", "anon-" + "0".repeat(23), "anon-" + "A".repeat(24), " anon-" + "a".repeat(24), "anon-" + "a".repeat(25), "", null, undefined, 42, {}]) {
     assert.equal(isAnonSessionId(v), false, JSON.stringify(v));
   }
+});
+
+test("serverSessionId: the agent's own id for server POSTs; undefined for a synthesized anon id or nothing usable", () => {
+  assert.equal(serverSessionId("0199f3a2-7c41"), "0199f3a2-7c41");
+  assert.equal(serverSessionId(stableSessionId({ sessionId: "s1" })), "s1");
+  for (const v of [stableSessionId({ cwd: "/w" }), stableSessionId({}), "", null, undefined, 42, {}]) assert.equal(serverSessionId(v), undefined, JSON.stringify(v));
 });
 
 // ---- claudeShapedEvent -----------------------------------------------------------------------------

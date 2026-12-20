@@ -6,6 +6,7 @@
 //   passThrough()                   the "no objection" result
 //   stableSessionId(fields, cwd?)   the agent's session id, else a stable hash — never the shared "default"
 //   isAnonSessionId(id)             true when stableSessionId had to synthesize the id (the agent sent none)
+//   serverSessionId(id)             the id to SEND to the server: the agent's own, never a synthesized one
 //   claudeShapedEvent(agent, hook, payload, toCanonical)  NormalizedEvent from Claude-style field names
 //   plannedAdapter(spec)            a complete, inert adapter for an agent CAGIS does not support yet
 //   detectPresence(ctx, {paths, bins})  "is it installed?" from a config path under home or a binary on PATH
@@ -114,6 +115,9 @@ export function stableSessionId(fields, fallbackCwd = process.cwd()) {
 // itself named — as before adapters, when a payload without session_id sent no beacon.
 const ANON_SESSION_RE = /^anon-[0-9a-f]{24}$/;
 export const isAnonSessionId = (id) => typeof id === "string" && ANON_SESSION_RE.test(id);
+// The synthesized anon id keys LOCAL state only (vault, chain trail, log). A server POST gets the agent's own id
+// or none (as main sent): an anon id would invent a server session that never enrolled.
+export const serverSessionId = (id) => (typeof id === "string" && id !== "" && !isAnonSessionId(id) ? id : undefined);
 
 function responseText(v) {
   if (v === undefined || v === null) return null;
