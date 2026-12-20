@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { AGENT_IDS, DEFAULT_AGENT, normalizeAgent, agentFilter, isAgentId } = require("../dist/common/agent-source.js");
+const { AGENT_IDS, DEFAULT_AGENT, normalizeAgent, agentFilter, isAgentId, attributedAgent } = require("../dist/common/agent-source.js");
 
 const EXPECTED_IDS = [
   "claude-code", "codex", "cursor", "copilot", "gemini-cli", "antigravity", "devin", "windsurf",
@@ -125,4 +125,17 @@ test("agentFilter: an unknown value is rejected (never silently widened to 'othe
   assert.deepEqual(agentFilter(["cursor", "codex"]), { ok: false }, "a repeated query param (array) is rejected");
   assert.deepEqual(agentFilter({}), { ok: false });
   assert.deepEqual(agentFilter("__proto__"), { ok: false });
+});
+
+test("attributedAgent: 'mcp-gateway' is a server-side label: kept only for a gateway-attested request, else 'other'", () => {
+  // The CAGIS MCP gateway proves itself with the gateway service secret; any other client claiming its
+  // label is filed under "other", so ?source=mcp-gateway shows only real gateway decisions.
+  assert.equal(attributedAgent("mcp-gateway", true), "mcp-gateway");
+  for (const spoof of ["mcp-gateway", " MCP-Gateway "]) assert.equal(attributedAgent(spoof, false), "other", spoof);
+  // Every other value normalises exactly as normalizeAgent, attested or not (attestation grants nothing else).
+  for (const raw of [undefined, null, "", "codex", " Cursor-Agent ", "gemini", "other", "opencode", { x: 1 }, "x".repeat(100)]) {
+    assert.equal(attributedAgent(raw, false), normalizeAgent(raw), JSON.stringify(raw)?.slice(0, 20));
+    assert.equal(attributedAgent(raw, true), normalizeAgent(raw), JSON.stringify(raw)?.slice(0, 20));
+  }
+  assert.equal(attributedAgent("mcp-gateway", "yes"), "other", "only a literal true attests");
 });

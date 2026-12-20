@@ -345,3 +345,31 @@ test("client text that Postgres would alter (emoji cut at 200, lone surrogates, 
   assert.equal(dlp.status, "ask");
   assert.match(dlp.reason, /aws\uFFFDkey/);
 });
+
+test("only the gateway-attested MCP gateway is filed under mcp-gateway; an agent token claiming it is 'other'", async () => {
+  const saved = process.env.CAGIS_GATEWAY_SECRET;
+  const gw = "int-gw-attest-" + randomBytes(12).toString("hex");
+  process.env.CAGIS_GATEWAY_SECRET = gw; // read per request by the API in this process
+  try {
+    const org = await seedOrgAdmin(ctx);
+    await pinCaps(org.orgId);
+    const a = await seedAgent(org.orgId, "gwdev");
+    const post = (subject, headers = {}) => fetch(ctx.url + "/v1/policy/evaluate", {
+      method: "POST",
+      headers: { authorization: `Bearer ${a.agentToken}`, "content-type": "application/json", ...headers },
+      body: JSON.stringify({ source: "mcp-gateway", toolName: "mcp:deploy", subject, risk: "low" }),
+    }).then((r) => r.json().then((body) => ({ status: r.status, body })));
+    const spoof = await post("claimed by a plain agent token");
+    const real = await post("sent by the gateway", { "x-cagis-service": gw });
+    assert.equal(spoof.status, 201);
+    assert.equal(real.status, 201);
+    assert.equal(spoof.body.decision, real.body.decision, "the label never changes the decision");
+    await waitFor(async () => (await q("SELECT count(*)::int n FROM approvals WHERE org_id=:o", { o: org.orgId }))[0].n === 2, "both audit rows");
+    const rows = await q("SELECT subject, source FROM approvals WHERE org_id=:o ORDER BY subject", { o: org.orgId });
+    assert.deepEqual(rows.map((r) => [r.subject, r.source]), [["claimed by a plain agent token", "other"], ["sent by the gateway", "mcp-gateway"]]);
+    const filtered = await api(ctx, "/approvals?source=mcp-gateway", { token: org.adminToken });
+    assert.deepEqual(filtered.body.rows.map((r) => r.subject), ["sent by the gateway"]);
+  } finally {
+    if (saved === undefined) delete process.env.CAGIS_GATEWAY_SECRET; else process.env.CAGIS_GATEWAY_SECRET = saved;
+  }
+});

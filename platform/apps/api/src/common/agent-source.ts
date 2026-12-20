@@ -91,6 +91,16 @@ export function normalizeAgent(raw: unknown): AgentId {
   return lookup(s) ?? "other";
 }
 
+// The agent id to RECORD for a request, from what its body reported. As normalizeAgent, except for the one
+// server-side label: "mcp-gateway" is kept only when the request is gateway-attested (it presented the
+// gateway service secret, which only the CAGIS MCP gateway holds); any other client claiming it is filed
+// under "other", so the mcp-gateway bucket holds only real gateway decisions. Attestation grants nothing
+// else: every other value normalises exactly as normalizeAgent does. Attribution only, never authorization.
+export function attributedAgent(raw: unknown, gatewayAttested: boolean): AgentId {
+  const agent = normalizeAgent(raw);
+  return agent === "mcp-gateway" && gatewayAttested !== true ? "other" : agent;
+}
+
 // Strict parse of a dashboard FILTER value (e.g. GET /approvals?source=). Unlike normalizeAgent, an
 // unrecognised value is an error (the caller answers 400) rather than being folded into "other": a typo
 // must not silently show the "other" bucket, and must never widen the result to every row.

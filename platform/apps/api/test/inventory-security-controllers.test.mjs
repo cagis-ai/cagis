@@ -151,6 +151,33 @@ test("injection: missing agent → claude-code; an agent-looking surface is not 
   assert.equal(calls.record[6], "other");
 });
 
+// "mcp-gateway" is a server-side label: only the CAGIS MCP gateway, proven by the gateway service secret, may
+// file a finding / usage beacon under it. Any other client claiming it is filed under "other".
+const GW = "gw-attest-unit-value";
+process.env.CAGIS_GATEWAY_SECRET = GW;
+const gatewayReq = () => ({ ...agentReq(), headers: { "x-cagis-service": GW } });
+
+test("injection / asset-usage / tool-outcome: a client claiming 'mcp-gateway' is 'other'; the attested gateway keeps it", async () => {
+  const s = sec();
+  const body = { surface: "mcp:output:x", agent: "mcp-gateway", findings: [{ id: "injection.a", severity: "low" }] };
+  await s.c.injection(agentReq(), body);
+  assert.equal(s.calls.record[6], "other");
+  await s.c.injection({ ...agentReq(), headers: { "x-cagis-service": "wrong-value-of-same-len" } }, body);
+  assert.equal(s.calls.record[6], "other", "a wrong secret attests nothing");
+  await s.c.injection(gatewayReq(), body);
+  assert.equal(s.calls.record[6], "mcp-gateway");
+
+  const i = inv();
+  await i.c.usageBeacon(agentReq(), { kind: "mcp", name: "x", source: "mcp-gateway" });
+  assert.equal(i.calls.record[3].source, "other");
+  await i.c.usageBeacon(gatewayReq(), { kind: "mcp", name: "x", source: "mcp-gateway" });
+  assert.equal(i.calls.record[3].source, "mcp-gateway");
+  await i.c.toolOutcome(agentReq(), { toolName: "Bash", outcome: "ok", source: "MCP-Gateway" });
+  assert.equal(i.calls.outcome[2].source, "other");
+  await i.c.toolOutcome(gatewayReq(), { toolName: "Bash", outcome: "ok", source: "codex" });
+  assert.equal(i.calls.outcome[2].source, "codex", "attestation changes nothing for other ids");
+});
+
 test("injection: capability off / no valid findings → nothing recorded; batch filtered + capped", async () => {
   const { c, calls } = sec();
   assert.deepEqual(await c.injection(agentReq({ capabilities: {} }), { findings: [{ id: "injection.a", severity: "low" }] }), { ok: true, recorded: 0 });

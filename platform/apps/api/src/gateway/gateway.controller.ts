@@ -1,6 +1,6 @@
 import { Body, Controller, Post, Req, Res, UseGuards } from "@nestjs/common";
 import { AgentTokenGuard } from "../common/agent-token.guard";
-import { assertGatewayService } from "../common/gateway-secret";
+import { assertGatewayService, isGatewayService } from "../common/gateway-secret";
 import { PolicyService } from "../policy/policy.service";
 import { ApprovalsService } from "../approvals/approvals.service";
 import { DlpService } from "../dlp/dlp.service";
@@ -10,7 +10,7 @@ import { WebhooksService } from "../webhooks/webhooks.service";
 import { SessionAttestationService } from "../security/session-attestation.service";
 import { otlpLogRecords, otlpSource, isApiBody } from "../dlp/otlp";
 import { scanWith, redactForStorage, redactedSample, DETECTORS } from "../dlp/detectors";
-import { normalizeAgent } from "../common/agent-source";
+import { attributedAgent } from "../common/agent-source";
 import { storableScalar } from "../common/storable-text";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -165,12 +165,13 @@ export class GatewayController {
   // #3 — session enrollment/heartbeat beacon from the endpoint hook (SessionStart, SessionEnd). Records
   // that a governed hook IS running for this session, so a later "activity but no gate decisions" state
   // is detectable as a coverage gap. Best-effort; the hook fires-and-forgets.
-  // `source` is the reporting agent, normalised to AGENT_IDS (missing → claude-code: old plugins send none).
-  // The agent token carries no agent identity, so the body is the only place the label can come from.
+  // `source` is the reporting agent, normalised to AGENT_IDS (missing → claude-code: old plugins send none;
+  // "mcp-gateway" only from the attested gateway, see attributedAgent). The agent token carries no agent
+  // identity, so the body is the only place the label can come from.
   @Post("session/beacon")
   async sessionBeacon(@Req() req: any, @Body() b: any) {
     return this.attestation.beacon(req.agent.orgId, req.agent.id || null, {
-      sessionId: bounded(b?.sessionId, 200), source: normalizeAgent(b?.source), cwd: bounded(b?.cwd, 500), hookVersion: bounded(b?.hookVersion, 40), ended: !!b?.ended,
+      sessionId: bounded(b?.sessionId, 200), source: attributedAgent(b?.source, isGatewayService(req)), cwd: bounded(b?.cwd, 500), hookVersion: bounded(b?.hookVersion, 40), ended: !!b?.ended,
     });
   }
 
@@ -185,7 +186,8 @@ export class GatewayController {
       risk: b?.risk,
     });
     // Attribution + bounded copies of the client strings, used only for what is STORED / EMITTED below.
-    const agent = normalizeAgent(b?.source);
+    // "mcp-gateway" is kept only when the CAGIS MCP gateway attests the call with its service secret.
+    const agent = attributedAgent(b?.source, isGatewayService(req));
     const toolName = bounded(b?.toolName, 200);
     const sessionId = bounded(b?.sessionId, 200);
     const cwd = bounded(b?.cwd, 500);
@@ -324,7 +326,7 @@ export class GatewayController {
     if (hits.length) {
       const surface = bounded(b?.source, 200) || "prompt";
       const action = bounded(b?.action, 40) || "logged";
-      await this.dlp.record(req.agent.orgId, surface, req.agent.username || null, hits, action, null, normalizeAgent(b?.agent));
+      await this.dlp.record(req.agent.orgId, surface, req.agent.username || null, hits, action, null, attributedAgent(b?.agent, isGatewayService(req)));
     }
     return { ok: true, recorded: hits.length };
   }

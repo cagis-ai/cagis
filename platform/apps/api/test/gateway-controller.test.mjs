@@ -110,6 +110,32 @@ test("evaluate: a user's agent-token identity is never overridden by a self-repo
   assert.equal(calls.recordDecision[0][3], "cursor");
 });
 
+test("evaluate / beacon / dlp/event: only a gateway-attested request may label itself mcp-gateway; any other claim is 'other'", async () => {
+  const spoof = mk();
+  const out1 = await spoof.c.evaluate(agentReq(), { source: "mcp-gateway", toolName: "Bash", subject: "ls", sessionId: "s" });
+  await tick();
+  assert.equal(spoof.calls.logAuto[0].source, "other");
+  assert.equal(spoof.calls.recordDecision[0][3], "other");
+  assert.equal(spoof.calls.deliver.find(([, e]) => e === "decision.logged")[2].agent, "other");
+
+  const gw = mk();
+  const gwReq = agentReq();
+  gwReq.headers["x-cagis-service"] = GW_VALUE;
+  const out2 = await gw.c.evaluate(gwReq, { source: "mcp-gateway", toolName: "Bash", subject: "ls", sessionId: "s" });
+  await tick();
+  assert.equal(gw.calls.logAuto[0].source, "mcp-gateway");
+  assert.equal(gw.calls.recordDecision[0][3], "mcp-gateway");
+  assert.equal(gw.calls.deliver.find(([, e]) => e === "decision.logged")[2].agent, "mcp-gateway");
+  assert.equal(out1.decision, out2.decision, "attestation changes the label, never the decision");
+
+  await spoof.c.sessionBeacon(agentReq(), { sessionId: "s", source: "mcp-gateway" });
+  assert.equal(spoof.calls.beacon[0].d.source, "other");
+  await spoof.c.dlpEvent(agentReq(), { agent: "mcp-gateway", dlp: [{ detector: "email" }] });
+  assert.equal(spoof.calls.dlpRecord.at(-1)[6], "other");
+  await gw.c.dlpEvent(gwReq, { agent: "mcp-gateway", dlp: [{ detector: "email" }] });
+  assert.equal(gw.calls.dlpRecord.at(-1)[6], "mcp-gateway");
+});
+
 // ======================= /v1/policy/evaluate: boundary bounding =======================
 test("evaluate: toolName / cwd / sessionId are bounded for storage + emission; policy still sees the raw tool name", async () => {
   const { c, calls } = mk();

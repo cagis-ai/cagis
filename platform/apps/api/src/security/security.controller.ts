@@ -2,7 +2,8 @@ import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Q
 import { AgentTokenGuard } from "../common/agent-token.guard";
 import { JwtGuard } from "../auth/jwt.guard";
 import { isOrgAdmin, resolveOrg } from "../common/scope";
-import { normalizeAgent } from "../common/agent-source";
+import { attributedAgent } from "../common/agent-source";
+import { isGatewayService } from "../common/gateway-secret";
 import { SecurityService } from "./security.service";
 import { SecurityAnalyticsService } from "./security-analytics.service";
 import { SessionAttestationService } from "./session-attestation.service";
@@ -31,8 +32,9 @@ export class SecurityIngestController {
     if (!findings.length) return { ok: true, recorded: 0 };
     const user = req.agent.email || req.agent.username || null;
     // `surface` is where the text came from (prompt / output:<tool>); the reporting agent arrives in the
-    // separate `agent` field, normalised to AGENT_IDS (missing → claude-code). Attribution only.
-    const recorded = await this.security.record(req.agent.orgId, "injection", surface, user, findings, null, normalizeAgent(b?.agent));
+    // separate `agent` field, normalised to AGENT_IDS (missing → claude-code; "mcp-gateway" only from the
+    // attested gateway). Attribution only.
+    const recorded = await this.security.record(req.agent.orgId, "injection", surface, user, findings, null, attributedAgent(b?.agent, isGatewayService(req)));
     return { ok: true, recorded };
   }
 }

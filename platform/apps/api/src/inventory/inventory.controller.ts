@@ -5,7 +5,8 @@ import { InventoryService } from "./inventory.service";
 import { AssetUsageService } from "./asset-usage.service";
 import { UsersService } from "../users/users.service";
 import { isOrgAdmin, resolveOrg, resolveTeamScope } from "../common/scope";
-import { normalizeAgent } from "../common/agent-source";
+import { attributedAgent } from "../common/agent-source";
+import { isGatewayService } from "../common/gateway-secret";
 
 @Controller()
 export class InventoryController {
@@ -24,14 +25,15 @@ export class InventoryController {
 
   // Skill/plugin/subagent usage beacon from the CAGIS PostToolUse hook (agent token → org + user).
   // Gated by the same `inventory` capability as the asset inventory; best-effort, never blocks the hook.
-  // `source` = the reporting agent, normalised to AGENT_IDS (missing → claude-code); the agent token
-  // carries no agent identity, so the body is the only place the (attribution-only) label comes from.
+  // `source` = the reporting agent, normalised to AGENT_IDS (missing → claude-code; "mcp-gateway" only from
+  // the attested gateway); the agent token carries no agent identity, so the body is the only place the
+  // (attribution-only) label comes from.
   @Post("v1/asset-usage")
   @UseGuards(AgentTokenGuard)
   usageBeacon(@Req() req: any, @Body() b: any) {
     if (!req.agent.capabilities?.inventory) return { ok: false };
     return this.assetUsage.record(req.agent.orgId, req.agent.id || null, req.agent.email || req.agent.username || null, {
-      kind: b?.kind, name: b?.name, toolName: b?.toolName, source: normalizeAgent(b?.source), sessionId: b?.sessionId, cwd: b?.cwd,
+      kind: b?.kind, name: b?.name, toolName: b?.toolName, source: attributedAgent(b?.source, isGatewayService(req)), sessionId: b?.sessionId, cwd: b?.cwd,
     });
   }
 
@@ -42,7 +44,7 @@ export class InventoryController {
   toolOutcome(@Req() req: any, @Body() b: any) {
     if (!req.agent.capabilities?.inventory) return { ok: false };
     return this.assetUsage.recordOutcome(req.agent.orgId, req.agent.id || null, {
-      toolName: b?.toolName, outcome: b?.outcome, source: normalizeAgent(b?.source), sessionId: b?.sessionId, cwd: b?.cwd,
+      toolName: b?.toolName, outcome: b?.outcome, source: attributedAgent(b?.source, isGatewayService(req)), sessionId: b?.sessionId, cwd: b?.cwd,
     });
   }
 
