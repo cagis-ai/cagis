@@ -328,7 +328,7 @@ test("wire: the result carries a one-line summary and the next steps `cagis inst
 // ---- detect ----------------------------------------------------------------------------------------
 
 test("detect: installed needs the binary on PATH or Codex's own config/auth file — not just a ~/.codex directory", () => withHome((home, managed) => {
-  assert.deepEqual(det(home, managed), { installed: false, governed: false, via: null, needsTrust: false, problems: [] });
+  assert.deepEqual(det(home, managed), { installed: false, governed: false, via: null, needsTrust: false, problems: [], userWired: false });
   mkdirSync(join(home, ".codex"));
   assert.equal(det(home, managed).installed, false);
   writeFileSync(join(home, ".codex", "auth.json"), "{}");
@@ -363,7 +363,7 @@ test("detect: trusted → governed via hooks.json with no problems; disabled in 
   const hp = join(home, ".codex", "hooks.json");
   writeFileSync(hp, JSON.stringify({ hooks: PLAN }));
   writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
-  assert.deepEqual(det(home, managed), { installed: true, governed: true, via: "hooks.json", needsTrust: false, problems: [] });
+  assert.deepEqual(det(home, managed), { installed: true, governed: true, via: "hooks.json", needsTrust: false, problems: [], userWired: true });
   writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"\nenabled = false']]));
   const d = det(home, managed);
   assert.equal(d.governed, false);
@@ -522,6 +522,29 @@ test("detect: trust state keyed by the REAL path of CODEX_HOME (Codex canonicali
   assert.equal(d.governed, true, JSON.stringify(d));
 }));
 
+// userWired: the user's hooks.json holds a CAGIS handler (any event, any form CAGIS has written — the old
+// CAGIS_SOURCE gate included), so `install --no-config` (self-update) keeps that wiring current.
+test("detect: userWired is true only when the USER hooks.json holds a CAGIS handler", () => withHome((home, managed) => {
+  assert.equal(det(home, managed).userWired, false, "not installed");
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  assert.equal(det(home, managed).userWired, false, "no hooks.json");
+  for (const [hooks, want, why] of [
+    [{ PreToolUse: [OLD_GROUP] }, true, "main's CAGIS_SOURCE gate"],
+    [PLAN, true, "current wiring"],
+    [{ Stop: [{ hooks: [{ type: "command", command: cmd("output") }] }] }, true, "a CAGIS handler on any event"],
+    [{ PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "acme-guard hook pretool --agent codex" }] }] }, false, "a foreign look-alike"],
+    [{ PreToolUse: "junk" }, false, "malformed"],
+  ]) {
+    writeFileSync(hp, JSON.stringify({ hooks }));
+    assert.equal(det(home, managed).userWired, want, why);
+  }
+  rmSync(hp);
+  mkdirSync(managed, { recursive: true });
+  writeFileSync(join(managed, "hooks.json"), JSON.stringify({ hooks: PLAN }));
+  assert.equal(det(home, managed).userWired, false, "managed wiring is the administrator's, not re-wired per user");
+}));
+
 test("detect is read-only and never throws on a hostile filesystem", () => withHome((home, managed) => {
   installCodex(home);
   codex.wire({ home, env: NO_PATH, platform: "linux" });
@@ -539,7 +562,7 @@ test("detect is read-only and never throws on a hostile filesystem", () => withH
 
 test("detect: defaults (no args) use the real home + platform and still return the contract shape", () => {
   const d = codex.detect({ home: "/nonexistent-cagis-home", env: NO_PATH });
-  assert.deepEqual(Object.keys(d).sort(), ["governed", "installed", "needsTrust", "problems", "via"]);
+  assert.deepEqual(Object.keys(d).sort(), ["governed", "installed", "needsTrust", "problems", "userWired", "via"]);
 });
 
 test("detect: the managed folder defaults to /etc/codex, or %ProgramData%\\OpenAI\\Codex on Windows", () => {

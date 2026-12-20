@@ -288,7 +288,7 @@ function jsonSource(text, path) {
 
 function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, env = process.env, platform = process.platform, managedDir } = {}) {
   const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
-  if (!codexInstalled({ home, env, platform, exists }).installed) return { installed: false, governed: false, via: null, needsTrust: false, problems: [] };
+  if (!codexInstalled({ home, env, platform, exists }).installed) return { installed: false, governed: false, via: null, needsTrust: false, problems: [], userWired: false };
   const paths = codexPaths({ home, env, platform });
   const pj = platform === "win32" ? win32.join : posix.join;
   const mdir = managedDir ?? defaultManagedDir(platform, env);
@@ -340,7 +340,16 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
   if (!feature.enabled) problems.push(`Codex hooks are turned off in ${paths.config} (${feature.disabledBy.join(", ")}) — CAGIS leaves that setting to you`);
   const enabled = feature.enabled && !offByReq.length;
   const governed = Boolean(enabled && governing);
-  return { installed: true, governed, via: (governing || wired)?.label ?? null, needsTrust: !governed && needsTrust, problems };
+  return { installed: true, governed, via: (governing || wired)?.label ?? null, needsTrust: !governed && needsTrust, problems, userWired: holdsCagisHandler(read(paths.hooks)) };
+}
+
+// userWired: the user's hooks.json holds a CAGIS handler on any event, in any form CAGIS has written (main's
+// `CAGIS_SOURCE=codex` gate included) — read leniently (a file Codex would ignore for a stray key still counts),
+// so `cagis install --no-config` (self-update) re-wires a machine that predates config.json `agents`.
+function holdsCagisHandler(text) {
+  const file = parseJsonSafe(text, null);
+  const events = isPlainObject(file) && isPlainObject(file.hooks) ? Object.values(file.hooks) : [];
+  return events.some((groups) => Array.isArray(groups) && groups.some((g) => isPlainObject(g) && Array.isArray(g.hooks) && g.hooks.some((h) => isCagisHandler(h))));
 }
 
 export default Object.freeze({

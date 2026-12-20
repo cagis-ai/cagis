@@ -173,7 +173,8 @@ async function install(args = []) {
   // Only an INSTALLED agent is wired (never create ~/.codex etc. for an absent one); a failure is loud.
   const flags = agentFlags(args);
   for (const err of flags.errors) installError(err);
-  const wired = wireAgents({ ...flags, persisted: persistedAgents(loadJson(join(CAGIS, "config.json"), {})), cliDir: cli, binaryPath: wiredBin });
+  const persisted = [...persistedAgents(loadJson(join(CAGIS, "config.json"), {})), ...agentsWiredOnMachine()];
+  const wired = wireAgents({ ...flags, persisted, cliDir: cli, binaryPath: wiredBin });
   rememberAgents(wired);
 
   const cfg = loadJson(join(CAGIS, "config.json"), {});
@@ -239,6 +240,19 @@ export function agentFlags(args = []) {
 export function persistedAgents(cfg) {
   const list = cfg && Array.isArray(cfg.agents) ? cfg.agents : [];
   return [...new Set(list.filter((x) => typeof x === "string" && x.trim()).map(normAgentId))];
+}
+
+// Supported agents whose own hook config already holds CAGIS handlers (detect().userWired) — e.g. a machine
+// wired before config.json had `agents` (main's `CAGIS_SOURCE=codex` gate). Treated like remembered agents,
+// so the self-update re-wire migrates that wiring and rememberAgents then records it. `cagis unwire` removes
+// the handlers, so an unwired agent is not picked up again. Best-effort: a detect failure skips that agent.
+function agentsWiredOnMachine() {
+  const ids = [];
+  for (const a of Object.values(ADAPTERS)) {
+    if (a.id === "claude-code" || a.status === "planned") continue;
+    try { if (a.detect({ home: HOME }).userWired === true) ids.push(a.id); } catch { /* not wired, as far as we can tell */ }
+  }
+  return ids;
 }
 
 // Wire each agent and print what happened. Returns the ids that are installed and were wired (or attempted —

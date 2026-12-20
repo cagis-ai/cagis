@@ -92,6 +92,38 @@ test("install --no-config (what self-update runs) re-wires every remembered agen
   assert.deepEqual(readJson(configPath(home)), { apiBase: "http://x", token: "cagis_t", agents: ["codex"] });
 }));
 
+// A machine that main wired for Codex (`CAGIS_SOURCE=codex …` gate, no `agents` in config.json): the self-update
+// re-wire must migrate it — otherwise the old Bash-only gate stays forever (apply_patch and MCP never gated).
+test("install --no-config migrates main-style Codex wiring found in hooks.json, and remembers codex", () => withHome((home) => {
+  installCodex(home);
+  const user = { matcher: "^Bash$", hooks: [{ type: "command", command: "node /my/own.mjs" }] };
+  const old = { matcher: "^Bash$", hooks: [{ type: "command", command: 'CAGIS_SOURCE=codex node "$HOME/.cagis/cli/cagis-bin.mjs" hook approval', timeout: 30 }] };
+  writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [user, old] } }));
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(configPath(home), JSON.stringify({ apiBase: "http://x", token: "cagis_t" }));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Codex governance/);
+  const hooks = readJson(hooksJson(home)).hooks;
+  assert.deepEqual(hooks.PreToolUse[0], user, "the user's own hook is kept");
+  assert.equal(hooks.PreToolUse.length, 2, "the old gate is replaced, not stacked");
+  assert.match(hooks.PreToolUse[1].hooks[0].command, /hook approval --agent codex$/);
+  assert.doesNotMatch(JSON.stringify(hooks), /CAGIS_SOURCE=/);
+  assert.ok(hooks.UserPromptSubmit && hooks.PostToolUse, "prompt + output DLP wired too");
+  assert.deepEqual(readJson(configPath(home)), { apiBase: "http://x", token: "cagis_t", agents: ["codex"] });
+}));
+
+test("install --no-config does NOT start wiring an installed Codex that holds no CAGIS hooks", () => withHome((home) => {
+  installCodex(home);
+  const user = { matcher: "^Bash$", hooks: [{ type: "command", command: "acme-guard hook pretool --agent codex" }] };
+  writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [user] } }));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /Codex/);
+  assert.deepEqual(readJson(hooksJson(home)), { hooks: { PreToolUse: [user] } });
+  assert.equal(existsSync(configPath(home)) ? readJson(configPath(home)).agents : undefined, undefined);
+}));
+
 test("install --agent codex with Codex absent: one-line skip, nothing created, not remembered, exit 0", () => withHome((home) => {
   const r = cli(["install", "--agent", "codex", "--no-config"], home);
   assert.equal(r.code, 0, r.stderr);
@@ -161,6 +193,7 @@ test("install: a hand-edited config.json `agents` is read defensively (junk igno
   assert.match(r.stdout, /Cursor is not supported by this CAGIS version yet — skipped/);
   assert.deepEqual(readJson(configPath(home)).agents, ["codex", "cursor"], "known ids kept in registry order, junk dropped");
   writeFileSync(configPath(home), JSON.stringify({ agents: "codex" }));
+  rmSync(hooksJson(home)); // no CAGIS hooks left in Codex, so only `agents` could ask for a re-wire
   const r2 = cli(["install", "--no-config"], home);
   assert.equal(r2.code, 0, r2.stderr);
   assert.doesNotMatch(r2.stdout, /Codex/, "a non-array `agents` is ignored");
