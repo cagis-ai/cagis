@@ -434,56 +434,90 @@ test("status: a corrupt installed_plugins.json falls through to the bundled plug
 });
 
 // ---------------------------------------------------------------------------
-// install --codex — wires ~/.codex/{config.toml,hooks.json}, and its catch
+// install --codex — wires ~/.codex/hooks.json only (never config.toml), skips an absent Codex, and its catch
 // ---------------------------------------------------------------------------
 
-test("install --codex --no-config: wires ~/.codex config.toml + hooks.json (idempotent)", () => {
+// The child must not see a CODEX_HOME from the developer's shell, and must not find a real `codex` binary.
+const NO_CODEX_ENV = { CODEX_HOME: "", PATH: "" };
+
+test("install --codex --no-config: wires ~/.codex/hooks.json (gate + prompt + output), leaves config.toml alone, idempotent", () => {
   const home = makeHome();
   try {
-    const r = cli(["install", "--codex", "--no-config"], home);
-    assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /Wired Codex governance/);
-
     const cfgPath = join(home, ".codex", "config.toml");
     const hooksPath = join(home, ".codex", "hooks.json");
-    assert.ok(existsSync(cfgPath), "config.toml written");
-    assert.ok(existsSync(hooksPath), "hooks.json written");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(cfgPath, 'model = "o4"\n'); // Codex is installed (its own config file exists)
 
-    // codex_hooks enabled under [features]; PreToolUse entry routes Bash → the staged CAGIS gate.
-    const toml = readFileSync(cfgPath, "utf8");
-    assert.match(toml, /\[features\]/);
-    assert.match(toml, /codex_hooks = true/);
+    const r = cli(["install", "--codex", "--no-config"], home, NO_CODEX_ENV);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Wired Codex governance/);
+    assert.match(r.stdout, /\/hooks/, "tells the user to trust the hooks in Codex");
+    assert.doesNotMatch(r.stdout, /codex_hooks/);
+    assert.equal(readFileSync(cfgPath, "utf8"), 'model = "o4"\n', "config.toml is never written");
+
     const hooks = readJson(hooksPath);
+    assert.deepEqual(Object.keys(hooks), ["hooks"]);
     const pre = hooks.hooks.PreToolUse;
     assert.equal(pre.length, 1, "exactly one CAGIS Codex PreToolUse entry");
-    assert.equal(pre[0].matcher, "^Bash$");
-    assert.match(pre[0].hooks[0].command, /CAGIS_SOURCE=codex node .*cagis-bin\.mjs.*hook approval/);
+    assert.equal(pre[0].matcher, "^(Bash|apply_patch|mcp__.*)$");
+    assert.equal(pre[0].hooks[0].onFailure, "block");
+    assert.match(pre[0].hooks[0].command, /^'[^']*node[^']*' '[^']*cagis-bin\.mjs' hook approval --agent codex$/);
+    assert.match(hooks.hooks.UserPromptSubmit[0].hooks[0].command, /hook prompt --agent codex$/);
+    assert.match(hooks.hooks.PostToolUse[0].hooks[0].command, /hook output --agent codex$/);
 
-    // Re-run → still exactly one entry, config.toml unchanged (idempotent refresh, no stacking).
-    const tomlBefore = readFileSync(cfgPath, "utf8");
-    const r2 = cli(["install", "--codex", "--no-config"], home);
+    // Re-run → byte-identical (no stacking), and it says so.
+    const before = readFileSync(hooksPath, "utf8");
+    const r2 = cli(["install", "--codex", "--no-config"], home, NO_CODEX_ENV);
     assert.equal(r2.code, 0, r2.stderr);
-    assert.equal(readFileSync(cfgPath, "utf8"), tomlBefore, "config.toml stable on re-run");
-    assert.equal(readJson(hooksPath).hooks.PreToolUse.length, 1, "no duplicate Codex hook on re-run");
+    assert.match(r2.stdout, /already up to date/);
+    assert.equal(readFileSync(hooksPath, "utf8"), before);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test("install --codex: an unparseable Codex config is a best-effort warning, not a failure", () => {
+test("install --codex: Codex not installed → a one-line skip, nothing created under ~/.codex, exit 0", () => {
   const home = makeHome();
   try {
-    // [[features]] (array-of-tables) makes codexConfigWithHooks throw → wireCodex throws → the
-    // install catch logs a warning and keeps going (best-effort; never aborts the install).
+    const r = cli(["install", "--codex", "--no-config"], home, NO_CODEX_ENV);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Codex was not found .*skipped/);
+    assert.doesNotMatch(r.stdout, /Could not wire Codex/);
+    assert.equal(existsSync(join(home, ".codex")), false);
+    assert.ok(existsSync(join(home, ".claude", "settings.json")), "Claude Code is still wired");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install --codex: a hooks.json Codex cannot use is left untouched with a warning (best-effort, not a failure)", () => {
+  const home = makeHome();
+  try {
     const cdir = join(home, ".codex");
     mkdirSync(cdir, { recursive: true });
-    writeFileSync(join(cdir, "config.toml"), "[[features]]\nname = \"x\"\n");
+    writeFileSync(join(cdir, "config.toml"), "");
+    writeFileSync(join(cdir, "hooks.json"), "{ not json");
 
-    const r = cli(["install", "--codex", "--no-config"], home);
+    const r = cli(["install", "--codex", "--no-config"], home, NO_CODEX_ENV);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /Could not wire Codex/);
-    // The Claude side still wired regardless of the Codex failure.
+    assert.match(r.stdout, /Could not wire Codex: .*not valid JSON/);
+    assert.equal(readFileSync(join(cdir, "hooks.json"), "utf8"), "{ not json");
     assert.ok(existsSync(join(home, ".claude", "settings.json")), "settings.json still written");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("install --codex: warnings from wiring (an explicit hooks=false) are printed, the setting is not flipped", () => {
+  const home = makeHome();
+  try {
+    const cdir = join(home, ".codex");
+    mkdirSync(cdir, { recursive: true });
+    writeFileSync(join(cdir, "config.toml"), "[features]\nhooks = false\n");
+    const r = cli(["install", "--codex", "--no-config"], home, NO_CODEX_ENV);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /⚠ Codex hooks are turned off/);
+    assert.equal(readFileSync(join(cdir, "config.toml"), "utf8"), "[features]\nhooks = false\n");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -1,0 +1,13 @@
+{
+  "session_id": "0199f3a2-7c41-7d10-9e2b-5a6c7d8e9f01",
+  "turn_id": "0199f3a2-8d52-7a33-8b4c-1d2e3f4a5b6c",
+  "transcript_path": "/Users/dev/.codex/sessions/2026/12/20/rollout-2026-12-20T10-15-00-0199f3a2-7c41-7d10-9e2b-5a6c7d8e9f01.jsonl",
+  "cwd": "/Users/dev/project",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.5-codex",
+  "permission_mode": "default",
+  "tool_name": "mcp__github__create_issue",
+  "tool_input": "{\"title\": \"bug\", \"body\": unquoted}",
+  "tool_use_id": "call_k2V9xq4TzR8mWn3b",
+  "tool_target_is_remote": true
+}

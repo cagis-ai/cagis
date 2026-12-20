@@ -6,13 +6,13 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { codexHooksEnabledInToml } from "./codex-wire.mjs";
+import codexAdapter from "./agent-codex.mjs";
 
 const loadJson = (p, dflt) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return dflt; } };
-const readText = (p) => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
 
 // Pure: given the detected local config, classify each known agent. Testable without the FS.
-// env: { claudeInstalled, claudeSettings, claudePluginEnabled, codexInstalled, codexHooks, codexHooksEnabled }
+// env: { claudeInstalled, claudeSettings, claudePluginEnabled, codex } — `codex` is the Codex adapter's
+// detect() result ({installed, governed, via, needsTrust, problems}); the adapter owns what "governed" means.
 export function discoverAgents(env = {}) {
   const out = [];
   // Claude Code — governed when settings.json hooks reference the CAGIS approval hook (which
@@ -23,13 +23,13 @@ export function discoverAgents(env = {}) {
     const gov = !!env.claudeInstalled && (viaHooks || !!env.claudePluginEnabled);
     out.push({ agent: "claude-code", installed: !!env.claudeInstalled, governed: gov, via: gov ? (viaHooks ? "settings.json hooks" : "plugin") : null });
   }
-  // Codex — governed only when config.toml enables the hooks feature AND hooks.json routes a
-  // PreToolUse hook to the CAGIS adapter.
+  // Codex — read defensively: only an explicit installed AND governed counts.
   {
-    const hooksStr = JSON.stringify(env.codexHooks || {});
-    const viaHooks = /cagis|CAGIS_SOURCE=codex|claude-approval-hook/i.test(hooksStr);
-    const gov = !!env.codexInstalled && !!env.codexHooksEnabled && viaHooks;
-    out.push({ agent: "codex", installed: !!env.codexInstalled, governed: gov, via: gov ? "hooks.json" : null });
+    const c = env.codex && typeof env.codex === "object" ? env.codex : {};
+    const installed = c.installed === true;
+    const gov = installed && c.governed === true;
+    const problems = Array.isArray(c.problems) ? c.problems.filter((p) => typeof p === "string") : [];
+    out.push({ agent: "codex", installed, governed: gov, via: gov && typeof c.via === "string" ? c.via : null, needsTrust: c.needsTrust === true, problems });
   }
   return out;
 }
@@ -44,9 +44,7 @@ function detect() {
     claudeInstalled: existsSync(join(home, ".claude")),
     claudeSettings,
     claudePluginEnabled: pluginPresent && (claudeSettings.enabledPlugins || {})["cagis@cagis"] !== false,
-    codexInstalled: existsSync(join(home, ".codex")),
-    codexHooks: loadJson(join(home, ".codex", "hooks.json"), {}),
-    codexHooksEnabled: codexHooksEnabledInToml(readText(join(home, ".codex", "config.toml"))), // table-aware (matches wireCodex)
+    codex: codexAdapter.detect({ home }), // read-only; never throws
   };
 }
 
@@ -57,11 +55,12 @@ function main() {
   for (const a of agents) {
     const g = a.installed ? (a.governed ? `yes (${a.via})` : "NO — not gated") : "—";
     console.log(`  ${a.agent.padEnd(13)}  ${(a.installed ? "yes" : "no").padEnd(9)}  ${g}`);
+    for (const p of a.problems || []) console.log(`      · ${p}`);
   }
   const ungoverned = agents.filter((a) => a.installed && !a.governed);
   if (ungoverned.length) {
     console.log(`\n⚠ ${ungoverned.length} installed agent(s) NOT governed: ${ungoverned.map((a) => a.agent).join(", ")}.`);
-    console.log("  Claude Code → run 'cagis install'.  Codex → see plugin/adapters/codex/.");
+    console.log("  Claude Code → run 'cagis install'.  Codex → run 'cagis install --codex', then trust the hooks in Codex (/hooks); see plugin/adapters/codex/.");
   }
   console.log("\nRead-only: only local config was inspected; nothing was changed.");
 }

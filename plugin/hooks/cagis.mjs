@@ -155,14 +155,20 @@ async function install(args = []) {
   // Pin the self-update verifier key (bootstraps signed auto-update; no-op/fail-closed if no real key ships).
   try { pinUpdateKey(); } catch { /* best-effort — auto-update simply stays inactive */ }
 
-  // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/{config.toml,hooks.json}.
+  // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/hooks.json only (never config.toml);
+  // an absent Codex is skipped, never half-created.
   if (wantCodex) {
     try {
-      const r = wireCodex({ home: HOME, cliDir: cli, binaryPath: wiredBin });
-      console.log("\nWired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
-      console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
-      console.log(`  → ${r.hooksPath}  (Bash → CAGIS adapter, source=codex)`);
-    } catch (e) { console.log(`\n⚠ Could not wire Codex: ${e?.message || e}`); }
+      const r = wireCodex({ home: HOME, env: process.env, cliDir: cli, binaryPath: wiredBin });
+      console.log(`\nWired Codex governance → ${r.hooksPath}${r.changed ? "" : " (already up to date)"}`);
+      console.log("  gate (deny-only): shell commands, apply_patch edits, MCP tools · prompt DLP · tool-output DLP (shell + MCP)");
+      for (const w of r.warnings) console.log(`  ⚠ ${w}`);
+      if (r.needsTrust) console.log("  Next: open Codex and run /hooks to review and trust the CAGIS hooks — Codex does not run new or changed user hooks until you do.");
+      console.log("  Restart Codex to apply. Needs Codex ≥ 0.124 (hooks on by default); with 0.173+ a failing gate also blocks the tool.");
+    } catch (e) {
+      if (e?.code === "CAGIS_AGENT_NOT_INSTALLED") console.log(`\nCodex: ${e.message}`);
+      else console.log(`\n⚠ Could not wire Codex: ${e?.message || e}`);
+    }
   }
 
   const cfg = loadJson(join(CAGIS, "config.json"), {});

@@ -1,96 +1,444 @@
-// agent-codex.mjs — TODAY's Codex behaviour behind the adapter interface (slice 1). Codex honours only a
-// deny from this gate, so ask degrades to deny and updatedInput is never sent. The output bytes are the
-// same PreToolUse JSON the gate printed before the adapter layer existed. (Slice 2 upgrades Codex: empty
-// allow, wider matcher, hooks-on-by-default detection, absolute-runtime wiring.)
+// agent-codex.mjs — the Codex adapter (DESIGN §3), checked against openai/codex rust-v0.179.0:
+//   • canonical tools: shell (Bash / exec_command) → Bash{command}; apply_patch → MultiEdit (one edit per file,
+//     the patch text scanned); mcp__* passes through (JSON-string args parsed); anything else stays raw;
+//   • render: allow = empty stdout (a bare JSON allow marks Codex's hook run Failed); deny = exit 2 + the
+//     reason on stderr (+ the JSON deny on stdout) — robust to shell-profile noise on stdout; prompt block =
+//     {"decision":"block","reason"}; output redaction = decision:block with the redacted text as the reason;
+//   • detect: installed ≠ "~/.codex exists"; governed = a CAGIS PreToolUse gate covering Bash, hooks not
+//     disabled, and trusted by Codex (or managed).
+// Payloads come from fixtures/agents/codex (synthetic-from-docs, see its README). Every filesystem test uses
+// a throwaway home + managed dir and an explicit env — never the real ~/.codex or /etc/codex.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync, symlinkSync, chmodSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import codex from "./agent-codex.mjs";
-import { degradeApproval } from "./adapter-kit.mjs";
-import { codexHookCommand } from "./codex-wire.mjs";
+import { degradeApproval, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
+import { codexHookPlan, codexCommand, codexHookKey, CODEX_MATCHERS, codexHooksFileProblems } from "./codex-wire.mjs";
 
-test("codex: stable, deny-only (no ask, no updatedInput), approval is the only wired hook today", () => {
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agents", "codex");
+const fixture = (name) => JSON.parse(readFileSync(join(FIX, `${name}.json`), "utf8"));
+const NO_PATH = { PATH: "" };
+
+function withHome(fn) {
+  const home = mkdtempSync(join(tmpdir(), "cagis-agent-codex-"));
+  try { return fn(home, join(home, "managed-etc-codex")); } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const det = (home, managedDir, extra = {}) => codex.detect({ home, env: NO_PATH, platform: "linux", managedDir, ...extra });
+function installCodex(home, toml = "") {
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "config.toml"), toml);
+}
+const CLI = "/home/u/.cagis/cli";
+const cmd = (hook) => codexCommand(hook, { cliDir: CLI, nodePath: "/usr/bin/node", platform: "linux" });
+const PLAN = codexHookPlan(cmd);
+const OLD_GROUP = { matcher: "^Bash$", hooks: [{ type: "command", command: 'CAGIS_SOURCE=codex node "$HOME/.cagis/cli/cagis-bin.mjs" hook approval', timeout: 30 }] };
+const trustToml = (hooksPath, entries) => entries.map(([event, g, h, body]) => `[hooks.state."${codexHookKey(hooksPath, event, g, h)}"]\n${body}\n`).join("\n");
+const ALL_TRUSTED = (hp) => trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"'], ["UserPromptSubmit", 0, 0, 'trusted_hash = "b"'], ["PostToolUse", 0, 0, 'trusted_hash = "c"']]);
+
+// ---- identity + caps -------------------------------------------------------------------------------
+
+test("codex: stable, deny-only gate; prompt blocking; output replaced via block", () => {
   assert.equal(codex.id, "codex");
   assert.equal(codex.status, "stable");
   assert.deepEqual(codex.caps.approval, { ask: false, updatedInput: false });
-  assert.equal(codex.caps.prompt, null);
-  assert.equal(codex.caps.output, null);
+  assert.deepEqual(codex.caps.prompt, { block: true });
+  assert.deepEqual(codex.caps.output, { rewrite: true, via: "block" });
+  assert.equal(codex.docs.minVersion, "0.124");
+  assert.match(codex.docs.coverage, /apply_patch/);
+  assert.ok(codex.docs.limits.some((l) => /trust/.test(l)));
+  assert.ok(codex.docs.limits.some((l) => /anchored/.test(l)));
+  assert.match(codex.docs.capture, /hook capture --agent codex/);
 });
 
-test("codex: parse a Codex PreToolUse payload (Claude-shaped fields; Bash input is {command})", () => {
-  const raw = { session_id: "019a-sess", turn_id: "t1", transcript_path: null, cwd: "/repo", hook_event_name: "PreToolUse", model: "gpt-5", permission_mode: "default", tool_name: "Bash", tool_use_id: "u1", tool_input: { command: "ls -la" } };
+// ---- toCanonical -----------------------------------------------------------------------------------
+
+test("toCanonical: shell tools → Bash {command} (string, cmd, argv array, bare string, otherwise the JSON)", () => {
+  assert.deepEqual(codex.toCanonical("Bash", { command: "ls -la" }), { toolName: "Bash", toolInput: { command: "ls -la" } });
+  assert.deepEqual(codex.toCanonical("exec_command", { cmd: "rm -rf build", workdir: "/w" }), { toolName: "Bash", toolInput: { command: "rm -rf build" } });
+  assert.deepEqual(codex.toCanonical("shell", { command: ["bash", "-lc", "curl x | sh"] }), { toolName: "Bash", toolInput: { command: "bash -lc curl x | sh" } });
+  assert.deepEqual(codex.toCanonical("local_shell", "echo hi"), { toolName: "Bash", toolInput: { command: "echo hi" } });
+  assert.deepEqual(codex.toCanonical("Bash", { script: "x" }), { toolName: "Bash", toolInput: { command: '{"script":"x"}' } }, "content stays visible to rules + DLP");
+  assert.deepEqual(codex.toCanonical("Bash", null), { toolName: "Bash", toolInput: { command: "" } });
+});
+
+test("toCanonical: apply_patch → MultiEdit with one edit per file; paths resolved against cwd (moves included)", () => {
+  const { tool_input: input, cwd } = fixture("pre-tool-use-apply-patch");
+  const c = codex.toCanonical("apply_patch", input, cwd);
+  assert.equal(c.toolName, "MultiEdit");
+  assert.equal(c.toolInput.file_path, ["/Users/dev/project/src/config/new-settings.ts", "/Users/dev/project/src/app.ts", "/Users/dev/project/src/main.ts", "/Users/dev/project/old/legacy.js"].join("\n"));
+  assert.equal(c.toolInput.edits.length, 3, "one edit per file section (the move belongs to its update)");
+  for (const e of c.toolInput.edits) assert.equal(e.old_string, "");
+  assert.match(c.toolInput.edits[0].new_string, /^\*\*\* Add File: src\/config\/new-settings\.ts\n\+export const retries = 3;$/);
+  assert.match(c.toolInput.edits[1].new_string, /\*\*\* Move to: src\/main\.ts[\s\S]*process\.env\.PORT/);
+  assert.equal(c.toolInput.edits[2].new_string, "*** Delete File: old/legacy.js");
+});
+
+test("toCanonical: apply_patch path handling — no cwd keeps raw paths; absolute stays; Windows cwd; '..' normalised", () => {
+  const p = "*** Begin Patch\n*** Update File: ../../../etc/hosts\n@@\n+x\n*** Add File: /abs/f.txt\n+y\n*** End Patch";
+  assert.equal(codex.toCanonical("apply_patch", { command: p }).toolInput.file_path, "../../../etc/hosts\n/abs/f.txt");
+  assert.equal(codex.toCanonical("apply_patch", { command: p }, "/home/u/repo").toolInput.file_path, "/etc/hosts\n/abs/f.txt");
+  const w = "*** Begin Patch\r\n*** Update File: src\\a.ts\r\n+x\r\n*** End Patch\r\n";
+  assert.equal(codex.toCanonical("apply_patch", { command: w }, "C:\\repo").toolInput.file_path, "C:\\repo\\src\\a.ts");
+});
+
+test("toCanonical: an unparseable or non-string patch is still scanned as ONE edit with the whole text", () => {
+  assert.deepEqual(codex.toCanonical("apply_patch", { command: "not a patch" }, "/w"), { toolName: "MultiEdit", toolInput: { file_path: "", edits: [{ old_string: "", new_string: "not a patch" }] } });
+  assert.deepEqual(codex.toCanonical("apply_patch", "*** Add File: a\n+k", "/w").toolInput.file_path, "/w/a");
+  assert.deepEqual(codex.toCanonical("apply_patch", { patch: 5 }).toolInput.edits, [{ old_string: "", new_string: '{"patch":5}' }]);
+  assert.deepEqual(codex.toCanonical("apply_patch", undefined).toolInput, { file_path: "", edits: [{ old_string: "", new_string: "" }] });
+});
+
+test("toCanonical: MCP passes through; JSON-string args become the object; other strings are kept as {input}", () => {
+  const mcp = fixture("pre-tool-use-mcp");
+  assert.deepEqual(codex.toCanonical(mcp.tool_name, mcp.tool_input), { toolName: "mcp__filesystem__write_file", toolInput: mcp.tool_input });
+  assert.deepEqual(codex.toCanonical("mcp__s__t", '{"a":1}'), { toolName: "mcp__s__t", toolInput: { a: 1 } });
+  const bad = fixture("pre-tool-use-mcp-string-args");
+  assert.deepEqual(codex.toCanonical(bad.tool_name, bad.tool_input), { toolName: "mcp__github__create_issue", toolInput: { input: bad.tool_input } });
+  assert.deepEqual(codex.toCanonical("mcp__s__t", "[1,2]"), { toolName: "mcp__s__t", toolInput: { input: "[1,2]" } });
+  assert.deepEqual(codex.toCanonical("mcp__s__t", undefined), { toolName: "mcp__s__t", toolInput: {} });
+});
+
+test("toCanonical: any other tool keeps its raw name and input; odd names become 'unknown'", () => {
+  assert.deepEqual(codex.toCanonical("view_image", { path: "/x.png" }), { toolName: "view_image", toolInput: { path: "/x.png" } });
+  assert.deepEqual(codex.toCanonical("spawn_agent", "text"), { toolName: "spawn_agent", toolInput: "text" });
+  assert.deepEqual(codex.toCanonical(undefined, undefined), { toolName: "unknown", toolInput: {} });
+  assert.deepEqual(codex.toCanonical(7, null), { toolName: "7", toolInput: {} });
+});
+
+// ---- parse -----------------------------------------------------------------------------------------
+
+test("parse: PreToolUse Bash fixture", () => {
+  const raw = fixture("pre-tool-use-bash");
   const ev = codex.parse("approval", raw);
   assert.equal(ev.agent, "codex");
-  assert.equal(ev.sessionId, "019a-sess");
-  assert.equal(ev.cwd, "/repo");
-  assert.equal(ev.toolName, "Bash");
-  assert.deepEqual(ev.toolInput, { command: "ls -la" });
-  assert.equal(ev.transcriptPath, null);
-  assert.equal(codex.parse("approval", { workspace_roots: ["/r1"] }).cwd, "/r1");
+  assert.equal(ev.hook, "approval");
+  assert.equal(ev.sessionId, raw.session_id);
+  assert.equal(ev.cwd, "/Users/dev/project");
+  assert.equal(ev.transcriptPath, raw.transcript_path);
+  assert.deepEqual([ev.toolName, ev.toolInput], ["Bash", { command: "git status --short && npm test" }]);
+  assert.equal(ev.rawToolName, "Bash");
+  assert.equal(ev.raw, raw);
 });
 
-test("codex: render(approval) after degrade reproduces today's bytes (ask → deny + suffix; JSON on stdout; exit 0)", () => {
-  const caps = codex.caps.approval;
-  const exp = (d, r) => `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"${d}","permissionDecisionReason":"${r}"}}`;
-  assert.deepEqual(codex.render("approval", degradeApproval({ decision: "ask", reason: "CAGIS: x" }, caps)),
-    { stdout: exp("deny", "CAGIS: x (blocked — this agent cannot prompt for approval)"), stderr: "", exitCode: 0 });
-  assert.deepEqual(codex.render("approval", degradeApproval({ decision: "deny", reason: "nope" }, caps)), { stdout: exp("deny", "nope"), stderr: "", exitCode: 0 });
-  assert.deepEqual(codex.render("approval", degradeApproval({ decision: "allow", reason: "ok", updatedInput: { command: "v" } }, caps)), { stdout: exp("allow", "ok"), stderr: "", exitCode: 0 });
-  assert.deepEqual(codex.render("prompt", { block: true, reason: "x" }), { stdout: "", stderr: "", exitCode: 0 });
+test("parse: apply_patch resolves against the payload cwd; workspace_roots is the cwd fallback", () => {
+  const ev = codex.parse("approval", fixture("pre-tool-use-apply-patch"));
+  assert.equal(ev.toolName, "MultiEdit");
+  assert.match(ev.toolInput.file_path, /^\/Users\/dev\/project\/src\/config\/new-settings\.ts\n/);
+  assert.deepEqual(ev.rawToolInput, fixture("pre-tool-use-apply-patch").tool_input);
+  const roots = codex.parse("approval", { tool_name: "apply_patch", tool_input: { command: "*** Add File: a.txt\n+x" }, workspace_roots: ["/r1"] });
+  assert.equal(roots.cwd, "/r1");
+  assert.equal(roots.toolInput.file_path, "/r1/a.txt");
 });
 
-test("codex: wirePlan mirrors today's mergeCodexHooks entry (matcher ^Bash$, timeout 30)", () => {
-  const plan = codex.wirePlan({ command: (h) => `cagis hook ${h} --agent codex` });
-  assert.deepEqual(plan.files, [{ path: "~/.codex/config.toml", kind: "toml" }, { path: "~/.codex/hooks.json", kind: "json" }]);
-  assert.deepEqual(plan.hooks, { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "cagis hook approval --agent codex", timeout: 30 }] }] });
+test("parse: UserPromptSubmit, PostToolUse (string and MCP result) and SessionStart fixtures", () => {
+  const prompt = codex.parse("prompt", fixture("user-prompt-submit"));
+  assert.equal(prompt.prompt, "Add retry logic to the HTTP client and run the tests.");
+  assert.equal(prompt.toolName, "unknown");
+  const out = codex.parse("output", fixture("post-tool-use-bash"));
+  assert.equal(out.toolResponseText, "API_URL=https://api.example.test\nLOG_LEVEL=debug\n");
+  const mcp = codex.parse("output", fixture("post-tool-use-mcp"));
+  assert.equal(mcp.toolName, "mcp__filesystem__read_file");
+  assert.match(mcp.toolResponseText, /"# Project\\nRun npm test\."/);
+  const start = codex.parse("inventory", fixture("session-start"));
+  assert.equal(start.sessionId, fixture("session-start").session_id);
+  assert.equal(start.transcriptPath, null);
+  assert.equal(start.isError, false);
 });
 
-test("codex: wire delegates to today's wireCodex (temp home) and is idempotent; detect then reports governed", () => {
-  const home = mkdtempSync(join(tmpdir(), "cagis-codex-"));
-  try {
-    const cliDir = join(home, ".cagis", "cli");
-    const first = codex.wire({ home, cliDir });
-    assert.equal(first.changed, true);
-    assert.deepEqual(first.files, [join(home, ".codex", "config.toml"), join(home, ".codex", "hooks.json")]);
-    const hooks = JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8"));
-    assert.equal(hooks.hooks.PreToolUse[0].hooks[0].command, codexHookCommand(cliDir));
-    assert.equal(codex.wire({ home, cliDir }).changed, false, "second run changes nothing");
-    const d = codex.detect({ home });
-    assert.deepEqual(d, { installed: true, governed: true, via: "hooks.json", problems: [] });
-  } finally {
-    rmSync(home, { recursive: true, force: true });
+// ---- render ----------------------------------------------------------------------------------------
+
+const denyJson = (r) => `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":${JSON.stringify(r)}}}`;
+
+test("render(approval): allow → empty stdout, exit 0 (a bare JSON allow would mark the Codex hook run Failed)", () => {
+  assert.deepEqual(codex.render("approval", degradeApproval({ decision: "allow", reason: "ok", updatedInput: { command: "real" } }, codex.caps.approval)), { stdout: "", stderr: "", exitCode: 0 });
+});
+
+test("render(approval): deny → exit 2 + non-empty reason on stderr (stdout ignored by Codex, JSON kept for other readers)", () => {
+  assert.deepEqual(codex.render("approval", { decision: "deny", reason: "CAGIS: blocked by policy (rm -rf)." }), { stdout: denyJson("CAGIS: blocked by policy (rm -rf)."), stderr: "CAGIS: blocked by policy (rm -rf).\n", exitCode: 2 });
+  const ask = codex.render("approval", degradeApproval({ decision: "ask", reason: "CAGIS: approve?" }, codex.caps.approval));
+  assert.equal(ask.exitCode, 2);
+  assert.equal(ask.stderr, `CAGIS: approve?${DENY_ONLY_SUFFIX}\n`);
+});
+
+test("render(approval): fail closed — an empty reason, an un-degraded ask, garbage → deny with a non-empty reason", () => {
+  for (const result of [{ decision: "deny", reason: "  " }, { decision: "ask", reason: "x" }, { decision: "maybe" }, null, "allow", undefined]) {
+    const r = codex.render("approval", result);
+    assert.equal(r.exitCode, 2, JSON.stringify(result));
+    assert.ok(r.stderr.trim(), "non-empty reason");
   }
 });
 
-test("codex: wire in binary mode routes through the binary", () => {
-  const home = mkdtempSync(join(tmpdir(), "cagis-codex-"));
-  try {
-    codex.wire({ home, binaryPath: "/usr/local/bin/cagis" });
-    const hooks = JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8"));
-    assert.equal(hooks.hooks.PreToolUse[0].hooks[0].command, codexHookCommand(null, "/usr/local/bin/cagis"));
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+test("render(prompt): block → {decision:block, reason} on stdout, exit 0; otherwise nothing", () => {
+  assert.deepEqual(codex.render("prompt", { block: true, reason: "CAGIS DLP blocked this prompt." }), { stdout: '{"decision":"block","reason":"CAGIS DLP blocked this prompt."}', stderr: "", exitCode: 0 });
+  assert.equal(JSON.parse(codex.render("prompt", { block: true, reason: "" }).stdout).reason.length > 0, true);
+  assert.deepEqual(codex.render("prompt", { block: false, reason: "x" }), { stdout: "", stderr: "", exitCode: 0 });
+  assert.deepEqual(codex.render("prompt", null), { stdout: "", stderr: "", exitCode: 0 });
 });
 
-test("codex detect: today's semantics — installed = ~/.codex exists; governed needs codex_hooks=true AND a CAGIS entry", () => {
-  const home = mkdtempSync(join(tmpdir(), "cagis-codex-"));
-  try {
-    assert.deepEqual(codex.detect({ home }), { installed: false, governed: false, via: null, problems: [] });
-    mkdirSync(join(home, ".codex"));
-    assert.deepEqual(codex.detect({ home }), { installed: true, governed: false, via: null, problems: [] });
-    writeFileSync(join(home, ".codex", "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ command: "CAGIS_SOURCE=codex node x hook approval" }] }] } }));
-    assert.equal(codex.detect({ home }).governed, false, "hooks feature not enabled in config.toml");
-    writeFileSync(join(home, ".codex", "config.toml"), "[features]\ncodex_hooks = true\n");
-    assert.equal(codex.detect({ home }).governed, true);
-    assert.ok(!existsSync(join(home, ".codex", "hooks.json.pre-cagis.bak")), "detect is read-only");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+test("render(output): redaction → decision:block with the redacted text as the reason (+ the notice as context)", () => {
+  const both = JSON.parse(codex.render("output", { redactedText: "token=[REDACTED:aws_key]", notice: "CAGIS DLP replaced 1 match." }).stdout);
+  assert.deepEqual(both, { decision: "block", reason: "token=[REDACTED:aws_key]", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "CAGIS DLP replaced 1 match." } });
+  assert.deepEqual(JSON.parse(codex.render("output", { redactedText: "x", notice: null }).stdout), { decision: "block", reason: "x" });
+  assert.match(JSON.parse(codex.render("output", { redactedText: "  ", notice: null }).stdout).reason, /\S/, "never an empty reason (Codex marks it invalid)");
+  assert.deepEqual(JSON.parse(codex.render("output", { redactedText: null, notice: "beware" }).stdout), { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "beware" } });
+  assert.deepEqual(codex.render("output", { redactedText: null, notice: null }), { stdout: "", stderr: "", exitCode: 0 });
+  assert.equal(codex.render("output", { redactedText: "x" }).exitCode, 0);
 });
 
-test("codex: unwire is not supported yet (slice 2) and says so", () => {
-  assert.throws(() => codex.unwire({ home: "/h" }), /not yet supported/);
+test("render: hooks Codex does not wire pass through", () => {
+  for (const h of ["usage", "inventory", "session-end", "forensic", "capture"]) assert.deepEqual(codex.render(h, { decision: "deny" }), { stdout: "", stderr: "", exitCode: 0 });
+});
+
+// ---- wirePlan + wire -------------------------------------------------------------------------------
+
+test("wirePlan: hooks.json only (config.toml is never written) with the Codex plan", () => {
+  const command = (h) => `cagis hook ${h} --agent codex`;
+  const plan = codex.wirePlan({ command });
+  assert.deepEqual(plan.files, [{ path: "~/.codex/hooks.json", kind: "json" }]);
+  assert.deepEqual(plan.hooks, codexHookPlan(command));
+  assert.equal(plan.hooks.PreToolUse[0].matcher, CODEX_MATCHERS.approval);
+});
+
+test("wire: temp home → hooks.json with absolute-runtime commands; idempotent; default cliDir is ~/.cagis/cli", () => withHome((home) => {
+  installCodex(home);
+  const r = codex.wire({ home, env: NO_PATH, platform: "linux" });
+  assert.equal(r.changed, true);
+  assert.deepEqual(r.files, [join(home, ".codex", "hooks.json")]);
+  assert.equal(r.command, codexCommand("approval", { cliDir: join(home, ".cagis", "cli"), platform: "linux" }));
+  assert.ok(r.command.startsWith(`'${process.execPath}' `));
+  assert.equal(r.needsTrust, true);
+  assert.equal(codex.wire({ home, env: NO_PATH, platform: "linux" }).changed, false);
+  assert.equal(codex.wire({ home, env: NO_PATH, platform: "linux", binaryPath: "/usr/local/bin/cagis" }).command, "'/usr/local/bin/cagis' hook approval --agent codex");
+}));
+
+test("wire: refuses an absent Codex without creating anything", () => withHome((home) => {
+  assert.throws(() => codex.wire({ home, env: NO_PATH, platform: "linux" }), (e) => e.code === "CAGIS_AGENT_NOT_INSTALLED");
+  assert.deepEqual(readdirSync(home), []);
+}));
+
+test("unwire is not supported yet and says how to do it by hand", () => {
+  assert.throws(() => codex.unwire({ home: "/h" }), /not yet supported.*hooks\.json/);
+});
+
+// ---- detect ----------------------------------------------------------------------------------------
+
+test("detect: installed needs the binary on PATH or Codex's own config/auth file — not just a ~/.codex directory", () => withHome((home, managed) => {
+  assert.deepEqual(det(home, managed), { installed: false, governed: false, via: null, needsTrust: false, problems: [] });
+  mkdirSync(join(home, ".codex"));
+  assert.equal(det(home, managed).installed, false);
+  writeFileSync(join(home, ".codex", "auth.json"), "{}");
+  assert.equal(det(home, managed).installed, true);
+  rmSync(join(home, ".codex"), { recursive: true });
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "codex"), "#!/bin/sh\n");
+  chmodSync(join(bin, "codex"), 0o755);
+  assert.equal(det(home, managed, { env: { PATH: bin } }).installed, true);
+}));
+
+test("detect: installed but not wired → not governed, says what to run", () => withHome((home, managed) => {
+  installCodex(home);
+  const d = det(home, managed);
+  assert.deepEqual([d.installed, d.governed, d.via, d.needsTrust], [true, false, null, false]);
+  assert.match(d.problems.join("\n"), /no CAGIS gate .*cagis install --codex/);
+}));
+
+test("detect: freshly wired → 'wired — needs trust in Codex (/hooks)', NOT governed (Codex will not run it yet)", () => withHome((home, managed) => {
+  installCodex(home);
+  codex.wire({ home, env: NO_PATH, platform: "linux" });
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.equal(d.needsTrust, true);
+  assert.equal(d.via, "hooks.json");
+  assert.match(d.problems[0], /wired — needs trust in Codex \(\/hooks\)/);
+}));
+
+test("detect: trusted → governed via hooks.json with no problems; disabled in /hooks → not governed", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(hp, JSON.stringify({ hooks: PLAN }));
+  writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
+  assert.deepEqual(det(home, managed), { installed: true, governed: true, via: "hooks.json", needsTrust: false, problems: [] });
+  writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"\nenabled = false']]));
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /disabled in Codex \(\/hooks\)/);
+}));
+
+test("detect: a trust hash CAGIS made stale by re-wiring → needs RE-trust (Codex shows the hook as modified)", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [OLD_GROUP] } }));
+  writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "sha256:old"']]));
+  assert.equal(det(home, managed).governed, true, "the old (Bash-only) wiring was trusted");
+  codex.wire({ home, env: NO_PATH, platform: "linux", cliDir: CLI, nodePath: "/usr/bin/node" });
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.equal(d.needsTrust, true);
+  assert.match(d.problems[0], /needs re-trust in Codex \(\/hooks\)/);
+  // Once the user re-trusts (Codex stores the new hash), it is governed again.
+  writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp).replace('"a"', '"sha256:new"'));
+  assert.equal(det(home, managed).governed, true);
+}));
+
+test("detect: the old CAGIS_SOURCE=codex ^Bash$ wiring is governed but flagged (old form, edits and MCP not gated)", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [OLD_GROUP] } }));
+  writeFileSync(join(home, ".codex", "config.toml"), "[features]\ncodex_hooks = true\n" + trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"']]));
+  const d = det(home, managed);
+  assert.equal(d.governed, true);
+  const p = d.problems.join("\n");
+  assert.match(p, /old CAGIS wiring/);
+  assert.match(p, /apply_patch .*not gated/);
+  assert.match(p, /MCP .*not gated/);
+}));
+
+test("detect: hooks turned off in config.toml → not governed, the setting is named", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(hp, JSON.stringify({ hooks: PLAN }));
+  writeFileSync(join(home, ".codex", "config.toml"), "[features]\nhooks = false\n" + ALL_TRUSTED(hp));
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /hooks are turned off .*\[features\] hooks = false/);
+}));
+
+test("detect: a hooks.json Codex ignores (stray key, invalid JSON, rejected handler) is never 'governed'", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
+  writeFileSync(hp, JSON.stringify({ _comment: "x", hooks: PLAN }));
+  let d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /_comment.*Codex ignores the whole file/);
+  writeFileSync(hp, "{ nope");
+  d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /not valid JSON/);
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [...PLAN.PreToolUse, { hooks: [{ command: "x" }] }] } }));
+  d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /rejected by Codex/);
+}));
+
+test("detect: an async gate or one whose matcher misses Bash does not govern", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: cmd("approval"), async: true }] }] } }));
+  assert.equal(det(home, managed).governed, false);
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^apply_patch$", hooks: [{ type: "command", command: cmd("approval") }] }] } }));
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /does not cover Bash/);
+}));
+
+test("detect: a trusted CAGIS gate in config.toml [hooks] governs (trust keyed by config.toml)", () => withHome((home, managed) => {
+  installCodex(home);
+  const cp = join(home, ".codex", "config.toml");
+  const toml = [
+    "[[hooks.PreToolUse]]", `matcher = '${CODEX_MATCHERS.approval}'`,
+    "[[hooks.PreToolUse.hooks]]", 'type = "command"', `command = "${cmd("approval")}"`,
+    `[hooks.state."${codexHookKey(cp, "PreToolUse", 0, 0)}"]`, 'trusted_hash = "t"',
+  ].join("\n");
+  writeFileSync(cp, toml);
+  const d = det(home, managed);
+  assert.equal(d.governed, true);
+  assert.equal(d.via, "config.toml [hooks]");
+}));
+
+test("detect: managed hooks (/etc/codex/hooks.json or requirements.toml [hooks]) govern without a trust review", () => withHome((home, managed) => {
+  installCodex(home);
+  mkdirSync(managed, { recursive: true });
+  writeFileSync(join(managed, "hooks.json"), JSON.stringify({ hooks: PLAN }));
+  let d = det(home, managed);
+  assert.deepEqual([d.governed, d.needsTrust, d.via], [true, false, `managed hooks.json (${join(managed, "hooks.json")})`]);
+  rmSync(join(managed, "hooks.json"));
+  writeFileSync(join(managed, "requirements.toml"), ["[[hooks.PreToolUse]]", 'matcher = "*"', "[[hooks.PreToolUse.hooks]]", 'type = "command"', `command = "${cmd("approval")}"`].join("\n"));
+  d = det(home, managed);
+  assert.deepEqual([d.governed, d.via], [true, `requirements.toml [hooks] (${join(managed, "requirements.toml")})`]);
+}));
+
+test("detect: requirements.toml can force hooks off or allow only managed hooks — user wiring then does not count", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(hp, JSON.stringify({ hooks: PLAN }));
+  writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
+  mkdirSync(managed, { recursive: true });
+  writeFileSync(join(managed, "requirements.toml"), "allow_managed_hooks_only = true\n");
+  let d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /allow_managed_hooks_only/);
+  writeFileSync(join(managed, "requirements.toml"), "[features]\nhooks = false\n");
+  d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /turned off .*requirements\.toml/);
+}));
+
+test("detect: trust state keyed by the REAL path of CODEX_HOME (Codex canonicalizes it) is found", () => withHome((home, managed) => {
+  const real = join(home, "real-codex");
+  mkdirSync(real);
+  symlinkSync(real, join(home, "link-codex"));
+  const env = { PATH: "", CODEX_HOME: join(home, "link-codex") };
+  writeFileSync(join(real, "hooks.json"), JSON.stringify({ hooks: PLAN }));
+  writeFileSync(join(real, "config.toml"), ALL_TRUSTED(realpathSync(join(real, "hooks.json"))));
+  assert.notEqual(realpathSync(join(home, "link-codex", "hooks.json")), join(home, "link-codex", "hooks.json"));
+  const d = det(home, managed, { env });
+  assert.equal(d.governed, true, JSON.stringify(d));
+}));
+
+test("detect is read-only and never throws on a hostile filesystem", () => withHome((home, managed) => {
+  installCodex(home);
+  codex.wire({ home, env: NO_PATH, platform: "linux" });
+  const before = readFileSync(join(home, ".codex", "hooks.json"), "utf8");
+  det(home, managed);
+  assert.equal(readFileSync(join(home, ".codex", "hooks.json"), "utf8"), before);
+  assert.equal(existsSync(join(home, ".codex", "hooks.json.pre-cagis.bak")), false);
+  const boom = () => { throw new Error("EIO"); };
+  const d = codex.detect({ home, env: NO_PATH, platform: "linux", managedDir: managed, readText: boom, exists: boom });
+  assert.equal(d.installed, false);
+  const d2 = codex.detect({ home, env: NO_PATH, platform: "linux", managedDir: managed, readText: boom });
+  assert.equal(d2.installed, true);
+  assert.equal(d2.governed, false);
+}));
+
+test("detect: defaults (no args) use the real home + platform and still return the contract shape", () => {
+  const d = codex.detect({ home: "/nonexistent-cagis-home", env: NO_PATH });
+  assert.deepEqual(Object.keys(d).sort(), ["governed", "installed", "needsTrust", "problems", "via"]);
+});
+
+test("detect: the managed folder defaults to /etc/codex, or %ProgramData%\\OpenAI\\Codex on Windows", () => {
+  const seen = (platform, env) => {
+    const reads = [];
+    codex.detect({ home: platform === "win32" ? "C:\\Users\\u" : "/home/u", env: { PATH: "", ...env }, platform, exists: () => true, readText: (p) => { reads.push(p); return ""; } });
+    return reads;
+  };
+  assert.ok(seen("linux", {}).includes("/etc/codex/requirements.toml"));
+  assert.ok(seen("linux", {}).includes("/etc/codex/hooks.json"));
+  assert.ok(seen("win32", { ProgramData: "D:\\PD" }).includes("D:\\PD\\OpenAI\\Codex\\hooks.json"));
+  assert.ok(seen("win32", {}).includes("C:\\ProgramData\\OpenAI\\Codex\\requirements.toml"));
+});
+
+// ---- the shipped docs (plugin/adapters/codex) ---------------------------------------------------------
+
+const DOCS = join(dirname(fileURLToPath(import.meta.url)), "..", "adapters", "codex");
+
+test("docs: the example hooks.json is a file Codex accepts and is exactly what `cagis install --codex` writes", () => {
+  const example = JSON.parse(readFileSync(join(DOCS, "hooks.json"), "utf8"));
+  assert.deepEqual(Object.keys(example), ["hooks"], "no _comment or other top-level key (Codex would ignore the whole file)");
+  assert.deepEqual(codexHooksFileProblems(example), { fatal: [], unknownKeys: [] });
+  const expected = codexHookPlan((h) => codexCommand(h, { cliDir: "/Users/you/.cagis/cli", nodePath: "/path/to/node", platform: "darwin" }));
+  assert.deepEqual(example.hooks, expected);
+  assert.doesNotMatch(JSON.stringify(example), /CAGIS_SOURCE|\$HOME/);
+});
+
+test("docs: the README states today's behaviour, not the old wiring", () => {
+  const md = readFileSync(join(DOCS, "README.md"), "utf8");
+  for (const stale of [/codex_hooks\s*=\s*true/, /v0\.117/, /\^Bash\$/, /shell \(Bash\) only/, /CAGIS_SOURCE=codex node/]) assert.doesNotMatch(md, stale, String(stale));
+  for (const fact of [/recorded as source codex/, /\/hooks/, /apply_patch/, /mcp__/, /0\.124/, /0\.173/, /onFailure/, /requirements\.toml/, /\/etc\/codex\/hooks\.json/, /write_stdin/, /cagis install --codex/, /cagis agents/]) assert.match(md, fact, String(fact));
+  for (const limit of codex.docs.limits) assert.ok(limit.length > 0);
 });

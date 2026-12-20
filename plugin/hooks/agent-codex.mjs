@@ -1,49 +1,248 @@
-// agent-codex.mjs — the OpenAI Codex adapter, reproducing TODAY's behaviour (DESIGN §3 lands in slice 2).
-// Codex sends Claude-shaped hook payloads (session_id, cwd, tool_name, tool_input{command}) and honours only
-// a deny from this gate: ask degrades to deny and updatedInput is never sent. Output is the same PreToolUse
-// JSON the gate has always printed. Wiring delegates to codex-wire.mjs. Pure module: nothing runs at import.
+// agent-codex.mjs — the OpenAI Codex adapter (DESIGN §3). Behaviour checked against the openai/codex source
+// at rust-v0.179.0; the config-file rules (feature flag, hooks.json shape, matcher semantics, trust state)
+// live in codex-wire.mjs.
+//
+//   toCanonical  shell tools (Codex reports them to hooks as `Bash`; exec_command/shell kept defensively) →
+//                Bash {command}; apply_patch → MultiEdit, one edit per file section with the raw section text
+//                in new_string (so DLP scans the patch) and every affected path (moves included) on its own
+//                line of file_path, resolved against cwd; mcp__* passes through (JSON-string args parsed);
+//                anything else keeps its raw name and input (the gate then scans the whole input).
+//   render       approval: allow → empty stdout (a bare JSON allow marks Codex's hook run Failed); deny → exit 2
+//                with the reason on stderr (Codex ignores stdout on exit 2, so shell-profile noise cannot turn a
+//                deny into "no decision"), the JSON deny kept on stdout for other readers. prompt: block →
+//                {"decision":"block","reason"}. output: redaction → {"decision":"block","reason":<redacted
+//                text>} — Codex hands the model the reason INSTEAD of the tool result.
+//   wire         ~/.codex/hooks.json only (never config.toml): PreToolUse gate, UserPromptSubmit, PostToolUse.
+//   detect       installed = codex on PATH or its config/auth file; governed = a CAGIS PreToolUse gate covering
+//                Bash that Codex will actually run (hooks on, valid file, trusted — or managed).
+// Pure module: nothing runs at import time; never imports agent-registry.mjs (it imports this).
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { claudeShapedEvent, claudeStyleApproval, passThrough, parseJsonSafe, readTextSafe } from "./adapter-kit.mjs";
-import { wireCodex, codexHooksEnabledInToml } from "./codex-wire.mjs";
+import { join, win32, posix } from "node:path";
+import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject } from "./adapter-kit.mjs";
+import { parseToml } from "./toml-lite.mjs";
+import {
+  codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
+  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex,
+} from "./codex-wire.mjs";
 
 const ID = "codex";
+const DEFAULT_DENY = "CAGIS: blocked by policy.";
+const DEFAULT_PROMPT_BLOCK = "CAGIS blocked this prompt.";
+const WITHHELD = "[CAGIS DLP: tool output withheld]";
 
-function toCanonical(rawName, rawInput) {
-  return { toolName: rawName ? String(rawName) : "unknown", toolInput: rawInput || {} };
+const str = (v) => (typeof v === "string" ? v : "");
+const safeJson = (v) => { try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
+
+// ---- canonical tools -------------------------------------------------------------------------------
+
+const SHELL_TOOLS = new Set(["Bash", "exec_command", "shell", "shell_command", "local_shell", "unified_exec"]);
+
+function shellCommand(input) {
+  if (typeof input === "string") return input;
+  if (input === undefined || input === null) return "";
+  if (!isPlainObject(input)) return safeJson(input);
+  const c = input.command ?? input.cmd;
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map(String).join(" ");
+  return safeJson(input); // no recognisable command: keep every byte visible to the rules and DLP
 }
+
+function patchText(input) {
+  if (typeof input === "string") return input;
+  if (isPlainObject(input)) for (const k of ["command", "patch", "input"]) if (typeof input[k] === "string") return input[k];
+  return input === undefined || input === null ? "" : safeJson(input);
+}
+
+// apply_patch's freeform grammar: *** Begin Patch / *** Add File: p / *** Update File: p [*** Move to: q] /
+// *** Delete File: p / *** End Patch. One section per file header; a Move belongs to its Update.
+const FILE_HEADER = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$/;
+function splitPatch(text) {
+  const sections = [];
+  let cur = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\*\*\* (Begin|End) Patch\s*$/.test(line)) { if (line.includes("End")) cur = null; continue; }
+    const m = line.match(FILE_HEADER);
+    if (m && m[1] !== "Move to") { cur = { paths: [m[2]], lines: [line] }; sections.push(cur); continue; }
+    if (!cur) continue;
+    if (m) cur.paths.push(m[2]);
+    cur.lines.push(line);
+  }
+  for (const s of sections) while (s.lines.length > 1 && s.lines[s.lines.length - 1] === "") s.lines.pop();
+  return sections;
+}
+
+function resolvePath(p, cwd) {
+  if (!cwd) return p;
+  const api = /^[A-Za-z]:[\\/]|^\\\\/.test(cwd) ? win32 : posix;
+  return api.resolve(cwd, p);
+}
+
+function patchToMultiEdit(input, cwd) {
+  const text = patchText(input);
+  const sections = splitPatch(text);
+  if (!sections.length) return { file_path: "", edits: [{ old_string: "", new_string: text }] };
+  const paths = [...new Set(sections.flatMap((s) => s.paths.map((p) => resolvePath(p, cwd))))];
+  return { file_path: paths.join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) };
+}
+
+function mcpInput(input) {
+  if (input === undefined || input === null) return {};
+  if (typeof input !== "string") return input;
+  const v = parseJsonSafe(input, undefined);
+  return isPlainObject(v) ? v : { input };
+}
+
+// `cwd` (optional) anchors apply_patch's relative paths, so path rules see /repo/.env, not .env.
+function toCanonical(rawName, rawInput, cwd = null) {
+  const name = typeof rawName === "string" && rawName ? rawName : rawName === undefined || rawName === null || rawName === "" ? "unknown" : String(rawName);
+  if (SHELL_TOOLS.has(name)) return { toolName: "Bash", toolInput: { command: shellCommand(rawInput) } };
+  if (name === "apply_patch") return { toolName: "MultiEdit", toolInput: patchToMultiEdit(rawInput, cwd) };
+  if (name.startsWith("mcp__")) return { toolName: name, toolInput: mcpInput(rawInput) };
+  return { toolName: name, toolInput: rawInput ?? {} };
+}
+
+function parse(hook, payload) {
+  const p = isPlainObject(payload) ? payload : {};
+  const roots = Array.isArray(p.workspace_roots) ? p.workspace_roots : [];
+  const cwd = str(p.cwd) || str(roots[0]) || null;
+  return claudeShapedEvent(ID, hook, payload, (n, i) => toCanonical(n, i, cwd));
+}
+
+// ---- render ----------------------------------------------------------------------------------------
+
+const json = (o) => ({ stdout: JSON.stringify(o), stderr: "", exitCode: 0 });
 
 function render(hook, result) {
-  if (hook === "approval") return claudeStyleApproval(result || {});
-  return passThrough(); // only the approval gate is wired for Codex today
+  const r = isPlainObject(result) ? result : {};
+  if (hook === "approval") {
+    if (r.decision === "allow") return passThrough();
+    return dualFormDeny(str(r.reason).trim() || DEFAULT_DENY); // anything that is not an allow is a deny (fail closed)
+  }
+  if (hook === "prompt") {
+    return r.block === true ? json({ decision: "block", reason: str(r.reason).trim() || DEFAULT_PROMPT_BLOCK }) : passThrough();
+  }
+  if (hook === "output") {
+    const notice = str(r.notice).trim();
+    const context = notice ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: notice } } : {};
+    if (typeof r.redactedText === "string") return json({ decision: "block", reason: r.redactedText.trim() ? r.redactedText : WITHHELD, ...context });
+    return notice ? json(context) : passThrough();
+  }
+  return passThrough();
 }
 
-// The entry codex-wire.mjs merges into ~/.codex/hooks.json today.
+// ---- wiring ----------------------------------------------------------------------------------------
+
 function wirePlan({ command }) {
-  return {
-    files: [{ path: "~/.codex/config.toml", kind: "toml" }, { path: "~/.codex/hooks.json", kind: "json" }],
-    hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: command("approval"), timeout: 30 }] }] },
-  };
+  return { files: [{ path: "~/.codex/hooks.json", kind: "json" }], hooks: codexHookPlan(command) };
 }
 
-// Today's wiring (codex-wire.mjs builds its own `CAGIS_SOURCE=codex …` command). Throws on an unfixable
-// config (e.g. [[features]] or an invalid hooks.json) before writing either file.
-function wire({ home = homedir(), cliDir, binaryPath = null } = {}) {
-  const r = wireCodex({ home, cliDir: cliDir || join(home, ".cagis", "cli"), binaryPath });
-  return { files: [r.cfgPath, r.hooksPath], changed: r.changedConfig || r.changedHooks, command: r.command };
+function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, platform = process.platform, nodePath = process.execPath, exists } = {}) {
+  return wireCodex({ home, env, platform, cliDir: cliDir || join(home, ".cagis", "cli"), binaryPath, nodePath, ...(exists ? { exists } : {}) });
 }
 
-// Today's `cagis agents` semantics: installed = ~/.codex exists; governed = codex_hooks enabled under
-// [features] AND hooks.json references the CAGIS gate.
-function detect({ home = homedir(), readText = readTextSafe, exists = existsSync } = {}) {
-  const installed = Boolean(exists(join(home, ".codex")));
-  const hooks = parseJsonSafe(readText(join(home, ".codex", "hooks.json")), {});
-  const enabled = codexHooksEnabledInToml(readText(join(home, ".codex", "config.toml")));
-  const viaHooks = /cagis|CAGIS_SOURCE=codex|claude-approval-hook/i.test(JSON.stringify(hooks));
-  const governed = installed && enabled && viaHooks;
-  return { installed, governed, via: governed ? "hooks.json" : null, problems: [] };
+// ---- detect ----------------------------------------------------------------------------------------
+
+const APPROVAL_CMD = /\bhook\s+approval\b|claude-approval-hook-v2\.mjs/;
+const isGate = (h) => isCagisHandler(h) && APPROVAL_CMD.test(`${str(h.command)} ${str(h.commandWindows)}`);
+const SAMPLE_MCP = "mcp__server__tool";
+
+function defaultManagedDir(platform, env) {
+  return platform === "win32" ? win32.join(str(env?.ProgramData) || "C:\\ProgramData", "OpenAI", "Codex") : "/etc/codex";
+}
+
+// The CAGIS approval gates in one source's PreToolUse groups → { gate (the one that governs Bash) | null, problems }.
+function gateIn(events, label) {
+  const groups = isPlainObject(events) && Array.isArray(events.PreToolUse) ? events.PreToolUse : [];
+  const gates = [];
+  groups.forEach((group, g) => {
+    const handlers = isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : [];
+    handlers.forEach((handler, h) => { if (isGate(handler)) gates.push({ group, handler, g, h }); });
+  });
+  const sync = gates.filter((x) => x.handler.async !== true);
+  const gate = sync.find((x) => codexMatcherCovers(x.group.matcher, "Bash")) || null;
+  const problems = [];
+  if (!gate) {
+    if (gates.length && !sync.length) problems.push(`${label}: the CAGIS gate is async — Codex cannot block with it; re-run \`cagis install --codex\``);
+    else if (gates.length) problems.push(`${label}: the CAGIS gate does not cover Bash (matcher ${JSON.stringify(sync[0].group.matcher ?? "")}); re-run \`cagis install --codex\``);
+    return { gate, problems };
+  }
+  const covers = (name) => sync.some((x) => codexMatcherCovers(x.group.matcher, name));
+  if (!covers("apply_patch")) problems.push(`${label}: apply_patch (file edits) is not gated — re-run \`cagis install --codex\``);
+  if (!covers(SAMPLE_MCP)) problems.push(`${label}: MCP tools are not gated — re-run \`cagis install --codex\``);
+  const command = `${str(gate.handler.command)} ${str(gate.handler.commandWindows)}`;
+  if (/CAGIS_SOURCE=|claude-approval-hook-v2\.mjs/.test(command) || !/--agent[\s=]codex\b/.test(command)) {
+    problems.push(`${label}: old CAGIS wiring (CAGIS_SOURCE=codex) — re-run \`cagis install --codex\` to update it`);
+  }
+  return { gate, problems };
+}
+
+// A hooks.json Codex would ignore (invalid JSON, a stray top-level key, a handler it cannot deserialize)
+// contributes nothing — however CAGIS-looking its contents are.
+function jsonSource(text, path) {
+  if (!text.trim()) return { events: null, problems: [] };
+  const obj = parseJsonSafe(text, undefined);
+  if (obj === undefined) return { events: null, problems: [`${path} is not valid JSON — Codex ignores it; fix it, then re-run \`cagis install --codex\``] };
+  const { fatal, unknownKeys } = codexHooksFileProblems(obj);
+  if (fatal.length) return { events: null, problems: [`${path} would be rejected by Codex (${fatal[0]}) — fix it, then re-run \`cagis install --codex\``] };
+  if (unknownKeys.length) return { events: null, problems: [`${path} has top-level key(s) ${unknownKeys.join(", ")} — Codex ignores the whole file; re-run \`cagis install --codex\``] };
+  return { events: obj.hooks, problems: [] };
+}
+
+function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, env = process.env, platform = process.platform, managedDir } = {}) {
+  const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
+  if (!codexInstalled({ home, env, platform, exists }).installed) return { installed: false, governed: false, via: null, needsTrust: false, problems: [] };
+  const paths = codexPaths({ home, env, platform });
+  const pj = platform === "win32" ? win32.join : posix.join;
+  const mdir = managedDir ?? defaultManagedDir(platform, env);
+  const problems = [];
+
+  // Managed policy (requirements.toml) can force hooks off or ignore every non-managed hook.
+  const reqPath = pj(mdir, "requirements.toml");
+  const req = parseToml(read(reqPath)).value;
+  const reqFeatures = isPlainObject(req.features) ? req.features : {};
+  const offByReq = ["hooks", "codex_hooks"].filter((k) => reqFeatures[k] === false).map((k) => `[features] ${k} = false`);
+  const managedOnly = req.allow_managed_hooks_only === true;
+  const configText = read(paths.config);
+  const feature = codexHooksFeature(configText);
+  const config = parseToml(configText).value;
+  const states = codexHookStates(configText);
+  const stale = readStaleTrust(home, read);
+
+  const managedJson = pj(mdir, "hooks.json");
+  const sources = [
+    { label: `managed hooks.json (${managedJson})`, managed: true, ...jsonSource(read(managedJson), managedJson) },
+    { label: `requirements.toml [hooks] (${reqPath})`, managed: true, events: isPlainObject(req.hooks) ? req.hooks : null, problems: [] },
+    { label: "hooks.json", managed: false, keySource: paths.hooks, ...jsonSource(read(paths.hooks), paths.hooks) },
+    { label: "config.toml [hooks]", managed: false, keySource: paths.config, events: isPlainObject(config.hooks) ? config.hooks : null, problems: [] },
+  ];
+
+  let governing = null;
+  let wired = null;
+  let needsTrust = false;
+  for (const s of sources) {
+    problems.push(...s.problems);
+    if (!s.events) continue;
+    const { gate, problems: notes } = gateIn(s.events, s.label);
+    if (!gate) { problems.push(...notes); continue; }
+    wired = wired || s;
+    if (s.managed) { if (!governing) governing = s; problems.push(...notes); continue; }
+    if (managedOnly) { problems.push(`${s.label}: ${reqPath} sets allow_managed_hooks_only = true — Codex ignores user hooks; deploy the CAGIS hooks in ${managedJson}`); continue; }
+    const { key, state } = findHookState(states, s.keySource, "PreToolUse", gate.g, gate.h);
+    const hash = state && typeof state.trusted_hash === "string" ? state.trusted_hash : null;
+    if (state && state.enabled === false) problems.push(`${s.label}: the CAGIS gate is disabled in Codex (/hooks) — enable it there`);
+    else if (!hash) { needsTrust = true; problems.push(`${s.label}: wired — needs trust in Codex (/hooks): open Codex, run /hooks and trust the CAGIS hooks`); }
+    else if (stale[key] === hash) { needsTrust = true; problems.push(`${s.label}: wired — needs re-trust in Codex (/hooks): CAGIS updated its hook after you trusted it`); }
+    else if (!governing) governing = s;
+    problems.push(...notes);
+  }
+  if (!wired && !problems.length) problems.push(`no CAGIS gate in ${paths.hooks} — run \`cagis install --codex\``);
+  if (offByReq.length) problems.push(`Codex hooks are turned off by ${reqPath} (${offByReq.join(", ")})`);
+  if (!feature.enabled) problems.push(`Codex hooks are turned off in ${paths.config} (${feature.disabledBy.join(", ")}) — CAGIS leaves that setting to you`);
+  const enabled = feature.enabled && !offByReq.length;
+  const governed = Boolean(enabled && governing);
+  return { installed: true, governed, via: (governing || wired)?.label ?? null, needsTrust: !governed && needsTrust, problems };
 }
 
 export default Object.freeze({
@@ -51,21 +250,29 @@ export default Object.freeze({
   label: "Codex",
   status: "stable",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // deny-only harness
-    prompt: null,
-    output: null,
+    approval: Object.freeze({ ask: false, updatedInput: false }), // Codex hooks cannot prompt; ask is enforced as deny
+    prompt: Object.freeze({ block: true }),
+    output: Object.freeze({ rewrite: true, via: "block" }), // the model gets the redacted text instead of the result
   }),
   toCanonical,
-  parse: (hook, payload) => claudeShapedEvent(ID, hook, payload, toCanonical),
+  parse,
   render,
   wirePlan,
   wire,
-  unwire: () => { throw new Error("cagis: unwiring Codex is not yet supported — remove the CAGIS entry from ~/.codex/hooks.json by hand."); },
+  unwire: () => { throw new Error("cagis: unwiring Codex is not yet supported — remove the CAGIS entries (commands containing `--agent codex`) from ~/.codex/hooks.json by hand."); },
   detect,
   docs: Object.freeze({
-    coverage: "PreToolUse gate on Bash (deny-only: an approval CAGIS cannot prompt for is blocked).",
-    limits: Object.freeze(["ask is enforced as deny", "detokenized input cannot be re-injected", "only the Bash tool is gated today"]),
-    minVersion: "0.117",
-    capture: "",
+    coverage: "PreToolUse gate on shell commands (Bash / exec_command), apply_patch file edits and MCP tools (deny-only); prompt DLP (UserPromptSubmit); tool-output DLP on shell and MCP results (PostToolUse — the model receives the redacted text instead of the result).",
+    limits: Object.freeze([
+      "ask is enforced as deny (Codex hooks cannot prompt for approval)",
+      "detokenized input is never re-injected (no updatedInput)",
+      "user hooks run only after a one-time trust review in Codex (/hooks), and again after CAGIS changes them; managed hooks (/etc/codex) need none",
+      "not gated: write_stdin to a running exec session, view_image, hosted web search, and other non-shell built-ins",
+      "a multi-file apply_patch is ONE MultiEdit whose file_path lists every path on its own line — an anchored (^…$) path rule only sees the first/last path",
+      "onFailure:block (a crashed or timed-out gate blocks the tool) needs Codex 0.173+; older Codex runs the tool",
+      "SessionStart is not wired: capability / DLP-policy caches refresh only when Claude Code starts a session or on `cagis sync`",
+    ]),
+    minVersion: "0.124",
+    capture: 'Add to ~/.codex/hooks.json, then trust it in /hooks: {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"cagis hook capture --agent codex --event PreToolUse"}]}]}}',
   }),
 });

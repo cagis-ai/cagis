@@ -27,7 +27,7 @@ CISO can attribute activity per agent across the fleet.
 
 - **Claude Code** — `plugin/hooks/claude-approval-hook-v2.mjs` (PreToolUse hook). `describe()` maps
   each tool's input to `subject`/`summary`/`risk`; `scanText` produces `dlp[]`.
-- **Codex** — same hook via `plugin/adapters/codex/` with `CAGIS_SOURCE=codex` (deny-only mode).
+- **Codex** — same gate via `plugin/hooks/agent-codex.mjs` (`hook approval --agent codex`, deny-only); maps shell → `Bash`, `apply_patch` → `MultiEdit`, MCP as-is. See `plugin/adapters/codex/`.
 - **Retroactive** — `plugin/hooks/cagis-scan.mjs` reconstructs the same request shape from on-disk
   transcripts for a read-only backfill.
 

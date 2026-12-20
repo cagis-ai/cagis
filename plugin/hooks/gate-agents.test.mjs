@@ -1,6 +1,6 @@
 // The approval gate end-to-end through cagis-bin (`hook approval [--agent <id>]`), per agent, with a
 // throwaway HOME and loopback policy servers. Pins: Claude Code output unchanged byte-for-byte; Codex
-// deny-only (ask → deny); an unknown/planned explicit agent DENIES in the dual form (JSON + exit 2) without a
+// deny-only (ask → deny, rendered as exit 2 + stderr; allow = empty stdout); an unknown/planned explicit agent DENIES in the dual form (JSON + exit 2) without a
 // policy call; garbage stdin; the source sent to the server; and the fail-closed paths of the gate.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -111,13 +111,51 @@ test("a canonical MultiEdit is DLP-scanned across all its edits; only detector m
 
 // ---- Codex: deny-only ------------------------------------------------------------------------------
 
-test("codex (legacy CAGIS_SOURCE=codex wiring and --agent codex): ask → deny with today's suffix; allow/deny pass", async () => {
+// Codex (rust-v0.179.0): a bare JSON allow marks the hook run Failed, so allow is EMPTY stdout; a deny is
+// exit 2 + the reason on stderr (Codex ignores stdout on exit 2), with the JSON deny still on stdout.
+const codexDeny = (reason) => ({ code: 2, stdout: json("deny", reason), stderr: reason + "\n" });
+
+test("codex (legacy CAGIS_SOURCE=codex wiring and --agent codex): ask → deny (exit 2 + stderr); allow → empty stdout", async () => {
   for (const how of [{ env: { CAGIS_SOURCE: "codex" } }, { args: ["--agent", "codex"] }]) {
     const ask = await runGate({ ...how, policyUrl: ASK.url });
-    assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, { code: 0, stdout: json("deny", "server: ask" + SUFFIX), stderr: "" });
-    assert.equal((await runGate({ ...how, policyUrl: DENY.url })).stdout, json("deny", "server: deny"));
-    assert.equal((await runGate({ ...how, policyUrl: ALLOW.url })).stdout, json("allow", "server: allow"));
+    assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, codexDeny("server: ask" + SUFFIX));
+    const deny = await runGate({ ...how, policyUrl: DENY.url });
+    assert.deepEqual({ code: deny.code, stdout: deny.stdout, stderr: deny.stderr }, codexDeny("server: deny"));
+    const allow = await runGate({ ...how, policyUrl: ALLOW.url });
+    assert.deepEqual({ code: allow.code, stdout: allow.stdout, stderr: allow.stderr }, { code: 0, stdout: "", stderr: "" });
   }
+});
+
+const codexFixture = (name) => JSON.parse(readFileSync(join(HERE, "fixtures", "agents", "codex", `${name}.json`), "utf8"));
+
+test("codex apply_patch reaches the policy server as a canonical MultiEdit over every affected (resolved) path", async () => {
+  const before = ALLOW.seen.length;
+  const r = await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify(codexFixture("pre-tool-use-apply-patch")), policyUrl: ALLOW.url });
+  assert.equal(r.code, 0);
+  const body = ALLOW.seen[before];
+  assert.equal(body.source, "codex");
+  assert.equal(body.toolName, "MultiEdit");
+  assert.equal(body.risk, "medium");
+  assert.equal(body.subject, "/Users/dev/project/src/config/new-settings.ts\n/Users/dev/project/src/app.ts\n/Users/dev/project/src/main.ts\n/Users/dev/project/old/legacy.js");
+});
+
+test("codex apply_patch text is DLP-scanned: a secret inside the patch is reported (metadata only)", async () => {
+  const key = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
+  const payload = { ...codexFixture("pre-tool-use-apply-patch"), tool_input: { command: `*** Begin Patch\n*** Add File: .env\n+AWS_ACCESS_KEY_ID=${key}\n*** End Patch\n` } };
+  const before = ALLOW.seen.length;
+  await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify(payload), policyUrl: ALLOW.url });
+  const body = ALLOW.seen[before];
+  assert.equal(body.subject, "/Users/dev/project/.env");
+  assert.ok(Array.isArray(body.dlp) && body.dlp.some((h) => h.category === "secret"), JSON.stringify(body.dlp));
+  assert.doesNotMatch(JSON.stringify(body), new RegExp(key));
+});
+
+test("codex MCP and shell payloads keep their canonical names (mcp__… passes through; Bash stays Bash)", async () => {
+  const before = ALLOW.seen.length;
+  await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify(codexFixture("pre-tool-use-mcp")), policyUrl: ALLOW.url });
+  await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify(codexFixture("pre-tool-use-bash")), policyUrl: ALLOW.url });
+  assert.equal(ALLOW.seen[before].toolName, "mcp__filesystem__write_file");
+  assert.deepEqual([ALLOW.seen[before + 1].toolName, ALLOW.seen[before + 1].subject], ["Bash", "git status --short && npm test"]);
 });
 
 test("codex: the policy call carries source 'codex' (from --agent and from CAGIS_SOURCE)", async () => {
@@ -179,7 +217,7 @@ test("garbage stdin: Claude Code asks (today's bytes); Codex denies; no policy c
   const claude = await runGate({ stdin: "{not json" });
   assert.deepEqual({ code: claude.code, stdout: claude.stdout }, { code: 0, stdout: json("ask", "CAGIS could not parse the tool request; asking for confirmation.") });
   const codex = await runGate({ args: ["--agent", "codex"], stdin: "{not json" });
-  assert.equal(codex.stdout, json("deny", "CAGIS could not parse the tool request; asking for confirmation." + SUFFIX));
+  assert.deepEqual({ code: codex.code, stdout: codex.stdout, stderr: codex.stderr }, codexDeny("CAGIS could not parse the tool request; asking for confirmation." + SUFFIX));
   assert.equal(ALLOW.seen.length, before);
 });
 
@@ -307,7 +345,7 @@ test("detokenize: on allow, Claude Code gets the real value back as updatedInput
   const claude = await runGate({ home: homeWithVault("vs", "real-value"), stdin });
   assert.equal(claude.stdout, json("allow", "server: allow", ',"updatedInput":{"command":"echo real-value"}'));
   const codex = await runGate({ args: ["--agent", "codex"], home: homeWithVault("vs", "real-value"), stdin });
-  assert.equal(codex.stdout, json("allow", "server: allow"));
+  assert.deepEqual({ code: codex.code, stdout: codex.stdout }, { code: 0, stdout: "" }, "allow is empty stdout: no updatedInput, no real value");
 });
 
 test("detokenize: on deny the real value is NOT attached, and the skip is logged (metadata only)", async () => {

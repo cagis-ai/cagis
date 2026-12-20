@@ -1,14 +1,37 @@
 {
-  "_comment": "CAGIS governance for OpenAI Codex CLI. Merge this into ~/.codex/hooks.json (see this dir's README.md). It routes Codex Bash tool calls through the SAME CAGIS approval hook Claude Code uses — CAGIS_SOURCE=codex tags the audit and switches the hook to deny-only behaviour (Codex honors only a `deny` decision). Replace the path if your CLI was staged elsewhere; `cagis install` stages it at ~/.cagis/cli/.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^Bash$",
+        "matcher": "^(Bash|apply_patch|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
-            "command": "CAGIS_SOURCE=codex node \"$HOME/.cagis/cli/cagis-bin.mjs\" hook approval",
-            "timeout": 600
+            "command": "'/path/to/node' '/Users/you/.cagis/cli/cagis-bin.mjs' hook approval --agent codex",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/path/to/node' '/Users/you/.cagis/cli/cagis-bin.mjs' hook prompt --agent codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Bash|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/path/to/node' '/Users/you/.cagis/cli/cagis-bin.mjs' hook output --agent codex",
+            "timeout": 30
           }
         ]
       }
