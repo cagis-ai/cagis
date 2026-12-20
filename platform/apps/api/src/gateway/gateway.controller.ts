@@ -10,6 +10,7 @@ import { WebhooksService } from "../webhooks/webhooks.service";
 import { SessionAttestationService } from "../security/session-attestation.service";
 import { otlpLogRecords, otlpSource, isApiBody } from "../dlp/otlp";
 import { scanWith, redactForStorage, redactedSample, DETECTORS } from "../dlp/detectors";
+import { normalizeAgent } from "../common/agent-source";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -43,6 +44,24 @@ function updateArtifact(name: string): Buffer | null {
   const p = resolve(base, name);
   if (p !== resolve(base, name.replace(/[^a-zA-Z0-9._-]/g, "")) || !p.startsWith(base + "/")) return null;
   try { return readFileSync(p); } catch { return null; }
+}
+
+// A bounded copy of a client-supplied scalar, for STORAGE and EMISSION only (audit rows, sessions, DLP rows,
+// webhooks). Strings are sliced, numbers/booleans stringified; anything else (objects, arrays) and empty
+// values → undefined, so a hostile body can never make String() throw or store "[object Object]". Never
+// used on the DECISION path: truncating a tool name before policy matching could make a deny rule miss.
+function bounded(v: unknown, max: number): string | undefined {
+  if (typeof v === "string") return v ? v.slice(0, max) : undefined;
+  if (typeof v === "number" || typeof v === "boolean") return String(v).slice(0, max);
+  return undefined;
+}
+
+// A detection count from the client: a positive integer, clamped so a hostile value (NaN, negative,
+// Infinity, 1e12) can't overflow the integer column and fail the insert.
+function boundedCount(v: unknown): number {
+  const n = Math.trunc(Number(v));
+  if (!(n >= 1)) return 1; // NaN, 0, negatives
+  return Math.min(n, 1_000_000); // also caps Infinity
 }
 
 // The hook-facing surface. Authenticated by the per-employee AGENT TOKEN
@@ -142,20 +161,30 @@ export class GatewayController {
   // #3 — session enrollment/heartbeat beacon from the endpoint hook (SessionStart, SessionEnd). Records
   // that a governed hook IS running for this session, so a later "activity but no gate decisions" state
   // is detectable as a coverage gap. Best-effort; the hook fires-and-forgets.
+  // `source` is the reporting agent, normalised to AGENT_IDS (missing → claude-code: old plugins send none).
+  // The agent token carries no agent identity, so the body is the only place the label can come from.
   @Post("session/beacon")
   async sessionBeacon(@Req() req: any, @Body() b: any) {
     return this.attestation.beacon(req.agent.orgId, req.agent.id || null, {
-      sessionId: b?.sessionId, source: req.agent.source || b?.source, cwd: b?.cwd, hookVersion: b?.hookVersion, ended: !!b?.ended,
+      sessionId: bounded(b?.sessionId, 200), source: normalizeAgent(b?.source), cwd: bounded(b?.cwd, 500), hookVersion: bounded(b?.hookVersion, 40), ended: !!b?.ended,
     });
   }
 
   @Post("policy/evaluate")
   async evaluate(@Req() req: any, @Body() b: any) {
+    // The DECISION uses the raw request exactly as before. The agent id (`source`) is deliberately NOT a
+    // policy input: it is self-asserted and shared by every agent on one token, so it is attribution only
+    // and an unknown/missing/garbled value can change the label but never the verdict.
     const result = await this.policy.evaluate(req.agent.orgId, {
       toolName: b?.toolName,
       subject: b?.subject || b?.summary,
       risk: b?.risk,
     });
+    // Attribution + bounded copies of the client strings, used only for what is STORED / EMITTED below.
+    const agent = normalizeAgent(b?.source);
+    const toolName = bounded(b?.toolName, 200);
+    const sessionId = bounded(b?.sessionId, 200);
+    const cwd = bounded(b?.cwd, 500);
     // Emergency-stop state the endpoint caches so it can honor an ARMED stop even when the control
     // plane is later unreachable (see plugin/hooks/killswitch.mjs). ttlSec bounds how long a cached
     // state is trusted offline. armed is authoritative: evaluate() short-circuits to matchedRule
@@ -196,8 +225,10 @@ export class GatewayController {
       // row-click what triggered the detection. redactedSample derives from redactForStorage, so secrets
       // are tokenized and PII masked — never a raw value.
       const dlpSample = redactedSample(String(b?.subject || b?.summary || ""), DETECTORS, allow);
-      if (esc.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(esc), "escalated", dlpSample).catch(() => {});
-      if (logged.length) this.dlp.record(req.agent.orgId, b?.toolName || "claude-code", req.agent.username || null, toRows(logged), "logged", dlpSample).catch(() => {});
+      // Surface = the tool name (legacy fallback label when absent); the agent goes to its own column.
+      const surface = toolName || "claude-code";
+      if (esc.length) this.dlp.record(req.agent.orgId, surface, req.agent.username || null, toRows(esc), "escalated", dlpSample, agent).catch(() => {});
+      if (logged.length) this.dlp.record(req.agent.orgId, surface, req.agent.username || null, toRows(logged), "logged", dlpSample, agent).catch(() => {});
     }
 
     // Redact the subject BEFORE it enters the tamper-evident audit chain or leaves to a SIEM webhook.
@@ -220,24 +251,26 @@ export class GatewayController {
       .logAuto({
         orgId: req.agent.orgId,
         userId: req.agent.id,
-        toolName: b?.toolName,
+        source: agent, // normalised before logAuto hashes the row (source is chained content)
+        toolName: toolName ?? null,
         subject: storedSubject,
         risk: b?.risk,
         decision,
         reason,
         matchedRuleId: result.matchedRule?.id || null,
         policyHash,
-        sessionId: b?.sessionId || null, // #15 — correlate the decision to its session
-        cwd: b?.cwd || null,
+        sessionId: sessionId ?? null, // #15 — correlate the decision to its session
+        cwd: cwd ?? null,
       })
       .catch(() => {});
     // #3 — bump the session's gate-coverage attestation (proves the hook is alive + gating this session).
-    this.attestation.recordDecision(req.agent.orgId, req.agent.id || null, b?.sessionId, req.agent.source, b?.cwd).catch(() => {});
+    this.attestation.recordDecision(req.agent.orgId, req.agent.id || null, sessionId, agent, cwd).catch(() => {});
 
     // Emit a governance event to any registered client webhook (Integrations). Fire-and-forget and
     // self-contained (never throws), so a client's endpoint can't add latency to the decision.
     const eventPayload = {
-      tool: b?.toolName || null,
+      agent, // AGENT_IDS value (allow-listed → safe to emit verbatim into SIEM formats)
+      tool: toolName ?? null,
       subject: storedSubject.slice(0, 500), // redacted (see storedSubject above) — never live secrets to SIEM
       risk: b?.risk || null,
       decision,
@@ -260,16 +293,23 @@ export class GatewayController {
 
   // DLP detection ingest for the prompt (UserPromptSubmit) and output (PostToolUse) hooks.
   // Metadata only — `dlp` is [{detector,count}]; the matched value never reaches here.
+  // Here `source` is the SURFACE (prompt / output), NOT the agent: the reporting agent arrives in the
+  // separate `agent` field (missing → claude-code, i.e. an old plugin). Every client string is bounded and
+  // the batch capped (a hook sends one entry per detector).
   @Post("dlp/event")
   async dlpEvent(@Req() req: any, @Body() b: any) {
     if (!req.agent.capabilities?.dlp) return { ok: true, recorded: 0 };
     const raw = Array.isArray(b?.dlp) ? b.dlp : Array.isArray(b?.hits) ? b.hits : [];
     const overrides = await this.dlp.getPolicy(req.agent.orgId);
-    const hits = raw
-      .filter((h: any) => h && h.detector && overrides[String(h.detector)] !== "allow")
-      .map((h: any) => ({ detector: String(h.detector), count: Number(h.count) || 1 }));
+    const hits: { detector: string; count: number }[] = [];
+    for (const h of raw.slice(0, 100)) {
+      const detector = bounded(h?.detector, 120);
+      if (detector && overrides[detector] !== "allow") hits.push({ detector, count: boundedCount(h.count) });
+    }
     if (hits.length) {
-      await this.dlp.record(req.agent.orgId, String(b?.source || "prompt"), req.agent.username || null, hits, String(b?.action || "logged"));
+      const surface = bounded(b?.source, 200) || "prompt";
+      const action = bounded(b?.action, 40) || "logged";
+      await this.dlp.record(req.agent.orgId, surface, req.agent.username || null, hits, action, null, normalizeAgent(b?.agent));
     }
     return { ok: true, recorded: hits.length };
   }
