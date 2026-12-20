@@ -219,9 +219,29 @@ test("wire: refuses an absent Codex without creating anything", () => withHome((
   assert.deepEqual(readdirSync(home), []);
 }));
 
-test("unwire is not supported yet and says how to do it by hand", () => {
-  assert.throws(() => codex.unwire({ home: "/h" }), /not yet supported.*hooks\.json/);
-});
+// (Was: "unwire is not supported yet" — the install slice implements it; see also codex-wire unwireCodex.)
+test("unwire: removes the CAGIS hooks from hooks.json and keeps the user's; works even after Codex is gone", () => withHome((home) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "node /my/own.mjs" }] }] } }));
+  codex.wire({ home, env: NO_PATH, platform: "linux" });
+  rmSync(join(home, ".codex", "config.toml"));
+  const r = codex.unwire({ home, env: NO_PATH, platform: "linux" });
+  assert.equal(r.changed, true);
+  assert.equal(r.removed, 3);
+  assert.deepEqual(r.files, [hp]);
+  assert.deepEqual(JSON.parse(readFileSync(hp, "utf8")), { hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "node /my/own.mjs" }] }] } });
+  assert.equal(codex.unwire({ home, env: NO_PATH, platform: "linux" }).changed, false, "idempotent");
+}));
+
+test("wire: the result carries a one-line summary and the next steps `cagis install` prints", () => withHome((home) => {
+  installCodex(home, "[features]\nhooks = false\n");
+  const r = codex.wire({ home, env: NO_PATH, platform: "linux" });
+  assert.match(r.summary, /deny-only.*apply_patch.*MCP/);
+  assert.ok(r.nextSteps.some((s) => /\/hooks/.test(s)), "trust review");
+  assert.ok(r.nextSteps.some((s) => /Restart Codex/.test(s)));
+  assert.match(r.warnings.join("\n"), /turned off/);
+}));
 
 // ---- detect ----------------------------------------------------------------------------------------
 

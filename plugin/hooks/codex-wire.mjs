@@ -332,4 +332,43 @@ export function wireCodex({ home = homedir(), env = process.env, platform = proc
   };
 }
 
+// Remove every CAGIS handler (any event, any form CAGIS has written) from Codex's user hooks.json and leave
+// everything else — the user's hooks, the description, even keys Codex would reject — exactly as it was.
+// Works whether or not Codex is still installed; never creates a file. Writes only when something was removed
+// (backing the original up once). Throws, writing nothing, when the file is not a JSON object.
+export function unwireCodex({ home = homedir(), env = process.env, platform = process.platform } = {}) {
+  const paths = codexPaths({ home, env, platform });
+  const none = { changed: false, files: [], removed: 0, hooksPath: paths.hooks };
+  const raw = readExisting(paths.hooks);
+  if (raw === null || raw.trim() === "") return none;
+  let obj;
+  try { obj = JSON.parse(raw.replace(/^\uFEFF/, "")); } catch {
+    throw new Error(`${paths.hooks} is not valid JSON — left untouched. Remove the CAGIS entries (commands containing \`--agent codex\`) by hand.`);
+  }
+  if (!isPlainObject(obj)) throw new Error(`${paths.hooks} is not a JSON object — left untouched.`);
+  if (!isPlainObject(obj.hooks)) return none;
+  const hooks = {};
+  let removed = 0;
+  for (const [event, groups] of Object.entries(obj.hooks)) {
+    if (!Array.isArray(groups)) { hooks[event] = groups; continue; }
+    const kept = [];
+    let n = 0;
+    for (const g of groups) {
+      const handlers = isPlainObject(g) && Array.isArray(g.hooks) ? g.hooks : [];
+      const theirs = handlers.filter((h) => !isCagisHandler(h));
+      if (theirs.length === handlers.length) { kept.push(g); continue; }
+      n += handlers.length - theirs.length;
+      if (theirs.length) kept.push({ ...g, hooks: theirs });
+    }
+    removed += n;
+    if (n && !kept.length) continue; // an event CAGIS emptied
+    hooks[event] = n ? kept : groups;
+  }
+  if (!removed) return none;
+  const backup = paths.hooks + ".pre-cagis.bak";
+  if (!existsSync(backup)) copyFileSync(paths.hooks, backup);
+  writeFileSync(paths.hooks, JSON.stringify({ ...obj, hooks }, null, 2) + "\n");
+  return { changed: true, files: [paths.hooks], removed, hooksPath: paths.hooks };
+}
+
 // Export only — never self-executes (cagis-bin.mjs is the sole entrypoint).

@@ -13,6 +13,7 @@
 //                {"decision":"block","reason"}. output: redaction → {"decision":"block","reason":<redacted
 //                text>} — Codex hands the model the reason INSTEAD of the tool result.
 //   wire         ~/.codex/hooks.json only (never config.toml): PreToolUse gate, UserPromptSubmit, PostToolUse.
+//   unwire       removes only the CAGIS entries from hooks.json (the user's hooks stay).
 //   detect       installed = codex on PATH or its config/auth file; governed = a CAGIS PreToolUse gate covering
 //                Bash that Codex will actually run (hooks on, valid file, trusted — or managed).
 // Pure module: nothing runs at import time; never imports agent-registry.mjs (it imports this).
@@ -24,7 +25,7 @@ import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSa
 import { parseToml } from "./toml-lite.mjs";
 import {
   codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
-  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex,
+  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex,
 } from "./codex-wire.mjs";
 
 const ID = "codex";
@@ -138,8 +139,19 @@ function wirePlan({ command }) {
   return { files: [{ path: "~/.codex/hooks.json", kind: "json" }], hooks: codexHookPlan(command) };
 }
 
+const WIRE_SUMMARY = "gate (deny-only): shell commands, apply_patch edits, MCP tools · prompt DLP · tool-output DLP (shell + MCP)";
+
+// wireCodex's result plus what `cagis install` tells the user: a one-line summary and the next steps.
 function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, platform = process.platform, nodePath = process.execPath, exists } = {}) {
-  return wireCodex({ home, env, platform, cliDir: cliDir || join(home, ".cagis", "cli"), binaryPath, nodePath, ...(exists ? { exists } : {}) });
+  const r = wireCodex({ home, env, platform, cliDir: cliDir || join(home, ".cagis", "cli"), binaryPath, nodePath, ...(exists ? { exists } : {}) });
+  const nextSteps = [];
+  if (r.needsTrust) nextSteps.push("Next: open Codex and run /hooks to review and trust the CAGIS hooks — Codex does not run new or changed user hooks until you do.");
+  nextSteps.push("Restart Codex to apply. Needs Codex ≥ 0.124 (hooks on by default); with 0.173+ a failing gate also blocks the tool.");
+  return { ...r, summary: WIRE_SUMMARY, nextSteps };
+}
+
+function unwire({ home = homedir(), env = process.env, platform = process.platform } = {}) {
+  return unwireCodex({ home, env, platform });
 }
 
 // ---- detect ----------------------------------------------------------------------------------------
@@ -259,7 +271,7 @@ export default Object.freeze({
   render,
   wirePlan,
   wire,
-  unwire: () => { throw new Error("cagis: unwiring Codex is not yet supported — remove the CAGIS entries (commands containing `--agent codex`) from ~/.codex/hooks.json by hand."); },
+  unwire,
   detect,
   docs: Object.freeze({
     coverage: "PreToolUse gate on shell commands (Bash / exec_command), apply_patch file edits and MCP tools (deny-only); prompt DLP (UserPromptSubmit); tool-output DLP on shell and MCP results (PostToolUse — the model receives the redacted text instead of the result).",

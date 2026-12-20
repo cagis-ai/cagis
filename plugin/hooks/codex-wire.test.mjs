@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import {
   CODEX_EVENTS, CODEX_MATCHERS, codexHome, codexPaths, codexHooksFeature, codexHooksEnabledInToml, codexCommand,
   codexHookCommand, codexHookPlan, codexMatcherCovers, codexHooksFileProblems, isCagisHandler, mergeCodexHooks,
-  codexHookKey, codexHookStates, readStaleTrust, wireCodex,
+  codexHookKey, codexHookStates, readStaleTrust, wireCodex, unwireCodex,
 } from "./codex-wire.mjs";
 import { isCagisCommand } from "./adapter-kit.mjs";
 
@@ -373,4 +373,38 @@ test("readStaleTrust tolerates a missing or corrupt record", () => withHome((hom
   assert.deepEqual(readStaleTrust(home), {});
   writeFileSync(join(home, ".cagis", "codex-trust.json"), '{"k":"v","n":5}');
   assert.deepEqual(readStaleTrust(home), { k: "v" });
+}));
+
+// ---- unwireCodex: remove only what CAGIS wrote -------------------------------------------------------
+
+test("unwireCodex: strips CAGIS handlers from every event (old CAGIS_SOURCE form too), keeps the user's and the description", () => withHome((home) => {
+  const dir = installCodex(home);
+  const hp = join(dir, "hooks.json");
+  const mixed = { matcher: "*", hooks: [{ type: "command", command: "node /audit.mjs" }, { type: "command", command: cmd("output") }] };
+  const original = { description: "mine", hooks: { ...PLAN, PreToolUse: [USER_GROUP, OLD_GROUP, ...PLAN.PreToolUse], Stop: [mixed], SessionEnd: [] } };
+  writeFileSync(hp, JSON.stringify(original));
+  const r = unwireCodex({ home, env: NO_PATH, platform: "linux" });
+  assert.equal(r.changed, true);
+  assert.equal(r.removed, 5);
+  assert.deepEqual(r.files, [hp]);
+  assert.deepEqual(readJson(hp), { description: "mine", hooks: { PreToolUse: [USER_GROUP], Stop: [{ matcher: "*", hooks: [{ type: "command", command: "node /audit.mjs" }] }], SessionEnd: [] } });
+  assert.equal(readFileSync(hp + ".pre-cagis.bak", "utf8"), JSON.stringify(original), "original backed up once");
+  assert.deepEqual(unwireCodex({ home, env: NO_PATH, platform: "linux" }), { changed: false, files: [], removed: 0, hooksPath: hp });
+}));
+
+test("unwireCodex: no hooks.json (or an empty one) is a no-op that creates nothing", () => withHome((home) => {
+  assert.deepEqual(unwireCodex({ home, env: NO_PATH, platform: "linux" }), { changed: false, files: [], removed: 0, hooksPath: join(home, ".codex", "hooks.json") });
+  assert.equal(existsSync(join(home, ".codex")), false);
+  const dir = installCodex(home);
+  writeFileSync(join(dir, "hooks.json"), " \n");
+  assert.equal(unwireCodex({ home, env: NO_PATH, platform: "linux" }).changed, false);
+}));
+
+test("unwireCodex: an invalid hooks.json is refused untouched", () => withHome((home) => {
+  const dir = installCodex(home);
+  writeFileSync(join(dir, "hooks.json"), "{ nope");
+  assert.throws(() => unwireCodex({ home, env: NO_PATH, platform: "linux" }), /not valid JSON — left untouched/);
+  writeFileSync(join(dir, "hooks.json"), "[]");
+  assert.throws(() => unwireCodex({ home, env: NO_PATH, platform: "linux" }), /not a JSON object — left untouched/);
+  assert.equal(readFileSync(join(dir, "hooks.json"), "utf8"), "[]");
 }));
