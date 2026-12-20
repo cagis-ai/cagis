@@ -5,7 +5,9 @@
 // and compares the exact bytes (sha256) plus a readable copy with the deterministic CGS_ tokens masked.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CASES, runCase, snapshotOf } from "./fixtures/claude-hooks/cases.mjs";
@@ -24,6 +26,23 @@ const pending = [...CASES];
 await Promise.all(Array.from({ length: 6 }, async () => {
   for (let c = pending.shift(); c; c = pending.shift()) results.set(c.name, snapshotOf(await runCase(BIN, c)));
 }));
+
+test("generate.mjs (the regeneration tool) writes one entry per case, in the snapshot's format", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cagis-snap-gen-"));
+  try {
+    const out = join(dir, "snap.json");
+    const r = spawnSync(process.execPath, [join(HERE, "fixtures", "claude-hooks", "generate.mjs"), BIN, out], { env: { ...process.env, HOME: dir, USERPROFILE: dir }, encoding: "utf8", timeout: 120000 });
+    assert.equal(r.status, 0, r.stderr);
+    const gen = JSON.parse(readFileSync(out, "utf8"));
+    assert.deepEqual(Object.keys(gen), CASES.map((c) => c.name));
+    for (const c of CASES) assert.deepEqual(gen[c.name], results.get(c.name), c.name);
+    const usage = spawnSync(process.execPath, [join(HERE, "fixtures", "claude-hooks", "generate.mjs")], { env: { ...process.env, HOME: dir }, encoding: "utf8" });
+    assert.equal(usage.status, 2);
+    assert.match(usage.stderr, /usage: generate\.mjs <cagis-bin\.mjs>/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 for (const c of CASES) {
   test(`claude-code ${c.name}: byte-identical to main`, () => {
