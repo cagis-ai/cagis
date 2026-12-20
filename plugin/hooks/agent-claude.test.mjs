@@ -121,6 +121,18 @@ test("mergeClaudeHooks: a group shared with the user keeps only the user's handl
   assert.deepEqual(out.PreToolUse, [{ matcher: "Bash", hooks: [{ type: "command", command: "my-lint" }] }, ...PLAN().PreToolUse]);
 });
 
+// A foreign tool that merely shares CAGIS's `<tool> hook <verb> --agent <x>` command shape is the user's hook.
+const LOOKALIKE = { matcher: "Bash", hooks: [{ type: "command", command: "acme-guard hook pretool --agent claude-code" }] };
+
+test("mergeClaudeHooks / stripClaudeHooks: a `<tool> hook <verb> --agent <x>` look-alike is the user's — kept on wire and unwire", () => {
+  assert.equal(isCagisClaudeHandler(LOOKALIKE.hooks[0]), false);
+  const merged = mergeClaudeHooks({ PreToolUse: [LOOKALIKE] }, PLAN());
+  assert.deepEqual(merged.PreToolUse, [LOOKALIKE, ...PLAN().PreToolUse]);
+  const { hooks, removed } = stripClaudeHooks(merged);
+  assert.deepEqual(hooks.PreToolUse, [LOOKALIKE]);
+  assert.equal(removed, Object.values(PLAN()).flat().reduce((n, g) => n + g.hooks.length, 0));
+});
+
 test("stripClaudeHooks: removes only CAGIS handlers, drops events it emptied, keeps the user's (even empty) events", () => {
   const existing = { ...PLAN(), PreToolUse: [USER_PRE, ...PLAN().PreToolUse], Notification: [USER_NOTIFY], PreCompact: [], Weird: "x" };
   const { hooks, removed } = stripClaudeHooks(existing);

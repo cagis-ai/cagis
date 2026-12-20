@@ -217,12 +217,18 @@ test("isCagisCommand: recognises every command form CAGIS has ever written", () 
     "$HOME/.cagis/cli/cagis hook approval --agent devin",
     "C:\\Users\\u\\bin\\cagis.exe hook approval --agent codex",
     '"C:\\Program Files\\cagis\\cagis.exe" hook output --agent copilot',
-    "/opt/renamed-binary hook approval --agent codex",
+    "/opt/tools/cagis-linux-x64 hook approval --agent codex",                        // binary left at its download name
+    "'C:\\tools\\cagis-windows-x64.exe' hook prompt --agent codex",
+    "'/Users/u/.cagis/cli/anything-staged' hook approval",                           // run from the staged CLI dir
   ]) assert.equal(isCagisCommand(cmd), true, cmd);
 });
 
-test("isCagisCommand: leaves foreign hooks alone", () => {
-  for (const cmd of ["node /x/my-hook.js", "mycagis hook approval", "echo cagis-hook", "/opt/notcagis hook x", "python3 guard.py --agent codex", "", null, undefined, 42, {}]) {
+// A foreign tool that merely shares the `<tool> hook <verb> --agent <x>` shape is the USER's hook: wiring,
+// self-update re-wiring and `cagis unwire` must never delete it.
+test("isCagisCommand: leaves foreign hooks alone — including `<tool> hook <verb> --agent <x>` look-alikes", () => {
+  for (const cmd of ["node /x/my-hook.js", "mycagis hook approval", "echo cagis-hook", "/opt/notcagis hook x", "python3 guard.py --agent codex",
+    "acme-guard hook pretool --agent claude-code", "/opt/bin/sec hook check --agent=main", "python3 audit.py hook log --agent x",
+    "/opt/renamed-binary hook approval --agent codex", "", null, undefined, 42, {}]) {
     assert.equal(isCagisCommand(cmd), false, String(cmd));
   }
 });

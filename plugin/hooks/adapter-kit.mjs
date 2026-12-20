@@ -89,9 +89,12 @@ export function dualFormDeny(reason) {
 export const passThrough = () => ({ stdout: "", stderr: "", exitCode: 0 });
 
 // A CAGIS-authored hook entry (so wiring can replace ours and leave the user's own hooks alone). Covers the
-// staged node entry, the pre-cagis-bin gate script, the old `CAGIS_SOURCE=` Codex prefix, the `cagis` binary
-// (bare, quoted either way, or .exe), and any `hook <verb> --agent <id>` command (renamed binary).
-const CAGIS_CMD_RE = /cagis-bin\.mjs|claude-approval-hook-v2\.mjs|CAGIS_SOURCE=|(^|[\s"'/\\])cagis(\.exe)?["']?\s+hook\s|\shook\s+[a-z][a-z0-9-]*\s+--agent[\s=]/;
+// staged node entry, the pre-cagis-bin gate script, the old `CAGIS_SOURCE=` Codex prefix, anything run from
+// the staged ~/.cagis/cli directory, and the `cagis` binary followed by `hook` — bare, quoted either way,
+// .exe, or still at its release download name (`cagis-<os>-<arch>`, which install.sh may leave in place).
+// Deliberately NOT a generic `<tool> hook <verb> --agent <id>` shape: a foreign hook that happens to look
+// like that is the user's, and wiring / self-update / unwire would otherwise delete it.
+const CAGIS_CMD_RE = /cagis-bin\.mjs|claude-approval-hook-v2\.mjs|CAGIS_SOURCE=|[\\/]\.cagis[\\/]cli[\\/]|(^|[\s"'/\\])cagis(?:-[A-Za-z0-9_.-]+)?(?:\.exe)?["']?\s+hook\s/;
 export function isCagisCommand(cmd) {
   return typeof cmd === "string" && CAGIS_CMD_RE.test(cmd);
 }

@@ -392,6 +392,19 @@ test("unwireCodex: strips CAGIS handlers from every event (old CAGIS_SOURCE form
   assert.deepEqual(unwireCodex({ home, env: NO_PATH, platform: "linux" }), { changed: false, files: [], removed: 0, hooksPath: hp });
 }));
 
+// A foreign tool that merely shares CAGIS's `<tool> hook <verb> --agent <x>` command shape is the user's hook.
+test("wireCodex / unwireCodex: a `<tool> hook <verb> --agent <x>` look-alike is the user's — kept on wire and unwire", () => withHome((home) => {
+  const dir = installCodex(home);
+  const hp = join(dir, "hooks.json");
+  const lookalike = { matcher: "^Bash$", hooks: [{ type: "command", command: "acme-guard hook pretool --agent codex" }] };
+  assert.equal(isCagisHandler(lookalike.hooks[0]), false);
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [lookalike] } }));
+  wire(home);
+  assert.deepEqual(readJson(hp).hooks.PreToolUse[0], lookalike, "wiring keeps it");
+  unwireCodex({ home, env: NO_PATH, platform: "linux" });
+  assert.deepEqual(readJson(hp).hooks, { PreToolUse: [lookalike] }, "unwire leaves only it");
+}));
+
 test("unwireCodex: no hooks.json (or an empty one) is a no-op that creates nothing", () => withHome((home) => {
   assert.deepEqual(unwireCodex({ home, env: NO_PATH, platform: "linux" }), { changed: false, files: [], removed: 0, hooksPath: join(home, ".codex", "hooks.json") });
   assert.equal(existsSync(join(home, ".codex")), false);
