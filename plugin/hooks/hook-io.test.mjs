@@ -7,7 +7,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readStdin, writeAndExit, shellQuote, parseArgs, hookCommandLine } from "./hook-io.mjs";
+import { readStdin, writeAndExit, shellQuote, parseArgs, hookCommandLine, splitCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -185,4 +187,67 @@ test("hookCommandLine: refuses a malformed hook name or agent id, and node mode 
   assert.throws(() => hookCommandLine({ hook: "approval", agentId: "", cliDir: "/c" }), /invalid agent id/);
   assert.throws(() => hookCommandLine({ hook: "approval", agentId: "codex" }), /cliDir is required/);
   assert.throws(() => hookCommandLine(), /invalid hook name/);
+});
+
+// ---- splitCommandLine / hookCommandPaths: read back the paths of a command CAGIS wrote ----------------
+
+test("splitCommandLine: POSIX '…' (with '\\'' escapes), \"…\" and bare words; Windows \"…\" and bare words", () => {
+  const posixCmd = hookCommandLine({ hook: "approval", agentId: "codex", cliDir: "/Users/a b/it's/.cagis/cli", nodePath: "/opt/my node/bin/node", platform: "linux" });
+  assert.deepEqual(splitCommandLine(posixCmd, "linux"), ["/opt/my node/bin/node", "/Users/a b/it's/.cagis/cli/cagis-bin.mjs", "hook", "approval", "--agent", "codex"]);
+  assert.deepEqual(splitCommandLine('CAGIS_SOURCE=codex node "$HOME/.cagis/cli/cagis-bin.mjs" hook approval', "linux"), ["CAGIS_SOURCE=codex", "node", "$HOME/.cagis/cli/cagis-bin.mjs", "hook", "approval"]);
+  assert.deepEqual(splitCommandLine("  a\\ b   'c'd\"e\"  ", "darwin"), ["a b", "cde"]);
+  const winCmd = hookCommandLine({ hook: "approval", agentId: "codex", cliDir: "C:\\Users\\u\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", platform: "win32" });
+  assert.deepEqual(splitCommandLine(winCmd, "win32"), ["C:\\Program Files\\nodejs\\node.exe", "C:\\Users\\u\\.cagis\\cli\\cagis-bin.mjs", "hook", "approval", "--agent", "codex"]);
+  for (const bad of [null, undefined, 42, ""]) assert.deepEqual(splitCommandLine(bad, "linux"), []);
+});
+
+test("hookCommandPaths: node form → {runtime, entry}; binary form → {runtime}; anything else → null", () => {
+  const node = hookCommandLine({ hook: "approval", agentId: "codex", cliDir: "/h/.cagis/cli", nodePath: "/opt/homebrew/bin/node", platform: "linux" });
+  assert.deepEqual(hookCommandPaths(node, "linux"), { runtime: "/opt/homebrew/bin/node", entry: "/h/.cagis/cli/cagis-bin.mjs" });
+  const bin = hookCommandLine({ hook: "approval", agentId: "codex", binaryPath: "/usr/local/bin/cagis", platform: "linux" });
+  assert.deepEqual(hookCommandPaths(bin, "linux"), { runtime: "/usr/local/bin/cagis", entry: null });
+  assert.deepEqual(hookCommandPaths('CAGIS_SOURCE=codex node "$HOME/.cagis/cli/cagis-bin.mjs" hook approval', "linux"), null, "env-prefixed legacy form");
+  for (const other of ["node /my/hook.mjs", "", null]) assert.equal(hookCommandPaths(other, "linux"), null, String(other));
+});
+
+// ---- stableNodePath: never pin a version-specific node that a package manager will delete -------------
+
+function withTmp(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "cagis-hook-io-node-"));
+  try { return fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+function exe(path) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, "#!/bin/sh\n"); chmodSync(path, 0o755); return path; }
+
+test("stableNodePath: a PATH entry that resolves to the running node (Homebrew / asdf / volta symlink) wins over the versioned path", { skip: process.platform === "win32" }, () => withTmp((t) => {
+  const real = exe(join(t, "Cellar", "node", "22.1.0", "bin", "node"));
+  mkdirSync(join(t, "bin"));
+  symlinkSync(real, join(t, "bin", "node"));
+  exe(join(t, "other", "node")); // a different node earlier on PATH is NOT the running one
+  const env = { PATH: ["relative/dir", join(t, "missing"), join(t, "other"), join(t, "bin")].join(":") };
+  assert.equal(stableNodePath({ execPath: real, env, platform: "linux" }), join(t, "bin", "node"));
+  assert.equal(stableNodePath({ execPath: real, env: { PATH: "" }, platform: "linux" }), real, "nothing stable on PATH → the running node");
+  assert.equal(stableNodePath({ execPath: real, env: {}, platform: "linux" }), real);
+}));
+
+test("stableNodePath: re-wiring keeps the runtime already wired while it still runs (the trusted declaration stays put)", { skip: process.platform === "win32" }, () => withTmp((t) => {
+  const wired = exe(join(t, "old", "node"));
+  const running = exe(join(t, "new", "node"));
+  assert.equal(stableNodePath({ execPath: running, env: { PATH: "" }, platform: "linux", existing: wired }), wired);
+  chmodSync(wired, 0o644);
+  assert.equal(stableNodePath({ execPath: running, env: { PATH: "" }, platform: "linux", existing: wired }), running, "not executable any more → replaced");
+  rmSync(wired);
+  assert.equal(stableNodePath({ execPath: running, env: { PATH: "" }, platform: "linux", existing: wired }), running, "gone → replaced");
+  for (const existing of ["node", "", null, 7, "rel/node"]) assert.equal(stableNodePath({ execPath: running, env: { PATH: "" }, platform: "linux", existing }), running, String(existing));
+}));
+
+test("stableNodePath (win32, injected fs): node.exe on Path (any case), ';'-separated, compared case-insensitively", () => {
+  const real = "C:\\Program Files\\nodejs\\node.exe";
+  const fs = {
+    realpath: (p) => ({ "C:\\shims\\node.exe": "c:\\program files\\nodejs\\NODE.EXE", [real]: real }[p] ?? (() => { throw new Error("ENOENT"); })()),
+    isExecutable: (p) => p === "C:\\shims\\node.exe" || p === real,
+  };
+  assert.equal(stableNodePath({ execPath: real, env: { Path: "C:\\none;C:\\shims" }, platform: "win32", fs }), "C:\\shims\\node.exe");
+  assert.equal(stableNodePath({ execPath: real, env: { PATH: "C:\\none" }, platform: "win32", fs }), real);
+  const throwing = { realpath: () => { throw new Error("boom"); }, isExecutable: () => { throw new Error("boom"); } };
+  assert.equal(stableNodePath({ execPath: real, env: { Path: "C:\\shims" }, platform: "win32", fs: throwing, existing: "C:\\old\\node.exe" }), real, "never throws");
 });

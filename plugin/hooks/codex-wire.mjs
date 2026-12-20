@@ -24,7 +24,7 @@ import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, realp
 import { homedir } from "node:os";
 import { win32, posix, join, dirname } from "node:path";
 import { parseToml } from "./toml-lite.mjs";
-import { hookCommandLine } from "./hook-io.mjs";
+import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 import { isPlainObject, isCagisCommand, detectPresence, readTextSafe } from "./adapter-kit.mjs";
 
 // Event names Codex deserializes (HookEventsToml). Unknown names are ignored by Codex, so we leave them alone.
@@ -260,6 +260,21 @@ function notInstalled(paths) {
   return e;
 }
 
+// The node runtime of the CAGIS hooks already in a hooks.json (node form, first one found), else null.
+function wiredNode(file, platform) {
+  const events = isPlainObject(file) && isPlainObject(file.hooks) ? file.hooks : {};
+  for (const groups of Object.values(events)) {
+    for (const group of Array.isArray(groups) ? groups : []) {
+      for (const h of isPlainObject(group) && Array.isArray(group.hooks) ? group.hooks : []) {
+        if (!isCagisHandler(h)) continue;
+        const paths = hookCommandPaths(h.command, platform);
+        if (paths && paths.entry) return paths.runtime;
+      }
+    }
+  }
+  return null;
+}
+
 function readExisting(path) {
   try { return readFileSync(path, "utf8"); } catch (e) {
     if (e?.code === "ENOENT") return null;
@@ -270,11 +285,13 @@ function readExisting(path) {
 // Wire CAGIS into Codex's user hooks.json. Throws (writing nothing) when Codex is not installed
 // (code CAGIS_AGENT_NOT_INSTALLED), or when hooks.json is not valid JSON / would be rejected by Codex.
 // Writes only when the merged text differs; backs the original up ONCE to hooks.json.pre-cagis.bak.
+//
+// Node mode never pins a node the next upgrade deletes (see stableNodePath): it keeps the node CAGIS already
+// wired while that still runs — so a self-update re-wire under another node leaves the declaration, and the
+// user's Codex trust, untouched — else the package manager's stable PATH link, else the running node.
 export function wireCodex({ home = homedir(), env = process.env, platform = process.platform, cliDir, binaryPath = null, nodePath = process.execPath, exists = existsSync } = {}) {
   const paths = codexPaths({ home, env, platform });
   if (!codexInstalled({ home, env, platform, exists }).installed) throw notInstalled(paths);
-  const command = (hook) => codexCommand(hook, { cliDir, binaryPath, nodePath, platform });
-  const plan = codexHookPlan(command);
 
   const raw = readExisting(paths.hooks);
   let before = {};
@@ -288,6 +305,9 @@ export function wireCodex({ home = homedir(), env = process.env, platform = proc
       throw new Error(`${paths.hooks} would be rejected by Codex (${fatal[0]}${more}) — left untouched. Fix it, then re-run \`cagis install --codex\`.`);
     }
   }
+  const runtime = binaryPath ? nodePath : stableNodePath({ execPath: nodePath, env, platform, existing: wiredNode(before, platform) });
+  const command = (hook) => codexCommand(hook, { cliDir, binaryPath, nodePath: runtime, platform });
+  const plan = codexHookPlan(command);
   const { file, droppedKeys } = mergeCodexHooks(before, plan);
   const text = JSON.stringify(file, null, 2) + "\n";
   const changed = raw !== text;

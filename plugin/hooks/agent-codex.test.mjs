@@ -31,8 +31,9 @@ function installCodex(home, toml = "") {
   mkdirSync(join(home, ".codex"), { recursive: true });
   writeFileSync(join(home, ".codex", "config.toml"), toml);
 }
-const CLI = "/home/u/.cagis/cli";
-const cmd = (hook) => codexCommand(hook, { cliDir: CLI, nodePath: "/usr/bin/node", platform: "linux" });
+// A real node and a real cagis-bin.mjs: detect() checks that the wired runtime and entry point still exist.
+const CLI = dirname(fileURLToPath(import.meta.url));
+const cmd = (hook) => codexCommand(hook, { cliDir: CLI, nodePath: process.execPath, platform: "linux" });
 const PLAN = codexHookPlan(cmd);
 const OLD_GROUP = { matcher: "^Bash$", hooks: [{ type: "command", command: 'CAGIS_SOURCE=codex node "$HOME/.cagis/cli/cagis-bin.mjs" hook approval', timeout: 30 }] };
 const trustToml = (hooksPath, entries) => entries.map(([event, g, h, body]) => `[hooks.state."${codexHookKey(hooksPath, event, g, h)}"]\n${body}\n`).join("\n");
@@ -349,7 +350,7 @@ test("detect: installed but not wired → not governed, says what to run", () =>
 
 test("detect: freshly wired → 'wired — needs trust in Codex (/hooks)', NOT governed (Codex will not run it yet)", () => withHome((home, managed) => {
   installCodex(home);
-  codex.wire({ home, env: NO_PATH, platform: "linux" });
+  codex.wire({ home, env: NO_PATH, platform: "linux", cliDir: CLI }); // install stages the CLI before wiring
   const d = det(home, managed);
   assert.equal(d.governed, false);
   assert.equal(d.needsTrust, true);
@@ -369,13 +370,42 @@ test("detect: trusted → governed via hooks.json with no problems; disabled in 
   assert.match(d.problems.join("\n"), /disabled in Codex \(\/hooks\)/);
 }));
 
+// A node upgrade (brew upgrade, a removed nvm version) or a deleted ~/.cagis/cli leaves a trusted declaration
+// whose command can no longer start: Codex counts that as a failed hook run, so it is NOT governed.
+test("detect: a wired + trusted gate whose node, cagis-bin.mjs or cagis binary no longer exists is NOT governed", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const trust = () => writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
+  const goneNode = join(home, "Cellar", "node", "21.0.0", "bin", "node");
+  for (const [opts, what] of [
+    [{ cliDir: CLI, nodePath: goneNode }, `its node runtime ${goneNode} no longer exists`],
+    [{ cliDir: join(home, "deleted-cli"), nodePath: process.execPath }, `its entry point ${join(home, "deleted-cli", "cagis-bin.mjs")} no longer exists`],
+    [{ binaryPath: join(home, "bin", "cagis") }, `the cagis binary ${join(home, "bin", "cagis")} no longer exists`],
+  ]) {
+    writeFileSync(hp, JSON.stringify({ hooks: codexHookPlan((h) => codexCommand(h, { ...opts, platform: "linux" })) }));
+    trust();
+    const d = det(home, managed);
+    assert.equal(d.governed, false, what);
+    assert.equal(d.via, "hooks.json");
+    assert.ok(d.problems.some((p) => p.includes(what) && /re-run `cagis install --codex`/.test(p)), JSON.stringify(d.problems));
+  }
+  // The same gate with a runtime that exists is governed; a bare / env-relative runtime is not second-guessed.
+  writeFileSync(hp, JSON.stringify({ hooks: PLAN }));
+  trust();
+  assert.equal(det(home, managed).governed, true);
+  const bare = codexHookPlan((h) => `cagis hook ${h} --agent codex`);
+  writeFileSync(hp, JSON.stringify({ hooks: bare }));
+  trust();
+  assert.equal(det(home, managed).governed, true, "a PATH-relative binary is not checked");
+}));
+
 test("detect: a trust hash CAGIS made stale by re-wiring → needs RE-trust (Codex shows the hook as modified)", () => withHome((home, managed) => {
   installCodex(home);
   const hp = join(home, ".codex", "hooks.json");
   writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [OLD_GROUP] } }));
   writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "sha256:old"']]));
   assert.equal(det(home, managed).governed, true, "the old (Bash-only) wiring was trusted");
-  codex.wire({ home, env: NO_PATH, platform: "linux", cliDir: CLI, nodePath: "/usr/bin/node" });
+  codex.wire({ home, env: NO_PATH, platform: "linux", cliDir: CLI, nodePath: process.execPath });
   const d = det(home, managed);
   assert.equal(d.governed, false);
   assert.equal(d.needsTrust, true);

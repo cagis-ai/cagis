@@ -55,6 +55,8 @@ test("CLI (temp HOME, no CODEX_HOME, empty PATH): a wired-but-untrusted Codex is
   try {
     mkdirSync(join(home, ".codex"), { recursive: true });
     writeFileSync(join(home, ".codex", "config.toml"), "");
+    mkdirSync(join(home, ".cagis", "cli"), { recursive: true }); // staged by install (detect checks the entry exists)
+    writeFileSync(join(home, ".cagis", "cli", "cagis-bin.mjs"), "");
     const plan = codexHookPlan((h) => codexCommand(h, { cliDir: join(home, ".cagis", "cli"), platform: "linux" }));
     writeFileSync(join(home, ".codex", "hooks.json"), JSON.stringify({ hooks: plan }));
     const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");

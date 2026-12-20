@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { join, win32, posix } from "node:path";
 import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject } from "./adapter-kit.mjs";
 import { parseToml } from "./toml-lite.mjs";
+import { hookCommandPaths } from "./hook-io.mjs";
 import {
   codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
   isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex, CODEX_EVENTS,
@@ -227,6 +228,21 @@ function defaultManagedDir(platform, env) {
   return platform === "win32" ? win32.join(str(env?.ProgramData) || "C:\\ProgramData", "OpenAI", "Codex") : "/etc/codex";
 }
 
+// Why a wired gate's command cannot start (a node upgrade removed the wired node, ~/.cagis/cli was deleted,
+// the cagis binary moved), else null. Only absolute paths are checked: a PATH- or $HOME-relative word
+// (the legacy `CAGIS_SOURCE=codex node "$HOME/…"` form, a bare `cagis`) is resolved by the shell at run time.
+function missingRuntime(handler, platform, exists) {
+  const cmd = platform === "win32" && str(handler.commandWindows) ? handler.commandWindows : handler.command;
+  const found = hookCommandPaths(cmd, platform);
+  if (!found) return null;
+  const abs = platform === "win32" ? win32.isAbsolute : posix.isAbsolute;
+  const gone = (p) => typeof p === "string" && abs(p) && !/[$%]/.test(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();
+  if (found.entry === null) return gone(found.runtime) ? `the cagis binary ${found.runtime} no longer exists` : null;
+  if (gone(found.runtime)) return `its node runtime ${found.runtime} no longer exists`;
+  if (gone(found.entry)) return `its entry point ${found.entry} no longer exists`;
+  return null;
+}
+
 // The CAGIS approval gates in one source's PreToolUse groups → { gate (the one that governs Bash) | null, problems }.
 function gateIn(events, label) {
   const groups = isPlainObject(events) && Array.isArray(events.PreToolUse) ? events.PreToolUse : [];
@@ -302,6 +318,8 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
     const { gate, problems: notes } = gateIn(s.events, s.label);
     if (!gate) { problems.push(...notes); continue; }
     wired = wired || s;
+    const gone = missingRuntime(gate.handler, platform, exists);
+    if (gone) { problems.push(`${s.label}: wired, but ${gone} — Codex cannot start the CAGIS gate; re-run \`cagis install --codex\``, ...notes); continue; }
     if (s.managed) { if (!governing) governing = s; problems.push(...notes); continue; }
     if (managedOnly) { problems.push(`${s.label}: ${reqPath} sets allow_managed_hooks_only = true — Codex ignores user hooks; deploy the CAGIS hooks in ${managedJson}`); continue; }
     const { key, state } = findHookState(states, s.keySource, "PreToolUse", gate.g, gate.h);

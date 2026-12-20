@@ -9,9 +9,9 @@
 // Every filesystem test uses a throwaway home and an explicit env (never the real ~/.codex).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, dirname } from "node:path";
 import {
   CODEX_EVENTS, CODEX_MATCHERS, codexHome, codexPaths, codexHooksFeature, codexHooksEnabledInToml, codexCommand,
   codexHookCommand, codexHookPlan, codexMatcherCovers, codexHooksFileProblems, isCagisHandler, mergeCodexHooks,
@@ -373,6 +373,46 @@ test("readStaleTrust tolerates a missing or corrupt record", () => withHome((hom
   assert.deepEqual(readStaleTrust(home), {});
   writeFileSync(join(home, ".cagis", "codex-trust.json"), '{"k":"v","n":5}');
   assert.deepEqual(readStaleTrust(home), { k: "v" });
+}));
+
+// ---- the node runtime in the command: never a path the next node upgrade deletes ---------------------
+
+function exe(path) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, "#!/bin/sh\n"); chmodSync(path, 0o755); return path; }
+const gateCommand = (hp) => readJson(hp).hooks.PreToolUse.at(-1).hooks[0].command;
+
+test("wireCodex: a node reached through a PATH symlink (Homebrew) is written as the symlink, not the Cellar path", { skip: process.platform === "win32" }, () => withHome((home) => {
+  installCodex(home);
+  const real = exe(join(home, "Cellar", "node", "22.1.0", "bin", "node"));
+  mkdirSync(join(home, "brew-bin"));
+  symlinkSync(real, join(home, "brew-bin", "node"));
+  const r = wireCodex({ home, env: { PATH: join(home, "brew-bin") }, cliDir: CLI, nodePath: real, platform: "linux" });
+  const expected = codexCommand("approval", { cliDir: CLI, nodePath: join(home, "brew-bin", "node"), platform: "linux" });
+  assert.equal(r.command, expected);
+  assert.equal(gateCommand(r.hooksPath), expected);
+  assert.equal(r.commands.output, codexCommand("output", { cliDir: CLI, nodePath: join(home, "brew-bin", "node"), platform: "linux" }));
+}));
+
+test("wireCodex: a re-wire from a different node keeps the still-valid wired runtime (declaration + trust unchanged)", { skip: process.platform === "win32" }, () => withHome((home) => {
+  installCodex(home);
+  const first = exe(join(home, "node-a", "node"));
+  const second = exe(join(home, "node-b", "node"));
+  const r1 = wire(home, { nodePath: first });
+  assert.equal(r1.command, codexCommand("approval", { cliDir: CLI, nodePath: first, platform: "linux" }));
+  const text = readFileSync(r1.hooksPath, "utf8");
+  const r2 = wire(home, { nodePath: second }); // e.g. self-update running under another node
+  assert.equal(r2.changed, false);
+  assert.equal(readFileSync(r1.hooksPath, "utf8"), text);
+  assert.equal(r2.needsTrust, r1.needsTrust);
+  rmSync(first); // the wired node is gone → the re-wire repairs the command with the running node
+  const r3 = wire(home, { nodePath: second });
+  assert.equal(r3.changed, true);
+  assert.equal(gateCommand(r3.hooksPath), codexCommand("approval", { cliDir: CLI, nodePath: second, platform: "linux" }));
+}));
+
+test("wireCodex: binary mode ignores the node runtime entirely", () => withHome((home) => {
+  installCodex(home);
+  const r = wire(home, { binaryPath: "/usr/local/bin/cagis" });
+  assert.equal(r.command, "'/usr/local/bin/cagis' hook approval --agent codex");
 }));
 
 // ---- unwireCodex: remove only what CAGIS wrote -------------------------------------------------------
