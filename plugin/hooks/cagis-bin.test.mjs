@@ -9,6 +9,10 @@ import { buildHooksConfig } from "./cagis.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
+// The child sees this process's env minus every CAGIS_* variable: an ambient CAGIS_SOURCE / CAGIS_FAIL_MODE /
+// CAGIS_TOKEN from the developer's shell must not change what the hooks under test decide.
+const NO_CAGIS_ENV = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
+
 // Run a hooks script (by filename) with argv + stdin under an isolated HOME, so hooks read a clean
 // (unconfigured) environment and behave deterministically offline. Returns { code, stdout }.
 function runScript(file, argv, stdin, extraEnv = {}) {
@@ -16,7 +20,7 @@ function runScript(file, argv, stdin, extraEnv = {}) {
   try {
     const r = spawnSync(process.execPath, [join(HOOKS_DIR, file), ...argv], {
       input: stdin ?? "",
-      env: { ...process.env, HOME: home, ...extraEnv },
+      env: { ...NO_CAGIS_ENV(), HOME: home, ...extraEnv },
       encoding: "utf8",
     });
     return { code: r.status, stdout: r.stdout };

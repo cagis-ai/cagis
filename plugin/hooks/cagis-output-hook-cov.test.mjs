@@ -18,6 +18,9 @@ import { join } from "node:path";
 // contents instead of minting a new home. `main()` reads stdin, writes stdout, and calls process.exit —
 // we feed a Readable stdin, capture only the hook's stdout chunk, and turn process.exit into a throw so
 // the early-exit branches unwind like production. fetch (the beacon) is stubbed — NEVER a real network.
+// No CAGIS_* from the developer's shell (CAGIS_SOURCE, CAGIS_DLP_TOKENIZE, CAGIS_TOKEN, …) reaches the hook: it
+// freezes several of them at import, so they are scrubbed before anything below sets the ones each case needs.
+for (const k of Object.keys(process.env)) if (k.startsWith("CAGIS_")) delete process.env[k];
 const ROOT_HOME = mkdtempSync(join(tmpdir(), "cagis-output-test-"));
 process.env.HOME = ROOT_HOME; process.env.USERPROFILE = ROOT_HOME; // BEFORE any import loads vault.mjs
 const HOME = ROOT_HOME; // alias — the merged cov2 cases (run() at the bottom) reference HOME; same dir.

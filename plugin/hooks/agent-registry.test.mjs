@@ -35,7 +35,10 @@ test("resolveAgent: default (no arg, no env, no sniff) is claude-code — today'
   assert.equal(r.adapter, ADAPTERS["claude-code"]);
   assert.equal(r.id, "claude-code");
   assert.equal(r.via, "default");
-  assert.equal(resolveAgent().id, "claude-code", "no options at all");
+  // No options at all = the real process.env: hermetic only with CAGIS_SOURCE scrubbed for the call.
+  const ambient = process.env.CAGIS_SOURCE;
+  delete process.env.CAGIS_SOURCE;
+  try { assert.equal(resolveAgent().id, "claude-code", "no options at all"); } finally { if (ambient !== undefined) process.env.CAGIS_SOURCE = ambient; }
 });
 
 test("resolveAgent: an explicit --agent wins over CAGIS_SOURCE and over a sniff", () => {

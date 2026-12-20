@@ -48,10 +48,13 @@ const DENY = { CAGIS_POLICY_URL: `http://127.0.0.1:${srvDeny.address().port}/eva
 const OFFLINE = { CAGIS_POLICY_URL: "http://127.0.0.1:9/eval" }; // unreachable
 after(() => { srvAllow.close(); srvDeny.close(); });
 
+// No CAGIS_* from the developer's shell reaches the gate (an ambient CAGIS_FAIL_MODE / CAGIS_SOURCE / CAGIS_DENY_ONLY
+// would change its decision); each test passes exactly the CAGIS_* it is about.
+const noCagisEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
 function runGate(cmd, env) {
   return new Promise((resolve) => {
     const ch = spawn("node", ["plugin/hooks/cagis-bin.mjs", "hook", "approval"],
-      { env: { ...process.env, CAGIS_LOG: "0", CAGIS_EVAL_TIMEOUT_MS: "800", ...env } });
+      { env: { ...noCagisEnv(), CAGIS_LOG: "0", CAGIS_EVAL_TIMEOUT_MS: "800", ...env } });
     let out = ""; ch.stdout.on("data", (d) => (out += d));
     ch.on("close", () => {
       try { const o = JSON.parse(out).hookSpecificOutput; resolve({ d: o.permissionDecision, reason: o.permissionDecisionReason || "" }); }
