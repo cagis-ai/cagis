@@ -68,10 +68,11 @@ async function runMain({
   };
   process.exit = (code) => { throw { __exit: code == null ? 0 : code }; };
   // main() writes exactly one chunk: JSON.stringify({ hookSpecificOutput }). Capture ONLY that and
-  // forward everything else (the node:test runner writes to stdout while readStdin's await yields).
+  // forward everything else (the node:test runner writes to stdout while readStdin's await yields). The hook
+  // exits from the write callback (hook-io writeAndExit waits for the flush), so invoke it like a real stream.
   let out = "";
   process.stdout.write = function (s, ...rest) {
-    if (typeof s === "string" && s.startsWith('{"hookSpecificOutput"')) { out += s; return true; }
+    if (typeof s === "string" && s.startsWith('{"hookSpecificOutput"')) { out += s; const cb = rest.find((f) => typeof f === "function"); if (cb) cb(); return true; }
     return saved.write.call(process.stdout, s, ...rest);
   };
 
@@ -355,8 +356,8 @@ async function run(payload, { policy = null, caps = null, custom = null, failFet
   };
   process.exit = (code) => { throw { __exit: code == null ? 0 : code }; };
   let out = "";
-  process.stdout.write = function (s, ...rest) {
-    if (typeof s === "string" && s.startsWith('{"hookSpecificOutput"')) { out += s; return true; }
+  process.stdout.write = function (s, ...rest) { // invokes the write callback, like a real stream (see runMain)
+    if (typeof s === "string" && s.startsWith('{"hookSpecificOutput"')) { out += s; const cb = rest.find((f) => typeof f === "function"); if (cb) cb(); return true; }
     return saved.write.call(process.stdout, s, ...rest);
   };
   Object.defineProperty(process, "stdin", {
