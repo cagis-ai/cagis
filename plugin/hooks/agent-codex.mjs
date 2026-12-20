@@ -283,6 +283,7 @@ export default Object.freeze({
       "a multi-file apply_patch is ONE MultiEdit whose file_path lists every path on its own line — an anchored (^…$) path rule only sees the first/last path",
       "onFailure:block (a crashed or timed-out gate blocks the tool) needs Codex 0.173+; older Codex runs the tool",
       "SessionStart is not wired: capability / DLP-policy caches refresh only when Claude Code starts a session or on `cagis sync`",
+      "SessionEnd is not wired: a Codex session's local token vault and chain trail are not wiped when it ends",
     ]),
     minVersion: "0.124",
     capture: 'Add to ~/.codex/hooks.json, then trust it in /hooks: {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"cagis hook capture --agent codex --event PreToolUse"}]}]}}',

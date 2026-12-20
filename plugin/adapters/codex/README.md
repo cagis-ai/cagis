@@ -59,8 +59,8 @@ Codex shows those entries as modified. Until you do, Codex does not run the gate
 `needs trust` for Codex, with `wired — needs trust in Codex (/hooks)` or `needs re-trust` under the row.
 
 To check the setup, run `cagis agents`. It should show `codex … yes (hooks.json)`. A benign `ls` then
-runs, and a command your policy blocks is denied and appears in the dashboard **Audit**, recorded as
-source codex.
+runs, and a command your policy blocks is denied and appears in the dashboard **Audit**,
+recorded as source codex.
 
 **Manual setup.** Merge [`hooks.json`](hooks.json) into `~/.codex/hooks.json`:
 
@@ -101,6 +101,7 @@ run.
 - **A multi-file `apply_patch` is one `MultiEdit`.** Its `file_path` holds every path on its own line, so an anchored (`^…$`) path rule matches only the first or last line. Write path rules unanchored, or match on a path fragment.
 - **Ask becomes deny, and there is no `updatedInput`** (see above).
 - **SessionStart is not wired for Codex.** The capability and DLP-policy caches refresh when Claude Code starts a session, or on `cagis sync --agent codex` (the agent-neutral sync: it never touches `~/.claude`).
-- **The prompt and output hooks do not yet tag their DLP beacons with `source`.** Only the gate's audit is recorded as source codex.
+- **DLP events and injection findings from the prompt and output hooks are attributed only once the server change lands.** Every CAGIS POST from a Codex hook names the agent: the session and tool-failure beacons carry `source: "codex"`, and DLP events and injection findings carry a new `agent: "codex"` field (their `source` / `surface` still names the surface, e.g. `prompt`, `output:Bash`). The server stores that `agent` field after its agent-attribution change.
+- **SessionEnd is not wired for Codex** (Codex 0.145+ has the event). So the local token vault and chain trail of a Codex session are not wiped when it ends. `cagis hook session-end --agent codex` clears them if you wire it yourself.
 - **To remove CAGIS from Codex, run `cagis unwire codex`.** It deletes only the CAGIS entries from `hooks.json` (your own hooks stay) and stops updates from re-wiring Codex.
 - **Only the Codex CLI's hook payloads were checked.** Fixtures under `plugin/hooks/fixtures/agents/codex/` are synthetic, built from the source. Whether the IDE extension and desktop app send identical payloads is unverified.
