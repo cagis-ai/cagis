@@ -48,14 +48,15 @@ What the installer does:
   - Your own hook entries are kept.
   - Earlier CAGIS entries, including the old Bash-only `CAGIS_SOURCE=codex` wiring, are replaced.
   - The file is backed up once, to `hooks.json.pre-cagis.bak`.
-  - A file Codex could not load (invalid JSON, a handler Codex would reject) is left untouched, with a warning.
+  - A file Codex could not load (invalid JSON, a handler Codex would reject) is left untouched, and the install fails (non-zero exit) with the reason.
 - **Never writes `config.toml`.** If you turned hooks off (`[features] hooks = false` or `codex_hooks = false`), the installer tells you and leaves that setting alone.
+- **Remembers Codex** in `~/.cagis/config.json` (`"agents": ["codex"]`), so every later `cagis install` — including the one a signed self-update runs — re-wires it.
 - **Writes each command with an absolute `node` path** (`'<node>' '<home>/.cagis/cli/cagis-bin.mjs' hook <name> --agent codex`), so it works without `node` on `PATH`. On Windows the paths are double-quoted.
 
 **Then trust the hooks.** Codex runs a new or changed user hook only after you review it. Open Codex, run
 `/hooks`, and trust the three CAGIS entries. Do this again after any CAGIS update that changes them;
-Codex shows those entries as modified. Until you do, Codex does not run the gate, and `cagis agents` says
-`wired — needs trust in Codex (/hooks)` or `needs re-trust`.
+Codex shows those entries as modified. Until you do, Codex does not run the gate, and `cagis agents` shows
+`needs trust` for Codex, with `wired — needs trust in Codex (/hooks)` or `needs re-trust` under the row.
 
 To check the setup, run `cagis agents`. It should show `codex … yes (hooks.json)`. A benign `ls` then
 runs, and a command your policy blocks is denied and appears in the dashboard **Audit**, recorded as
@@ -99,7 +100,7 @@ run.
   - other non-shell built-ins.
 - **A multi-file `apply_patch` is one `MultiEdit`.** Its `file_path` holds every path on its own line, so an anchored (`^…$`) path rule matches only the first or last line. Write path rules unanchored, or match on a path fragment.
 - **Ask becomes deny, and there is no `updatedInput`** (see above).
-- **SessionStart is not wired for Codex.** The capability and DLP-policy caches refresh when Claude Code starts a session or on `cagis sync`.
+- **SessionStart is not wired for Codex.** The capability and DLP-policy caches refresh when Claude Code starts a session, or on `cagis sync --agent codex` (the agent-neutral sync: it never touches `~/.claude`).
 - **The prompt and output hooks do not yet tag their DLP beacons with `source`.** Only the gate's audit is recorded as source codex.
-- **`cagis` cannot unwire Codex yet.** Remove the entries whose command contains `--agent codex` from `~/.codex/hooks.json` by hand.
+- **To remove CAGIS from Codex, run `cagis unwire codex`.** It deletes only the CAGIS entries from `hooks.json` (your own hooks stay) and stops updates from re-wiring Codex.
 - **Only the Codex CLI's hook payloads were checked.** Fixtures under `plugin/hooks/fixtures/agents/codex/` are synthetic, built from the source. Whether the IDE extension and desktop app send identical payloads is unverified.
