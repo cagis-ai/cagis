@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { Op } from "sequelize";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { GENESIS, CHAIN_ALG as SHARED_CHAIN_ALG, hashRow, signCheckpoint } from "../common/chain";
-import { DEFAULT_AGENT, isAgentId, normalizeAgent } from "../common/agent-source";
+import { AGENT_IDS, DEFAULT_AGENT, isAgentId, normalizeAgent } from "../common/agent-source";
 import { storableScalar } from "../common/storable-text";
 
 // --- Tamper-evident hash chain over the governance-decision log (per org) ---
@@ -111,12 +111,16 @@ export class ApprovalsService {
     if (f.userId) base.userId = f.userId;
     // Agent filter (the controller has already parsed it with agentFilter → a canonical id). Re-checked
     // here as defence in depth: a value outside the vocabulary matches NO rows rather than being dropped
-    // (dropping would widen the view to every agent). claude-code also matches legacy rows with no
-    // recorded source, because a missing source means an old (Claude Code) plugin. ANDs into `base`, so
-    // the tab counts honour it too.
+    // (dropping would widen the view to every agent). The buckets partition the log, so every row is in
+    // exactly one: claude-code also matches legacy rows with no recorded source (a missing source means an
+    // old Claude Code plugin); `other` is "anything unrecognised", so besides the literal "other" it matches
+    // every non-NULL source that is not another known id, which reaches the free text the removed
+    // /v1/approvals endpoint stored. ANDs into `base`, so the tab counts honour it too.
     if (f.source) {
       if (!isAgentId(f.source)) base.source = { [Op.in]: [] };
-      else base.source = f.source === DEFAULT_AGENT ? { [Op.or]: [DEFAULT_AGENT, null] } : f.source;
+      else if (f.source === DEFAULT_AGENT) base.source = { [Op.or]: [DEFAULT_AGENT, null] };
+      else if (f.source === "other") base.source = { [Op.notIn]: AGENT_IDS.filter((id) => id !== "other"), [Op.not]: null };
+      else base.source = f.source;
     }
     // Risk + tool filters power the security-overview tile drill-downs ("High-risk actions",
     // "Most-blocked tools"). Risk is an allow-list (a bogus value is ignored, never a literal); tool is

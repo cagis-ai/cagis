@@ -197,6 +197,29 @@ test("claude-code filter also matches legacy rows that recorded no source", asyn
   assert.equal(r.body.counts.all, 1);
 });
 
+test("source=other also reaches legacy free-text rows; the per-agent filters partition the log", async () => {
+  // The removed /v1/approvals endpoint stored the client's raw `source` (unchained rows), so legacy rows can
+  // hold values outside the vocabulary. `other` is "anything unrecognised", so it must include them.
+  const org = await seedOrgAdmin(ctx);
+  const legacy = [["opencode", "a"], ["Codex", "b"], ["x".repeat(80), "c"], [null, "d"], ["codex", "e"], ["other", "f"], ["mcp-gateway", "g"]];
+  for (const [source, subject] of legacy) {
+    await ctx.seq.query("INSERT INTO approvals (id,org_id,source,tool_name,status,subject,created_at) VALUES (:id,:o,:s,'Bash','allow',:subj,now())",
+      { replacements: { id: "ap_leg_" + randomBytes(6).toString("hex"), o: org.orgId, s: source, subj: subject } });
+  }
+  const other = await api(ctx, "/approvals?source=other&pageSize=100", { token: org.adminToken });
+  assert.equal(other.status, 200);
+  assert.deepEqual(other.body.rows.map((r) => r.subject).sort(), ["a", "b", "c", "f"], "free text, a non-canonical case, an oversized value and the literal 'other'");
+  assert.equal(other.body.counts.all, 4);
+
+  // Every row lands in exactly one bucket: the filtered totals add up to the unfiltered total.
+  const all = await api(ctx, "/approvals", { token: org.adminToken });
+  assert.equal(all.body.total, legacy.length);
+  const ids = (await api(ctx, "/approvals?source=bogus", { token: org.adminToken })).body.validSources; // every agent id
+  let sum = 0;
+  for (const id of ids) sum += (await api(ctx, `/approvals?source=${id}`, { token: org.adminToken })).body.total;
+  assert.equal(sum, legacy.length);
+});
+
 test("evaluate DLP rows carry the call's agent in `agent`; `source` stays the tool surface", async () => {
   const org = await seedOrgAdmin(ctx);
   await pinCaps(org.orgId);

@@ -573,6 +573,21 @@ test("list: claude-code also matches legacy rows with no recorded source (missin
   assert.ok(alts.includes(null), "NULL (unattributed legacy) rows count as claude-code");
 });
 
+test("list: source=other is the 'anything unrecognised' bucket: every non-NULL source that is not another known id", async () => {
+  // Legacy rows from the removed /v1/approvals endpoint stored the client's raw source ("opencode", …).
+  // No exact-match filter could reach them; `other` must, so the per-agent buckets partition the log.
+  const { Op } = require("sequelize");
+  const { AGENT_IDS } = require("../dist/common/agent-source.js");
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "other" });
+  const w = calls.where.source;
+  assert.deepEqual(w[Op.notIn], AGENT_IDS.filter((id) => id !== "other"), "the literal 'other' and free text both match");
+  assert.ok(Op.not in w);
+  assert.equal(w[Op.not], null, "NULL rows are filed under claude-code, never other");
+  assert.equal(calls.counts.length, 4);
+  for (const c of calls.counts) assert.equal(c.source, w, "the tab counts honour it too");
+});
+
 test("list: a source value outside the vocabulary matches NOTHING (defence in depth — never widens)", async () => {
   const { svc, calls } = listMocks();
   await svc.list({ orgId: "o1", source: "bogus" });
