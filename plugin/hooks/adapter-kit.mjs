@@ -5,6 +5,7 @@
 //   dualFormDeny(reason)            a deny valid for BOTH JSON-reading and exit-2 agents (no adapter resolved)
 //   passThrough()                   the "no objection" result
 //   stableSessionId(fields, cwd?)   the agent's session id, else a stable hash — never the shared "default"
+//   isAnonSessionId(id)             true when stableSessionId had to synthesize the id (the agent sent none)
 //   claudeShapedEvent(agent, hook, payload, toCanonical)  NormalizedEvent from Claude-style field names
 //   plannedAdapter(spec)            a complete, inert adapter for an agent CAGIS does not support yet
 //   detectPresence(ctx, {paths, bins})  "is it installed?" from a config path under home or a binary on PATH
@@ -106,6 +107,11 @@ export function stableSessionId(fields, fallbackCwd = process.cwd()) {
   return "anon-" + createHash("sha256").update(key).digest("hex").slice(0, 24);
 }
 
+// The synthesized fallback above (and nothing else). The session beacons only attest sessions the agent
+// itself named — as before adapters, when a payload without session_id sent no beacon.
+const ANON_SESSION_RE = /^anon-[0-9a-f]{24}$/;
+export const isAnonSessionId = (id) => typeof id === "string" && ANON_SESSION_RE.test(id);
+
 function responseText(v) {
   if (v === undefined || v === null) return null;
   if (typeof v === "string") return v;
@@ -134,6 +140,9 @@ export function claudeShapedEvent(agent, hook, payload, toCanonical) {
     toolInput: canon.toolInput ?? {},
     rawToolName, rawToolInput,
     prompt: typeof p.prompt === "string" ? p.prompt : null,
+    // The structured result as the agent sent it (the output hook rewrites its string leaves in place, so
+    // the agent accepts the rewrite as that tool's own output shape); toolResponseText is its text form.
+    toolResponse: p.tool_response ?? p.tool_output ?? null,
     toolResponseText: responseText(p.tool_response ?? p.tool_output),
     isError: p.is_error === true,
     transcriptPath,

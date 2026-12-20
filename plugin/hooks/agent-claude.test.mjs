@@ -44,9 +44,18 @@ test("claude-code: render(approval) is byte-for-byte today's PreToolUse JSON, ex
   assert.equal(claude.render("approval", { decision: "allow", reason: "ok", updatedInput: { command: "v" } }).stdout, exp("allow", "ok", ',"updatedInput":{"command":"v"}'));
 });
 
-test("claude-code: hooks this slice has not migrated render as a no-op pass-through", () => {
-  for (const hook of ["prompt", "output", "usage", "inventory", "session-end", "forensic"]) {
-    assert.deepEqual(claude.render(hook, { block: true, reason: "x" }), { stdout: "", stderr: "", exitCode: 0 });
+test("claude-code: render(prompt) — block is today's top-level {decision:block, reason} JSON, exit 0; otherwise nothing", () => {
+  assert.deepEqual(claude.render("prompt", { block: true, reason: "CAGIS DLP blocked this prompt — it contains aws_key." }),
+    { stdout: '{"decision":"block","reason":"CAGIS DLP blocked this prompt — it contains aws_key."}', stderr: "", exitCode: 0 });
+  assert.match(JSON.parse(claude.render("prompt", { block: true, reason: "  " }).stdout).reason, /\S/, "a block always carries a reason");
+  for (const r of [{ block: false, reason: "x" }, { block: "yes", reason: "x" }, {}, null, undefined]) {
+    assert.deepEqual(claude.render("prompt", r), { stdout: "", stderr: "", exitCode: 0 }, JSON.stringify(r));
+  }
+});
+
+test("claude-code: output / usage / inventory / session-end / forensic render nothing (output keeps its own shape-preserving rewrite)", () => {
+  for (const hook of ["output", "usage", "inventory", "session-end", "forensic"]) {
+    assert.deepEqual(claude.render(hook, { block: true, reason: "x", redactedText: "r", notice: "n" }), { stdout: "", stderr: "", exitCode: 0 });
   }
 });
 

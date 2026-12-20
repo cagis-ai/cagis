@@ -42,10 +42,19 @@ function toCanonical(rawName, rawInput) {
   return { toolName: rawName ? String(rawName) : "unknown", toolInput: rawInput || {} };
 }
 
+const DEFAULT_PROMPT_BLOCK = "CAGIS blocked this prompt.";
+
 function render(hook, result) {
   if (hook === "approval") return claudeStyleApproval(result || {});
-  // prompt / output / … keep rendering inside their own hook modules until those hooks move onto the
-  // adapter layer; until then the adapter answers "no objection" for them.
+  if (hook === "prompt") {
+    // UserPromptSubmit: top-level {"decision":"block","reason"} (key order and bytes as the hook always printed).
+    if (result?.block !== true) return passThrough();
+    const reason = typeof result.reason === "string" && result.reason.trim() ? result.reason : DEFAULT_PROMPT_BLOCK;
+    return { stdout: JSON.stringify({ decision: "block", reason }), stderr: "", exitCode: 0 };
+  }
+  // output: cagis-output-hook renders Claude Code itself — the shape-preserving rewrite needs the tool's raw
+  // response, which {redactedText, notice} does not carry. usage / session-end / forensic / inventory print
+  // nothing here.
   return passThrough();
 }
 

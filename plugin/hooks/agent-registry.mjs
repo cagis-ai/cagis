@@ -4,6 +4,7 @@
 //   ADAPTERS / AGENT_IDS                 id → adapter (frozen; planned stubs included so the set is complete)
 //   getAdapter(id)                       adapter or null (unknown / prototype keys → null)
 //   resolveAgent({args, env, payload})   → { adapter, id, via }  (adapter null ⇒ the gate must DENY)
+//   resolveHookEvent({hook, cap, …})     → { adapter, id, via, ev } | null for the best-effort hooks (null ⇒ exit 0)
 //   isCagisCommand(cmd)                  true for any hook command CAGIS has ever written
 //   buildCommand({hook, agentId, …})     the absolute-runtime `… hook <hook> --agent <id>` command line
 //
@@ -74,6 +75,26 @@ export function resolveAgent({ args, env = process.env, payload, adapters = ADAP
     }
   }
   return { adapter: get(DEFAULT_AGENT), id: DEFAULT_AGENT, via: "default" };
+}
+
+// The best-effort hooks (prompt / output / usage / session-end / forensic): the adapter that speaks for this
+// invocation and its parsed NormalizedEvent → { adapter, id, via, ev }, or null when CAGIS cannot speak for
+// the caller — an unknown or empty --agent, a planned stub (it has no hooks), an adapter without the
+// capability `cap` the hook needs (caps.prompt / caps.output), or a resolver / sniff / parse that throws or
+// yields no event. Such a hook exits 0 with no output and sends nothing: a caller CAGIS cannot identify never
+// gets Claude Code's format, and a best-effort hook never blocks a session. Never throws. (The approval gate
+// does NOT use this: it must render a deny instead of staying silent.)
+export function resolveHookEvent({ hook, cap, args, env = process.env, payload, adapters = ADAPTERS } = {}) {
+  try {
+    const agent = resolveAgent({ args, env, payload, adapters });
+    const a = agent.adapter;
+    if (!a || a.status === "planned") return null;
+    if (cap && !isPlainObject(a.caps?.[cap])) return null;
+    const ev = a.parse(hook, payload);
+    return isPlainObject(ev) ? { ...agent, ev } : null;
+  } catch {
+    return null; // deliberate: best-effort hooks treat "cannot resolve" exactly like "not ours"
+  }
 }
 
 // isCagisCommand lives in adapter-kit.mjs (adapters need it and cannot import this module); re-exported

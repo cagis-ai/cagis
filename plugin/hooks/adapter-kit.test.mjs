@@ -7,7 +7,7 @@ import { join } from "node:path";
 import {
   APPROVAL_DECISIONS, DENY_ONLY_SUFFIX, degradeApproval, claudeStyleApproval, dualFormDeny, passThrough,
   stableSessionId, claudeShapedEvent, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
-  isCagisCommand,
+  isCagisCommand, isAnonSessionId,
 } from "./adapter-kit.mjs";
 import { isCagisCommand as registryIsCagisCommand } from "./agent-registry.mjs";
 
@@ -105,8 +105,8 @@ test("passThrough: the 'no objection' result, a fresh object each time", () => {
 test("stableSessionId: the agent's own id wins; otherwise a stable hash of transcript path / cwd; NEVER 'default'", () => {
   assert.equal(stableSessionId({ sessionId: "abc" }), "abc");
   assert.equal(stableSessionId({ sessionId: 123 }), "123");
-  // The agent's own id is used VERBATIM (not trimmed): the vault/trail files are keyed on it, and the hooks
-  // not yet on the adapter layer (output, session-end) still key on the raw session_id.
+  // The agent's own id is used VERBATIM (not trimmed): the vault/trail files are keyed on it, and every hook
+  // (gate, output, session-end) must derive the same key from the same payload.
   assert.equal(stableSessionId({ sessionId: " s1 " }), " s1 ");
   assert.match(stableSessionId({ sessionId: "   " }), /^anon-/);
   const a1 = stableSessionId({ transcriptPath: "/t/one.jsonl", cwd: "/w" });
@@ -125,6 +125,16 @@ test("stableSessionId: the agent's own id wins; otherwise a stable hash of trans
   for (const v of [a1, b, c1, f]) assert.notEqual(v, "default");
 });
 
+test("isAnonSessionId: true ONLY for the synthesized fallback (the agent sent no session id of its own)", () => {
+  assert.equal(isAnonSessionId(stableSessionId({ cwd: "/w" })), true);
+  assert.equal(isAnonSessionId(stableSessionId({ transcriptPath: "/t.jsonl" })), true);
+  assert.equal(isAnonSessionId(stableSessionId({}, "/somewhere")), true);
+  assert.equal(isAnonSessionId(stableSessionId({ sessionId: "0199f3a2-7c41" })), false);
+  for (const v of ["s1", "anon-", "anon-xyz", "anon-" + "0".repeat(23), "anon-" + "A".repeat(24), " anon-" + "a".repeat(24), "anon-" + "a".repeat(25), "", null, undefined, 42, {}]) {
+    assert.equal(isAnonSessionId(v), false, JSON.stringify(v));
+  }
+});
+
 // ---- claudeShapedEvent -----------------------------------------------------------------------------
 
 const identity = (n, i) => ({ toolName: n ? String(n) : "unknown", toolInput: i || {} });
@@ -135,8 +145,18 @@ test("claudeShapedEvent: maps the Claude-style payload fields into a NormalizedE
   assert.deepEqual(ev, {
     agent: "claude-code", hook: "approval", sessionId: "s1", cwd: "/w",
     toolName: "Bash", toolInput: { command: "ls" }, rawToolName: "Bash", rawToolInput: { command: "ls" },
-    prompt: "hi", toolResponseText: "out", isError: true, transcriptPath: "/t.jsonl", raw,
+    prompt: "hi", toolResponse: "out", toolResponseText: "out", isError: true, transcriptPath: "/t.jsonl", raw,
   });
+});
+
+test("claudeShapedEvent: toolResponse keeps the STRUCTURED result (tool_response, else tool_output) for shape-preserving rewrites", () => {
+  const resp = { stdout: "x", stderr: "", interrupted: false, isImage: false };
+  assert.equal(claudeShapedEvent("claude-code", "output", { tool_response: resp }, identity).toolResponse, resp);
+  assert.equal(claudeShapedEvent("claude-code", "output", { tool_response: resp, tool_output: "legacy" }, identity).toolResponse, resp, "the documented field wins");
+  assert.equal(claudeShapedEvent("claude-code", "output", { tool_output: "legacy" }, identity).toolResponse, "legacy");
+  assert.equal(claudeShapedEvent("claude-code", "output", { tool_response: null, tool_output: "legacy" }, identity).toolResponse, "legacy");
+  assert.equal(claudeShapedEvent("claude-code", "output", {}, identity).toolResponse, null);
+  assert.equal(claudeShapedEvent("claude-code", "output", { tool_response: "" }, identity).toolResponse, "", "an empty result is still a result");
 });
 
 test("claudeShapedEvent: cwd falls back to the first workspace root; tool_output and object responses become text", () => {

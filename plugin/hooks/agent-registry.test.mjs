@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ADAPTERS, AGENT_IDS, getAdapter, resolveAgent, isCagisCommand, buildCommand } from "./agent-registry.mjs";
+import { ADAPTERS, AGENT_IDS, getAdapter, resolveAgent, resolveHookEvent, isCagisCommand, buildCommand } from "./agent-registry.mjs";
 
 // ---- getAdapter ------------------------------------------------------------------------------------
 
@@ -108,6 +108,61 @@ test("resolveAgent: a throwing sniff is ignored; a non-object payload is never s
   called = 0;
   for (const payload of [null, undefined, "str", 42, []]) assert.equal(resolveAgent({ args: [], env: {}, payload, adapters }).id, "claude-code");
   assert.equal(called, 0);
+});
+
+// ---- resolveHookEvent (the best-effort hooks: prompt / output / usage / session-end / forensic) -------
+
+test("resolveHookEvent: default wiring → claude-code with the event parsed by its adapter", () => {
+  const h = resolveHookEvent({ hook: "prompt", cap: "prompt", args: [], env: {}, payload: { session_id: "s1", cwd: "/w", prompt: "hi" } });
+  assert.equal(h.id, "claude-code");
+  assert.equal(h.via, "default");
+  assert.equal(h.adapter, ADAPTERS["claude-code"]);
+  assert.equal(h.ev.hook, "prompt");
+  assert.equal(h.ev.agent, "claude-code");
+  assert.equal(h.ev.prompt, "hi");
+  assert.equal(h.ev.sessionId, "s1");
+});
+
+test("resolveHookEvent: --agent codex / CAGIS_SOURCE=codex → the Codex adapter's canonical event", () => {
+  const payload = { session_id: "c1", cwd: "/w", tool_name: "exec_command", tool_input: { cmd: ["ls", "-la"] }, tool_response: "ok" };
+  for (const how of [{ args: ["--agent", "codex"], env: {} }, { args: [], env: { CAGIS_SOURCE: "codex" } }]) {
+    const h = resolveHookEvent({ hook: "output", cap: "output", payload, ...how });
+    assert.equal(h.id, "codex");
+    assert.equal(h.ev.toolName, "Bash", "native shell tool → canonical Bash");
+    assert.deepEqual(h.ev.toolInput, { command: "ls -la" });
+    assert.equal(h.ev.toolResponse, "ok");
+  }
+});
+
+test("resolveHookEvent: an unknown, empty or PLANNED explicit agent → null (the hook exits 0 silently, sends nothing)", () => {
+  for (const args of [["--agent", "bogus"], ["--agent"], ["--agent", ""], ["--agent", "cursor"], ["--agent", "cline"]]) {
+    for (const cap of [undefined, "prompt", "output"]) {
+      assert.equal(resolveHookEvent({ hook: "usage", cap, args, env: {}, payload: { tool_name: "Skill" } }), null, `${JSON.stringify(args)} cap=${cap}`);
+    }
+  }
+});
+
+test("resolveHookEvent: an adapter without the capability the hook needs → null; with no cap required it resolves", () => {
+  const promptless = { ...ADAPTERS.codex, caps: { ...ADAPTERS.codex.caps, prompt: null } };
+  const adapters = { "claude-code": ADAPTERS["claude-code"], codex: promptless };
+  assert.equal(resolveHookEvent({ hook: "prompt", cap: "prompt", args: ["--agent", "codex"], env: {}, payload: {}, adapters }), null);
+  assert.equal(resolveHookEvent({ hook: "session-end", args: ["--agent", "codex"], env: {}, payload: {}, adapters }).id, "codex");
+});
+
+test("resolveHookEvent: never throws — a throwing resolver, sniff or parse, or a non-object event → null", () => {
+  const bad = (parse) => ({ "claude-code": { ...ADAPTERS["claude-code"], parse } });
+  assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: {}, payload: {}, adapters: bad(() => { throw new Error("boom"); }) }), null);
+  for (const ev of [null, undefined, "x", 42, []]) assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: {}, payload: {}, adapters: bad(() => ev) }), null);
+  const hostileEnv = new Proxy({}, { get() { throw new Error("env exploded"); } });
+  assert.equal(resolveHookEvent({ hook: "prompt", args: [], env: hostileEnv, payload: {} }), null);
+});
+
+test("resolveHookEvent: a non-object payload still resolves (no sniff) and parses to an empty event", () => {
+  for (const payload of [null, undefined, [], "str", 7]) {
+    const h = resolveHookEvent({ hook: "session-end", args: [], env: {}, payload });
+    assert.equal(h.id, "claude-code");
+    assert.match(h.ev.sessionId, /^anon-[0-9a-f]{24}$/);
+  }
 });
 
 // ---- isCagisCommand --------------------------------------------------------------------------------
