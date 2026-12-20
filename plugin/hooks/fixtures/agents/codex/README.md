@@ -13,7 +13,7 @@ and keep the file name.
 | `pre-tool-use-mcp.json` | PreToolUse | MCP tool `mcp__<server>__<tool>` with the JSON arguments object, `tool_target_is_remote: true` |
 | `pre-tool-use-mcp-string-args.json` | PreToolUse | MCP arguments that are not valid JSON arrive as a raw string |
 | `user-prompt-submit.json` | UserPromptSubmit | `prompt`, no tool fields |
-| `post-tool-use-bash.json` | PostToolUse | `tool_response` for a shell tool is the output text (a string) |
+| `post-tool-use-bash.json` | PostToolUse | `tool_response` for a shell tool is the output text (a string) — read from source, not captured (see "Not verified") |
 | `post-tool-use-mcp.json` | PostToolUse | `tool_response` for an MCP tool is the call result object |
 | `session-start.json` | SessionStart | no `turn_id`; `transcript_path` may be `null`; `source` is `startup`/`resume`/`clear`/`compact`/`fork` |
 
@@ -36,5 +36,10 @@ and keep the file name.
 
 ## Not verified
 
+- **The shape of a shell tool's `tool_response` (research open question).** At `rust-v0.179.0` the source
+  returns the output TEXT as a JSON string (`codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs`,
+  `post_tool_use_response`; `ExecCommandToolOutput` in `codex-rs/core/src/tools/context.rs`). No running Codex
+  has been captured, so other versions or surfaces may differ. The output hook handles both a string and a
+  structured `{stdout, stderr, exit_code}` value (`hook-agents.test.mjs`, "STRUCTURED Bash tool_response").
 - The exact `tool_response` of an MCP call, beyond "the call result as JSON".
 - Whether the IDE extension and the desktop app send the same payloads as the CLI.

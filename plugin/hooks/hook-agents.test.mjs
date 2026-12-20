@@ -220,6 +220,23 @@ test("codex output: a secret in shell output → decision:block whose reason is 
   assert.deepEqual([clean.code, clean.stdout], [0, ""]);
 });
 
+// Codex rust-v0.179.0 sends a shell tool's tool_response as the output TEXT (exec_command.rs post_tool_use_response),
+// but that is read from source, never captured (fixtures/agents/codex/README.md, "Not verified"). If a version or
+// surface sends a structured {stdout, stderr, exit_code}, the secret must still never reach the model.
+test("codex output: a STRUCTURED Bash tool_response {stdout, stderr, exit_code} is scanned too — the secret never passes", async () => {
+  const fx = codexFixture("post-tool-use-bash");
+  const structured = { stdout: `API_URL=https://api.example.test\nAWS_ACCESS_KEY_ID=${KEY}\n`, stderr: "warning: deprecated flag\n", exit_code: 0 };
+  const r = await runHook("output", { args: ["--agent", "codex"], stdin: { ...fx, tool_response: structured } });
+  assert.equal(r.code, 0, r.stderr);
+  const o = JSON.parse(r.stdout);
+  assert.equal(o.decision, "block", "Codex replaces the result with the redacted text");
+  assert.doesNotMatch(r.stdout, new RegExp(KEY));
+  assert.match(o.reason, /API_URL=https:\/\/api\.example\.test/, "the rest of the output survives");
+  assert.equal(one(r, "/v1/dlp/event").agent, "codex");
+  const clean = await runHook("output", { args: ["--agent", "codex"], stdin: { ...fx, tool_response: { stdout: "ok\n", stderr: "", exit_code: 0 } } });
+  assert.deepEqual([clean.code, clean.stdout], [0, ""], "a clean structured result passes untouched");
+});
+
 // ---- callers CAGIS cannot speak for ----------------------------------------------------------------
 
 const PAYLOADS = {
