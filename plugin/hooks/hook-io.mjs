@@ -4,6 +4,7 @@
 //   writeAndExit({stdout, stderr, exitCode}) write both streams, exit ONLY after both have flushed
 //   shellQuote(path, platform?)              quote a path for a hook command line (POSIX '…' / Windows "…")
 //   parseArgs(argv)                          → { agent, event, flags, positionals } for `hook <name> …` args
+//   hookCommandLine({hook, agentId, …})      the `<runtime> <cagis-bin> hook <hook> --agent <id>` command line
 //
 // Why writeAndExit exists: on macOS, writes to a pipe are asynchronous, so `process.stdout.write(x);
 // process.exit(n)` delivers only the first 64 KB of x. For an agent that reads the decision from stdout
@@ -12,6 +13,8 @@
 // callbacks guarantees the agent receives the whole decision.
 //
 // Pure module: Node built-ins only, nothing runs at import time (cagis-bin.mjs is the sole entrypoint).
+
+import { win32, posix } from "node:path";
 
 const realIo = () => ({ stdout: process.stdout, stderr: process.stderr, exit: (c) => process.exit(c) });
 
@@ -92,4 +95,19 @@ export function parseArgs(argv) {
   }
   const strOrEmpty = (v) => (v === undefined ? undefined : v === true ? "" : String(v));
   return { agent: strOrEmpty(flags.agent), event: strOrEmpty(flags.event), flags, positionals };
+}
+
+// The hook command line CAGIS writes into an agent's config: the absolute runtime (desktop apps launched
+// from the Dock have no `node` on PATH) and `--agent <id>` rather than an env prefix (`CAGIS_SOURCE=x cmd`
+// does not run in cmd.exe / PowerShell), every path shell-quoted for the target platform. Lives here, not
+// in agent-registry.mjs, so an adapter can build its own commands without importing the registry (which
+// imports every adapter). The registry's buildCommand adds the "is this a known agent" check on top.
+export function hookCommandLine({ hook, agentId, cliDir, binaryPath = null, nodePath = process.execPath, platform = process.platform } = {}) {
+  if (typeof hook !== "string" || !/^[a-z][a-z0-9-]*$/.test(hook)) throw new TypeError(`hookCommandLine: invalid hook name ${JSON.stringify(hook)}`);
+  if (typeof agentId !== "string" || !/^[a-z][a-z0-9-]*$/.test(agentId)) throw new TypeError(`hookCommandLine: invalid agent id ${JSON.stringify(agentId)}`);
+  const tail = `hook ${hook} --agent ${agentId}`;
+  if (binaryPath) return `${shellQuote(binaryPath, platform)} ${tail}`;
+  if (!cliDir) throw new TypeError("hookCommandLine: cliDir is required in node mode (or pass binaryPath)");
+  const pj = platform === "win32" ? win32.join : posix.join;
+  return `${shellQuote(nodePath, platform)} ${shellQuote(pj(cliDir, "cagis-bin.mjs"), platform)} ${tail}`;
 }

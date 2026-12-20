@@ -11,9 +11,8 @@
 // side-effect free: cagis-bin.mjs loads this graph for every hook, so a load-time error here would break
 // the gate for every agent.
 
-import { win32, posix } from "node:path";
-import { parseArgs, shellQuote } from "./hook-io.mjs";
-import { isPlainObject } from "./adapter-kit.mjs";
+import { parseArgs, hookCommandLine } from "./hook-io.mjs";
+import { isPlainObject, isCagisCommand } from "./adapter-kit.mjs";
 import claude from "./agent-claude.mjs";
 import codex from "./agent-codex.mjs";
 import cursor from "./agent-cursor.mjs";
@@ -77,13 +76,9 @@ export function resolveAgent({ args, env = process.env, payload, adapters = ADAP
   return { adapter: get(DEFAULT_AGENT), id: DEFAULT_AGENT, via: "default" };
 }
 
-// A CAGIS-authored hook entry (so wiring can replace ours and leave the user's own hooks alone). Covers the
-// staged node entry, the pre-cagis-bin gate script, the old `CAGIS_SOURCE=` Codex prefix, the `cagis` binary
-// (bare, quoted either way, or .exe), and any `hook <verb> --agent <id>` command (renamed binary).
-const CAGIS_CMD_RE = /cagis-bin\.mjs|claude-approval-hook-v2\.mjs|CAGIS_SOURCE=|(^|[\s"'/\\])cagis(\.exe)?["']?\s+hook\s|\shook\s+[a-z][a-z0-9-]*\s+--agent[\s=]/;
-export function isCagisCommand(cmd) {
-  return typeof cmd === "string" && CAGIS_CMD_RE.test(cmd);
-}
+// isCagisCommand lives in adapter-kit.mjs (adapters need it and cannot import this module); re-exported
+// here so callers keep one import site for the registry API.
+export { isCagisCommand };
 
 // The command line an adapter writes into its agent's hook config. Absolute runtime (desktop apps launched
 // from the Dock have no `node` on PATH) and `--agent <id>` rather than an env prefix (`CAGIS_SOURCE=x cmd`
@@ -92,9 +87,6 @@ export function isCagisCommand(cmd) {
 export function buildCommand({ hook, agentId, cliDir, binaryPath = null, nodePath = process.execPath, platform = process.platform } = {}) {
   if (typeof hook !== "string" || !/^[a-z][a-z0-9-]*$/.test(hook)) throw new TypeError(`buildCommand: invalid hook name ${JSON.stringify(hook)}`);
   if (!getAdapter(agentId)) throw new TypeError(`buildCommand: unknown agent id ${JSON.stringify(agentId)} (known: ${AGENT_IDS.join(", ")})`);
-  const tail = `hook ${hook} --agent ${agentId}`;
-  if (binaryPath) return `${shellQuote(binaryPath, platform)} ${tail}`;
-  if (!cliDir) throw new TypeError("buildCommand: cliDir is required in node mode (or pass binaryPath)");
-  const pj = platform === "win32" ? win32.join : posix.join;
-  return `${shellQuote(nodePath, platform)} ${shellQuote(pj(cliDir, "cagis-bin.mjs"), platform)} ${tail}`;
+  if (!binaryPath && !cliDir) throw new TypeError("buildCommand: cliDir is required in node mode (or pass binaryPath)");
+  return hookCommandLine({ hook, agentId, cliDir, binaryPath, nodePath, platform });
 }

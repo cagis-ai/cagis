@@ -7,7 +7,9 @@ import { join } from "node:path";
 import {
   APPROVAL_DECISIONS, DENY_ONLY_SUFFIX, degradeApproval, claudeStyleApproval, dualFormDeny, passThrough,
   stableSessionId, claudeShapedEvent, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
+  isCagisCommand,
 } from "./adapter-kit.mjs";
+import { isCagisCommand as registryIsCagisCommand } from "./agent-registry.mjs";
 
 const FULL = { ask: true, updatedInput: true };
 const DENY_ONLY = { ask: false, updatedInput: false };
@@ -232,4 +234,12 @@ test("isPlainObject / parseJsonSafe", () => {
   assert.deepEqual(parseJsonSafe("\uFEFF{\"a\":2}", {}), { a: 2 }, "tolerates a BOM");
   assert.deepEqual(parseJsonSafe("", []), []);
   assert.deepEqual(parseJsonSafe("null", { d: 1 }), { d: 1 }, "JSON null is the default, never null");
+});
+
+test("isCagisCommand lives in adapter-kit (adapters cannot import the registry) and the registry re-exports it", () => {
+  assert.equal(registryIsCagisCommand, isCagisCommand);
+  assert.equal(isCagisCommand("CAGIS_SOURCE=codex node \"$HOME/.cagis/cli/cagis-bin.mjs\" hook approval"), true);
+  assert.equal(isCagisCommand("'/usr/bin/node' '/c/cagis-bin.mjs' hook output --agent codex"), true);
+  assert.equal(isCagisCommand("node /my/own-hook.mjs"), false);
+  assert.equal(isCagisCommand(null), false);
 });

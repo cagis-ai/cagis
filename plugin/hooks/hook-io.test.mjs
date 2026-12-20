@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readStdin, writeAndExit, shellQuote, parseArgs } from "./hook-io.mjs";
+import { readStdin, writeAndExit, shellQuote, parseArgs, hookCommandLine } from "./hook-io.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -159,4 +159,30 @@ test("parseArgs: an explicit --agent with no value is the EMPTY id (so the gate 
   const a = parseArgs(["--agent", "--event", "x"]);
   assert.equal(a.agent, "");
   assert.equal(a.event, "x");
+});
+
+// ---- hookCommandLine (shared by agent-registry.buildCommand and adapters that cannot import the registry) ----
+
+test("hookCommandLine: node mode = quoted absolute runtime + quoted cagis-bin + `hook <name> --agent <id>`", () => {
+  assert.equal(
+    hookCommandLine({ hook: "output", agentId: "codex", cliDir: "/Users/u/.cagis/cli", nodePath: "/usr/bin/node", platform: "linux" }),
+    "'/usr/bin/node' '/Users/u/.cagis/cli/cagis-bin.mjs' hook output --agent codex",
+  );
+  assert.equal(
+    hookCommandLine({ hook: "approval", agentId: "codex", cliDir: "C:\\c", nodePath: "C:\\n\\node.exe", platform: "win32" }),
+    '"C:\\n\\node.exe" "C:\\c\\cagis-bin.mjs" hook approval --agent codex',
+  );
+});
+
+test("hookCommandLine: binary mode ignores cliDir; defaults are process.execPath and the running platform", () => {
+  assert.equal(hookCommandLine({ hook: "prompt", agentId: "codex", binaryPath: "/usr/local/bin/cagis", platform: "darwin" }), "'/usr/local/bin/cagis' hook prompt --agent codex");
+  assert.ok(hookCommandLine({ hook: "prompt", agentId: "x", cliDir: "/c" }).includes(process.execPath));
+});
+
+test("hookCommandLine: refuses a malformed hook name or agent id, and node mode without cliDir", () => {
+  assert.throws(() => hookCommandLine({ hook: "Approval; rm -rf /", agentId: "codex", cliDir: "/c" }), /invalid hook name/);
+  assert.throws(() => hookCommandLine({ hook: "approval", agentId: "codex; id", cliDir: "/c" }), /invalid agent id/);
+  assert.throws(() => hookCommandLine({ hook: "approval", agentId: "", cliDir: "/c" }), /invalid agent id/);
+  assert.throws(() => hookCommandLine({ hook: "approval", agentId: "codex" }), /cliDir is required/);
+  assert.throws(() => hookCommandLine(), /invalid hook name/);
 });

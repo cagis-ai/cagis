@@ -8,6 +8,7 @@
 //   claudeShapedEvent(agent, hook, payload, toCanonical)  NormalizedEvent from Claude-style field names
 //   plannedAdapter(spec)            a complete, inert adapter for an agent CAGIS does not support yet
 //   detectPresence(ctx, {paths, bins})  "is it installed?" from a config path under home or a binary on PATH
+//   isCagisCommand(cmd)             true for any hook command CAGIS has ever written (re-exported by the registry)
 //
 // Imports only Node built-ins, runs nothing at import time (a load-time error here would break the gate for
 // every agent — cagis-bin.mjs statically imports the whole adapter graph). Never imports agent-registry.mjs
@@ -85,6 +86,14 @@ export function dualFormDeny(reason) {
 }
 
 export const passThrough = () => ({ stdout: "", stderr: "", exitCode: 0 });
+
+// A CAGIS-authored hook entry (so wiring can replace ours and leave the user's own hooks alone). Covers the
+// staged node entry, the pre-cagis-bin gate script, the old `CAGIS_SOURCE=` Codex prefix, the `cagis` binary
+// (bare, quoted either way, or .exe), and any `hook <verb> --agent <id>` command (renamed binary).
+const CAGIS_CMD_RE = /cagis-bin\.mjs|claude-approval-hook-v2\.mjs|CAGIS_SOURCE=|(^|[\s"'/\\])cagis(\.exe)?["']?\s+hook\s|\shook\s+[a-z][a-z0-9-]*\s+--agent[\s=]/;
+export function isCagisCommand(cmd) {
+  return typeof cmd === "string" && CAGIS_CMD_RE.test(cmd);
+}
 
 // The agent's own session id; otherwise a stable hash of the transcript path, the cwd, or (last resort) the
 // hook process's cwd. Never the literal "default", which would merge chain trails / vaults across sessions.
