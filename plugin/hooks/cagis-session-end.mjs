@@ -1,22 +1,24 @@
 #!/usr/bin/env node
-// Claude Code SessionEnd hook — wipe the session's DLP token vault (plaintext secrets used
+// SessionEnd hook — wipe the session's DLP token vault (plaintext secrets used
 // for reversible tokenization) and its multi-step-chain action trail. Best-effort; never throws.
 // Also sends a final gate-coverage beacon (#3) marking the session ended, so a session that ran but
 // never produced a gate decision surfaces as a coverage gap (SIEM alert) server-side.
+//
+// Agents: `hook session-end [--agent <id>]`. The session key comes from the agent's adapter — the same key
+// the gate and the output hook derive (the agent's own session id, else a stable hash), so this clears
+// exactly what they wrote. The beacon names the agent in `source` and is sent only for a session id the
+// agent sent itself. An agent CAGIS cannot speak for (unknown or planned) wrote nothing: exit 0, no-op.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { clearVault } from "./vault.mjs";
 import { clearTrail } from "./chains.mjs";
+import { readStdin } from "./hook-io.mjs";
+import { isAnonSessionId } from "./adapter-kit.mjs";
+import { resolveHookEvent } from "./agent-registry.mjs";
 
-async function readStdin() {
-  const chunks = [];
-  for await (const c of process.stdin) chunks.push(c);
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-function endBeacon(sessionId, cwd) {
-  if (!sessionId) return;
+function endBeacon(sessionId, cwd, source) {
+  if (!sessionId || isAnonSessionId(sessionId)) return;
   let cfg = {};
   try { cfg = JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { /* none */ }
   const base = String(process.env.CAGIS_API_BASE || cfg.apiBase || "").replace(/\/+$/, "");
@@ -25,18 +27,21 @@ function endBeacon(sessionId, cwd) {
   const url = process.env.CAGIS_BEACON_URL || (base && `${base}/v1/session/beacon`) || "http://127.0.0.1:8091/v1/session/beacon";
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 4000);
-  return fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ sessionId, cwd, ended: true }), signal: ctrl.signal }).catch(() => {}).finally(() => clearTimeout(t));
+  return fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ sessionId, cwd, ended: true, source }), signal: ctrl.signal }).catch(() => {}).finally(() => clearTimeout(t));
 }
 
-async function main() {
+// `args` = what follows `hook session-end` (cagis-bin passes them). The second parameter is a test seam only.
+async function main(args = [], { stdin = process.stdin, adapters } = {}) {
   let payload = {};
-  try { payload = JSON.parse((await readStdin()) || "{}"); } catch { /* ignore */ }
-  clearVault(payload.session_id);
-  clearTrail(payload.session_id);
-  try { await endBeacon(payload.session_id, payload.cwd); } catch { /* best-effort */ }
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { /* unreadable: clear the fallback session's files */ }
+  const h = resolveHookEvent({ hook: "session-end", args, payload, adapters });
+  if (!h) return process.exit(0); // not an agent CAGIS speaks for: none of its files are ours to clear
+  clearVault(h.ev.sessionId);
+  clearTrail(h.ev.sessionId);
+  try { await endBeacon(h.ev.sessionId, h.ev.cwd ?? undefined, h.id); } catch { /* best-effort */ }
   process.exit(0);
 }
 
 // Export only — never self-executes. cagis-bin.mjs is the sole entrypoint and runs this as
-// `cagis hook session-end`.
+// `cagis hook session-end [--agent <id>]`.
 export { main };

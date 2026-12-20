@@ -5,9 +5,15 @@
 // CAGIS server (agent token → org + user) so per-user & org skill/plugin usage works on ANY plan — no
 // dependency on the claude.ai Enterprise Analytics connector. Names are METADATA only (skill name / MCP
 // server / subagent type) — tool args and content NEVER leave the machine.
+//
+// Agents: `hook usage [--agent <id>]`. The agent's adapter parses the payload, so the classifier sees the
+// CANONICAL tool name (mcp__<server>__<tool>, Skill, Task); the beacon names the agent in `source`. An agent
+// CAGIS cannot speak for (unknown or planned) is ignored: exit 0, nothing sent.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readStdin } from "./hook-io.mjs";
+import { resolveHookEvent } from "./agent-registry.mjs";
 
 // Pure classifier (exported for tests): map a tool call to a usage signal, or null for ordinary tools.
 //   Skill            → { kind:"skill",    name:<skill> }        (Claude Code Skill tool: input.skill)
@@ -22,13 +28,9 @@ export function assetOf(toolName, input = {}) {
   return null;
 }
 
-async function readStdin() {
-  const chunks = [];
-  for await (const c of process.stdin) chunks.push(c);
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-function beacon(asset, payload) {
+// `payload` uses Claude-style names (tool_name, session_id, cwd); `source` is the agent id (omitted → the
+// server attributes the beacon to claude-code, as for plugins that predate agent ids).
+function beacon(asset, payload, source) {
   let cfg = {};
   try { cfg = JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { /* none */ }
   const base = String(process.env.CAGIS_API_BASE || cfg.apiBase || "").replace(/\/+$/, "");
@@ -40,21 +42,23 @@ function beacon(asset, payload) {
   return fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ kind: asset.kind, name: asset.name, toolName: payload.tool_name, sessionId: payload.session_id, cwd: payload.cwd }),
+    body: JSON.stringify({ kind: asset.kind, name: asset.name, toolName: payload.tool_name, sessionId: payload.session_id, cwd: payload.cwd, source }),
     signal: ctrl.signal,
   }).catch(() => {}).finally(() => clearTimeout(timer));
 }
 
-async function main() {
-  let payload = {};
-  try { payload = JSON.parse((await readStdin()) || "{}"); } catch { /* ignore */ }
+// `args` = what follows `hook usage` (cagis-bin passes them). The second parameter is a test seam only.
+async function main(args = [], { stdin = process.stdin, adapters } = {}) {
+  let payload;
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { return process.exit(0); } // unparseable → nothing to record
   try {
-    const asset = assetOf(payload.tool_name, payload.tool_input || {});
-    if (asset) await beacon(asset, payload);
+    const h = resolveHookEvent({ hook: "usage", args, payload, adapters });
+    const asset = h && assetOf(h.ev.toolName, h.ev.toolInput || {});
+    if (asset) await beacon(asset, { tool_name: h.ev.toolName, session_id: h.ev.sessionId, cwd: h.ev.cwd ?? undefined }, h.id);
   } catch { /* best-effort — usage telemetry must never affect the session */ }
   process.exit(0);
 }
 
-// Export only — cagis-bin.mjs is the sole entrypoint (runs this as `cagis hook usage`).
+// Export only — cagis-bin.mjs is the sole entrypoint (runs this as `cagis hook usage [--agent <id>]`).
 // beacon is exported for tests (assert the fire-and-forget POST shape + the no-token no-op).
 export { main, beacon };
