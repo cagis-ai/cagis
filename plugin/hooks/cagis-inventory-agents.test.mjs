@@ -195,3 +195,15 @@ test("end to end through cagis-bin: `hook inventory --agent codex` prints nothin
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("inventory routes on an explicit --agent only: an exported CAGIS_SOURCE=codex does not divert Claude Code's SessionStart", async () => {
+  const calls = setup({ caps: { inventory: true, dlp: false } });
+  for (const m of [".otel-nudge", ".config-nudge"]) writeFileSync(join(HOME, ".cagis", m), "1");
+  process.env.CAGIS_SOURCE = "codex";
+  try {
+    syncStdout(() => main([]));
+    for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
+  } finally { delete process.env.CAGIS_SOURCE; }
+  assert.ok(urls(calls).includes("/v1/permissions"), "the Claude path ran");
+  assert.equal("source" in calls.find((c) => c.url.endsWith("/v1/inventory")).body, false);
+});

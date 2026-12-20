@@ -313,7 +313,9 @@ function agentNeutralSync(ctx, adapter, deps) {
 // sync; an unknown `--agent` nothing at all (a best-effort hook never fails the session).
 function main(args = [], deps = {}) {
   const parsed = parseArgs(args);
-  const { adapter, id } = resolveAgent({ args: parsed });
+  // Routed on an explicit `--agent` only (env: {}): an exported CAGIS_SOURCE must not divert Claude Code's
+  // SessionStart (inventory never honoured it), and there is no payload to sniff — stdin is not read.
+  const { adapter, id } = resolveAgent({ args: parsed, env: {} });
   if (!adapter) return undefined;
   const ctx = loadConfig();
   if (id !== "claude-code") return agentNeutralSync(ctx, adapter, deps);

@@ -216,3 +216,14 @@ test("help lists the multi-agent install flags and unwire", () => withHome((home
   assert.match(r.stdout, /--all-agents/);
   assert.match(r.stdout, /cagis unwire <agent>/);
 }));
+
+test("install never overwrites a corrupt ~/.cagis/config.json to remember agents (warns; the wiring itself succeeded)", () => withHome((home) => {
+  installCodex(home);
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(configPath(home), '{ "token": "cagis_t", oops');
+  const r = cli(["install", "--agent", "codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Codex governance/);
+  assert.match(r.stderr, /config\.json is not valid JSON — not updated/);
+  assert.equal(readFileSync(configPath(home), "utf8"), '{ "token": "cagis_t", oops');
+}));

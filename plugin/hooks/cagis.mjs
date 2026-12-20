@@ -287,8 +287,18 @@ function wireAgents({ requested = [], all = false, persisted = [], cliDir, binar
 // `install --no-config` — what self-update runs — re-wires them. Writes only when the list changes, 0600.
 function rememberAgents(wired, forget = []) {
   const p = join(CAGIS, "config.json");
-  const cfg = loadJson(p, {});
-  const c = cfg && typeof cfg === "object" && !Array.isArray(cfg) ? cfg : {};
+  let raw = null;
+  try { raw = readFileSync(p, "utf8"); } catch { /* no config yet */ }
+  let cfg = {};
+  if (raw !== null && raw.trim()) {
+    try { cfg = JSON.parse(raw); } catch { cfg = null; }
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+      // Never clobber it: it may hold the agent token the user still has to fix by hand.
+      console.error("\n⚠ ~/.cagis/config.json is not valid JSON — not updated, so the wired agents are not remembered (updates will not re-wire them). Fix the file, then re-run `cagis install`.");
+      return;
+    }
+  }
+  const c = cfg;
   const keep = new Set([...persistedAgents(c), ...wired].filter((id) => !forget.includes(id)));
   const next = AGENT_IDS.filter((id) => id !== "claude-code" && keep.has(id));
   if (c.agents === undefined && !next.length) return;
