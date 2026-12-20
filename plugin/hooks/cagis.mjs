@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { wireCodex } from "./codex-wire.mjs";
 import { applyOtelDirect, otelEnabled } from "./cagis-otel-lib.mjs";
+import claudeAdapter, { claudeHookCommand } from "./agent-claude.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -43,6 +44,15 @@ const green = (s) => (process.stdout.isTTY ? `\x1b[32m${s}\x1b[0m` : s);
 // Read `--flag value` from an argv array; ignore a missing value or one that is actually the next
 // flag (so `--token` with no value can't silently swallow `--url` as its value).
 const flagVal = (args, name) => { const i = args.indexOf(name); const v = args[i + 1]; return i >= 0 && v !== undefined && !String(v).startsWith("--") ? v : undefined; };
+
+// A requested wiring that failed leaves that agent UNGOVERNED: say why on stderr and make the whole command
+// exit non-zero (install keeps going so the rest of the machine is still set up; configCmd's final exit and a
+// natural exit both honour process.exitCode).
+function wiringFailed(label, e) {
+  console.error(`\n✖ Could not wire ${label}: ${String(e?.message || e)}`);
+  console.error(`  ${label} is NOT governed by CAGIS until this is fixed — then re-run \`cagis install\`.`);
+  process.exitCode = 1;
+}
 
 // Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through.
 function run(script, args) {
@@ -149,8 +159,9 @@ async function install(args = []) {
     if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias cagis='node ${target}'`);
   }
 
-  // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
-  try { writeSettingsHooks(wiredBin); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
+  // Register the hooks in settings.json — the part that actually governs CLI + desktop. A failure here means
+  // the machine is NOT governed: say so loudly and finish with a non-zero exit (configuration still runs).
+  try { writeSettingsHooks(wiredBin); } catch (e) { wiringFailed("Claude Code", e); }
 
   // Pin the self-update verifier key (bootstraps signed auto-update; no-op/fail-closed if no real key ships).
   try { pinUpdateKey(); } catch { /* best-effort — auto-update simply stays inactive */ }
@@ -225,31 +236,12 @@ async function registerEndpoint(url, token) {
 // `node <staged path>`. Kept in sync with cagis-bin.mjs's dispatch table + Claude Code's hook
 // event names. Native-only approval: the PreToolUse gate returns allow/deny/ask fast, so a short
 // timeout is enough (no dialog/ladder to wait on).
+// The table itself lives in agent-claude.mjs (CLAUDE_HOOK_PLAN — the single source): UserPromptSubmit →
+// prompt; PreToolUse → approval; PostToolUse → output (DLP) and usage (observation only, kept separate so
+// usage capture can't affect the DLP/gate path); SessionStart → inventory; SessionEnd → session-end; Stop →
+// forensic (transcript capture for the desktop app, which the CLI's OTEL export can't reach).
 export function buildHooksConfig({ cliDir, binaryPath = null }) {
-  // Node and binary modes are now symmetric: every hook routes through cagis-bin's dispatch (the
-  // sole self-executing entry — the individual hook modules only export). Node → `node
-  // "<cli>/cagis-bin.mjs" hook <name>`; binary → `"<binary>" hook <name>`.
-  const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "cagis-bin.mjs"))} hook ${name}`;
-  const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
-  const cmd = binaryPath ? binCmd : nodeCmd;
-  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end"), usage: cmd("usage"), forensic: cmd("forensic") };
-  const hooks = {
-    UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
-    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 30 }] }],
-    // Two PostToolUse hooks, independent: `output` scans results (DLP); `usage` records skill/plugin/
-    // subagent invocations (observation only — adds Skill, never gates). Kept separate so usage capture
-    // can't affect the DLP/gate path.
-    PostToolUse: [
-      { matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: c.output, timeout: 30 }] },
-      { matcher: "Task|Skill|mcp__.*", hooks: [{ type: "command", command: c.usage, timeout: 10 }] },
-    ],
-    SessionStart: [{ hooks: [{ type: "command", command: c.inventory, timeout: 15 }] }],
-    SessionEnd: [{ hooks: [{ type: "command", command: c.sessionEnd, timeout: 10 }] }],
-    // Stop → transcript-based forensic capture (desktop-app coverage; the CLI's OTEL raw-body export can't
-    // reach the Code tab). Observation only — never blocks; the server redacts + applies the Capture policy.
-    Stop: [{ hooks: [{ type: "command", command: c.forensic, timeout: 10 }] }],
-  };
-  return { hooks };
+  return { hooks: claudeAdapter.wirePlan({ command: (hook) => claudeHookCommand(hook, { cliDir, binaryPath }) }).hooks };
 }
 
 // --- version-skew guard (used by the SessionStart hook) --------------------------------------------
@@ -296,25 +288,13 @@ export function hookSkewNotice(missing) {
     "Surface this to the user; until then those capabilities are inactive (they fail silently).";
 }
 
-// Register CAGIS' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
-// self-loading scripts (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes
-// governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
-// desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
-// (no double-prompts). Backs up settings.json ONCE. Idempotent — safe to re-run after an update.
+// Register CAGIS' hooks directly in ~/.claude/settings.json, pointing at the staged self-loading scripts
+// (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes governance work in BOTH the CLI and
+// the desktop Code tab (plugin-provided hooks don't run in the desktop app; settings.json hooks do). The
+// Claude Code adapter MERGES (the user's own hooks survive), turns the plugin OFF so there's a single hook
+// source, backs settings.json up ONCE, and refuses (throws) to overwrite a file that isn't valid JSON.
 function writeSettingsHooks(binaryPath = null) {
-  const cli = join(CAGIS, "cli");
-  const sp = join(HOME, ".claude", "settings.json");
-  const s = loadJson(sp, {});
-  try { if (existsSync(sp) && !existsSync(sp + ".pre-cagis.bak")) copyFileSync(sp, sp + ".pre-cagis.bak"); } catch { /* best-effort */ }
-  const { hooks } = buildHooksConfig({ cliDir: cli, binaryPath });
-  s.hooks = hooks;
-  // Drop any MCP server we wired in a prior version (ask_human was removed).
-  if (s.mcpServers && s.mcpServers.cagis) { delete s.mcpServers.cagis; if (!Object.keys(s.mcpServers).length) delete s.mcpServers; }
-  s.enabledPlugins = { ...(s.enabledPlugins || {}), "cagis@cagis": false };
-  if (typeof s.disableAllHooks === "undefined") s.disableAllHooks = false;
-  mkdirSync(dirname(sp), { recursive: true });
-  writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
-  try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
+  claudeAdapter.wire({ home: HOME, cliDir: join(CAGIS, "cli"), binaryPath });
   console.log("\nWrote hooks into ~/.claude/settings.json (backup: settings.json.pre-cagis.bak)");
   console.log("  → approval gate, DLP, inventory/sync" + (binaryPath ? " — via the CAGIS binary (no Node needed)" : " — via ~/.cagis/cli (self-loading)"));
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
@@ -426,7 +406,7 @@ async function configCmd(args) {
   // Non-interactive (MDM/install.sh): a failed verify is a real failure — exit non-zero so the
   // caller knows the endpoint is NOT governed. Interactive users get 0 (they can re-run).
   if (!verified && !interactive) process.exit(1);
-  process.exit(0);
+  process.exit(process.exitCode || 0); // non-zero when `cagis install` failed to wire a requested agent
 }
 
 function help() {

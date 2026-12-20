@@ -3,7 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import claude, { CLAUDE_HOOK_PLAN } from "./agent-claude.mjs";
+import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
+import claude, { CLAUDE_HOOK_PLAN, claudeHookCommand, isCagisClaudeHandler, mergeClaudeHooks, stripClaudeHooks, claudeMatcherCovers } from "./agent-claude.mjs";
 import { buildHooksConfig } from "./cagis.mjs";
 
 test("claude-code: stable, supports ask + updatedInput (Claude Code's native permission prompt + input rewrite)", () => {
@@ -56,10 +58,141 @@ test("claude-code: wirePlan is EXACTLY buildHooksConfig (events, matchers, timeo
   assert.ok(Object.isFrozen(CLAUDE_HOOK_PLAN));
 });
 
-test("claude-code: wire/unwire are not routed through the adapter yet — they say what to run instead", () => {
-  assert.throws(() => claude.wire({ home: "/h" }), /cagis install/);
-  assert.throws(() => claude.unwire({ home: "/h" }), /not yet supported/);
+// ---- wiring: merge into settings.json, never replace the user's own hooks (map §0.7) ----------------
+// (Was: "wire/unwire are not routed through the adapter yet" — the install slice routes them through here.)
+
+const CLI = "/home/u/.cagis/cli";
+const ours = (hook) => claudeHookCommand(hook, { cliDir: CLI });
+const PLAN = () => buildHooksConfig({ cliDir: CLI }).hooks;
+const USER_PRE = { matcher: "Bash", hooks: [{ type: "command", command: "/usr/local/bin/my-audit.sh" }] };
+const USER_NOTIFY = { hooks: [{ type: "command", command: "say done" }] };
+
+test("claudeHookCommand: exactly the command buildHooksConfig writes (node + staged cagis-bin, or the binary)", () => {
+  assert.equal(ours("approval"), `node ${JSON.stringify(join(CLI, "cagis-bin.mjs"))} hook approval`);
+  assert.equal(claudeHookCommand("inventory", { cliDir: CLI, binaryPath: "/usr/local/bin/cagis" }), '"/usr/local/bin/cagis" hook inventory');
+  assert.deepEqual(buildHooksConfig({ cliDir: CLI, binaryPath: "/b/cagis" }).hooks.Stop[0].hooks[0].command, '"/b/cagis" hook forensic');
 });
+
+test("isCagisClaudeHandler: every command form CAGIS has written to settings.json, and nothing else", () => {
+  for (const command of [
+    ours("approval"),
+    '"/usr/local/bin/cagis" hook output',
+    "node ~/.cagis/cli/claude-approval-hook-v2.mjs",
+    'node "/Users/x/.cagis/cli/cagis-prompt-hook.mjs"',
+    'node "${CLAUDE_PLUGIN_ROOT}/hooks/cagis-bin.mjs" hook approval',
+    "'/opt/node' '/h/.cagis/cli/cagis-bin.mjs' hook approval --agent claude-code",
+  ]) assert.equal(isCagisClaudeHandler({ type: "command", command }), true, command);
+  for (const h of [{ type: "command", command: "node /some/other-tool.mjs run" }, { type: "command", command: "echo cagis" }, { command: 5 }, null, "x", []]) {
+    assert.equal(isCagisClaudeHandler(h), false, JSON.stringify(h));
+  }
+});
+
+test("mergeClaudeHooks: a fresh settings.json gets exactly the plan, in plan order", () => {
+  const out = mergeClaudeHooks(undefined, PLAN());
+  assert.equal(JSON.stringify(out), JSON.stringify(PLAN()));
+  assert.equal(JSON.stringify(mergeClaudeHooks("not-an-object", PLAN())), JSON.stringify(PLAN()));
+});
+
+test("mergeClaudeHooks: the user's own hooks survive (same event and other events); ours are replaced in place", () => {
+  const stale = { matcher: "Bash", hooks: [{ type: "command", command: "node ~/.cagis/cli/claude-approval-hook-v2.mjs", timeout: 600 }] };
+  const existing = { PreToolUse: [USER_PRE, stale], Notification: [USER_NOTIFY], Stop: [{ hooks: [{ type: "command", command: '"/old/cagis" hook notify' }] }] };
+  const frozen = JSON.stringify(existing);
+  const out = mergeClaudeHooks(existing, PLAN());
+  assert.equal(JSON.stringify(existing), frozen, "input not mutated");
+  assert.deepEqual(out.PreToolUse, [USER_PRE, ...PLAN().PreToolUse], "user group first, ours where the stale CAGIS group was");
+  assert.deepEqual(out.Notification, [USER_NOTIFY], "an event CAGIS does not wire is kept");
+  assert.deepEqual(out.Stop, PLAN().Stop, "a stale CAGIS hook on a planned event is replaced, not stacked");
+  for (const ev of Object.keys(PLAN())) assert.ok(out[ev], `${ev} wired`);
+  assert.equal(JSON.stringify(mergeClaudeHooks(out, PLAN())), JSON.stringify(out), "idempotent");
+});
+
+test("mergeClaudeHooks: a group shared with the user keeps only the user's handlers; ours is added once", () => {
+  const mixed = { matcher: "Bash", hooks: [{ type: "command", command: "my-lint" }, { type: "command", command: ours("approval") }] };
+  const out = mergeClaudeHooks({ PreToolUse: [mixed] }, PLAN());
+  assert.deepEqual(out.PreToolUse, [{ matcher: "Bash", hooks: [{ type: "command", command: "my-lint" }] }, ...PLAN().PreToolUse]);
+});
+
+test("stripClaudeHooks: removes only CAGIS handlers, drops events it emptied, keeps the user's (even empty) events", () => {
+  const existing = { ...PLAN(), PreToolUse: [USER_PRE, ...PLAN().PreToolUse], Notification: [USER_NOTIFY], PreCompact: [], Weird: "x" };
+  const { hooks, removed } = stripClaudeHooks(existing);
+  assert.equal(removed, 7);
+  assert.deepEqual(hooks, { PreToolUse: [USER_PRE], Notification: [USER_NOTIFY], PreCompact: [], Weird: "x" });
+  assert.deepEqual(stripClaudeHooks(undefined), { hooks: {}, removed: 0 });
+});
+
+test("claudeMatcherCovers: empty/'*' = all; plain names = exact |-list; anything else = regex", () => {
+  for (const m of [undefined, null, "", "*", "Bash", "Bash|Write", "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", "^Ba.*", ".*"]) assert.equal(claudeMatcherCovers(m, "Bash"), true, String(m));
+  for (const m of ["Write|Edit", "Bas", "bash", "^Write$", "([", 7]) assert.equal(claudeMatcherCovers(m, "Bash"), false, String(m));
+});
+
+function withHome(fn) {
+  const home = mkdtempSync(join(tmpdir(), "cagis-agent-claude-"));
+  try { return fn(home); } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const settingsPath = (home) => join(home, ".claude", "settings.json");
+const writeSettings = (home, obj) => { mkdirSync(join(home, ".claude"), { recursive: true }); writeFileSync(settingsPath(home), typeof obj === "string" ? obj : JSON.stringify(obj, null, 2)); };
+const readSettings = (home) => JSON.parse(readFileSync(settingsPath(home), "utf8"));
+
+test("wire: merges the plan into settings.json, keeps the user's hooks + keys, disables the plugin, backs up once", () => withHome((home) => {
+  writeSettings(home, { theme: "dark", hooks: { PreToolUse: [USER_PRE], Notification: [USER_NOTIFY] }, mcpServers: { cagis: { command: "old" }, mine: { command: "m" } } });
+  const original = readFileSync(settingsPath(home), "utf8");
+  const r = claude.wire({ home, cliDir: join(home, ".cagis", "cli") });
+  assert.equal(r.changed, true);
+  assert.deepEqual(r.files, [settingsPath(home)]);
+  const s = readSettings(home);
+  assert.equal(s.theme, "dark");
+  assert.deepEqual(s.hooks.PreToolUse[0], USER_PRE, "the user's own PreToolUse hook is NOT deleted");
+  assert.deepEqual(s.hooks.Notification, [USER_NOTIFY]);
+  assert.equal(s.hooks.PreToolUse.length, 2);
+  assert.match(s.hooks.PreToolUse[1].hooks[0].command, /hook approval$/);
+  assert.deepEqual(s.mcpServers, { mine: { command: "m" } }, "only the stale cagis MCP server is removed");
+  assert.equal(s.enabledPlugins["cagis@cagis"], false);
+  assert.equal(s.disableAllHooks, false);
+  assert.equal(statSync(settingsPath(home)).mode & 0o777, 0o600);
+  assert.equal(readFileSync(settingsPath(home) + ".pre-cagis.bak", "utf8"), original, "pristine copy backed up");
+  const again = claude.wire({ home, cliDir: join(home, ".cagis", "cli") });
+  assert.equal(again.changed, false, "idempotent");
+  assert.equal(readFileSync(settingsPath(home) + ".pre-cagis.bak", "utf8"), original, "backup taken once");
+}));
+
+test("wire: a fresh home gets a settings.json with exactly the plan; binary mode wires the binary", () => withHome((home) => {
+  const r = claude.wire({ home, binaryPath: "/usr/local/bin/cagis" });
+  assert.equal(r.changed, true);
+  const s = readSettings(home);
+  assert.equal(JSON.stringify(s.hooks), JSON.stringify(buildHooksConfig({ cliDir: join(home, ".cagis", "cli"), binaryPath: "/usr/local/bin/cagis" }).hooks));
+  assert.equal(existsSync(settingsPath(home) + ".pre-cagis.bak"), false, "nothing to back up");
+}));
+
+test("wire: a corrupt settings.json is left untouched and the reason is actionable", () => withHome((home) => {
+  writeSettings(home, "{ not json");
+  assert.throws(() => claude.wire({ home }), /settings\.json is not valid JSON — left untouched/);
+  assert.equal(readFileSync(settingsPath(home), "utf8"), "{ not json");
+  writeSettings(home, "[1,2]");
+  assert.throws(() => claude.wire({ home }), /not a JSON object/);
+}));
+
+test("unwire: removes only the CAGIS hooks; the user's hooks and other keys stay; idempotent", () => withHome((home) => {
+  claude.wire({ home });
+  const s = readSettings(home);
+  s.hooks.PreToolUse.unshift(USER_PRE);
+  s.hooks.Notification = [USER_NOTIFY];
+  writeSettings(home, s);
+  const r = claude.unwire({ home });
+  assert.equal(r.changed, true);
+  assert.equal(r.removed, 7);
+  assert.deepEqual(r.files, [settingsPath(home)]);
+  const after = readSettings(home);
+  assert.deepEqual(after.hooks, { PreToolUse: [USER_PRE], Notification: [USER_NOTIFY] });
+  assert.equal(after.enabledPlugins["cagis@cagis"], false, "unwire does not re-enable the plugin's own hooks");
+  assert.deepEqual(claude.unwire({ home }), { changed: false, files: [], removed: 0 });
+}));
+
+test("unwire: nothing to do without a settings.json; a corrupt one is refused untouched", () => withHome((home) => {
+  assert.deepEqual(claude.unwire({ home }), { changed: false, files: [], removed: 0 });
+  assert.equal(existsSync(join(home, ".claude")), false, "never creates ~/.claude");
+  writeSettings(home, "{ nope");
+  assert.throws(() => claude.unwire({ home }), /not valid JSON — left untouched/);
+}));
 
 // detect — today's `cagis agents` semantics, against an injected fs.
 function fs(files) {
@@ -93,4 +226,42 @@ test("claude-code detect: an unreadable / corrupt settings.json is 'installed, n
   const d = claude.detect({ home: H, ...fs({ [SETTINGS]: "{corrupt" }) });
   assert.equal(d.installed, true);
   assert.equal(d.governed, false);
+});
+
+// ---- honest "governed": a CAGIS PreToolUse gate that covers Bash and that Claude Code will run --------
+
+const gateGroup = (matcher, extra = {}) => ({ ...(matcher === undefined ? {} : { matcher }), hooks: [{ type: "command", command: ours("approval"), timeout: 30, ...extra }] });
+
+test("claude-code detect: CAGIS hooks without a PreToolUse gate are NOT governed (was: any 'cagis' text counted)", () => {
+  const files = { [SETTINGS]: JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: ours("inventory") }] }] } }) };
+  const d = claude.detect({ home: H, ...fs(files) });
+  assert.equal(d.installed, true);
+  assert.equal(d.governed, false);
+  assert.equal(d.via, null);
+  assert.match(d.problems.join("\n"), /approval gate is not wired.*cagis install/);
+});
+
+test("claude-code detect: a gate whose matcher misses Bash, or an async gate, does not govern", () => {
+  for (const group of [gateGroup("Write|Edit"), gateGroup("Bash", { async: true })]) {
+    const d = claude.detect({ home: H, ...fs({ [SETTINGS]: JSON.stringify({ hooks: { PreToolUse: [group] } }) }) });
+    assert.equal(d.governed, false, JSON.stringify(group));
+    assert.match(d.problems.join("\n"), /does not cover Bash|async/);
+  }
+  const full = claude.detect({ home: H, ...fs({ [SETTINGS]: JSON.stringify({ hooks: buildHooksConfig({ cliDir: CLI }).hooks }) }) });
+  assert.deepEqual(full, { installed: true, governed: true, via: "settings.json hooks", problems: [] });
+});
+
+test("claude-code detect: disableAllHooks:true turns every hook off — not governed, even with the plugin enabled", () => {
+  const plugin = { [PLUGINS]: JSON.stringify({ plugins: { "cagis@cagis": [{ version: "2" }] } }) };
+  const d = claude.detect({ home: H, ...fs({ ...plugin, [SETTINGS]: JSON.stringify({ disableAllHooks: true, hooks: buildHooksConfig({ cliDir: CLI }).hooks }) }) });
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /disableAllHooks/);
+});
+
+test("claude-code detect: a corrupt settings.json is reported as a problem", () => {
+  const d = claude.detect({ home: H, ...fs({ [SETTINGS]: "{corrupt" }) });
+  assert.match(d.problems.join("\n"), /settings\.json is not valid JSON/);
+  const throwing = claude.detect({ home: H, readText: () => { throw new Error("EACCES"); }, exists: () => true });
+  assert.equal(throwing.installed, true);
+  assert.equal(throwing.governed, false);
 });
