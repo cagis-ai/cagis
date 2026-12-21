@@ -1,0 +1,16 @@
+{
+  "hookEventName": "PreToolUse",
+  "conversationId": {
+    "x": 1
+  },
+  "workspacePaths": "not-a-list",
+  "cwd": 7,
+  "transcriptPath": [
+    "x"
+  ],
+  "toolCall": {
+    "id": 9,
+    "name": 42,
+    "args": "not json"
+  }
+}
