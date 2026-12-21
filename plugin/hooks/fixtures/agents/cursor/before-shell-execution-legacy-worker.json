@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "beforeShellExecution",
+  "cursor_version": "2026.11.05-86047df",
+  "workspace_roots": [
+    "/home/worker/repo"
+  ],
+  "command": "make deploy",
+  "cwd": "/home/worker/repo",
+  "sandbox": false
+}
