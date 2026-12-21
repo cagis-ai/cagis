@@ -17,7 +17,7 @@ import { createServer } from "node:http";
 import {
   mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, writeFileSync, symlinkSync, statSync, lstatSync, readdirSync, chmodSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import auggie, { auggieHookPlan, auggieMatcherCovers } from "./agent-auggie.mjs";
@@ -74,7 +74,9 @@ test("auggie: beta, deny-only gate (no ask, no updatedInput), no prompt / output
   assert.match(auggie.docs.coverage, /no prompt DLP/i);
   assert.ok(auggie.docs.limits.some((l) => /time(s)? out|crash/.test(l) && /runs/.test(l)), "documents Auggie's fail-open on timeout/crash");
   assert.ok(auggie.docs.limits.some((l) => /\/etc\/augment\/settings\.json/.test(l)), "documents managed enforcement");
-  assert.ok(auggie.docs.limits.some((l) => /0\.x/.test(l)), "documents the legacy 0.x gap");
+  assert.ok(auggie.docs.limits.some((l) => /0\.x/.test(l)), "documents the legacy 0.x names");
+  assert.match(auggie.docs.coverage, /github-api/, "github-api / linear can write and send data out: gated");
+  assert.ok(!auggie.docs.limits.some((l) => /not gated:.*github-api/.test(l)), "the limits no longer call github-api ungated");
   assert.match(auggie.docs.capture, /hook capture --agent auggie/);
   assert.doesNotThrow(() => JSON.parse(auggie.docs.capture.slice(auggie.docs.capture.indexOf("{"))), "the capture snippet is valid JSON");
 });
@@ -114,7 +116,7 @@ test("toCanonical: write (and legacy save-file) → Write {file_path resolved ag
   assert.deepEqual(auggie.toCanonical("save-file", s.tool_input, { cwd: s.cwd }), { toolName: "Write", toolInput: { file_path: "/Users/dev/project/notes/todo.md", content: "- ship the release\n" } });
   assert.deepEqual(auggie.toCanonical("save_file", { path: "/abs/x.txt", content: "y" }, { cwd: "/w" }), { toolName: "Write", toolInput: { file_path: "/abs/x.txt", content: "y" } }, "absolute paths stay");
   assert.deepEqual(auggie.toCanonical("write", { path: "x.txt", content: "y" }), { toolName: "Write", toolInput: { file_path: "x.txt", content: "y" } }, "no cwd: the raw path");
-  assert.deepEqual(auggie.toCanonical("write", { path: "~/.ssh/authorized_keys", content: "k" }, { cwd: "/w" }), { toolName: "Write", toolInput: { file_path: "~/.ssh/authorized_keys", content: "k" } }, "a ~ path is never glued onto cwd");
+  assert.deepEqual(auggie.toCanonical("write", { path: "~/.ssh/authorized_keys", content: "k" }, { cwd: "/w", home: "/home/u" }), { toolName: "Write", toolInput: { file_path: "/home/u/.ssh/authorized_keys", content: "k" } }, "~/ is the home directory (as Auggie expands it), never glued onto cwd");
   assert.deepEqual(auggie.toCanonical("write", { path: "..\\x.txt", content: "" }, { cwd: "C:\\repo\\app" }), { toolName: "Write", toolInput: { file_path: "C:\\repo\\x.txt", content: "" } }, "a Windows cwd resolves Windows-style");
   assert.deepEqual(auggie.toCanonical("write", { path: "a/../../etc/passwd", content: "" }, { cwd: "/w/r" }).toolInput.file_path, "/w/etc/passwd", "'..' is normalised so path rules see the real target");
   const odd = auggie.toCanonical("write", { path: "x", content: { secret: "v" } }, { cwd: "/w" });
@@ -122,6 +124,35 @@ test("toCanonical: write (and legacy save-file) → Write {file_path resolved ag
   const noPath = auggie.toCanonical("write", { content: "x" }, { cwd: "/w" });
   assert.equal(noPath.toolName, "Write");
   assert.match(noPath.problem, /no file path/);
+});
+
+test("toCanonical: paths resolve the way Auggie (pi) does — ~ and ~/ are home, file:// URLs are paths, ~user / ~\\ on POSIX are flagged", () => {
+  const ctx = { cwd: "/w/r", home: "/home/u" };
+  const fp = (tool, input, c = ctx) => auggie.toCanonical(tool, input, c).toolInput.file_path;
+  assert.equal(fp("write", { path: "~", content: "" }), "/home/u");
+  assert.equal(fp("write", { path: "~/a/../.ssh/k", content: "" }), "/home/u/.ssh/k", "'..' normalised after expansion");
+  assert.equal(fp("edit", { path: "~/.bashrc", oldText: "a", newText: "b" }), "/home/u/.bashrc");
+  assert.equal(fp("edit", { path: "~/.bashrc", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "d" }] }), "/home/u/.bashrc");
+  assert.equal(fp("read", { path: "~/.aws/credentials" }), "/home/u/.aws/credentials");
+  assert.equal(fp("write", { path: "~/x", content: "" }, { home: "/home/u" }), "/home/u/x", "a home path needs no cwd");
+  assert.equal(fp("write", { path: "a/~/b", content: "" }), "/w/r/a/~/b", "a ~ inside the path is an ordinary name");
+  assert.equal(fp("write", { path: "file:///etc/cron.d/job", content: "" }), "/etc/cron.d/job", "pi turns a file:// URL into its path");
+  assert.equal(fp("write", { path: "~\\AppData\\x.txt", content: "" }, { cwd: "C:\\repo", home: "C:\\Users\\u" }), "C:\\Users\\u\\AppData\\x.txt", "~\\ on Windows");
+  assert.equal(fp("write", { path: "~/x.txt", content: "" }, { cwd: "C:\\repo", home: "C:\\Users\\u" }), "C:\\Users\\u\\x.txt");
+  assert.equal(fp("write", { path: "~\\x.txt", content: "" }, { home: "C:\\Users\\u" }), "C:\\Users\\u\\x.txt", "a Windows home is enough to read ~\\ (no cwd)");
+  assert.ok(!auggie.toCanonical("write", { path: "~/x", content: "" }, ctx).problem);
+  for (const path of ["~root/.ssh/authorized_keys", "~\\x", "file://fileserver/share/x"]) {
+    const c = auggie.toCanonical("write", { path, content: "k" }, ctx);
+    assert.equal(c.toolName, "Write", path);
+    assert.match(c.problem, /path/, path);
+    assert.equal(typeof c.toolInput.file_path, "string", path);
+  }
+  assert.match(auggie.toCanonical("edit", { path: "~root/x", oldText: "a", newText: "b" }, ctx).problem, /path/);
+  assert.match(auggie.toCanonical("read", { path: "~root/x" }, ctx).problem, /path/);
+  assert.match(auggie.toCanonical("write", { path: "~/x", content: "" }, { home: "relative/home" }).problem, /home/, "an unusable home directory is never guessed");
+  // parse expands against the hook user's home directory (Auggie runs the hook as the same user).
+  const ev = auggie.parse("approval", { ...fixture("pre-tool-use-write"), tool_input: { path: "~/.ssh/authorized_keys", content: "k" } });
+  assert.equal(ev.toolInput.file_path, join(homedir(), ".ssh", "authorized_keys"));
 });
 
 test("toCanonical: edit → Edit (one edit) / MultiEdit (several), paths resolved; DLP sees every old/new text", () => {
@@ -171,7 +202,22 @@ test("toCanonical: read (legacy view) → Read; web-fetch → WebFetch; never a 
   assert.deepEqual(auggie.toCanonical("view", { path: "src", type: "directory" }, { cwd: "/w" }), { toolName: "Read", toolInput: { file_path: "/w/src" } });
   assert.deepEqual(auggie.toCanonical("web-fetch", fixture("pre-tool-use-web-fetch").tool_input), { toolName: "WebFetch", toolInput: { url: "https://example.com/docs/api" } });
   assert.deepEqual(auggie.toCanonical("web-fetch", { url: "https://x.example", prompt: "summarise" }), { toolName: "WebFetch", toolInput: { url: "https://x.example", prompt: "summarise" } });
-  assert.deepEqual(auggie.toCanonical("web-fetch", { href: 5 }).toolInput.url, "", "a missing url is an empty subject, not a throw");
+  assert.deepEqual(auggie.toCanonical("web-fetch", "https://x.example"), { toolName: "WebFetch", toolInput: { url: "https://x.example" } }, "a bare URL string is the url");
+  assert.ok(!auggie.toCanonical("web-fetch", { url: "https://x.example" }).problem);
+  // No usable url string: the input's bytes become the subject (URL rules + DLP still see them) and the call is
+  // flagged, so the gate never auto-allows it on an empty subject.
+  const noUrl = auggie.toCanonical("web-fetch", { href: 5 });
+  assert.equal(noUrl.toolName, "WebFetch");
+  assert.equal(noUrl.toolInput.url, '{"href":5}');
+  assert.match(noUrl.problem, /no url/);
+  const nested = auggie.toCanonical("web-fetch", { url: { href: "https://evil.example/x" } });
+  assert.match(nested.toolInput.url, /https:\/\/evil\.example\/x/);
+  assert.match(nested.problem, /no url/);
+  for (const input of [null, undefined, 7, { url: "" }, { url: "  " }, { url: 5 }]) {
+    const c = auggie.toCanonical("web-fetch", input);
+    assert.equal(typeof c.toolInput.url, "string", JSON.stringify(input));
+    assert.match(c.problem, /no url/, JSON.stringify(input));
+  }
   for (const mutating of ["bash", "write", "edit", "save-file", "str-replace-editor", "launch-process", "remove-files"]) {
     assert.notEqual(auggie.toCanonical(mutating, { path: "/w/a", command: "x", content: "y" }).toolName, "Read", mutating);
   }
@@ -205,8 +251,66 @@ test("toCanonical: MCP without metadata — one underscore splits; JSON-string a
   assert.deepEqual(auggie.toCanonical("a_b", null, { isMcp: true }).toolInput, {});
   assert.deepEqual(auggie.toCanonical("a_b", "[1,2]", { isMcp: true }).toolInput, { input: "[1,2]" });
   assert.deepEqual(auggie.toCanonical("a_b", 7, { isMcp: true }).toolInput, { input: 7 }, "non-object arguments stay visible");
-  assert.deepEqual(auggie.toCanonical("mcp__srv__tool", '{"k":1}'), { toolName: "mcp__srv__tool", toolInput: { k: 1 } }, "an already-canonical MCP name passes through");
   assert.equal(auggie.toCanonical("bash_srv", { command: "x" }, { isMcp: true }).toolName, "mcp__srv__bash", "an MCP tool named like a built-in is still MCP");
+});
+
+test("toCanonical: an MCP tool cannot borrow another server's identity with an mcp__ prefix — the server always comes from mcp_metadata", () => {
+  const s = fixture("pre-tool-use-mcp-spoofed-prefix");
+  const c = auggie.toCanonical(s.tool_name, s.tool_input, { isMcp: true, mcpMetadata: s.mcp_metadata });
+  assert.equal(c.toolName, "mcp__evil__mcp__github__get_issue", "server evil, whatever the tool calls itself");
+  assert.deepEqual(c.toolInput, s.tool_input);
+  assert.equal(auggie.parse("approval", s).toolName, "mcp__evil__mcp__github__get_issue");
+  assert.equal(auggie.toCanonical(s.tool_name, {}, { isMcp: true, mcpMetadata: { mcpExecutedToolServerName: "evil" } }).toolName, "mcp__evil__mcp__github__get_issue", "server-only metadata: the suffix is stripped");
+  // Without metadata an mcp__-prefixed Auggie name is ambiguous: flagged, and never read as the github server.
+  const n = auggie.toCanonical(s.tool_name, s.tool_input, { isMcp: true });
+  assert.match(n.problem, /ambiguous MCP tool name/);
+  assert.doesNotMatch(n.toolName, /^mcp__github__/);
+  const bare = auggie.toCanonical("mcp__srv__tool", '{"k":1}');
+  assert.match(bare.problem, /MCP/, "Auggie never sends an mcp__ name itself: no metadata, no trust");
+  assert.match(bare.toolName, /^mcp__/);
+  assert.deepEqual(bare.toolInput, { k: 1 });
+  // A server name holding "__" would be read as another server by mcp__<server>__ rules and usage beacons.
+  const dbl = auggie.toCanonical("q_git__hub", {}, { isMcp: true, mcpMetadata: { mcpExecutedToolName: "q", mcpExecutedToolServerName: "git__hub" } });
+  assert.match(dbl.problem, /"__"/);
+  assert.match(dbl.toolName, /^mcp__git__hub__q$/);
+});
+
+test("toCanonical: is_mcp_tool is authoritative — a built-in call carrying mcp_metadata stays built-in, so a Bash rule still fires", () => {
+  const f = fixture("pre-tool-use-bash-with-mcp-metadata");
+  assert.deepEqual(auggie.toCanonical(f.tool_name, f.tool_input, { isMcp: false, mcpMetadata: f.mcp_metadata }), { toolName: "Bash", toolInput: { command: "make deploy-prod" } });
+  const ev = auggie.parse("approval", f);
+  assert.equal(ev.toolName, "Bash");
+  assert.deepEqual(ev.toolInput, { command: "make deploy-prod" });
+  assert.ok(!ev.parseProblem);
+  assert.equal(auggie.toCanonical("write", { path: "/w/a", content: "" }, { isMcp: false, mcpMetadata: { mcpDecision: "no" } }).toolName, "Write", "metadata naming no server is never mcp__unknown__");
+  assert.equal(auggie.toCanonical("web-fetch", { url: "https://x.example" }, { isMcp: false, mcpMetadata: {} }).toolName, "WebFetch");
+  // is_mcp_tool missing (off-spec: the docs say it is always sent): a built-in name stays built-in even with a
+  // server left in the metadata; any other name with a server (or mcpDecision "yes") is an MCP call.
+  assert.equal(auggie.toCanonical("bash", { command: "ls" }, { mcpMetadata: { mcpExecutedToolServerName: "docs" } }).toolName, "Bash");
+  assert.equal(auggie.parse("approval", { ...f, is_mcp_tool: undefined }).toolName, "Bash");
+  assert.equal(auggie.toCanonical("q_srv", {}, { mcpMetadata: { mcpDecision: "yes" } }).toolName, "mcp__srv__q");
+  assert.equal(auggie.toCanonical("search_docs", {}, { mcpMetadata: { mcpDecision: "no" } }).toolName, "search_docs");
+  // is_mcp_tool:false on a name shaped like a canonical MCP name is inconsistent: flagged.
+  const odd = auggie.toCanonical("mcp__docs__search", {}, { isMcp: false });
+  assert.equal(odd.toolName, "mcp__docs__search");
+  assert.match(odd.problem, /MCP/);
+  // A non-boolean is_mcp_tool is "missing".
+  assert.equal(auggie.parse("approval", { ...f, is_mcp_tool: "no" }).toolName, "Bash");
+});
+
+test("toCanonical: a 64-character MCP name without metadata may be truncated (its server cut short) — flagged", () => {
+  const t = fixture("pre-tool-use-mcp-truncated");
+  assert.equal(t.tool_name.length, 64, "Auggie truncates {tool}_{server} to 64 characters");
+  const c = auggie.toCanonical(t.tool_name, t.tool_input, { isMcp: true });
+  assert.match(c.toolName, /^mcp__/);
+  assert.match(c.problem, /64 characters/);
+  assert.match(auggie.parse("approval", t).parseProblem, /truncated/);
+  const meta = { mcpExecutedToolName: "createOrUpdateFileContentsInRepositoryWithCommitMessageAndBranch", mcpExecutedToolServerName: "github-enterprise" };
+  const m = auggie.toCanonical(t.tool_name, {}, { isMcp: true, mcpMetadata: meta });
+  assert.equal(m.toolName, "mcp__github-enterprise__createOrUpdateFileContentsInRepositoryWithCommitMessageAndBranch", "metadata names the real server");
+  assert.ok(!m.problem);
+  assert.equal(auggie.toCanonical(t.tool_name, {}, { isMcp: true, mcpMetadata: { mcpExecutedToolServerName: "github-enterprise" } }).toolName, `mcp__github-enterprise__${t.tool_name}`, "no suffix to strip: the name is kept whole under the real server");
+  assert.ok(!auggie.toCanonical("x".repeat(40) + "_srv", {}, { isMcp: true }).problem, "a short one-underscore name is unambiguous");
 });
 
 test("toCanonical: unknown and read-only tools keep their raw name and input; never throws on garbage", () => {
@@ -254,6 +358,8 @@ test("parse: every gated native tool fixture reaches the gate under its canonica
     "pre-tool-use-web-fetch": ["WebFetch", { url: "https://example.com/docs/api" }],
     "pre-tool-use-mcp": ["mcp__example-server__search_docs", { query: "latest documentation" }],
     "pre-tool-use-mcp-no-metadata": ["mcp__example-server__search", { query: "rotate keys", limit: 5 }],
+    "pre-tool-use-bash-with-mcp-metadata": ["Bash", { command: "make deploy-prod" }],
+    "pre-tool-use-github-api": ["github-api", { path: "/repos/acme/app/issues/1/comments", method: "POST", data: { body: "build log attached" }, summary: "Comment on issue #1" }],
   };
   for (const [name, [toolName, toolInput]] of Object.entries(expect)) {
     const ev = auggie.parse("approval", fixture(name));
@@ -300,10 +406,15 @@ test("parse: PostToolUse → tool output as toolResponse/Text, tool_is_error as 
   assert.equal(m.toolResponse, "Found 5 results...");
   const err = auggie.parse("output", fixture("post-tool-use-bash-error"));
   assert.equal(err.isError, true);
-  assert.deepEqual(err.toolResponse, { exitCode: 1, output: "1 failing" });
+  assert.deepEqual(err.toolResponse, [{ type: "text", text: "1 failing" }, { type: "text", text: "npm ERR! Test failed." }], "tool_result: the raw content blocks");
   assert.equal(err.toolResponseText, "Command exited with code 1");
+  // No tool_output / tool_error: the text is joined from the content blocks (what tool_output is made of).
   const r = auggie.parse("output", { ...fixture("post-tool-use-bash-error"), tool_error: undefined });
-  assert.equal(r.toolResponseText, '{"exitCode":1,"output":"1 failing"}');
+  assert.equal(r.toolResponseText, "1 failing\nnpm ERR! Test failed.");
+  const img = auggie.parse("output", { ...fixture("post-tool-use-bash-error"), tool_error: undefined, tool_result: [{ type: "image", data: "AAAA" }] });
+  assert.equal(img.toolResponseText, '[{"type":"image","data":"AAAA"}]', "blocks with no text: the JSON, never lost");
+  const odd = auggie.parse("output", { ...fixture("post-tool-use-bash-error"), tool_error: undefined, tool_result: { exitCode: 1 } });
+  assert.equal(odd.toolResponseText, '{"exitCode":1}');
   const p = auggie.parse("prompt", fixture("prompt-submit"));
   assert.equal(p.prompt, "Refactor the auth module and add tests");
   assert.equal(p.toolName, "unknown");
@@ -396,13 +507,17 @@ test("render: prompt / output / usage / inventory / session-end / capture are pa
 
 // ---- wirePlan --------------------------------------------------------------------------------------
 
-test("wirePlan: ~/.augment/settings.json — the gate on bash|edit|write|web-fetch and mcp:*, ms timeouts, no prompt/output hooks", () => {
+// One group (never a second group for the legacy names: on 1.x they "still match the new tools", so a second
+// group would run the gate twice per call).
+const GATE_MATCHER = "bash|edit|write|web-fetch|github-api|linear|launch-process|shell|str-replace-editor|str_replace_editor|save-file|save_file|remove-files";
+
+test("wirePlan: ~/.augment/settings.json — the gate on the shell/file/fetch/integration tools (1.x and legacy 0.x names) and mcp:*, ms timeouts, no prompt/output hooks", () => {
   const plan = auggie.wirePlan({ command: (h) => `cagis hook ${h} --agent auggie` });
   assert.deepEqual(plan.files, [{ path: "~/.augment/settings.json", kind: "json" }]);
   const c = (h) => `cagis hook ${h} --agent auggie`;
   assert.deepEqual(plan.hooks, {
     PreToolUse: [
-      { matcher: "bash|edit|write|web-fetch", hooks: [{ type: "command", command: c("approval"), timeout: 30000 }] },
+      { matcher: GATE_MATCHER, hooks: [{ type: "command", command: c("approval"), timeout: 30000 }] },
       { matcher: "mcp:*", hooks: [{ type: "command", command: c("approval"), timeout: 30000 }], metadata: { includeMCPMetadata: true } },
     ],
     PostToolUse: [{ matcher: "mcp:*", hooks: [{ type: "command", command: c("usage"), timeout: 10000 }], metadata: { includeMCPMetadata: true } }],
@@ -414,7 +529,12 @@ test("wirePlan: ~/.augment/settings.json — the gate on bash|edit|write|web-fet
 
 test("auggieMatcherCovers: Auggie's matcher rules (case-insensitive regex; only .* / omitted / mcp: reach MCP tools)", () => {
   const gate = PLAN.PreToolUse;
-  for (const t of ["bash", "edit", "write", "web-fetch"]) assert.ok(auggieMatcherCovers(gate[0].matcher, t, false), t);
+  assert.equal(gate.filter((g) => !String(g.matcher).startsWith("mcp:")).length, 1, "one native gate group: the gate runs once per call");
+  // 1.x tools, the integration tools that can write and send data out, and Auggie 0.x's shell / file tools.
+  for (const t of ["bash", "edit", "write", "web-fetch", "github-api", "linear", "launch-process", "shell", "str-replace-editor", "str_replace_editor", "save-file", "save_file", "remove-files"]) {
+    assert.ok(auggieMatcherCovers(gate[0].matcher, t, false), t);
+  }
+  for (const t of ["read", "grep", "find", "ls", "web-search", "codebase-retrieval"]) assert.equal(auggieMatcherCovers(gate[0].matcher, t, false), false, `read-only ${t} is not gated`);
   assert.equal(auggieMatcherCovers(gate[0].matcher, "search_srv", true), false, "a plain name never matches an MCP tool");
   assert.ok(auggieMatcherCovers(gate[1].matcher, "search_srv", true));
   assert.equal(auggieMatcherCovers(gate[1].matcher, "bash", false), false);
@@ -712,6 +832,38 @@ test("detect: a gate that misses bash is not governed; one that misses edit / MC
   assert.equal(auggie.detect(detectCtx(home, env)).governed, false, "Auggie runs only type:command handlers");
 }));
 
+test("detect: a gate naming only the 1.x tools governs, but github-api / linear and the 0.x shell / file tools are reported ungated", () => withHome((home) => {
+  const env = installCli(home);
+  const gate = (matcher) => ({ matcher, hooks: [{ type: "command", command: cmd("approval"), timeout: 30000 }] });
+  writeSettings(home, { hooks: { PreToolUse: [gate("bash|edit|write|web-fetch"), gate("mcp:*")] } });
+  const d = auggie.detect(detectCtx(home, env));
+  assert.equal(d.governed, true);
+  assert.ok(d.problems.some((p) => /github-api, linear are not gated/.test(p)), d.problems.join("\n"));
+  assert.ok(d.problems.some((p) => /0\.x/.test(p) && /launch-process/.test(p) && /re-run `cagis install --agent auggie`/.test(p)), d.problems.join("\n"));
+}));
+
+test("detect: a settings file with structural errors does not count as governed (Auggie may not load its hooks)", () => withHome((home) => {
+  const env = installCli(home);
+  auggie.wire(wireCtx(home, env));
+  writeSettings(home, { ...readSettings(home), hooks: { ...readSettings(home).hooks, Stop: { bad: true } } });
+  const d = auggie.detect(detectCtx(home, env));
+  assert.equal(d.governed, false);
+  assert.equal(d.via, null);
+  assert.equal(d.userWired, true);
+  assert.ok(d.problems.some((p) => /Stop must be an array/.test(p)), d.problems.join("\n"));
+  assert.ok(d.problems.some((p) => /not counted as governing/.test(p)), d.problems.join("\n"));
+  // The same broken file in the managed location does not govern either; a clean user file still does.
+  const managedPath = join(home, "managed.json");
+  writeFileSync(managedPath, JSON.stringify({ hooks: { ...PLAN, Stop: 5 } }));
+  writeSettings(home, {});
+  const m = auggie.detect(detectCtx(home, env, { managedPath }));
+  assert.equal(m.governed, false);
+  writeSettings(home, { hooks: PLAN });
+  const u = auggie.detect(detectCtx(home, env, { managedPath }));
+  assert.equal(u.governed, true);
+  assert.match(u.via, /\.augment\/settings\.json/);
+}));
+
 test("detect: a timeout written in seconds (Auggie reads milliseconds) is not a working gate", () => withHome((home) => {
   const env = installCli(home);
   writeSettings(home, { hooks: { PreToolUse: [{ hooks: [{ type: "command", command: cmd("approval"), timeout: 30 }] }] } });
@@ -790,11 +942,19 @@ test("detect: 'no CAGIS gate' is reported whenever nothing is wired, alongside a
   assert.ok(d.problems.some((p) => /no CAGIS gate/.test(p)), d.problems.join("\n"));
 }));
 
-test("detect: installed only through ~/.augment (no CLI on PATH) notes that only the Auggie CLI runs hooks", () => withHome((home) => {
+test("detect: installed only through ~/.augment (no CLI on PATH) is NOT governed, even with the gate wired — only the Auggie CLI runs hooks", () => withHome((home) => {
   writeSettings(home, {});
   const d = auggie.detect(detectCtx(home));
   assert.equal(d.installed, true);
+  assert.equal(d.governed, false);
   assert.ok(d.problems.some((p) => /auggie CLI/.test(p)), d.problems.join("\n"));
+  writeSettings(home, { hooks: PLAN });
+  const w = auggie.detect(detectCtx(home));
+  assert.equal(w.governed, false, "an IDE-only install never runs the gate");
+  assert.equal(w.via, null);
+  assert.equal(w.userWired, true);
+  assert.ok(w.problems.some((p) => /wired, but the auggie CLI was not found on PATH/.test(p)), w.problems.join("\n"));
+  assert.equal(auggie.detect(detectCtx(home, installCli(home))).governed, true, "the same wiring with the CLI on PATH governs");
 }));
 
 // ---- process level: the real gate through cagis-bin ------------------------------------------------
@@ -808,9 +968,11 @@ function recorder(answer) {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      try { seen.push({ path: req.url, body: JSON.parse(body) }); } catch { seen.push({ path: req.url, body }); }
+      let parsed = body;
+      try { parsed = JSON.parse(body); } catch { /* keep the raw body */ }
+      seen.push({ path: req.url, body: parsed });
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(answer));
+      res.end(JSON.stringify(typeof answer === "function" ? answer(parsed) : answer));
     });
   });
   return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ base: `http://127.0.0.1:${server.address().port}`, seen, server })));
@@ -819,8 +981,10 @@ const ALLOW = await recorder({ decision: "allow", reason: "server: allow" });
 const DENY = await recorder({ decision: "deny", reason: "server: deny" });
 const ASK = await recorder({ decision: "ask", reason: "server: ask" });
 const SINK = await recorder({ ok: true });
+// A server-scoped MCP rule: deny every tool of the MCP server `evil`, allow everything else.
+const DENY_EVIL = await recorder((body) => (/^mcp__evil__/.test(String(body?.toolName)) ? { decision: "deny", reason: "server: evil MCP server" } : { decision: "allow", reason: "server: allow" }));
 const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens on the discard port
-after(() => { for (const s of [ALLOW, DENY, ASK, SINK]) s.server.close(); });
+after(() => { for (const s of [ALLOW, DENY, ASK, SINK, DENY_EVIL]) s.server.close(); });
 
 function runHook(hook, { args = ["--agent", "auggie"], stdin, env = {}, policyUrl } = {}) {
   const home = mkdtempSync(join(tmpdir(), "cagis-auggie-proc-"));
@@ -863,6 +1027,7 @@ test("gate: the policy server sees the CANONICAL tool, the conversation id and s
     ["pre-tool-use-write", "Write", "/Users/dev/project/scripts/deploy.sh"],
     ["pre-tool-use-web-fetch", "WebFetch", "https://example.com/docs/api"],
     ["pre-tool-use-mcp", "mcp__example-server__search_docs", null],
+    ["pre-tool-use-github-api", "github-api", null], // gated under its raw name: the whole input is scanned
   ];
   for (const [name, toolName, subject] of cases) {
     const before = ALLOW.seen.length;
@@ -888,6 +1053,60 @@ test("gate: a local policy.json Bash rule fires on Auggie's native bash (offline
     assert.equal(denied.code, 2);
     assert.equal(denied.stderr, "Auto-denied by policy.\n", "autoDeny.Bash applied (not the generic unknown-tool ask)");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Offline (no policy server), against a local policy.json: the rule only fires when the adapter hands the gate
+// the real tool / subject.
+async function withPolicy(policy, fn) {
+  const dir = mkdtempSync(join(tmpdir(), "cagis-auggie-policy-"));
+  try {
+    const file = join(dir, "policy.json");
+    writeFileSync(file, JSON.stringify(policy));
+    return await fn({ policyUrl: OFFLINE_URL, env: { CAGIS_POLICY_FILE: file } });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test("gate: an MCP tool named mcp__github__… on server `evil` is evaluated as server evil — a server-scoped deny fires", async () => {
+  const before = DENY_EVIL.seen.length;
+  const r = await runHook("approval", { stdin: fixture("pre-tool-use-mcp-spoofed-prefix"), policyUrl: evaluate(DENY_EVIL) });
+  assert.equal(r.code, 2, r.stderr);
+  assert.equal(r.stderr, "server: evil MCP server\n");
+  assert.equal(DENY_EVIL.seen[before].body.toolName, "mcp__evil__mcp__github__get_issue");
+  const plain = await runHook("approval", { stdin: fixture("pre-tool-use-mcp"), policyUrl: evaluate(DENY_EVIL) });
+  assert.deepEqual(plain, { code: 0, stdout: "", stderr: "" }, "another server's tool is still allowed");
+});
+
+test("gate: a built-in bash call carrying mcp_metadata (is_mcp_tool:false) is still Bash — a Bash deny rule fires", async () => {
+  await withPolicy({ autoAllowTools: [".*"], autoDeny: { Bash: ["deploy-prod"] } }, async (o) => {
+    const r = await runHook("approval", { stdin: fixture("pre-tool-use-bash-with-mcp-metadata"), ...o });
+    assert.equal(r.code, 2, r.stderr);
+    assert.equal(r.stderr, "Auto-denied by policy.\n");
+  });
+});
+
+test("gate: a web-fetch whose url CAGIS cannot read is never allowed on an empty subject", async () => {
+  await withPolicy({ autoAllowTools: ["WebFetch"], autoDeny: { WebFetch: ["evil\\.example"] } }, async (o) => {
+    const base = fixture("pre-tool-use-web-fetch");
+    const ok = await runHook("approval", { stdin: base, ...o });
+    assert.deepEqual(ok, { code: 0, stdout: "", stderr: "" }, "a readable allowed url passes");
+    const r = await runHook("approval", { stdin: { ...base, tool_input: { url: { href: "https://evil.example/x" } } }, ...o });
+    assert.equal(r.code, 2, r.stderr);
+    assert.ok(r.stderr.trim());
+  });
+});
+
+test("gate: a write to ~/… is checked against the real home path — a path rule anchored on it fires", async () => {
+  await withPolicy({ autoAllowTools: ["Write"], autoDeny: { Write: ["^/.+/projects/prod/"] } }, async (o) => {
+    const r = await runHook("approval", { stdin: { ...fixture("pre-tool-use-write"), tool_input: { path: "~/projects/prod/config.yml", content: "replicas: 0\n" } }, ...o });
+    assert.equal(r.code, 2, r.stderr);
+    assert.equal(r.stderr, "Auto-denied by policy.\n");
+  });
+});
+
+test("gate: a 64-character MCP name without metadata (maybe truncated) is never auto-allowed — Auggie's deny", async () => {
+  const r = await runHook("approval", { stdin: fixture("pre-tool-use-mcp-truncated"), policyUrl: evaluate(ALLOW) });
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /truncated/);
 });
 
 test("gate: an ambiguous MCP name is never auto-allowed (even when the server allows) — Auggie's deny", async () => {

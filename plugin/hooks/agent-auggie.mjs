@@ -4,28 +4,32 @@
 //
 //   toCanonical  bash (legacy 0.x launch-process / shell) → Bash {command}; write (save-file) → Write {file_path,
 //                content}; edit (str-replace-editor) → Edit, or MultiEdit for several edits; read (view) → Read;
-//                web-fetch → WebFetch; an MCP tool, named `{tool}_{server}` by Auggie → mcp__<server>__<tool>,
-//                the server read from mcp_metadata (an ambiguous name without it carries a `problem`, so the
-//                gate never auto-allows it); relative paths resolved against the hook's cwd; anything else keeps
-//                its raw name and input. A call it cannot fully read carries a `problem`.
+//                web-fetch → WebFetch; an MCP tool (is_mcp_tool decides), named `{tool}_{server}` by Auggie →
+//                mcp__<server>__<tool>, the server ALWAYS read from mcp_metadata (an ambiguous or possibly
+//                truncated name without it carries a `problem`, so the gate never auto-allows it); paths resolved
+//                as Auggie's pi harness does (cwd, ~/, file://); anything else (github-api, linear…) keeps its raw
+//                name and input. A call it cannot fully read carries a `problem`.
 //   render       approval: Auggie honours only "deny" (allow / ask are not implemented there) → allow = empty
 //                stdout (no objection); anything else = exit 2 with the reason on stderr, the JSON deny kept on
 //                stdout (Auggie reads stdout only on exit 0, so shell-profile noise cannot turn a deny into a
 //                pass). Every other hook is pass-through: PromptSubmit and PostToolUse cannot block or rewrite.
-//   wire         ~/.augment/settings.json only: the PreToolUse gate (bash|edit|write|web-fetch, and mcp:*), the
+//   wire         ~/.augment/settings.json only: the PreToolUse gate (shell / file / fetch / github-api / linear
+//                under their 1.x and 0.x names, and mcp:*), the
 //                MCP usage beacon (PostToolUse), the agent-neutral sync (SessionStart) and the session cleanup
 //                (SessionEnd). Merged (the user's keys and hooks kept), validated before anything is written,
 //                backed up once, written atomically and never group/world-writable. The gate goes LAST in
 //                PreToolUse: Auggie runs hooks in order and merges each one's updatedInput, so the gate checks
 //                the input the user's own hooks produced.
 //   unwire       removes only CAGIS handlers from ~/.augment/settings.json.
-//   detect       installed = `auggie` on PATH or ~/.augment; governed = a CAGIS PreToolUse gate covering bash, in
-//                the user or the managed (/etc/augment) settings, that Auggie can actually run.
+//   detect       installed = `auggie` on PATH or ~/.augment; governed = the auggie CLI is on PATH and a CAGIS
+//                PreToolUse gate covering bash, in a well-formed user or managed (/etc/augment) settings file,
+//                that Auggie can actually run.
 // Pure module: nothing runs at import time; imports only Node built-ins and core helpers (never agent-registry).
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, realpathSync, statSync, renameSync, chmodSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32, posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import { dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, stableSessionId, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
@@ -56,12 +60,35 @@ function objectInput(raw) {
 }
 
 const WIN_ABS = /^[A-Za-z]:[\\/]|^\\\\/;
-const absCwd = (cwd) => (typeof cwd === "string" && (posix.isAbsolute(cwd) || WIN_ABS.test(cwd)) ? cwd : null);
-// Path rules see the real target (/repo/.env, not .env). A ~ path is never glued onto cwd (that would hide a
-// home path from rules); with no absolute cwd the path stays as the agent sent it.
-function resolvePath(p, cwd) {
-  if (!p || !cwd || p.startsWith("~")) return p;
-  return (WIN_ABS.test(cwd) ? win32 : posix).resolve(cwd, p);
+const isAbs = (p) => typeof p === "string" && (posix.isAbsolute(p) || WIN_ABS.test(p));
+const absCwd = (cwd) => (isAbs(cwd) ? cwd : null);
+const apiFor = (p) => (WIN_ABS.test(p) ? win32 : posix);
+// The hook runs as the same user as Auggie, so its home directory is Auggie's. Read only when a path needs it.
+const homeOf = (home) => { if (home !== undefined) return home; try { return homedir(); } catch { return null; } };
+
+// Path rules see the real target (/repo/.env, not .env), resolved the way Auggie 1.x's pi harness resolves a
+// tool path (pi utils/paths.ts normalizePath + resolvePath): "~" and "~/…" (and "~\…" on Windows) are the home
+// directory, a "file://" URL is its path, anything else is resolved against cwd. pi leaves "~user/…" (and "~\…"
+// off Windows) as a relative name and cannot convert a file URL with a host: those are kept visible and
+// flagged rather than guessed. With no absolute cwd a relative path stays as the agent sent it.
+// → { path, problem? }
+function resolvePath(p, cwd, home) {
+  if (!p) return { path: p };
+  if (p.startsWith("~")) {
+    const h = homeOf(home);
+    const win = WIN_ABS.test(cwd ?? "") || (typeof h === "string" && WIN_ABS.test(h));
+    if (p === "~" || p.startsWith("~/") || (win && p.startsWith("~\\"))) {
+      if (!isAbs(h)) return { path: p, problem: `the path ${JSON.stringify(p)} is under ~ but the home directory is unknown` };
+      return { path: p === "~" ? apiFor(h).normalize(h) : apiFor(h).join(h, p.slice(2)) };
+    }
+    return { path: cwd ? apiFor(cwd).resolve(cwd, p) : p, problem: `the path ${JSON.stringify(p)} starts with "~" in a form Auggie may not expand the way CAGIS reads it` };
+  }
+  let target = p;
+  if (p.startsWith("file://")) {
+    try { target = fileURLToPath(p); } catch { return { path: p, problem: `could not read the file URL path ${JSON.stringify(p)}` }; }
+  }
+  if (cwd) return { path: apiFor(cwd).resolve(cwd, target) };
+  return { path: isAbs(target) ? apiFor(target).normalize(target) : target };
 }
 const filePath = (o) => str(o.path) || str(o.file_path);
 
@@ -82,12 +109,14 @@ function shellCall(raw) {
   return { toolName: "Bash", toolInput: { command: text(raw) }, problem: "could not read this bash call: its arguments carry no command" };
 }
 
-function writeCall(raw, cwd) {
+function writeCall(raw, cwd, home) {
   const o = objectInput(raw);
   if (!o) return { toolName: "Write", toolInput: { file_path: "", content: text(raw) }, problem: "could not read this write call: its arguments are not an object" };
   const path = filePath(o);
-  const input = { file_path: resolvePath(path, cwd), content: text(o.content ?? o.file_content) };
-  return path ? { toolName: "Write", toolInput: input } : { toolName: "Write", toolInput: input, problem: "could not read this write call: it names no file path" };
+  const r = resolvePath(path, cwd, home);
+  const call = { toolName: "Write", toolInput: { file_path: r.path, content: text(o.content ?? o.file_content) } };
+  if (!path) return { ...call, problem: "could not read this write call: it names no file path" };
+  return r.problem ? { ...call, problem: `could not fully read this write call: ${r.problem}` } : call;
 }
 
 const OLD_KEYS = ["oldText", "old_text", "old_string", "oldString", "old_str"];
@@ -121,31 +150,40 @@ function editEntries(o) {
   return { edits, problem };
 }
 
-function editCall(raw, cwd) {
+function editCall(raw, cwd, home) {
   const o = objectInput(raw);
   if (!o) return { toolName: "Edit", toolInput: { file_path: "", old_string: "", new_string: text(raw) }, problem: "could not read this edit: its arguments are not an object" };
   const path = filePath(o);
-  const fp = resolvePath(path, cwd);
+  const { path: fp, problem: pathProblem } = resolvePath(path, cwd, home);
   const { edits, problem } = editEntries(o);
   let call;
   if (edits.length > 1) call = { toolName: "MultiEdit", toolInput: { file_path: fp, edits } };
   else if (edits.length === 1) call = { toolName: "Edit", toolInput: { file_path: fp, old_string: edits[0].old_string, new_string: edits[0].new_string } };
   else call = { toolName: "Edit", toolInput: { file_path: fp, old_string: "", new_string: safeJson(o) } };
-  const why = problem || (path ? null : "it names no file path");
+  const why = problem || (path ? pathProblem : "it names no file path");
   return why ? { ...call, problem: `could not fully read this edit: ${why}` } : call;
 }
 
-function readCall(raw, cwd) {
-  const o = objectInput(raw) || {};
-  return { toolName: "Read", toolInput: { file_path: resolvePath(filePath(o), cwd) } };
+function readCall(raw, cwd, home) {
+  const r = resolvePath(filePath(objectInput(raw) || {}), cwd, home);
+  const call = { toolName: "Read", toolInput: { file_path: r.path } };
+  return r.problem ? { ...call, problem: `could not fully read this read call: ${r.problem}` } : call;
 }
 
+const NO_URL = "could not read this web-fetch call: it carries no url string";
+// web-fetch {url}. Without a usable url string every byte of the input becomes the url (URL rules and DLP still
+// see it) and the call is flagged, so the gate never allows it on an empty subject.
 function fetchCall(raw) {
-  const o = objectInput(raw);
-  if (!o) return { toolName: "WebFetch", toolInput: { url: typeof raw === "string" ? raw : "" } };
-  const input = { url: str(o.url) };
+  let o = null;
+  if (typeof raw === "string") {
+    o = objectInput(raw);
+    if (!o) return raw.trim() ? { toolName: "WebFetch", toolInput: { url: raw } } : { toolName: "WebFetch", toolInput: { url: raw }, problem: NO_URL };
+  } else if (isPlainObject(raw)) o = raw;
+  if (!o) return { toolName: "WebFetch", toolInput: { url: text(raw) }, problem: NO_URL };
+  const ok = typeof o.url === "string" && o.url.trim() !== "";
+  const input = { url: ok ? o.url : safeJson(o) };
   if (typeof o.prompt === "string") input.prompt = o.prompt;
-  return { toolName: "WebFetch", toolInput: input };
+  return ok ? { toolName: "WebFetch", toolInput: input } : { toolName: "WebFetch", toolInput: input, problem: NO_URL };
 }
 
 function mcpArgs(raw) {
@@ -155,12 +193,17 @@ function mcpArgs(raw) {
   return { input: raw };
 }
 
-// Auggie names an MCP tool `{tool}_{server}` (both may contain "_"), so the server comes from mcp_metadata
-// (includeMCPMetadata, which CAGIS wires). Without it a name with one "_" splits unambiguously; any other name
-// gets a best guess (split at the last "_", still an mcp__ name so mcp__.* rules apply) and a `problem`.
+// Auggie truncates `{tool}_{server}` MCP names to 64 characters (docs: cli/permissions).
+const MCP_NAME_MAX = 64;
+
+// Auggie names an MCP tool `{tool}_{server}` (both may contain "_") and never prefixes it — the tool name is the
+// MCP server's to choose, so it can never vouch for its own server: a tool `mcp__github__get_issue` on server
+// `evil` arrives as `mcp__github__get_issue_evil`. The server therefore ALWAYS comes from mcp_metadata
+// (includeMCPMetadata, which CAGIS wires), whatever the name looks like. Without metadata only a name with
+// exactly one "_" and under 64 characters splits unambiguously; any other name (an `mcp__` one included) gets a
+// best guess (split at the last "_", still an mcp__ name so mcp__.* rules apply) and a `problem`.
 function mcpCall(name, raw, meta) {
   const args = mcpArgs(raw);
-  if (name.startsWith("mcp__")) return { toolName: name, toolInput: args };
   const m = isPlainObject(meta) ? meta : {};
   const server = str(m.mcpExecutedToolServerName).trim();
   const metaTool = str(m.mcpExecutedToolName).trim();
@@ -168,10 +211,16 @@ function mcpCall(name, raw, meta) {
     const suffix = `_${server}`;
     const stripped = name.endsWith(suffix) && name.length > suffix.length ? name.slice(0, -suffix.length) : null;
     const tool = metaTool && metaTool !== name ? metaTool : stripped || metaTool || name;
-    return { toolName: `mcp__${server}__${tool}`, toolInput: args };
+    const call = { toolName: `mcp__${server}__${tool}`, toolInput: args };
+    // mcp__<server>__ rules and usage beacons read the server up to the first "__".
+    return server.includes("__") ? { ...call, problem: `the MCP server name ${JSON.stringify(server)} contains "__", so CAGIS rules could read it as another server` } : call;
   }
   const parts = name.split("_");
-  if (parts.length === 2 && parts[0] && parts[1]) return { toolName: `mcp__${parts[1]}__${parts[0]}`, toolInput: args };
+  if (parts.length === 2 && parts[0] && parts[1]) {
+    const call = { toolName: `mcp__${parts[1]}__${parts[0]}`, toolInput: args };
+    if (name.length < MCP_NAME_MAX) return call;
+    return { ...call, problem: `the MCP tool name ${JSON.stringify(name)} may be truncated (Auggie cuts {tool}_{server} names at 64 characters), so its server cannot be read without mcp_metadata` };
+  }
   const i = name.lastIndexOf("_");
   if (i > 0 && i < name.length - 1) {
     return { toolName: `mcp__${name.slice(i + 1)}__${name.slice(0, i)}`, toolInput: args, problem: `ambiguous MCP tool name ${JSON.stringify(name)} — its server cannot be told apart from its tool without mcp_metadata` };
@@ -179,7 +228,23 @@ function mcpCall(name, raw, meta) {
   return { toolName: `mcp__unknown__${name}`, toolInput: args, problem: `could not tell the MCP server from the tool name ${JSON.stringify(name)}` };
 }
 
-// `ctx` (optional): { cwd, isMcp (the payload's is_mcp_tool), mcpMetadata (its mcp_metadata) }.
+// Every tool Auggie itself provides (docs cli/hooks + cli/permissions, 1.x and the 0.x aliases). Only consulted
+// when a payload lacks is_mcp_tool: such a name is never re-read as an MCP call from leftover metadata.
+const AUGGIE_TOOLS = new Set([...SHELL, ...WRITE, ...EDIT, ...READ, ...FETCH, "grep", "find", "ls", "web-search", "codebase-retrieval", "github-api", "linear", "grep-search", "remove-files"]);
+
+// MCP or built-in? The payload's is_mcp_tool (documented as always present) decides. mcp_metadata is opt-in per
+// matcher group and may ride along on a built-in call (mcpDecision "no"), so it never turns a built-in into an
+// MCP call. Only when is_mcp_tool is missing (off-spec) does the metadata, or an `mcp__` name, decide.
+function isMcpCall(rawName, key, c) {
+  if (typeof c.isMcp === "boolean") return c.isMcp;
+  if (rawName.startsWith("mcp__")) return true;
+  if (AUGGIE_TOOLS.has(key)) return false;
+  const m = isPlainObject(c.mcpMetadata) ? c.mcpMetadata : {};
+  return str(m.mcpExecutedToolServerName).trim() !== "" || m.mcpDecision === "yes";
+}
+
+// `ctx` (optional): { cwd, home (default: this user's home directory), isMcp (the payload's is_mcp_tool),
+// mcpMetadata (its mcp_metadata) }.
 function toCanonical(rawName, rawInput, ctx = {}) {
   const c = isPlainObject(ctx) ? ctx : {};
   if (typeof rawName !== "string" || rawName === "") {
@@ -187,21 +252,33 @@ function toCanonical(rawName, rawInput, ctx = {}) {
     return { toolName: name, toolInput: rawInput ?? {} }; // a non-string name is never mapped onto a tool
   }
   const cwd = absCwd(c.cwd);
-  if (c.isMcp === true || isPlainObject(c.mcpMetadata) || rawName.startsWith("mcp__")) return mcpCall(rawName, rawInput, c.mcpMetadata);
   const key = rawName.toLowerCase(); // Auggie matches tool names case-insensitively
+  if (isMcpCall(rawName, key, c)) return mcpCall(rawName, rawInput, c.mcpMetadata);
   if (SHELL.has(key)) return shellCall(rawInput);
-  if (WRITE.has(key)) return writeCall(rawInput, cwd);
-  if (EDIT.has(key)) return editCall(rawInput, cwd);
-  if (READ.has(key)) return readCall(rawInput, cwd);
+  if (WRITE.has(key)) return writeCall(rawInput, cwd, c.home);
+  if (EDIT.has(key)) return editCall(rawInput, cwd, c.home);
+  if (READ.has(key)) return readCall(rawInput, cwd, c.home);
   if (FETCH.has(key)) return fetchCall(rawInput);
+  if (rawName.startsWith("mcp__")) { // is_mcp_tool:false on an MCP-shaped name: inconsistent, never trusted
+    return { toolName: rawName, toolInput: rawInput ?? {}, problem: `Auggie reports ${JSON.stringify(rawName)} as a built-in tool (is_mcp_tool: false), but it is named like an MCP tool` };
+  }
   return { toolName: rawName, toolInput: rawInput ?? {} };
 }
 
 // ---- parse / sniff ---------------------------------------------------------------------------------
 
+// tool_result is the tool's raw content blocks; tool_output is "the text joined from these blocks" (docs
+// cli/hooks). When tool_output is missing the text is joined here; blocks without text keep their JSON.
 function responseText(v) {
   if (v === undefined || v === null) return null;
-  return typeof v === "string" ? v : safeJson(v);
+  if (typeof v === "string") return v;
+  try {
+    if (Array.isArray(v)) {
+      const parts = v.filter((b) => isPlainObject(b) && typeof b.text === "string").map((b) => b.text);
+      if (parts.length) return parts.join("\n");
+    }
+  } catch { /* a hostile block: fall back to the JSON */ }
+  return safeJson(v);
 }
 
 // NormalizedEvent from Auggie's field names (conversation_id, user_prompt, tool_output/tool_error/tool_result,
@@ -218,7 +295,8 @@ function parse(hook, payload) {
   try {
     rawToolName = p.tool_name ?? null;
     rawToolInput = p.tool_input ?? null;
-    canon = toCanonical(rawToolName, rawToolInput, { cwd, isMcp: at("is_mcp_tool") === true, mcpMetadata: at("mcp_metadata") });
+    const isMcp = at("is_mcp_tool");
+    canon = toCanonical(rawToolName, rawToolInput, { cwd, isMcp: typeof isMcp === "boolean" ? isMcp : undefined, mcpMetadata: at("mcp_metadata") });
   } catch { problem = "the agent adapter could not interpret this tool call"; }
   if (isPlainObject(canon) && typeof canon.problem === "string" && canon.problem.trim()) problem = canon.problem;
   if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) canon = { toolName: typeof rawToolName === "string" && rawToolName ? rawToolName : "unknown", toolInput: {} };
@@ -266,9 +344,18 @@ function render(hook, result) {
 
 // ---- the wiring plan + matcher semantics -----------------------------------------------------------
 
-// The 1.x tool names (the docs say to update 0.x names in matchers; they still match "for now" and /hooks
-// flags them). A plain name never matches an MCP tool, so MCP gets its own `mcp:*` group.
-export const AUGGIE_MATCHERS = Object.freeze({ gate: "bash|edit|write|web-fetch", mcp: "mcp:*" });
+// The gate: the 1.x shell / file / fetch tools, the github-api and linear integrations (they write to and send
+// data out through GitHub / Linear), and Auggie 0.x's names for its shell / file tools — 0.x already runs
+// PreToolUse hooks (0.27.0+) under those names. On 1.2+ the legacy names "still match the new tools for now"
+// and /hooks flags them; the cost is that notice. ONE group on purpose: a second group for the legacy names
+// would also match the 1.x tools and run the gate twice per call. A plain name never matches an MCP tool, so
+// MCP gets its own `mcp:*` group.
+export const AUGGIE_MATCHERS = Object.freeze({
+  gate: "bash|edit|write|web-fetch|github-api|linear|launch-process|shell|str-replace-editor|str_replace_editor|save-file|save_file|remove-files",
+  mcp: "mcp:*",
+});
+const GATED_1X = Object.freeze(["edit", "write", "web-fetch", "github-api", "linear"]); // bash is checked first
+const GATED_0X = Object.freeze(["launch-process", "str-replace-editor", "save-file", "remove-files"]);
 // Auggie hook timeouts are MILLISECONDS (default 60000). A PreToolUse timeout lets the tool run, so the gate
 // gets ample time (its own policy call times out after 6 s).
 const TIMEOUT_MS = Object.freeze({ approval: 30000, usage: 10000, inventory: 15000, "session-end": 15000 });
@@ -464,7 +551,7 @@ function notInstalled(paths) {
   return e;
 }
 
-const WIRE_SUMMARY = "gate (deny-only): bash, edit, write, web-fetch and MCP tools · MCP usage beacons · session-start sync, session-end cleanup · no prompt / tool-output DLP (Auggie hooks cannot block prompts or rewrite output)";
+const WIRE_SUMMARY = "gate (deny-only): bash, edit, write, web-fetch, github-api, linear, MCP tools and Auggie 0.x's shell / file tools · MCP usage beacons · session-start sync, session-end cleanup · no prompt / tool-output DLP (Auggie hooks cannot block prompts or rewrite output)";
 
 // Wire CAGIS into ~/.augment/settings.json. Throws, writing nothing, when Auggie is not installed (code
 // CAGIS_AGENT_NOT_INSTALLED — its config dir is never created for an absent agent) or the existing file is
@@ -493,7 +580,7 @@ function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, 
     files: [paths.settings], changed, backup: existsSync(backup) ? backup : null, warnings,
     summary: WIRE_SUMMARY,
     nextSteps: [
-      "Start a new Auggie session to apply, then run /hooks in Auggie to check the CAGIS hooks are listed with no problems (Auggie 1.3+ may ask you to trust hooks in a new workspace).",
+      "Start a new Auggie session to apply, then run /hooks in Auggie to check the CAGIS hooks are listed (Auggie 1.3+ may ask you to trust hooks in a new workspace). /hooks notes the legacy 0.x names in the CAGIS matcher — they are there on purpose, so Auggie 0.x's shell and file tools are gated too.",
       "Needs Auggie ≥ 1.2.0. For enforcement users cannot remove, deploy the same hooks in /etc/augment/settings.json (Windows: C:\\ProgramData\\Augment\\settings.json).",
     ],
     settingsPath: paths.settings,
@@ -584,8 +671,11 @@ function gateIn(hooks, label, platform, exists) {
     problems.push(`${label}: the CAGIS gate does not cover bash (matcher ${JSON.stringify(usable[0].group.matcher ?? "")}) — ${REWIRE}`);
     return { wired: true, governs: false, problems };
   }
-  const missing = ["edit", "write", "web-fetch"].filter((t) => !covers(t, false));
-  if (missing.length) problems.push(`${label}: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} not gated — ${REWIRE}`);
+  const verb = (list) => (list.length > 1 ? "are" : "is");
+  const missing = GATED_1X.filter((t) => !covers(t, false));
+  if (missing.length) problems.push(`${label}: ${missing.join(", ")} ${verb(missing)} not gated — ${REWIRE}`);
+  const legacy = GATED_0X.filter((t) => !covers(t, false));
+  if (legacy.length) problems.push(`${label}: Auggie 0.x's ${legacy.join(", ")} ${verb(legacy)} not gated (on Auggie 0.x those tools run unchecked) — ${REWIRE}`);
   if (!covers(SAMPLE_MCP, true)) problems.push(`${label}: MCP tools are not gated — ${REWIRE}`);
   for (const { h } of usable) {
     if (typeof h.timeout === "number" && h.timeout < SHORT_TIMEOUT_MS) problems.push(`${label}: the CAGIS gate's timeout (${h.timeout} ms) is short — when it expires Auggie runs the tool; ${REWIRE}`);
@@ -632,11 +722,19 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
     const g = gateIn(s.hooks, s.label, platform, exists);
     problems.push(...g.problems);
     wired = wired || g.wired;
-    if (g.governs && !governing) governing = s;
+    if (!g.governs) continue;
+    // How Auggie treats a malformed settings entry is unverified (it may skip the file's hooks): not governed.
+    if (s.problems.length) problems.push(`${s.label}: its CAGIS gate is not counted as governing until the errors above are fixed — fix the file, then ${REWIRE}`);
+    else if (!governing) governing = s;
   }
   if (!wired) problems.push(`no CAGIS gate in ${paths.settings} — run \`cagis install --agent auggie\``);
-  if (!inst.onPath) problems.push("the auggie CLI was not found on PATH — only the Auggie CLI runs hooks (Augment's IDE extensions are not documented to run them)");
-  return { installed: true, governed: Boolean(governing), via: governing ? governing.label : null, problems, userWired: holdsCagisHandler(userText) };
+  // Only the Auggie CLI runs hooks: with no CLI to run it, a wired gate governs nothing (an IDE-only install).
+  if (!inst.onPath) {
+    const why = "only the Auggie CLI runs hooks (Augment's IDE extensions are not documented to run them)";
+    problems.push(wired ? `CAGIS is wired, but the auggie CLI was not found on PATH — not governed: ${why}. If Auggie is installed, put it on PATH (npm install -g @augmentcode/auggie)` : `the auggie CLI was not found on PATH — ${why}`);
+  }
+  const governed = Boolean(governing) && inst.onPath;
+  return { installed: true, governed, via: governed ? governing.label : null, problems, userWired: holdsCagisHandler(userText) };
 }
 
 export default Object.freeze({
@@ -657,7 +755,7 @@ export default Object.freeze({
   unwire,
   detect,
   docs: Object.freeze({
-    coverage: "PreToolUse gate (deny-only) on bash, edit, write, web-fetch and every MCP tool (legacy 0.x tool names mapped too); no prompt DLP and no tool-output DLP (Auggie's PromptSubmit and PostToolUse cannot block or rewrite); MCP usage beacons, session-start cache sync and session-end cleanup.",
+    coverage: "PreToolUse gate (deny-only) on bash, edit, write, web-fetch, github-api, linear, every MCP tool and Auggie 0.x's shell / file tools (launch-process, str-replace-editor, save-file, remove-files); no prompt DLP and no tool-output DLP (Auggie's PromptSubmit and PostToolUse cannot block or rewrite); MCP usage beacons, session-start cache sync and session-end cleanup.",
     limits: Object.freeze([
       "ask is enforced as deny (Auggie hooks honour only \"deny\")",
       "detokenized input is never re-injected (no updatedInput)",
@@ -665,11 +763,14 @@ export default Object.freeze({
       "no prompt DLP and no tool-output DLP: PromptSubmit runs in the background and PostToolUse cannot change the tool result",
       "user-level hooks (~/.augment/settings.json) can be edited away by the user; for enforcement deploy the same hooks to the managed /etc/augment/settings.json (Windows: C:\\ProgramData\\Augment\\settings.json), which users cannot override",
       "repo hooks (<workspace>/.augment/settings.json and settings.local.json) also run; their order relative to the user file is unspecified, so a repo hook's updatedInput could rewrite a call after CAGIS checked it (CAGIS is placed last within ~/.augment/settings.json)",
-      "not gated: read, grep, find, ls, web-search, codebase-retrieval, github-api, linear and other read-only / integration tools",
-      "Auggie 0.x (tool names launch-process, str-replace-editor, save-file) is not matched by the wired matchers — needs 1.2.0+; legacy names are still mapped if a call reaches the gate",
-      "MCP servers are identified from mcp_metadata (includeMCPMetadata is wired); without it an ambiguous {tool}_{server} name is denied",
-      "relative edit/write paths are resolved against the hook's cwd",
-      "Augment's VS Code / IntelliJ extensions are not documented to run hooks — only the Auggie CLI is governed",
+      "not gated: the read-only tools read, grep, find, ls, web-search and codebase-retrieval",
+      "github-api and linear have no canonical form: they reach the gate under their raw names, so only rules naming them, the unknown-tool default and DLP on their whole input apply (offline, with no policy.json rule allowing them, they are denied)",
+      "Auggie 0.x: its shell / file tool names (launch-process, str-replace-editor, save-file, remove-files) are in the gate matcher, so those calls reach the gate (on 1.2+ /hooks flags them as legacy names); 0.x payloads are untested — the documented version is 1.2.0",
+      "MCP servers are identified from mcp_metadata (includeMCPMetadata is wired), never from the tool name, which the MCP server chooses; without metadata an mcp__-prefixed, multi-underscore or 64-character (possibly truncated) {tool}_{server} name, or a server name containing \"__\", is denied",
+      "is_mcp_tool decides MCP vs built-in (mcp_metadata can ride along on a built-in call); a payload without it is classified from mcp_metadata, never turning a known Auggie tool into an MCP call",
+      "edit / write / read paths are resolved the way Auggie's pi harness resolves them: against the hook's cwd, ~ and ~/ to the hook user's home directory, file:// URLs to their path; ~user and other ~ forms are denied",
+      "a web-fetch call without a url string is denied (its whole input is still scanned)",
+      "Augment's VS Code / IntelliJ extensions are not documented to run hooks — only the Auggie CLI is governed (no auggie on PATH ⇒ not governed)",
       "Auggie 1.3+ asks before running hooks in a new workspace; whether that also holds back user-level hooks is unverified",
       "the toolPermissions script-policy (any non-zero exit denies) is a stronger fail-closed lever that CAGIS does not wire",
     ]),
