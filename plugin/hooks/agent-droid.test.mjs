@@ -1120,3 +1120,16 @@ test("capture (--agent droid): records a redacted payload and answers Droid's no
   const dir = join(home, ".cagis", "captures");
   assert.ok(readdirSync(dir).some((f) => /^droid-PreToolUse-\d+\.json$/.test(f)), readdirSync(dir).join(","));
 });
+
+// toCanonical is a boundary: an input that is not an object (a list) or that JSON cannot encode (BigInt, Symbol) is
+// kept visible as its text for the rules and DLP, flagged so the gate never auto-allows it, and never thrown on.
+test("toCanonical: non-object inputs to Execute / Create / Edit / ApplyPatch stay visible as text and are flagged", () => {
+  assert.deepEqual(droid.toCanonical("Execute", [1, 2], "/r"), { toolName: "Bash", toolInput: { command: "[1,2]" }, problem: "this Execute call has no command string" });
+  assert.deepEqual(droid.toCanonical("Create", [1, 2], "/r"), { toolName: "Write", toolInput: { file_path: "", content: "[1,2]" }, problem: "could not read the file path of this Create call" });
+  assert.deepEqual(droid.toCanonical("Edit", [1, 2], "/r"), { toolName: "Edit", toolInput: { file_path: "", old_string: "", new_string: '{"input":[1,2]}' }, problem: "could not read the file path of this Edit call" });
+  for (const [input, text] of [[[1, 2], "[1,2]"], [{ nope: 1 }, '{"nope":1}'], [10n, "10"], [Symbol.for("d"), "Symbol(d)"]]) {
+    const c = droid.toCanonical("ApplyPatch", input, "/r");
+    assert.deepEqual(c.toolInput, { file_path: "", edits: [{ old_string: "", new_string: text }] }, text);
+    assert.match(c.problem, /could not fully read this ApplyPatch: no file section/);
+  }
+});

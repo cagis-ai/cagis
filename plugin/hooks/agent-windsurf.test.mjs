@@ -1248,3 +1248,16 @@ test("eventName: the payload's agent_action_name (a non-empty string), else unde
     assert.equal(windsurf.eventName(p), undefined, JSON.stringify(p));
   }
 });
+
+// toCanonical never throws: a tool name that is not text is shown as its text ("unknown" if even that fails), and a
+// value that neither JSON nor String can print is kept as a marker — always flagged, never auto-allowed.
+test("toCanonical: an odd agent_action_name is shown as its text or 'unknown'; an unprintable value becomes [unprintable], flagged", () => {
+  const unprintable = { big: 10n, toString() { throw new Error("no"); } };
+  assert.deepEqual(windsurf.toCanonical(5, {}), { toolName: "5", toolInput: {} });
+  assert.deepEqual(windsurf.toCanonical({ toString() { throw new Error("no"); } }, {}), { toolName: "unknown", toolInput: {} });
+  const r = windsurf.toCanonical("pre_run_command", { command_line: unprintable });
+  assert.equal(r.toolName, "Bash");
+  assert.equal(r.toolInput.command, "[unprintable]");
+  assert.match(r.problem, /command_line is not a string/);
+  assert.equal(windsurf.toCanonical("pre_run_command", { command_line: 10n }).toolInput.command, "10");
+});

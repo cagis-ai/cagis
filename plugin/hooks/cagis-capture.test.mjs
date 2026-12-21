@@ -299,3 +299,15 @@ test("hook capture: a Windsurf payload without --event is named from its agent_a
   assert.equal(io.code, 0);
   assert.ok(existsSync(join(capDir(home), "windsurf-pre_user_prompt-1.json")));
 }));
+
+test("redactForCapture: a custom-detector list that is not an array counts as none (never thrown on)", () => {
+  assert.deepEqual(redactForCapture({ a: "plain" }, { customDetectors: "nope" }), { a: "plain" });
+  assert.deepEqual(redactForCapture({ a: "plain" }, { customDetectors: { id: "x" } }), { a: "plain" });
+});
+
+test("hook capture: an adapter whose render throws still records the payload and answers the empty pass-through, exit 0", () => withHome(async (home) => {
+  const adapters = { ...ADAPTERS, codex: { ...ADAPTERS.codex, render: () => { throw new Error("boom"); } } };
+  const io = await capture(home, ["--agent", "codex", "--event", "PreToolUse"], JSON.stringify({ hook_event_name: "PreToolUse" }), { adapters });
+  assert.deepEqual([io.code, io.out], [0, ""]);
+  assert.ok(existsSync(join(capDir(home), "codex-PreToolUse-1.json")));
+}));

@@ -205,3 +205,22 @@ test("claude-code: base64 / blob leaves are left byte-identical while a secret i
   assert.equal(out.base64, KEY);
   assert.deepEqual(out.attachment, { blob: KEY });
 });
+
+// MCP results (Claude Code): content blocks keep their shape — a secret in a text block is replaced, an image or
+// audio block is left byte-identical, non-string leaves stay as they are; any other object comes back as its
+// rewritten JSON text, and a plain string result is rewritten as a string.
+const mcp = (tool_response) => ({ session_id: "mcp-s1", cwd: "/w", hook_event_name: "PostToolUse", tool_name: "mcp__fs__read_file", tool_input: {}, tool_response });
+test("claude-code MCP: text blocks rewritten, image / audio blocks and non-string leaves untouched; objects and strings rewritten as text", async () => {
+  const blocks = await run([], mcp({ content: [{ type: "text", text: `k=${KEY}` }, { type: "image", data: KEY, mimeType: "image/png" }, { type: "audio", data: KEY }], isError: false, pages: 2 }));
+  const out = JSON.parse(blocks.stdout).hookSpecificOutput.updatedMCPToolOutput;
+  assert.equal(out.length, 3);
+  assert.doesNotMatch(out[0].text, new RegExp(KEY));
+  assert.deepEqual(out.slice(1), [{ type: "image", data: KEY, mimeType: "image/png" }, { type: "audio", data: KEY }]);
+  const obj = await run([], mcp({ config: { token: KEY, retries: 3, on: true, none: null } }));
+  const text = JSON.parse(obj.stdout).hookSpecificOutput.updatedMCPToolOutput;
+  assert.equal(typeof text, "string");
+  assert.doesNotMatch(text, new RegExp(KEY));
+  assert.deepEqual(Object.keys(JSON.parse(text).config), ["token", "retries", "on", "none"]);
+  const str = await run([], mcp(`k=${KEY}`));
+  assert.doesNotMatch(JSON.parse(str.stdout).hookSpecificOutput.updatedMCPToolOutput, new RegExp(KEY));
+});
