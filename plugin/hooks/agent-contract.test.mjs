@@ -380,3 +380,19 @@ test("sniff isolation: with no --agent and no env, a payload resolves to its own
   }
   assert.deepEqual(wrong, []);
 });
+
+// Every best-effort hook ends with adapter.render(hook, {}) once the agent is known (hook-io exitNoOp / noOpAnswer).
+// That answer must be a no-objection: never a throw, exit 0, nothing on stderr, and stdout either empty (Claude Code:
+// its bytes never change) or ONE JSON object the agent reads as "nothing to say".
+test("render(<best-effort hook>, {}) is every adapter's no-objection answer: exit 0, no stderr, empty or one JSON object", () => {
+  for (const a of all.filter((x) => typeof x.render === "function")) {
+    for (const hook of ["prompt", "output", "usage", "session-end", "inventory"]) {
+      const out = a.render(hook, {});
+      assert.equal(out.exitCode, 0, `${a.id} ${hook}`);
+      assert.equal(out.stderr, "", `${a.id} ${hook}`);
+      if (out.stdout !== "") assert.ok(isPlainObject(JSON.parse(out.stdout)), `${a.id} ${hook}: ${out.stdout}`);
+    }
+  }
+  assert.deepEqual(ADAPTERS["claude-code"].render("prompt", {}), { stdout: "", stderr: "", exitCode: 0 }, "Claude Code's no-op prints nothing");
+  assert.equal(ADAPTERS.antigravity.render("usage", {}).stdout, "{}");
+});

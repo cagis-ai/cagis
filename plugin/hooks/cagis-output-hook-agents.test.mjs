@@ -7,7 +7,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -148,4 +148,48 @@ test("end to end through cagis-bin: `hook output --agent codex` prints the block
   assert.equal(o.decision, "block");
   assert.doesNotMatch(o.reason, new RegExp(KEY));
   assert.match(o.reason, /ok/);
+});
+
+// ---- every early exit answers with the agent's no-op: adapter.render("output", {}) -------------------------------
+// Antigravity reads one JSON answer from every hook; an empty stdout is a failed hook run there. Claude Code's and
+// Codex's no-op is empty, so their bytes do not change. (Cline has no output hook: no output capability, silent.)
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agents");
+const fx = (agent, name) => JSON.parse(readFileSync(join(FIX, agent, `${name}.json`), "utf8"));
+const OUT_NO_OP = [
+  ["antigravity", fx("antigravity", "post-tool-use-run-command"), "{}"],
+  ["codex", bash(`k=${KEY}`), ""],
+  ["claude-code", bash(`k=${KEY}`), ""],
+];
+
+test("dlp and gate both off: each agent gets its no-op answer (Claude Code and Codex: nothing), exit 0", async () => {
+  for (const [agent, payload, want] of OUT_NO_OP) {
+    const r = await run(["--agent", agent], payload, { caps: { dlp: false, gate: false } });
+    assert.deepEqual([r.code, r.stdout, r.stderr], [0, want, ""], agent);
+  }
+});
+
+test("unreadable stdin with an explicit --agent: that agent's no-op answer; without --agent, nothing (Claude Code)", async () => {
+  for (const [agent, , want] of OUT_NO_OP) {
+    const r = await run(["--agent", agent], "{nope");
+    assert.deepEqual([r.code, r.stdout, r.stderr], [0, want, ""], agent);
+  }
+  const plain = await run([], "{nope");
+  assert.deepEqual([plain.code, plain.stdout, plain.stderr], [0, "", ""]);
+});
+
+test("a clean result: Antigravity answers {} (nothing to change), Claude Code nothing", async () => {
+  const ag = await run(["--agent", "antigravity"], fx("antigravity", "post-tool-use-run-command"));
+  assert.deepEqual([ag.code, ag.stdout], [0, "{}"]);
+  const cc = await run([], bash("hello"));
+  assert.deepEqual([cc.code, cc.stdout], [0, ""]);
+});
+
+test("a render that fails on the result falls back to the agent's no-op answer", async () => {
+  const render = (hook, result) => {
+    if (hook === "output" && result && Object.keys(result).length === 0) return { stdout: "{}", stderr: "", exitCode: 0 };
+    throw new Error("cannot render this result");
+  };
+  const adapters = { codex: { id: "codex", status: "stable", caps: { approval: { ask: false, updatedInput: false }, output: { rewrite: true } }, parse: codexAdapter.parse, render } };
+  const r = await run(["--agent", "codex"], bash(`k=${KEY}`), { adapters });
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "{}", ""]);
 });

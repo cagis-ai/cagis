@@ -218,3 +218,32 @@ test("inventory routes on an explicit --agent only: an exported CAGIS_SOURCE=cod
   assert.ok(urls(calls).includes("/v1/permissions"), "the Claude path ran");
   assert.equal("source" in calls.find((c) => c.url.endsWith("/v1/inventory")).body, false);
 });
+
+// ---- the agent's no-op answer: adapter.render("inventory", {}) --------------------------------------------------
+// The neutral sync has nothing to say, but an agent whose hooks read one JSON answer on every call gets one (an empty
+// stdout is a failed hook run there): Antigravity {}, Cline {"cancel":false}. Codex's no-op is empty (its SessionStart
+// stdout would become model context), and Claude Code keeps its own SessionStart output.
+test("--agent antigravity / cline: the neutral sync prints that agent's no-op answer once, configured or not; codex prints nothing", async () => {
+  for (const token of ["cagis_tkn", null]) {
+    for (const [agent, want] of [["antigravity", ["{}"]], ["cline", ['{"cancel":false}']], ["codex", []]]) {
+      const calls = setup({ token, caps: { inventory: true, dlp: false } });
+      const { out, result } = syncStdout(() => main(["--agent", agent]));
+      await result;
+      assert.deepEqual(out, want, `${agent} token=${token}`);
+      if (token) assert.equal(calls.find((c) => c.url.endsWith("/v1/inventory")).body.source, agent, "the sync still runs");
+      else assert.deepEqual(calls, []);
+      assert.equal(existsSync(join(HOME, ".claude")), false);
+    }
+  }
+});
+
+test("a render that throws or returns garbage prints nothing; the neutral sync still runs", async () => {
+  for (const render of [() => { throw new Error("boom"); }, () => "{}"]) {
+    const calls = setup({ caps: { inventory: true, dlp: false } });
+    const adapters = { ...ADAPTERS, antigravity: { ...ADAPTERS.antigravity, render } };
+    const { out, result } = syncStdout(() => main(["--agent", "antigravity"], { adapters }));
+    await result;
+    assert.deepEqual(out, []);
+    assert.equal(calls.find((c) => c.url.endsWith("/v1/inventory")).body.source, "antigravity");
+  }
+});

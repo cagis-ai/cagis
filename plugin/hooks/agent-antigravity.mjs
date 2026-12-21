@@ -41,7 +41,7 @@
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, realpathSync, renameSync, rmSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, basename, win32, posix } from "node:path";
-import { isPlainObject, isCagisCommand, stableSessionId, detectPresence, parseJsonSafe, readTextSafe, passThrough } from "./adapter-kit.mjs";
+import { isPlainObject, isCagisCommand, stableSessionId, detectPresence, parseJsonSafe, readTextSafe } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, splitCommandLine, stableNodePath } from "./hook-io.mjs";
 
 const ID = "antigravity";
@@ -486,7 +486,9 @@ function render(hook, res) {
   // capture answers "no objection" on any event. An explicit allow is that answer on PreToolUse ({} meant deny
   // before CLI 1.5.30), and every other event ignores it.
   if (hook === "capture") return json(ALLOW);
-  return passThrough();
+  // usage (PostToolUse), inventory (SessionStart) and any other best-effort hook: nothing to say. Still one JSON
+  // object — an empty stdout is not JSON, which Antigravity counts as a failed hook run.
+  return json({});
 }
 
 // ---- hooks.json: plan, validation, matcher ---------------------------------------------------------

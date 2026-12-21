@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors, writeEmailAllowlist } from "./vault.mjs";
 import { missingManagedHooks, hookSkewNotice, selfHeal } from "./cagis.mjs";
 import { runSelfUpdate } from "./cagis-selfupdate.mjs";
-import { parseArgs } from "./hook-io.mjs";
+import { parseArgs, noOpAnswer } from "./hook-io.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
 
 // Everything main() needs from the environment, read at call time. NOTE: the inventory endpoint is
@@ -295,8 +295,10 @@ const device = () => ({ hostname: hostname(), os: platform(), osVersion: release
 
 // `hook inventory --agent <id>` for any agent but Claude Code (DESIGN §2.4): what every governed agent needs —
 // signed self-update, the capability + DLP caches its hooks read, and a device sighting tagged with the agent
-// (`source`) and NO assets (the asset scan is Claude-specific). Never touches ~/.claude, stages nothing, prints
-// nothing (a Codex SessionStart hook's stdout becomes model context). Not configured ⇒ does nothing.
+// (`source`) and NO assets (the asset scan is Claude-specific). Never touches ~/.claude, stages nothing, and prints
+// only the agent's no-op answer, adapter.render("inventory", {}) (main prints it): empty for Codex, whose
+// SessionStart stdout becomes model context; one JSON object for agents whose hooks read one on every call
+// (Antigravity {}, Cline {"cancel":false}). Not configured ⇒ syncs nothing.
 // Returns a promise that settles when every request has (tests await it; the hook just drains).
 function agentNeutralSync(ctx, adapter, deps) {
   if (!ctx.token) return Promise.resolve();
@@ -319,7 +321,12 @@ function main(args = [], deps = {}) {
   const { adapter, id } = resolveAgent({ args: parsed, env: {}, adapters: deps.adapters });
   if (!adapter) return undefined;
   const ctx = loadConfig();
-  if (id !== "claude-code") return agentNeutralSync(ctx, adapter, deps);
+  if (id !== "claude-code") {
+    const answer = noOpAnswer(adapter, "inventory"); // never throws; null → print nothing
+    if (answer?.stdout) safe(() => process.stdout.write(answer.stdout));
+    if (answer?.stderr) safe(() => process.stderr.write(answer.stderr));
+    return agentNeutralSync(ctx, adapter, deps);
+  }
   claudeSync(ctx, deps);
   return undefined;
 }

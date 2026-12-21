@@ -33,7 +33,7 @@ import { scanInjection, topInjection } from "./injection.mjs";
 import { mergeVault, readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { isToolError } from "./tool-outcome.mjs";
 import { log } from "./log.mjs";
-import { readStdin, writeAndExit } from "./hook-io.mjs";
+import { readStdin, writeAndExit, isRendered, exitNoOp } from "./hook-io.mjs";
 import { resolveHookEvent, DEFAULT_AGENT } from "./agent-registry.mjs";
 import { serverSessionId } from "./adapter-kit.mjs";
 
@@ -161,13 +161,16 @@ function agentDlpNote(hits) {
 
 // `args` = what follows `hook output` (cagis-bin passes them). The second parameter is a test seam only.
 async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
-  let payload;
-  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { return process.exit(0); }
+  let payload, unreadable = false;
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { payload = {}; unreadable = true; }
   // Which renderer: Claude Code (today's output, unchanged), another agent's adapter (its output capability),
   // or none — an explicit agent CAGIS cannot render for gets NOTHING rather than Claude's format.
   const h = resolveHookEvent({ hook: "output", cap: "output", args, payload, adapters });
   if (!h) return process.exit(0); // best-effort: an agent we cannot render for gets no output at all
   const { id: agent, adapter, ev } = h;
+  // From here every early exit answers with the agent's no-op, adapter.render("output", {}): empty for Claude Code
+  // and Codex (bytes unchanged), "{}" for Antigravity, whose hooks read one JSON answer on every call.
+  if (unreadable) return exitNoOp(adapter, "output", ev, io); // nothing to scan → leave the output untouched
   const claude = agent === DEFAULT_AGENT;
   const caps = readCapabilities();
   const dlpOn = capEnabled(caps, "dlp");
@@ -181,7 +184,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   // Tool-failure telemetry — fire-and-forget, BEFORE the dlp/gate early-exit so it flows whenever CAGIS is
   // installed. Metadata only (tool name + "error", never the error text); the server gates on `inventory`.
   if (isToolError({ is_error: ev.isError, tool_response: resp })) await postJson(FAILURE_URL, { toolName, outcome: "error", sessionId: serverSessionId(sessionId), cwd: ev.cwd, source: agent });
-  if (!dlpOn && !gateOn) return process.exit(0); // nothing enabled → leave output untouched
+  if (!dlpOn && !gateOn) return exitNoOp(adapter, "output", ev, io); // nothing enabled → leave output untouched
   const raw = outputText(resp);
   const mcp = isMcpTool(toolName);
   const field = mcp ? "updatedMCPToolOutput" : "updatedToolOutput";
@@ -220,8 +223,8 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     const notice = [dlp.changed ? agentDlpNote(dlp.hits) : null, injNote].filter(Boolean).join(" ") || null;
     let out = null;
     try { out = adapter.render("output", { redactedText: dlp.changed ? agentText(dlp.value) : null, notice }, ev); } catch { out = null; }
-    const ok = out && typeof out.stdout === "string" && typeof out.stderr === "string" && Number.isInteger(out.exitCode);
-    if (!ok || (!out.stdout && !out.stderr)) return process.exit(0);
+    if (!isRendered(out)) return exitNoOp(adapter, "output", ev, io);
+    if (!out.stdout && !out.stderr) return process.exit(0);
     return writeAndExit(out, io);
   }
 
@@ -239,7 +242,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     notes.push(injNote);
     emit = true;
   }
-  if (!emit) return process.exit(0);
+  if (!emit) return exitNoOp(adapter, "output", ev, io); // Claude Code's no-op: nothing printed
   if (notes.length) hookOut.additionalContext = notes.join(" ");
   // Exit only after stdout has flushed: a rewrite of a large result is easily > 64 KB, and on macOS a piped
   // stdout cut there is unparseable — Claude Code would then hand the model the RAW result.

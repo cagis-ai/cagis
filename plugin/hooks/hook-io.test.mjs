@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readStdin, writeAndExit, shellQuote, parseArgs, hookCommandLine, splitCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
+import { readStdin, writeAndExit, isRendered, noOpAnswer, exitNoOp, shellQuote, parseArgs, hookCommandLine, splitCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -95,6 +95,53 @@ test("writeAndExit (process): a multi-MB stdout and a large stderr arrive COMPLE
 });
 
 // ---- readStdin -------------------------------------------------------------------------------------
+
+// ---- the best-effort hooks' "nothing to say" answer ------------------------------------------------
+
+const answer = (stdout, stderr = "", exitCode = 0) => ({ stdout, stderr, exitCode });
+
+test("isRendered: exactly {stdout: string, stderr: string, exitCode: integer}", () => {
+  assert.equal(isRendered(answer("", "", 0)), true);
+  assert.equal(isRendered(answer("{}", "x", 2)), true);
+  for (const bad of [null, undefined, "x", 0, [], {}, { stdout: "", stderr: "" }, { stdout: 1, stderr: "", exitCode: 0 }, { stdout: "", stderr: null, exitCode: 0 }, { stdout: "", stderr: "", exitCode: 1.5 }, { stdout: "", stderr: "", exitCode: "0" }]) {
+    assert.equal(isRendered(bad), false, JSON.stringify(bad));
+  }
+});
+
+test("noOpAnswer: the agent's own render(hook, {}, ev) — Claude Code's empty answer, Antigravity's {} — and never a blocking exit", () => {
+  const seen = [];
+  const ag = { render: (hook, result, ev) => { seen.push([hook, result, ev]); return answer("{}"); } };
+  assert.deepEqual(noOpAnswer(ag, "usage", { sessionId: "s" }), answer("{}"));
+  assert.deepEqual(seen, [["usage", {}, { sessionId: "s" }]], "render gets the hook, an EMPTY result and the parsed event");
+  assert.deepEqual(noOpAnswer({ render: () => answer("") }, "prompt"), answer(""));
+  // A best-effort hook never blocks: whatever exit code the no-op carries, the hook exits 0.
+  assert.deepEqual(noOpAnswer({ render: () => answer("x", "e", 2) }, "prompt"), answer("x", "e", 0));
+});
+
+test("noOpAnswer: no adapter, no render, a render that throws or returns garbage → null (the hook prints nothing)", () => {
+  const throws = { render: () => { throw new Error("boom"); } };
+  for (const a of [null, undefined, {}, { render: "x" }, throws, { render: () => null }, { render: () => "{}" }, { render: () => ({ stdout: "{}", stderr: "" }) }]) {
+    assert.equal(noOpAnswer(a, "usage"), null);
+  }
+});
+
+test("exitNoOp: a non-empty no-op is written whole, then exit 0; an empty or unusable one exits 0 writing nothing", async () => {
+  for (const [adapter, want] of [
+    [{ render: () => answer("{}") }, ["{}", null]],
+    [{ render: () => answer('{"cancel":false}', "note", 2) }, ['{"cancel":false}', "note"]],
+    [{ render: () => answer("") }, [null, null]],
+    [{ render: () => { throw new Error("boom"); } }, [null, null]],
+    [null, [null, null]],
+  ]) {
+    const out = deferredStream(); const err = deferredStream();
+    const exits = [];
+    const p = exitNoOp(adapter, "output", undefined, { stdout: out, stderr: err, exit: (c) => exits.push(c) });
+    out.flush(); err.flush();
+    await p;
+    assert.deepEqual([out.chunks[0] ?? null, err.chunks[0] ?? null], want);
+    assert.deepEqual(exits, [0]);
+  }
+});
 
 test("readStdin: concatenates chunks as UTF-8, including a multi-byte char split across chunks", async () => {
   const bytes = Buffer.from('{"p":"héllo"}', "utf8");

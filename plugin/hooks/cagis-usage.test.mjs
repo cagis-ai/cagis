@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { assetOf, beacon, main } from "./cagis-usage.mjs";
 import { ADAPTERS } from "./agent-registry.mjs";
 import { plannedAdapter } from "./adapter-kit.mjs";
@@ -203,4 +205,52 @@ test("main: garbage stdin and an unknown agent send nothing", async () => {
     const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin });
     try { await main(args); assert.equal(s.calls.length, 0, JSON.stringify([stdin, args])); } finally { s.restore(); }
   }
+});
+
+// ---- the agent's no-op answer: adapter.render("usage", {}) on every exit once the agent is known -----------------
+// Usage never has anything to say, so every exit is its no-op: empty for Claude Code (bytes unchanged), {} for
+// Antigravity and {"cancel":false} for Cline, whose hooks read one JSON answer on every call.
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agents");
+const agentFixture = (agent, name) => readFileSync(join(FIXTURES, agent, `${name}.json`), "utf8");
+function sinkIo() {
+  const out = { stdout: "", stderr: "", exits: [] };
+  const sink = (k) => ({ write: (t, cb) => { out[k] += t; if (cb) cb(); return true; } });
+  out.io = { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => out.exits.push(c) };
+  return out;
+}
+
+test("main: every exit answers with the agent's no-op — Antigravity {}, Cline {\"cancel\":false}, Claude Code nothing", async () => {
+  for (const [args, stdin, want] of [
+    [["--agent", "antigravity"], agentFixture("antigravity", "post-tool-use-run-command"), "{}"],
+    [["--agent", "antigravity"], "{{nope", "{}"],
+    [["--agent", "cline"], agentFixture("cline", "post-tool-use"), '{"cancel":false}'],
+    [["--agent", "cline"], "", '{"cancel":false}'],
+    [[], skillPayload, ""],
+    [[], "{{nope", ""],
+  ]) {
+    const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin });
+    const o = sinkIo();
+    try { await main(args, { io: o.io }); } finally { s.restore(); }
+    assert.deepEqual([o.stdout, o.stderr, o.exits], [want, "", [0]], JSON.stringify([args, stdin.slice(0, 20)]));
+  }
+});
+
+test("main: the no-op answer comes AFTER the usage beacon (an Antigravity MCP call is still recorded)", async () => {
+  const mcp = { ...JSON.parse(agentFixture("antigravity", "pre-tool-use-call-mcp-tool")), hookEventName: "PostToolUse", result: "ok" };
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: JSON.stringify(mcp) });
+  const o = sinkIo();
+  try { await main(["--agent", "antigravity"], { io: o.io }); } finally { s.restore(); }
+  assert.equal(s.calls.length, 1);
+  assert.equal(JSON.parse(s.calls[0].opts.body).source, "antigravity");
+  assert.deepEqual([o.stdout, o.exits], ["{}", [0]]);
+});
+
+test("main: an unknown agent stays silent (no answer in any protocol)", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  const o = sinkIo();
+  let exited = null;
+  const savedExit = process.exit;
+  process.exit = (c) => { exited = c; };
+  try { await main(["--agent", "bogus"], { io: o.io }); } finally { process.exit = savedExit; s.restore(); }
+  assert.deepEqual([o.stdout, o.stderr, o.exits, exited], ["", "", [], 0]);
 });

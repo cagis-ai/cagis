@@ -6,9 +6,10 @@
 import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const HOME = mkdtempSync(join(tmpdir(), "cagis-prompt-agents-"));
 process.env.HOME = HOME;
@@ -130,4 +131,67 @@ test("a hanging beacon endpoint delays the prompt by a short bounded grace, neve
     mock.timers.reset();
     globalThis.fetch = saved;
   }
+});
+
+// ---- every early exit answers with the agent's no-op: adapter.render("prompt", {}) -------------------------------
+// An agent that reads one JSON answer from every hook gets its no-op (Antigravity {}, Cursor {"continue":true}, Cline
+// {"cancel":false}) instead of an empty stdout it would log as a failed hook. Claude Code's and Codex's no-op is
+// empty, so their bytes do not change.
+const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agents");
+const fx = (agent, name) => JSON.parse(readFileSync(join(FIX, agent, `${name}.json`), "utf8"));
+const NO_OP = [
+  ["antigravity", fx("antigravity", "pre-invocation-first"), "{}"],
+  ["cursor", fx("cursor", "before-submit-prompt"), '{"continue":true}'],
+  ["cline", fx("cline", "user-prompt-submit"), '{"cancel":false}'],
+  ["codex", secretPrompt, ""],
+  ["claude-code", secretPrompt, ""],
+];
+function withCaps(caps, fn) {
+  const file = join(HOME, ".cagis", "capabilities.json");
+  mkdirSync(join(HOME, ".cagis"), { recursive: true });
+  writeFileSync(file, JSON.stringify(caps));
+  return fn().finally(() => rmSync(file, { force: true }));
+}
+
+test("dlp and gate both off: each agent gets its no-op answer (Claude Code and Codex: nothing), exit 0, nothing sent", async () => {
+  await withCaps({ dlp: false, gate: false }, async () => {
+    for (const [agent, payload, want] of NO_OP) {
+      const r = await run(["--agent", agent], payload);
+      assert.deepEqual([r.code, r.stdout, r.stderr, r.posts], [0, want, "", []], agent);
+    }
+  });
+});
+
+test("unreadable stdin with an explicit --agent: that agent's no-op answer, nothing sent; without --agent, nothing (Claude Code)", async () => {
+  for (const [agent, , want] of NO_OP) {
+    const r = await run(["--agent", agent], "not json{{");
+    assert.deepEqual([r.code, r.stdout, r.stderr, r.posts], [0, want, "", []], agent);
+  }
+  const plain = await run([], "not json{{");
+  assert.deepEqual([plain.code, plain.stdout, plain.stderr, plain.posts], [0, "", "", []]);
+});
+
+test("a render that fails on the result falls back to the agent's no-op answer (still exit 0: the prompt goes through)", async () => {
+  const render = (hook, result) => {
+    if (hook === "prompt" && result && Object.keys(result).length === 0) return { stdout: "{}", stderr: "", exitCode: 0 };
+    throw new Error("cannot render this result");
+  };
+  const r = await run(["--agent", "codex"], secretPrompt, { adapters: withRender(render) });
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "{}", ""]);
+});
+
+test("the session beacon is sent only when the event carries a prompt (Antigravity's PreInvocation fires before EVERY model call)", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon"));
+  const { lastUserInput, ...noInput } = fx("antigravity", "pre-invocation-later");
+  assert.equal(typeof lastUserInput, "string");
+  const ag = await run(["--agent", "antigravity"], noInput);
+  assert.deepEqual([ag.code, ag.stdout, beacons(ag)], [0, "{}", []], "no prompt → no beacon, still the no-op answer");
+  const agPrompt = await run(["--agent", "antigravity"], fx("antigravity", "pre-invocation-later"));
+  assert.equal(beacons(agPrompt).length, 1, "a PreInvocation that carries the user's input still attests the session");
+  for (const payload of [{ session_id: "p-9", cwd: "/w" }, { session_id: "p-9", cwd: "/w", prompt: "" }, { session_id: "p-9", cwd: "/w", prompt: 42 }]) {
+    const r = await run([], payload);
+    assert.deepEqual([r.code, r.stdout, beacons(r)], [0, "", []], JSON.stringify(payload));
+  }
+  const clean = await run([], { session_id: "p-9", cwd: "/w", prompt: "hello" });
+  assert.deepEqual(beacons(clean).map((p) => p.body), [{ sessionId: "p-9", cwd: "/w", source: "claude-code" }]);
 });

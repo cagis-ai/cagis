@@ -8,11 +8,13 @@
 //
 // Agents: `hook usage [--agent <id>]`. The agent's adapter parses the payload, so the classifier sees the
 // CANONICAL tool name (mcp__<server>__<tool>, Skill, Task); the beacon names the agent in `source`. An agent
-// CAGIS cannot speak for (unknown or planned) is ignored: exit 0, nothing sent.
+// CAGIS cannot speak for (unknown or planned) is ignored: exit 0, nothing sent. Once the agent is known, the hook
+// always ends with that agent's no-op answer, adapter.render("usage", {}): empty for Claude Code, "{}" for
+// Antigravity, {"cancel":false} for Cline (their hooks read one JSON answer on every call).
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readStdin } from "./hook-io.mjs";
+import { readStdin, exitNoOp } from "./hook-io.mjs";
 import { resolveHookEvent } from "./agent-registry.mjs";
 import { serverSessionId } from "./adapter-kit.mjs";
 
@@ -49,15 +51,16 @@ function beacon(asset, payload, source) {
 }
 
 // `args` = what follows `hook usage` (cagis-bin passes them). The second parameter is a test seam only.
-async function main(args = [], { stdin = process.stdin, adapters } = {}) {
-  let payload;
-  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { return process.exit(0); } // unparseable → nothing to record
+async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
+  let payload, unreadable = false;
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { payload = {}; unreadable = true; } // nothing to record
+  const h = resolveHookEvent({ hook: "usage", args, payload, adapters }); // never throws
+  if (!h) return process.exit(0); // an agent CAGIS cannot speak for: print nothing, send nothing
   try {
-    const h = resolveHookEvent({ hook: "usage", args, payload, adapters });
-    const asset = h && assetOf(h.ev.toolName, h.ev.toolInput || {});
+    const asset = !unreadable && assetOf(h.ev.toolName, h.ev.toolInput || {});
     if (asset) await beacon(asset, { tool_name: h.ev.toolName, session_id: serverSessionId(h.ev.sessionId), cwd: h.ev.cwd ?? undefined }, h.id);
   } catch { /* best-effort — usage telemetry must never affect the session */ }
-  process.exit(0);
+  return exitNoOp(h.adapter, "usage", h.ev, io);
 }
 
 // Export only — cagis-bin.mjs is the sole entrypoint (runs this as `cagis hook usage [--agent <id>]`).

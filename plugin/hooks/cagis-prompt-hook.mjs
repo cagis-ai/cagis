@@ -11,7 +11,10 @@
 // Agents: `hook prompt [--agent <id>]`. The agent's adapter parses the payload (prompt, session id, cwd) and
 // renders the {block, reason} result in that agent's protocol; every POST names the agent (beacon `source`,
 // DLP event / injection finding `agent` — their `source` / `surface` stay "prompt"). An agent CAGIS cannot
-// speak for (unknown, planned, or without a prompt hook) gets no output and nothing is sent.
+// speak for (unknown, planned, or without a prompt hook) gets no output and nothing is sent. Once the agent is known,
+// every early exit (unreadable stdin, DLP and gate both off, a render that fails) answers with that agent's no-op,
+// adapter.render("prompt", {}): empty for Claude Code and Codex, "{}" for Antigravity. The session beacon is sent
+// only for an event that carries a prompt: Antigravity's PreInvocation fires before every model call.
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,7 +23,7 @@ import { processPrompt, setCustomDetectors, setEmailAllowlist } from "./detector
 import { scanInjection, topInjection } from "./injection.mjs";
 import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { log } from "./log.mjs";
-import { readStdin, writeAndExit } from "./hook-io.mjs";
+import { readStdin, writeAndExit, isRendered, exitNoOp } from "./hook-io.mjs";
 import { isAnonSessionId } from "./adapter-kit.mjs";
 import { resolveHookEvent } from "./agent-registry.mjs";
 
@@ -55,25 +58,26 @@ async function postJson(url, body) {
 const report = (agent, hits, action) => hits.length ? postJson(DLP_URL, { source: "prompt", action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent }) : undefined;
 const reportInjection = (agent, findings) => findings.length ? postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent }) : undefined;
 
-const isRendered = (o) => o !== null && typeof o === "object" && typeof o.stdout === "string" && typeof o.stderr === "string" && Number.isInteger(o.exitCode);
-
 // `args` = what follows `hook prompt` (cagis-bin passes them). The second parameter is a test seam only.
 async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
-  let payload;
-  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { return process.exit(0); } // unparseable → allow
+  let payload, unreadable = false;
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { payload = {}; unreadable = true; }
   const h = resolveHookEvent({ hook: "prompt", cap: "prompt", args, payload, adapters });
   if (!h) return process.exit(0); // an agent CAGIS cannot speak for: allow, print nothing, send nothing
   const { id: agent, adapter, ev } = h;
+  if (unreadable) return exitNoOp(adapter, "prompt", ev, io); // nothing to scan → allow, in the agent's protocol
   const caps = readCapabilities();
   const dlpOn = capEnabled(caps, "dlp");
   const gateOn = capEnabled(caps, "gate");
-  if (!dlpOn && !gateOn) return process.exit(0); // nothing enabled → work as normal
+  if (!dlpOn && !gateOn) return exitNoOp(adapter, "prompt", ev, io); // nothing enabled → work as normal
   // #3 — enroll/heartbeat this session for gate-coverage attestation (so a session that runs but never
   // gates a tool — a stripped hook — is detectable). Gated on the gate capability and on a session id the
-  // agent sent itself. Started now (it overlaps the scan) and given a short grace before exit: process.exit
-  // would kill the request in flight.
-  const beacon = gateOn && !isAnonSessionId(ev.sessionId) ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
-  const prompt = ev.prompt || "";
+  // agent sent itself, and on an event that carries a prompt (Antigravity's PreInvocation runs before EVERY model
+  // call; one without the user's input is not a prompt). Started now (it overlaps the scan) and given a short grace
+  // before exit: process.exit would kill the request in flight.
+  const hasPrompt = typeof ev.prompt === "string" && ev.prompt !== "";
+  const beacon = gateOn && hasPrompt && !isAnonSessionId(ev.sessionId) ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
+  const prompt = hasPrompt ? ev.prompt : "";
 
   // --- DLP ---
   let dlpBlock = false, dlpBlocked = [];
@@ -114,10 +118,11 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   // usually lands; past it, process exit drops it — attestation is best-effort.
   if (beacon) await Promise.race([beacon, new Promise((r) => { const t = setTimeout(r, BEACON_GRACE_MS); t?.unref?.(); })]);
   // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
-  // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt.
+  // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt (the
+  // agent's no-op answer, or nothing).
   let out = null;
   try { out = adapter.render("prompt", result, ev); } catch { out = null; }
-  if (!isRendered(out)) return process.exit(0);
+  if (!isRendered(out)) return exitNoOp(adapter, "prompt", ev, io);
   return writeAndExit(out, io); // exits only after stdout/stderr have flushed
 }
 

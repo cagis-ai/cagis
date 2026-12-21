@@ -490,9 +490,12 @@ test("render(output): redaction → overwriteResult (+ the notice); empty → a 
   assert.deepEqual(ag.render("output", {}), { stdout: "{}", stderr: "", exitCode: 0 });
 });
 
-test("render(capture) is an explicit allow (a pass-through that never denies on older builds); other hooks print nothing", () => {
+// Was "other hooks print nothing". Changed on purpose: an empty stdout is not JSON, which Antigravity counts as a
+// failed hook run, so every best-effort hook's no-op (usage on PostToolUse, inventory on SessionStart) is one JSON
+// object, {} — "nothing to say", like prompt and output with nothing to change.
+test("render(capture) is an explicit allow (a pass-through that never denies on older builds); every other hook's no-op is {}", () => {
   assert.deepEqual(ag.render("capture", {}), { stdout: '{"decision":"allow"}', stderr: "", exitCode: 0 });
-  for (const h of ["usage", "inventory", "session-end", "forensic", "nope"]) assert.deepEqual(ag.render(h, {}), { stdout: "", stderr: "", exitCode: 0 }, h);
+  for (const h of ["usage", "inventory", "session-end", "forensic", "nope"]) assert.deepEqual(ag.render(h, {}), { stdout: "{}", stderr: "", exitCode: 0 }, h);
 });
 
 // ---- the wiring plan -------------------------------------------------------------------------------

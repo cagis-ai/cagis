@@ -140,3 +140,27 @@ test("the beacon URL and token fall back to ~/.cagis/config.json (apiBase traili
     process.env.CAGIS_BEACON_URL = saved.url;
   }
 });
+
+// ---- the agent's no-op answer: adapter.render("session-end", {}) on every exit once the agent is known ---------
+test("the hook ends with the agent's no-op answer — Antigravity {}, Cline {\"cancel\":false}, Claude Code nothing — after its work", async () => {
+  for (const [args, stdin, want] of [
+    [["--agent", "antigravity"], JSON.stringify({ conversationId: "se-ag", cwd: "/w", hookEventName: "Stop" }), "{}"],
+    [["--agent", "cline"], "not json{", '{"cancel":false}'],
+    [[], JSON.stringify({ session_id: "se-cc", cwd: "/w" }), ""],
+  ]) {
+    const out = { stdout: "", stderr: "", exits: [] };
+    const sink = (k) => ({ write: (t, cb) => { out[k] += t; if (cb) cb(); return true; } });
+    const saved = { fetch: globalThis.fetch, exit: process.exit };
+    const calls = [];
+    globalThis.fetch = async (url, opts) => { calls.push(JSON.parse(opts.body)); return { ok: true }; };
+    process.exit = (c) => { out.exits.push(`process.exit(${c})`); };
+    try {
+      await main(args, { stdin: Readable.from([Buffer.from(stdin)]), io: { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => out.exits.push(c) } });
+    } finally {
+      globalThis.fetch = saved.fetch;
+      process.exit = saved.exit;
+    }
+    assert.deepEqual([out.stdout, out.stderr, out.exits], [want, "", [0]], JSON.stringify(args));
+    if (args[1] === "antigravity") assert.deepEqual(calls.map((c) => [c.ended, c.source]), [[true, "antigravity"]], "the end beacon still goes first");
+  }
+});

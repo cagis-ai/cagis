@@ -2,6 +2,9 @@
 //
 //   readStdin(stream?)                       whole stdin as UTF-8 (multi-byte safe across chunks, leading BOM dropped)
 //   writeAndExit({stdout, stderr, exitCode}) write both streams, exit ONLY after both have flushed
+//   isRendered(x)                            x is a rendered hook answer {stdout, stderr, exitCode}
+//   noOpAnswer(adapter, hook, ev?)           a best-effort hook's "nothing to say": adapter.render(hook, {}), exit 0
+//   exitNoOp(adapter, hook, ev?, io?)        print that answer (if any) and exit 0
 //   shellQuote(path, platform?)              quote a path for a hook command line (POSIX '…' / Windows "…")
 //   parseArgs(argv)                          → { agent, event, flags, positionals } for `hook <name> …` args
 //   hookCommandLine({hook, agentId, …})      the `<runtime> <cagis-bin> hook <hook> --agent <id>` command line
@@ -65,6 +68,24 @@ export function writeAndExit(result, io = realIo()) {
     write(io.stdout, stdout);
     write(io.stderr, stderr);
   });
+}
+
+export const isRendered = (o) => o !== null && typeof o === "object" && typeof o.stdout === "string" && typeof o.stderr === "string" && Number.isInteger(o.exitCode);
+
+// What a best-effort hook (prompt, output, usage, session-end, inventory) answers when it has nothing to say: the
+// resolved agent's own render(hook, {}). Claude Code's is empty, so its bytes never change. An agent that reads one
+// JSON answer from every hook gets its no-op (Antigravity "{}", Cline {"cancel":false}, Cursor's prompt
+// {"continue":true}) instead of an empty stdout it would log as a failed hook. The exit is always 0: a best-effort
+// hook never blocks. A missing render, one that throws or one that returns garbage → null (print nothing).
+export function noOpAnswer(adapter, hook, ev) {
+  let out;
+  try { out = adapter.render(hook, {}, ev); } catch { return null; } // deliberate: fail open, print nothing
+  return isRendered(out) ? { stdout: out.stdout, stderr: out.stderr, exitCode: 0 } : null;
+}
+
+// Print the no-op answer (if any) and exit 0, after the streams have flushed.
+export function exitNoOp(adapter, hook, ev, io) {
+  return writeAndExit(noOpAnswer(adapter, hook, ev) || { stdout: "", stderr: "", exitCode: 0 }, io);
 }
 
 // Quote one path for a hook command line. POSIX: single quotes (no $, `, \ or ! expansion inside),

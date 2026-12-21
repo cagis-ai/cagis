@@ -77,6 +77,7 @@ Sources (fetched Dec 2026):
 - **PostToolUse.** `{}` leaves the output unchanged. `{"overwriteResult":"…"}` replaces it [H].
 - **PreInvocation.** `{"injectSteps":[{"errorMessage":{"userMessage":"…"}}],"terminationBehavior":"terminate"}` stops the turn [H].
   - Before CLI 1.5.29, a terminate response with string-map `metadata` panicked and failed open [C]. The adapter sends no metadata.
+  - PreInvocation runs before every model call. CAGIS sends its session beacon (gate-coverage attestation) only for a PreInvocation that carries `lastUserInput`; one without it is not a prompt and gets only the `{}` answer.
 - **hooks.json.** Top-level keys are group names. PreToolUse/PostToolUse take `{matcher, hooks[]}` wrappers; the other events take flat handler lists. A handler has `type: "command"`, `command` and `timeout` (seconds, default 30). `enabled: false` turns off a group. Matchers are regexes on the tool name, and `""` / `"*"` match everything [H].
   - The App (2.6.0+) rejects never-runnable configs, and `agy acp` rejects the whole file [C].
   - A UTF-8 BOM made the file ignored before CLI 1.5.8 / App 2.33.0 [C].
@@ -95,4 +96,4 @@ Sources (fetched Dec 2026):
 - **Same-named groups across files.** How a workspace `.agents/hooks.json` group with the same name as the global `cagis-governance` group is merged is not documented ([R], precedence_and_merge). It may shadow the global group once the workspace is trusted.
 - **Eager MCP naming.** It is assumed to be `mcp_<server>_<tool>` with single underscores, as in the [M] examples. A server or tool name containing `_` makes the split ambiguous, and the adapter flags it.
 - **Matcher anchoring.** It is not documented whether a matcher must match the whole tool name. CAGIS wires `*` and treats a partial match as not covering a tool in `detect` (the stricter reading).
-- **Empty stdout.** It is not documented how an empty stdout from a best-effort hook (usage, inventory, a prompt/output hook with nothing to do) is treated. It is assumed to be a no-op or, at worst, a logged non-blocking failure.
+- **Empty stdout.** It is not documented how an empty stdout from a hook is treated; it is not JSON, which the docs count as an execution failure. So CAGIS never sends one: every best-effort hook (usage, inventory, a prompt/output hook with nothing to do, an unreadable payload, DLP and gate both off) answers `{}`, the adapter's `render(hook, {})`. CAGIS assumes `{}` is read as "nothing to say" on every event, as it is for PreInvocation and PostToolUse.
