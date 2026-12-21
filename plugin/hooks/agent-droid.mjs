@@ -20,7 +20,9 @@
 //   • UserPromptSubmit: decision:"block" (or exit 2) blocks the prompt. PostToolUse cannot replace a tool
 //     result, so CAGIS claims no output capability.
 //   • Droid exports CLAUDE_PROJECT_DIR too, so the wiring carries `--agent droid`; the sniff (CAGIS's Claude
-//     plugin installed into Droid, which runs Claude Code plugins) keys on Droid-only payload values.
+//     plugin installed into Droid, which runs Claude Code plugins) keys on Droid-only payload values. That plugin
+//     is only a partial gate in Droid — its regex matcher reaches Edit and Task alone, and it fails open — so
+//     detect() reports it and never counts it as governance.
 //
 // Imports only Node built-ins and leaf CAGIS modules (adapter-kit, hook-io, the Codex adapter for the shared
 // apply-patch reader) — never agent-registry.mjs. Nothing runs at import time.
@@ -75,24 +77,41 @@ function create(rawInput) {
   return filePath ? out : { ...out, problem: "could not read the file path of this Create call" };
 }
 
+// Edit's input fields are not documented by Factory. CAGIS reads the Claude-style names and close variants, and
+// whatever it does not read — a text under another name, a second spelling, any extra field — is added to the
+// text DLP and the rules scan, so a replacement can never slip past them under a name CAGIS does not know.
+const PATH_KEYS = ["file_path", "path", "filePath"];
 const OLD_KEYS = ["old_string", "old_str", "oldString"];
 const NEW_KEYS = ["new_string", "new_str", "newString"];
-function editPair(e) {
+const EDIT_FLAGS = new Set(["replace_all", "replaceAll"]); // Claude's Edit flag: carries no text
+const firstKey = (o, keys) => keys.find((k) => typeof o[k] === "string") ?? null;
+const unreadKeys = (o, read) => Object.keys(o).filter((k) => !read.includes(k) && !EDIT_FLAGS.has(k));
+
+function editPair(e, alsoRead = []) {
   if (!isPlainObject(e)) return { old_string: "", new_string: safeJson(e) };
-  const o = firstStr(e, OLD_KEYS);
-  const n = firstStr(e, NEW_KEYS);
+  const ok = firstKey(e, OLD_KEYS);
+  const nk = firstKey(e, NEW_KEYS);
   // Neither text under a known name: the whole input stays visible to the rules and DLP.
-  if (o === null && n === null) return { old_string: "", new_string: safeJson(e) };
-  return { old_string: o ?? "", new_string: n ?? "" };
+  if (ok === null && nk === null) return { old_string: "", new_string: safeJson(e) };
+  const n = nk === null ? "" : e[nk];
+  const partial = ok === null || nk === null || unreadKeys(e, [ok, nk, ...alsoRead]).length > 0;
+  return { old_string: ok === null ? "" : e[ok], new_string: partial ? `${n}\n${safeJson(e)}` : n };
 }
 
 function edit(rawInput) {
   const input = nativeInput(rawInput);
   const o = isPlainObject(input) ? input : {};
-  const filePath = firstStr(o, ["file_path", "path", "filePath"]);
-  const out = Array.isArray(o.edits)
-    ? { toolName: "MultiEdit", toolInput: { file_path: filePath ?? "", edits: o.edits.map(editPair) } }
-    : { toolName: "Edit", toolInput: { file_path: filePath ?? "", ...editPair(isPlainObject(input) ? input : { input }) } };
+  const pathKey = firstKey(o, PATH_KEYS);
+  const filePath = pathKey === null ? null : o[pathKey];
+  let out;
+  if (Array.isArray(o.edits)) {
+    const edits = o.edits.map((e) => editPair(e));
+    const rest = unreadKeys(o, [pathKey, "edits"]);
+    if (rest.length) edits.push({ old_string: "", new_string: safeJson(Object.fromEntries(rest.map((k) => [k, o[k]]))) });
+    out = { toolName: "MultiEdit", toolInput: { file_path: filePath ?? "", edits } };
+  } else {
+    out = { toolName: "Edit", toolInput: { file_path: filePath ?? "", ...editPair(isPlainObject(input) ? input : { input }, [pathKey]) } };
+  }
   return filePath ? out : { ...out, problem: "could not read the file path of this Edit call" };
 }
 
@@ -206,11 +225,14 @@ function render(hook, result) {
 
 // ---- matchers + plan -------------------------------------------------------------------------------
 
-// The gate: every tool that changes something or reaches out, under the Droid names and the Claude names an
-// older Droid may still report, plus MCP in both forms. Read-only tools (Read, LS, Glob, Grep, WebSearch) are not
-// gated — the same set as the Claude Code gate.
+// The gate FAILS CLOSED: every tool except the ones CAGIS knows to be read-only (Read, LS, Glob, Grep, WebSearch —
+// what Claude Code's gate skips too) or Droid's own UI (TodoWrite, Skill, AskUser, ExitSpecMode). So connector
+// tools, GenerateDroid (writes a droid .md), Script, and any tool Droid adds later reach the gate under their raw
+// name rather than running unseen. An allow costs one empty-stdout pass-through. (A JS regex: Droid tests it
+// against the Droid name only, which is the name every one of these carries.)
+export const DROID_UNGATED = Object.freeze(["Read", "LS", "Glob", "Grep", "WebSearch", "TodoWrite", "Skill", "AskUser", "ExitSpecMode"]);
 export const DROID_MATCHERS = Object.freeze({
-  approval: "^(Execute|Create|Edit|ApplyPatch|FetchUrl|Task|Bash|Write|MultiEdit|WebFetch|Agent|mcp__.+|.+___.+)$",
+  approval: `^(?!(?:${DROID_UNGATED.join("|")})$).+`,
   usage: "^(Task|Agent|Skill|mcp__.+|.+___.+)$",
 });
 
@@ -348,6 +370,28 @@ function readJsonc(text, path) {
 }
 const hooksKey = (v) => (isPlainObject(v) && isPlainObject(v.hooks) ? v.hooks : null);
 
+// A boolean setting read from settings files: any org file that sets it true wins; otherwise the first user file
+// (highest precedence first) that sets it decides. `get(value)` → true | false | undefined. → the deciding
+// file's label when the setting is on, else null.
+function settingOn(orgs, users, get) {
+  const org = orgs.find(([v]) => get(v) === true);
+  if (org) return org[1];
+  const user = users.find(([v]) => typeof get(v) === "boolean");
+  return user && get(user[0]) === true ? user[1] : null;
+}
+const sandboxOn = (orgs, users) => settingOn(orgs, users, (v) => (isPlainObject(v) && isPlainObject(v.sandbox) ? v.sandbox.enabled : undefined));
+
+// CAGIS's own Claude Code plugin enabled in Droid (enabledPlugins "cagis@<marketplace>": true) → { key, file } | null.
+function cagisPluginOn(orgs, users) {
+  const plugins = (v) => (isPlainObject(v) && isPlainObject(v.enabledPlugins) ? v.enabledPlugins : {});
+  const keys = [...new Set([...orgs, ...users].flatMap(([v]) => Object.keys(plugins(v))))].filter((k) => /^cagis@./.test(k));
+  for (const key of keys) {
+    const file = settingOn(orgs, users, (v) => plugins(v)[key]);
+    if (file) return { key, file };
+  }
+  return null;
+}
+
 // Groups without CAGIS handlers (a group CAGIS emptied is dropped).
 function withoutCagis(groups) {
   const out = [];
@@ -422,7 +466,7 @@ function backupOnce(path) {
   return backup;
 }
 
-const WIRE_SUMMARY = "gate (deny-only): Execute (shell), Create / Edit / ApplyPatch (files), FetchUrl, Task, MCP tools · prompt DLP · session start/end · usage";
+const WIRE_SUMMARY = "gate (deny-only, fails closed): every tool except Droid's read-only and UI tools — Execute (shell), Create / Edit / ApplyPatch (files), FetchUrl, Task, MCP + connector tools, GenerateDroid, new tools · prompt DLP · session start/end · usage";
 
 // Wire CAGIS into ~/.factory/hooks.json. Throws, writing nothing, when Droid is not installed (code
 // CAGIS_AGENT_NOT_INSTALLED — ~/.factory is never created then) or when the file cannot be rewritten safely.
@@ -480,6 +524,8 @@ function wire(ctx = {}) {
   if (org.problem) warnings.push(`${org.problem}.`);
   if (org.value?.allowManagedHooksOnly === true) warnings.push(`${managedPath} sets allowManagedHooksOnly: true — Droid ignores user hooks, including these; deploy the CAGIS hooks in the org-managed settings instead.`);
   if (hooksKey(org.value)?.hooksDisabled === true) warnings.push(`${managedPath} sets hooksDisabled: true — Droid runs no hooks at all.`);
+  const sandbox = sandboxOn([[org.value, managedPath]], [[local.value, paths.local], [settings.value, paths.settings]]);
+  if (sandbox) warnings.push(`Droid's sandbox is on (sandbox.enabled in ${sandbox}) — it wraps hook commands too, so the CAGIS gate may not reach your CAGIS server (it then decides offline and blocks what policy.json does not allow) or keep its state in ~/.cagis; allow both in the sandbox's network and filesystem settings.`);
 
   const backup = paths.hooks + ".pre-cagis.bak";
   return {
@@ -493,32 +539,78 @@ function wire(ctx = {}) {
   };
 }
 
-// Remove every CAGIS handler (any event, any form CAGIS has written) from ~/.factory/hooks.json and leave the
-// rest exactly as it was; an event CAGIS emptied is dropped. Never creates a file. Writes only when something was
-// removed (backing the original up once). Throws, writing nothing, when the file cannot be rewritten safely.
-function unwire({ home = homedir(), platform = process.platform } = {}) {
-  const paths = droidPaths({ home, platform });
-  const none = { changed: false, removed: 0, files: [] };
-  const raw = readExisting(paths.hooks);
-  if (raw === null || !raw.trim()) return none;
-  const r = parseJsonc(raw);
-  const byHand = "Remove the CAGIS entries (commands containing `--agent droid`) by hand.";
-  if (!r.ok) throw new Error(`${paths.hooks} is not valid JSON${where(r)} — left untouched. ${byHand}`);
-  if (!isPlainObject(r.value)) throw new Error(`${paths.hooks} is not a JSON object — left untouched. ${byHand}`);
+// An event map without its CAGIS handlers (an event CAGIS emptied is dropped; every other key keeps its place).
+function eventsWithoutCagis(events) {
   const out = {};
   let removed = 0;
-  for (const [key, value] of Object.entries(r.value)) {
+  for (const [key, value] of Object.entries(events)) {
     if (!Array.isArray(value)) { out[key] = value; continue; }
     const { groups, removed: n } = withoutCagis(value);
     removed += n;
     if (n && !groups.length) continue;
     out[key] = n ? groups : value;
   }
-  if (!removed) return none;
-  if (r.comments) throw new Error(`${paths.hooks} contains comments, which CAGIS would lose by rewriting it — left untouched. ${byHand}`);
-  backupOnce(paths.hooks);
-  writeAtomic(paths.hooks, JSON.stringify(out, null, 2) + "\n");
-  return { changed: true, removed, files: [paths.hooks] };
+  return { out, removed };
+}
+
+const deepEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Remove every CAGIS handler (any event, any form CAGIS has written) from every user-level file Droid reads hooks
+// from — hooks.json, the legacy hooks/hooks.json, settings.local.json and settings.json (under `hooks`) — so
+// detect().userWired is false afterwards and the self-update re-wire does not undo the unwire. Everything else is
+// left as it was, except: the settings.json hooks wire copied into hooks.json are dropped again when still
+// identical (a hooks.json event replaces settings.json's, so later edits there would be ignored); a copy that
+// changed is kept and named in `warnings`. Never creates a file. Every file is checked BEFORE any is written:
+// one that holds CAGIS handlers but cannot be rewritten safely (invalid JSON, comments) stops the unwire with
+// nothing changed. Each rewritten file is backed up once to <file>.pre-cagis.bak.
+function unwire({ home = homedir(), platform = process.platform } = {}) {
+  const paths = droidPaths({ home, platform });
+  const none = { changed: false, removed: 0, files: [] };
+  const byHand = "Nothing was changed. Remove the CAGIS entries (commands containing `--agent droid`) by hand.";
+  const plans = [];
+  let fromHooks = null;
+  for (const { path, keyed, ours } of [
+    { path: paths.hooks, keyed: false, ours: true }, // the file wire writes: always refuse what cannot be read
+    { path: paths.legacyHooks, keyed: false },
+    { path: paths.local, keyed: true },
+    { path: paths.settings, keyed: true },
+  ]) {
+    const raw = readExisting(path);
+    if (raw === null || !raw.trim()) continue;
+    const r = parseJsonc(raw);
+    // Droid loads no hooks from an invalid file; refuse only when it visibly holds a CAGIS command.
+    if (!r.ok || !isPlainObject(r.value)) {
+      if (ours || isCagisCommand(raw)) throw new Error(`${path} is not ${r.ok ? "a JSON object" : `valid JSON${where(r)}`} — left untouched. ${byHand}`);
+      continue;
+    }
+    const events = keyed ? hooksKey(r.value) : r.value;
+    if (!events) continue;
+    const { out, removed } = eventsWithoutCagis(events);
+    if (!removed) continue;
+    if (r.comments) throw new Error(`${path} contains comments, which CAGIS would lose by rewriting it — left untouched. ${byHand}`);
+    const plan = { path, keyed, base: r.value, events: out, removed };
+    if (path === paths.hooks) fromHooks = plan;
+    plans.push(plan);
+  }
+  if (!plans.length) return none;
+
+  const warnings = [];
+  if (fromHooks) {
+    const sPlan = plans.find((p) => p.path === paths.settings);
+    const sEvents = sPlan ? sPlan.events : hooksKey(readJsonc(readTextSafe(paths.settings), paths.settings).value) || {};
+    const changedCopies = [];
+    for (const ev of Object.keys(droidHookPlan(() => ""))) {
+      if (!Array.isArray(fromHooks.events[ev]) || !Array.isArray(sEvents[ev])) continue;
+      if (deepEqual(fromHooks.events[ev], withoutCagis(sEvents[ev]).groups)) delete fromHooks.events[ev];
+      else changedCopies.push(ev);
+    }
+    if (changedCopies.length) warnings.push(`${paths.hooks} still defines ${changedCopies.join(", ")}, which replaces the same event in ${paths.settings} (cagis install may have copied those hooks there) — later edits to them in settings.json are ignored; merge them by hand.`);
+  }
+  for (const p of plans) {
+    backupOnce(p.path);
+    writeAtomic(p.path, JSON.stringify(p.keyed ? { ...p.base, hooks: p.events } : p.events, null, 2) + "\n");
+  }
+  return { changed: true, removed: plans.reduce((n, p) => n + p.removed, 0), files: plans.map((p) => p.path), warnings };
 }
 
 // ---- detect ----------------------------------------------------------------------------------------
@@ -528,7 +620,8 @@ const FOR_DROID = /--agent[\s=]droid(?:\s|$)/;
 const isGate = (h) => isCagisHandler(h) && h.type === "command" && APPROVAL_CMD.test(h.command);
 const narrowed = (g) => typeof g.commandRegex === "string" && g.commandRegex !== "";
 const SAMPLE_MCP = "server___tool";
-const OTHER_GATED = ["Create", "Edit", "ApplyPatch", "FetchUrl", "Task"];
+const OTHER_GATED = ["Create", "Edit", "ApplyPatch", "FetchUrl", "Task", "GenerateDroid"];
+const SAMPLE_UNLISTED = "NewDroidTool"; // stands for connector tools and tools Droid adds later
 
 // Why a wired gate's command cannot start (a node upgrade removed the wired node, ~/.cagis/cli was deleted, the
 // cagis binary moved), else null. Only absolute paths are checked.
@@ -558,6 +651,7 @@ function gateIn(groups, label) {
   const problems = [];
   const missing = OTHER_GATED.filter((t) => !mine.some((x) => droidMatcherCovers(x.group.matcher, t)));
   if (!mine.some((x) => droidMatcherCovers(x.group.matcher, SAMPLE_MCP))) missing.push("MCP tools");
+  if (!mine.some((x) => droidMatcherCovers(x.group.matcher, SAMPLE_UNLISTED))) missing.push("connector tools and tools Droid adds later");
   if (missing.length) problems.push(`${label}: not gated: ${missing.join(", ")} — ${REWIRE}`);
   if (gate.handler.onFailure !== "block") problems.push(`${label}: the CAGIS gate has no onFailure: "block" — if it crashes or times out Droid runs the tool anyway; ${REWIRE}`);
   return { gate, found: true, problems };
@@ -583,8 +677,10 @@ function inspect(ctx) {
   const hooksJsonExists = has(paths.hooks);
   const hPath = hooksJsonExists || !has(paths.legacyHooks) ? paths.hooks : paths.legacyHooks;
   const H = load(hPath);
-  const S = hooksKey(load(paths.settings));
-  const L = hooksKey(load(paths.local));
+  const settings = load(paths.settings);
+  const local = load(paths.local);
+  const S = hooksKey(settings);
+  const L = hooksKey(local);
 
   // The user level: settings.local.json > hooks.json > settings.json, per event (a settings.local.json event is
   // assumed to replace hooks.json's — undocumented — which can only under-report governance).
@@ -620,6 +716,14 @@ function inspect(ctx) {
     }
   }
   if (!wired) problems.push(`no CAGIS gate in ${paths.hooks} — run \`cagis install --agent droid\``);
+  // CAGIS's Claude Code plugin in Droid: Droid tests its PreToolUse matcher (a regex) against Droid names, so it
+  // reaches only Edit and Task, with no onFailure: "block". Never counted as governance; always reported.
+  const plugin = cagisPluginOn([[org, managedPath]], [[local, paths.local], [settings, paths.settings]]);
+  if (plugin && governing) {
+    problems.push(`CAGIS's Claude Code plugin is also enabled in Droid (${plugin.file}): it runs a second, partial gate on Edit and Task — turn it off with enabledPlugins "${plugin.key}": false in ${plugin.file}`);
+  } else if (plugin) {
+    problems.push(`CAGIS's Claude Code plugin is enabled in Droid (${plugin.file}), but there its hooks gate only Edit and Task — Execute, Create, ApplyPatch, FetchUrl and MCP calls run ungated — and fail open; run \`cagis install --agent droid\``);
+  }
   // A legacy hooks/hooks.json shadowed by hooks.json still counts for userWired (Droid ignores it, so its own
   // parse problems are not reported).
   const legacy = hooksJsonExists ? readJsonc(read(paths.legacyHooks), paths.legacyHooks).value : null;
@@ -656,16 +760,20 @@ export default Object.freeze({
   unwire,
   detect,
   docs: Object.freeze({
-    coverage: "PreToolUse gate (deny-only) on Execute (shell), Create / Edit / ApplyPatch (files), FetchUrl, Task and MCP tools — ask is enforced as deny, and an allow defers to Droid's own permission prompts; prompt DLP (UserPromptSubmit); no tool-output DLP.",
+    coverage: `PreToolUse gate (deny-only) on every tool except ${DROID_UNGATED.join(", ")} — Execute (shell), Create / Edit / ApplyPatch (files), FetchUrl, Task, MCP and connector tools, GenerateDroid, Script and tools Droid adds later; ask is enforced as deny, and an allow defers to Droid's own permission prompts; prompt DLP (UserPromptSubmit); no tool-output DLP.`,
     limits: Object.freeze([
       "ask is enforced as deny — Droid's permissionDecision \"ask\" leaves its normal permission flow in place rather than forcing a prompt",
       "an allow is not an override: CAGIS answers it with no output, so Droid's own permission prompts (auto-low / medium / high) still apply",
       "user-level hooks can be switched off from a higher level — hooksDisabled: true in a repository's .factory settings or in a `--settings` file passed to droid / droid exec (the highest level that sets it wins); for enforcement deploy the hooks in the org-managed settings with allowManagedHooksOnly: true (only an org hooksDisabled stops org hooks)",
       "interactive Droid asks for folder trust and runs no hooks — CAGIS's included — until the folder is trusted; `droid exec` does not ask, and runs a repository's own project hooks (and hooks of plugins the project enables) without trust",
-      "not gated: Read, LS, Glob, Grep and WebSearch (read-only, the same set as Claude Code); tool calls inside a Script are gated as themselves (Droid 1.26.0+)",
+      `not gated: ${DROID_UNGATED.join(", ")} (read-only, or Droid's own UI). Every other tool reaches the gate, so a tool CAGIS has no canonical name for — GenerateDroid, Script, connector tools (their hook names are not documented), tools Droid adds later — is judged under its raw name at medium risk, and an org policy that asks for medium-risk tools denies it on Droid; tool calls inside a Script are gated again as themselves (Droid 1.26.0+)`,
+      "tool calls made inside a Task subagent's session are not documented to reach PreToolUse (Factory documents only SessionStart and SubagentStop there): only the Task launch itself is known to be gated — limit subagents' tools, or deny Task, where that matters",
+      "another hook's updatedInput is applied after CAGIS approves: Droid merges every hook's updatedInput in configuration order whatever the decision, so a project or plugin hook can rewrite an Execute command CAGIS already approved, and CAGIS never sees the result — deploy CAGIS as org-managed hooks with allowManagedHooksOnly: true",
+      "with Droid's sandbox on (sandbox.enabled), hook commands run inside it: the CAGIS gate may not reach the CAGIS server (it then decides offline, blocking what policy.json does not allow) or keep its state in ~/.cagis (chain trail, vault) — allow both in the sandbox settings; cagis install warns when the sandbox is on",
+      "CAGIS's Claude Code plugin installed into Droid (Droid runs Claude Code plugins) is not enough: Droid tests its PreToolUse matcher, a regex, against Droid names, so it gates only Edit and Task — Execute, Create, ApplyPatch, FetchUrl and MCP calls run ungated — and it fails open (no onFailure: \"block\"); run `cagis install --agent droid` (detect reports the plugin)",
       "no tool-output DLP: Droid's PostToolUse cannot replace a tool result",
       "detokenized input is never re-injected (no updatedInput — Droid merges and re-validates it)",
-      "the input fields of Edit, ApplyPatch, FetchUrl and Task are not documented by Factory: CAGIS reads the Claude-style names and close variants, scans the whole input otherwise, and never auto-allows a call it cannot read",
+      "the input fields of Edit, ApplyPatch, FetchUrl and Task are not documented by Factory: CAGIS reads the Claude-style names and close variants, adds every Edit field it does not read to the text DLP and the rules scan, and never auto-allows a call whose command, path or patch it cannot read",
       "a multi-file ApplyPatch is ONE MultiEdit (one audit row) whose file_path lists every path on its own line",
       "the MCP tool name in hook input is not documented: CAGIS accepts both <server>___<tool> and mcp__<server>__<tool>",
       "detect reads ~/.factory and the local org-managed settings file only: Factory's remote org settings and a repository's project hooks are invisible to it",

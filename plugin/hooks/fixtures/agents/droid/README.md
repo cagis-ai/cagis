@@ -23,6 +23,7 @@ and copy the redacted file from `~/.cagis/captures/droid-<event>-<n>.json` over 
 | `pre-tool-use-mcp-string-args.json` | PreToolUse | MCP arguments arriving as a JSON string (defensive; **unverified**) |
 | `pre-tool-use-read.json` | PreToolUse | `Read` with `file_path` (not gated by CAGIS; parse only) |
 | `pre-tool-use-unknown-tool.json` | PreToolUse | `LS` — a tool CAGIS has no canonical name for keeps its raw name |
+| `pre-tool-use-generate-droid.json` | PreToolUse | `GenerateDroid` (writes a droid `.md`) — not on the read-only list, so it reaches the gate under its raw name; `location` from the docs, `description` field name **inferred** |
 | `post-tool-use-execute.json` | PostToolUse | `tool_response` for Execute as a string (shape **unverified** — the docs say it "depends on the tool") |
 | `user-prompt-submit.json` | UserPromptSubmit | `prompt`, `has_images`, `session_title` |
 | `session-start.json` | SessionStart | `source: "startup"` |
@@ -88,5 +89,16 @@ and copy the redacted file from `~/.cagis/captures/droid-<event>-<n>.json` over 
 | Handler fields: `type` (only `"command"`), `command`, `timeout` (1–2147483 s, default 60), `preserveRiskLevel`, `onFailure` (`"continue"` default, or `"block"`); `args` / `shell` only in plugin hook files | hooks reference, handler fields |
 | Trailing commas are not mentioned (only comments and a BOM are) — CAGIS treats them as a syntax error, so it refuses to rewrite such a file and detect reports it as not loaded | hooks reference (silence) — **unverified** |
 | User/project/org hook commands run under `cmd.exe` on Windows | hooks reference |
-| Droid installs Claude Code plugins and expands `${CLAUDE_PLUGIN_ROOT}` (so CAGIS's Claude plugin hooks can fire inside Droid without `--agent`) | <https://docs.factory.ai/cli/configuration/plugins> |
+| Droid installs Claude Code plugins and expands `${CLAUDE_PLUGIN_ROOT}` (so CAGIS's Claude plugin hooks can fire inside Droid without `--agent`) | <https://docs.factory.ai/cli/configuration/plugins>; hooks reference, "Plugin hooks" / "Manifest hooks" (`.claude-plugin/plugin.json` hooks load) |
+| …but that plugin's PreToolUse matcher `Bash\|Write\|…\|mcp__.*` contains `.` and `*`, so Droid reads it as a regex tested against the **Droid** name only: it reaches `Edit` and `Task` alone, and it has no `onFailure: "block"` — detect reports an enabled `cagis@<marketplace>` plugin and never counts it as governance | hooks reference, "Matchers" ("A regular expression is tested against the Droid name only"); the plugin manifest in this repo |
+| Plugins are enabled per level with `enabledPlugins: { "<plugin>@<marketplace>": true \| false }` (org, project, user; merged additively) | <https://docs.factory.com/enterprise/hierarchical-settings-and-org-control> ("Plugins and marketplaces") |
+| The PreToolUse matcher field lists tool names "such as" Execute, Read, Edit, Create, ApplyPatch, LS, Glob, Grep, Task, FetchUrl, WebSearch — not an exhaustive list, so the gate matcher fails closed (everything except the known read-only / UI tools) | hooks reference, "Matchers" |
+| Other Droid tools: `GenerateDroid` drafts and saves a droid `.md` (project `.factory/droids/` or `~/.factory/droids/`); `TodoWrite` and `Skill` are always available; `ExitSpecMode`; `AskUser` (questions to the user) | <https://docs.factory.com/harness/subagents> |
+| Connectors are a separate Factory-managed mechanism (unified with MCP in the UI from CLI 1.33.0); their tool names in hook input and whether PreToolUse fires for them are **not documented** | <https://docs.factory.com/harness/connectors/index>; changelog 1.33.0 |
+| Office/PDF creation and editing arrived in CLI 1.32.0 / 1.33.0 — new tools appear without notice | <https://docs.factory.com/changelog/cli-updates> |
+| PreToolUse fires for tool calls made inside the `Script` tool (they are gated as themselves) from CLI 1.26.0 | hooks reference, "PreToolUse control" / "Control by event" |
+| In a Task subagent's session the docs cover SessionStart, UserPromptSubmit (does not run), Stop / SubagentStop — **not** PreToolUse; only the Task launch is known to be gated | hooks reference, "Task subagents"; research correction (`fires_when`) |
+| Multiple hooks: unless the batch blocks, every hook's `updatedInput` applies in configuration order, whatever the decision — another hook can rewrite a call CAGIS allowed | hooks reference, "Multiple hooks" |
+| With per-command sandboxing on, Droid wraps hook commands in the sandbox like Execute commands (`sandbox: { enabled, mode: "per-command" \| "whole-process" }`) | hooks reference, "How hooks run"; <https://docs.factory.com/cli/configuration/settings> (`sandbox`) |
+| A handler defined in more than one file or level runs once; an explicit `"Stop": []` in hooks.json clears settings.json's Stop | hooks reference, "How sources combine" |
 | Droid exports `CLAUDE_PROJECT_DIR` to hooks — never sniff the agent from env | hooks reference, "Environment variables" |

@@ -20,7 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, dirname, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import droid, { DROID_MATCHERS, droidHookPlan, droidMatcherCovers, parseJsonc, droidPaths, droidManagedSettingsPath } from "./agent-droid.mjs";
+import droid, { DROID_MATCHERS, DROID_UNGATED, droidHookPlan, droidMatcherCovers, parseJsonc, droidPaths, droidManagedSettingsPath } from "./agent-droid.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
 import { hookCommandLine } from "./hook-io.mjs";
 import codex from "./agent-codex.mjs";
@@ -74,9 +74,13 @@ test("droid: beta, deny-only gate without updatedInput, prompt blocking, no outp
   assert.match(droid.docs.coverage, /deny-only/);
   assert.match(droid.docs.coverage, /MCP/);
   assert.equal(droid.docs.minVersion, "1.26.0");
-  for (const re of [/hooksDisabled/, /allowManagedHooksOnly/, /ask/, /trust/, /output/i, /not gated/i]) {
+  for (const re of [/hooksDisabled/, /allowManagedHooksOnly/, /ask/, /trust/, /output/i, /not gated/i,
+    /subagent/i, /updatedInput.*after CAGIS/, /sandbox/i, /Claude Code plugin/, /connector/i]) {
     assert.ok(droid.docs.limits.some((l) => re.test(l)), `a limit mentions ${re}`);
   }
+  assert.match(droid.docs.coverage, /every tool except/, "the gate fails closed: it names what it skips, not what it gates");
+  const skipped = droid.docs.limits.find((l) => /^not gated:/.test(l));
+  for (const t of DROID_UNGATED) assert.match(skipped, new RegExp(`\\b${t}\\b`), `the "not gated" limit names ${t}`);
   assert.match(droid.docs.capture, /hook capture --agent droid --event PreToolUse/);
   assert.match(droid.docs.capture, /~\/\.factory\/hooks\.json/);
 });
@@ -128,6 +132,28 @@ test("toCanonical: Edit → Edit for either field spelling; edits[] → MultiEdi
   assert.equal(odd.toolInput.file_path, "/b.ts");
   assert.match(odd.toolInput.new_string, /TOKEN/, "unrecognised fields are still scanned");
   assert.match(droid.toCanonical("Edit", { old_str: "a", new_str: "b" }).problem, /file path/);
+});
+
+test("toCanonical: a half-recognised Edit keeps every byte visible — a replacement under an unknown name is never dropped", () => {
+  // One text under a known name, the other under a name CAGIS does not know: the unknown one reaches DLP.
+  const half = droid.toCanonical("Edit", { file_path: "/app/.env", old_str: "K=", new_text: "K=SECRET1" });
+  assert.equal(half.toolInput.file_path, "/app/.env");
+  assert.equal(half.toolInput.old_string, "K=");
+  assert.match(half.toolInput.new_string, /SECRET1/);
+  assert.match(droid.toCanonical("Edit", { file_path: "/a", new_str: "x", before: "SECRET0" }).toolInput.new_string, /SECRET0/, "only the new text known");
+  // Both texts known, plus a second spelling or an extra field: those bytes are scanned too.
+  assert.match(droid.toCanonical("Edit", { file_path: "/a", old_string: "a", new_string: "benign", new_str: "SECRET2" }).toolInput.new_string, /SECRET2/);
+  assert.match(droid.toCanonical("Edit", { file_path: "/a", old_str: "a", new_str: "b", note: "SECRET3" }).toolInput.new_string, /SECRET3/);
+  // …in every edits[] entry and at the top level of a multi-edit.
+  const multi = droid.toCanonical("Edit", { file_path: "/a", edits: [{ old_str: "a", replacement: "SECRET4" }, { old_str: "c", new_str: "d" }], note: "SECRET5" });
+  assert.equal(multi.toolName, "MultiEdit");
+  assert.match(multi.toolInput.edits[0].new_string, /SECRET4/);
+  assert.deepEqual(multi.toolInput.edits[1], { old_string: "c", new_string: "d" });
+  assert.ok(multi.toolInput.edits.some((e) => /SECRET5/.test(e.new_string)), JSON.stringify(multi.toolInput.edits));
+  assert.equal(multi.problem, undefined);
+  // A fully-read edit is unchanged — the flags Claude's Edit carries are not text.
+  assert.deepEqual(droid.toCanonical("Edit", { file_path: "/a", old_string: "a", new_string: "b", replace_all: true }),
+    { toolName: "Edit", toolInput: { file_path: "/a", old_string: "a", new_string: "b" } });
 });
 
 test("toCanonical: ApplyPatch → MultiEdit, one edit per file, paths resolved against cwd; an unreadable patch is a problem", () => {
@@ -204,6 +230,7 @@ test("parse: every gated fixture yields the canonical tool, the session, cwd and
     "pre-tool-use-mcp-claude-name": ["mcp__github__create_issue", null],
     "pre-tool-use-mcp-string-args": ["mcp__linear__create_issue", { team: "ENG", title: "Rotate the staging key" }],
     "pre-tool-use-unknown-tool": ["LS", { directory_path: "/Users/dev/project" }],
+    "pre-tool-use-generate-droid": ["GenerateDroid", { description: "review pull requests for security issues in Node.js services", location: "personal" }],
   };
   for (const [name, [toolName, input]] of Object.entries(want)) {
     const f = fixture(name);
@@ -340,11 +367,15 @@ test("wirePlan: ~/.factory/hooks.json; a blocking gate on every mutating tool + 
   for (const h of Object.values(plan.hooks).flat().flatMap((g) => g.hooks)) assert.match(h.command, /--agent droid$/);
 });
 
-test("the gate matcher covers every gated Droid tool (and MCP under either name), and leaves read-only tools alone", () => {
-  for (const t of ["Execute", "Create", "Edit", "ApplyPatch", "FetchUrl", "Task", "github___create_issue", "fs___read.file", "mcp__github__create_issue"]) {
+test("the gate matcher fails closed: every tool except Droid's known read-only and UI tools reaches the gate", () => {
+  // Gated: the documented mutating tools, MCP under either name, and anything CAGIS does not know is read-only —
+  // GenerateDroid (writes a droid .md), Script, connector tools, Office editing, tools Droid adds later.
+  for (const t of ["Execute", "Create", "Edit", "ApplyPatch", "FetchUrl", "Task", "github___create_issue", "fs___read.file", "mcp__github__create_issue",
+    "GenerateDroid", "Script", "slack_post_message", "EditOfficeFile", "Executes", "XExecute", "ReadWrite", "Bash", "Write", "unknown"]) {
     assert.equal(droidMatcherCovers(DROID_MATCHERS.approval, t), true, t);
   }
-  for (const t of ["Read", "LS", "Glob", "Grep", "WebSearch", "Executes", "XExecute"]) assert.equal(droidMatcherCovers(DROID_MATCHERS.approval, t), false, t);
+  assert.deepEqual([...DROID_UNGATED], ["Read", "LS", "Glob", "Grep", "WebSearch", "TodoWrite", "Skill", "AskUser", "ExitSpecMode"]);
+  for (const t of DROID_UNGATED) assert.equal(droidMatcherCovers(DROID_MATCHERS.approval, t), false, t);
   for (const t of ["Task", "github___x"]) assert.equal(droidMatcherCovers(DROID_MATCHERS.usage, t), true, t);
   assert.equal(droidMatcherCovers(DROID_MATCHERS.usage, "Execute"), false);
 });
@@ -547,6 +578,22 @@ test("wire: warns (and changes nothing else) when hooks are off, shadowed by set
   assert.ok(r.warnings.some((w) => /allowManagedHooksOnly/.test(w)));
 }));
 
+test("wire: warns when Droid's sandbox is on (it wraps hook commands, which can cut the gate off from the server and ~/.cagis)", () => withHome((home) => {
+  installDroid(home, { "settings.json": { sandbox: { enabled: true, mode: "per-command" } } });
+  let r = wire(home);
+  assert.ok(r.warnings.some((w) => /sandbox/.test(w) && w.includes(P(home).settings)), JSON.stringify(r.warnings));
+  installDroid(home, { "settings.json": { sandbox: { enabled: false } } });
+  writeManaged(home, { sandbox: { enabled: true } });
+  r = wire(home);
+  assert.ok(r.warnings.some((w) => /sandbox/.test(w) && w.includes(managed(home))), JSON.stringify(r.warnings));
+  writeManaged(home, { sandbox: "on" });
+  installDroid(home, { "settings.local.json": { sandbox: { enabled: true } } });
+  r = wire(home);
+  assert.ok(r.warnings.some((w) => /sandbox/.test(w) && /settings\.local\.json/.test(w)), JSON.stringify(r.warnings));
+  installDroid(home, { "settings.local.json": {} });
+  assert.equal(wire(home).warnings.some((w) => /sandbox/.test(w)), false, "no sandbox, no warning");
+}));
+
 test("wire: writes through a symlinked hooks.json (dotfile managers), keeping the link", () => withHome((home) => {
   installDroid(home);
   const real = join(home, "dotfiles", "droid-hooks.json");
@@ -615,6 +662,71 @@ test("unwire: a fresh CAGIS-only hooks.json becomes {}; no file is a no-op; inva
     assert.deepEqual(unwire(home), { changed: false, removed: 0, files: [] }, "nothing of CAGIS's to remove → nothing written, comments or not");
     assert.equal(readFileSync(P(home).hooks, "utf8"), body);
   }
+}));
+
+const FORENSIC = (home) => ({ type: "command", command: `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook forensic --agent droid` });
+
+test("unwire: also removes CAGIS handlers from settings.json, settings.local.json and the legacy hooks file — so detect no longer reports Droid as wired", () => withHome((home) => {
+  installDroid(home, {
+    "settings.json": { model: "x", customModels: [{ apiKey: "${KEY}" }], hooks: { Stop: [{ hooks: [{ type: "command", command: "/bin/stop.sh" }, FORENSIC(home)] }] } },
+    "settings.local.json": { hooks: { SessionEnd: [{ hooks: [FORENSIC(home)] }] }, theme: "dark" },
+  });
+  wire(home);
+  // A legacy file shadowed by hooks.json still counts as CAGIS wiring (detect.userWired), so unwire cleans it too.
+  installDroid(home, { "hooks/hooks.json": { Stop: [{ hooks: [FORENSIC(home)] }], Notification: [{ hooks: [{ type: "command", command: "/bin/n.sh" }] }] } });
+  assert.equal(det(home).userWired, true);
+  const r = unwire(home);
+  assert.equal(r.changed, true);
+  assert.equal(r.removed, 5 + 3);
+  assert.deepEqual([...r.files].sort(), [P(home).hooks, P(home).legacyHooks, P(home).local, P(home).settings].sort());
+  assert.deepEqual(readJson(P(home).settings), { model: "x", customModels: [{ apiKey: "${KEY}" }], hooks: { Stop: [{ hooks: [{ type: "command", command: "/bin/stop.sh" }] }] } });
+  assert.deepEqual(readJson(P(home).local), { hooks: {}, theme: "dark" });
+  assert.deepEqual(readJson(P(home).legacyHooks), { Notification: [{ hooks: [{ type: "command", command: "/bin/n.sh" }] }] });
+  for (const p of [P(home).settings, P(home).local, P(home).legacyHooks]) {
+    assert.ok(existsSync(p + ".pre-cagis.bak"), `backed up: ${p}`);
+    assert.equal(statSync(p + ".pre-cagis.bak").mode & 0o777, 0o600, "settings.json may hold API keys: the backup is 0600");
+  }
+  const d = det(home);
+  assert.equal(d.userWired, false, "an explicit unwire is not undone by the next self-update re-wire");
+  assert.equal(d.governed, false);
+  assert.deepEqual(unwire(home), { changed: false, removed: 0, files: [] });
+}));
+
+test("unwire: refuses — writing NOTHING anywhere — when a file holding CAGIS handlers cannot be rewritten safely (comments, invalid JSON)", () => withHome((home) => {
+  installDroid(home);
+  wire(home);
+  const hooksText = readFileSync(P(home).hooks, "utf8");
+  const commented = `{\n  // mine\n  "hooks": {"Stop": [{"hooks": [${JSON.stringify(FORENSIC(home))}]}]}\n}\n`;
+  const brokenOurs = `{"hooks": {"Stop": [{"hooks": [${JSON.stringify(FORENSIC(home))}]}]}`; // missing its closing brace
+  for (const [file, body, re] of [["settings.json", commented, /settings\.json contains comments/], ["settings.local.json", brokenOurs, /settings\.local\.json is not valid JSON/]]) {
+    installDroid(home, { [file]: body });
+    assert.throws(() => unwire(home), re);
+    assert.equal(readFileSync(join(home, ".factory", file), "utf8"), body);
+    assert.equal(readFileSync(P(home).hooks, "utf8"), hooksText, "hooks.json is not half-unwired");
+    assert.equal(existsSync(P(home).hooks + ".pre-cagis.bak"), false);
+    rmSync(join(home, ".factory", file));
+  }
+  // A settings file with comments but no CAGIS handler is left alone — it never blocks the unwire.
+  installDroid(home, { "settings.json": '// mine\n{"model": "x"}\n', "settings.local.json": "{broken but not ours" });
+  assert.equal(unwire(home).removed, 5);
+  assert.equal(readFileSync(P(home).settings, "utf8"), '// mine\n{"model": "x"}\n');
+}));
+
+test("unwire: the settings.json hooks wire copied into hooks.json are dropped again when unchanged; a changed copy is kept and named", () => withHome((home) => {
+  const mine = [{ matcher: "Execute", hooks: [{ type: "command", command: "/bin/mine.sh" }] }];
+  installDroid(home, { "settings.json": { hooks: { PreToolUse: mine, SessionStart: [{ hooks: [{ type: "command", command: "/bin/start.sh" }] }] } } });
+  wire(home);
+  let r = unwire(home);
+  assert.deepEqual(readJson(P(home).hooks), {}, "the copies are gone: settings.json's own hooks apply again (and later edits to them count)");
+  assert.deepEqual(r.warnings, []);
+  wire(home);
+  const edited = readJson(P(home).hooks);
+  edited.PreToolUse[0].hooks[0].timeout = 9; // the user edited the copy in hooks.json
+  writeFileSync(P(home).hooks, JSON.stringify(edited));
+  r = unwire(home);
+  assert.deepEqual(readJson(P(home).hooks), { PreToolUse: [{ matcher: "Execute", hooks: [{ type: "command", command: "/bin/mine.sh", timeout: 9 }] }] });
+  assert.ok(r.warnings.some((w) => /PreToolUse/.test(w) && /settings\.json/.test(w)), JSON.stringify(r.warnings));
+  assert.equal(r.warnings.some((w) => /SessionStart/.test(w)), false, "an unchanged copy is dropped silently");
 }));
 
 // ---- detect ----------------------------------------------------------------------------------------
@@ -761,7 +873,53 @@ test("detect: gaps in a working gate are reported without denying governance (MC
   writeFileSync(P(home).hooks, JSON.stringify({ PreToolUse: [{ matcher: "Execute", hooks: [{ type: "command", command: cmd("approval") }] }] }));
   const d = det(home);
   assert.equal(d.governed, true);
-  for (const re of [/Create/, /ApplyPatch/, /MCP/, /onFailure/]) assert.ok(d.problems.some((p) => re.test(p)), `${re} in ${JSON.stringify(d.problems)}`);
+  for (const re of [/Create/, /ApplyPatch/, /MCP/, /GenerateDroid/, /onFailure/]) assert.ok(d.problems.some((p) => re.test(p)), `${re} in ${JSON.stringify(d.problems)}`);
+}));
+
+test("detect: an allow-list gate — CAGIS's own earlier one included — is reported: tools outside its list run ungated; a re-wire fixes it", () => withHome((home) => {
+  installDroid(home);
+  const EARLIER = "^(Execute|Create|Edit|ApplyPatch|FetchUrl|Task|Bash|Write|MultiEdit|WebFetch|Agent|mcp__.+|.+___.+)$";
+  writeFileSync(P(home).hooks, JSON.stringify({ PreToolUse: [{ matcher: EARLIER, hooks: [{ type: "command", command: cmd("approval"), onFailure: "block" }] }] }));
+  const d = det(home);
+  assert.equal(d.governed, true, "the documented tools are still gated");
+  assert.equal(d.userWired, true, "so the self-update re-wire replaces it");
+  assert.ok(d.problems.some((p) => /not gated: .*GenerateDroid/.test(p) && /tools Droid adds later/.test(p) && /cagis install --agent droid/.test(p)), JSON.stringify(d.problems));
+  assert.equal(d.problems.some((p) => /\bCreate\b|MCP/.test(p)), false, JSON.stringify(d.problems));
+  wire(home);
+  assert.deepEqual(det(home).problems, []);
+}));
+
+// The CAGIS Claude Code plugin, as Droid would run it (Droid installs Claude Code plugins and loads their hooks).
+const CLAUDE_PLUGIN = JSON.parse(readFileSync(join(HERE, "..", ".claude-plugin", "plugin.json"), "utf8"));
+const PLUGIN_GATE_MATCHERS = (CLAUDE_PLUGIN.hooks?.PreToolUse || []).filter((g) => (g.hooks || []).some((h) => /\bhook approval\b/.test(h.command))).map((g) => g.matcher);
+const DROID_MUTATING = ["Execute", "Create", "Edit", "ApplyPatch", "FetchUrl", "Task", "github___create_issue", "GenerateDroid"];
+
+test("the CAGIS Claude Code plugin run inside Droid reaches only Edit and Task (a regex matcher is tested against Droid names) — documented", () => {
+  assert.ok(PLUGIN_GATE_MATCHERS.length > 0);
+  const reached = DROID_MUTATING.filter((t) => PLUGIN_GATE_MATCHERS.some((m) => droidMatcherCovers(m, t)));
+  assert.deepEqual(reached, ["Edit", "Task"], "the plugin's PreToolUse matcher changed: update the Claude Code plugin limit and detect() in agent-droid.mjs");
+  assert.equal(CLAUDE_PLUGIN.hooks.PreToolUse.some((g) => g.hooks.some((h) => h.onFailure === "block")), false, "…and it fails open");
+  assert.ok(droid.docs.limits.some((l) => /Claude Code plugin/.test(l) && /Edit and Task/.test(l) && /fail.* open/.test(l) && /cagis install --agent droid/.test(l)));
+});
+
+test("detect: CAGIS's Claude Code plugin enabled in Droid never counts as governance on its own, and is reported either way", () => withHome((home) => {
+  installDroid(home, { "settings.json": { enabledPlugins: { "cagis@cagis": true, "other@x": true } } });
+  let d = det(home);
+  assert.equal(d.governed, false);
+  assert.ok(d.problems.some((p) => /Claude Code plugin/.test(p) && /Edit and Task/.test(p) && /cagis install --agent droid/.test(p) && p.includes(P(home).settings)), JSON.stringify(d.problems));
+  wire(home);
+  d = det(home);
+  assert.equal(d.governed, true);
+  assert.ok(d.problems.some((p) => /Claude Code plugin/.test(p) && /second/.test(p) && /"cagis@cagis": false/.test(p)), JSON.stringify(d.problems));
+  for (const plugins of [{ "cagis@cagis": false }, { "other@cagis": true, "cagisx@m": true }, "junk", ["cagis@cagis"]]) {
+    installDroid(home, { "settings.json": { enabledPlugins: plugins } });
+    assert.equal(det(home).problems.some((p) => /Claude Code plugin/.test(p)), false, JSON.stringify(plugins));
+  }
+  installDroid(home, { "settings.json": {}, "settings.local.json": { enabledPlugins: { "cagis@internal": true } } });
+  assert.ok(det(home).problems.some((p) => /Claude Code plugin/.test(p) && /settings\.local\.json/.test(p) && /"cagis@internal": false/.test(p)));
+  installDroid(home, { "settings.local.json": {} });
+  writeManaged(home, { enabledPlugins: { "cagis@cagis": true } });
+  assert.ok(det(home).problems.some((p) => /Claude Code plugin/.test(p) && p.includes(managed(home))), JSON.stringify(det(home).problems));
 }));
 
 test("detect: an invalid hooks.json contributes nothing (reported); a JSONC one with comments still counts", () => withHome((home) => {
@@ -851,6 +1009,7 @@ test("gate: the server sees the CANONICAL tool, the subject, source 'droid' and 
     ["pre-tool-use-fetch-url", "WebFetch", "https://docs.factory.com/reference/hooks-reference.md"],
     ["pre-tool-use-task", "Task", "Review the staged diff"],
     ["pre-tool-use-mcp", "mcp__github__create_issue", null],
+    ["pre-tool-use-generate-droid", "GenerateDroid", null], // not on CAGIS's read-only list → gated under its own name
   ];
   for (const [name, toolName, subject] of cases) {
     const before = ALLOW.seen.length;
@@ -880,6 +1039,22 @@ test("gate offline: local policy.json rules keyed on CANONICAL names fire for Dr
   assert.deepEqual({ code: ok.code, stdout: ok.stdout }, { code: 0, stdout: "" }, "the allow rule still lets ordinary commands through");
 });
 
+test("gate offline: a secret in a half-recognised Edit's replacement is still seen by DLP — an auto-allowed Edit is held", async () => {
+  const home = newHome();
+  writeFileSync(join(home, "policy.json"), JSON.stringify({ autoAllowTools: ["Edit", "MultiEdit"] }));
+  const env = { CAGIS_POLICY_FILE: join(home, "policy.json") };
+  const key = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
+  const edit = (tool_input) => gate({ home, env, policyUrl: OFFLINE_URL, stdin: { ...fixture("pre-tool-use-edit"), tool_input } });
+  for (const input of [{ file_path: "/Users/dev/project/.env", old_str: "AWS=", new_text: `AWS=${key}` },
+    { file_path: "/Users/dev/project/.env", edits: [{ old_str: "AWS=", replacement: `AWS=${key}` }] }]) {
+    const r = await edit(input);
+    assert.equal(r.code, 2, `held: ${JSON.stringify(input)} (stderr: ${r.stderr})`);
+    assert.doesNotMatch(r.stdout + r.stderr, new RegExp(key), "the secret is never echoed");
+  }
+  const clean = await edit({ file_path: "/Users/dev/project/.env", old_str: "AWS=", new_text: "AWS=" });
+  assert.deepEqual({ code: clean.code, stdout: clean.stdout }, { code: 0, stdout: "" }, "without a secret the allow rule still applies");
+});
+
 test("gate: an Execute CAGIS cannot read is denied even when the server allows (audited high risk)", async () => {
   const before = ALLOW.seen.length;
   const r = await gate({ stdin: { ...fixture("edge-odd-types"), tool_input: { command: ["ls", "-la"] } }, policyUrl: ALLOW.url });
@@ -894,6 +1069,9 @@ test("gate: an Execute CAGIS cannot read is denied even when the server allows (
 });
 
 test("gate: a Droid payload with NO --agent (CAGIS's Claude plugin installed into Droid) is sniffed as Droid", async () => {
+  // Edit: one of the two Droid tools the plugin's real matcher reaches (see the plugin test above) — the
+  // only calls Droid sends this hook. Everything else needs `cagis install --agent droid`.
+  assert.ok(PLUGIN_GATE_MATCHERS.some((m) => droidMatcherCovers(m, fixture("pre-tool-use-edit").tool_name)));
   const before = ASK.seen.length;
   const r = await gate({ args: [], stdin: fixture("pre-tool-use-edit"), policyUrl: ASK.url });
   assert.equal(r.code, 2, "ask is enforced as a deny, never Claude's (ignored) ask");
