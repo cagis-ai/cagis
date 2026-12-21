@@ -1,0 +1,9 @@
+{
+  "sessionId": "8f3c2a1e-5b7d-4c9e-a2f1-3d4e5f6a7b8c",
+  "timestamp": 1766311200000,
+  "cwd": "/Users/dev/project",
+  "toolName": "apply_patch",
+  "toolArgs": {
+    "input": "*** Begin Patch\n*** Add File: src/new.ts\n+export const a = 1;\n*** Update File: src/app.ts\n@@\n-const a = 0;\n+const a = 2;\n*** End Patch\n"
+  }
+}
