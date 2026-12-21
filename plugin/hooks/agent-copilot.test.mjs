@@ -440,6 +440,16 @@ test("parse → render(…, ev): toolArgs / an apply_patch CAGIS cannot read are
   assert.equal(verdict(copilot.render("approval", degradeApproval({ decision: "ask", reason: said }, caps), clean)), "ask");
 });
 
+// str_replace_editor is a read only for command "view"; without a command it is an Edit CAGIS cannot read. That is
+// why it is NOT in caps.approval.readOnly (the gate's no-policy-call fast path keys on the raw name alone).
+test("str_replace_editor: view is a Read, no command is a flagged Edit — so the raw name is never declared read-only", () => {
+  assert.deepEqual(copilot.toCanonical("str_replace_editor", { command: "view", path: "/w/a" }), { toolName: "Read", toolInput: { file_path: "/w/a" } });
+  const none = copilot.toCanonical("str_replace_editor", { path: "/w/a" });
+  assert.equal(none.toolName, "Edit");
+  assert.match(none.problem, /^str_replace_editor command "\(none\)" is not one CAGIS can read$/);
+  assert.ok(!copilot.caps.approval.readOnly.includes("str_replace_editor"));
+});
+
 test("render(approval): Copilot's users are never told to confirm in Claude Code (the core's default ask wording)", () => {
   const core = "CAGIS: explicit approval required — confirm in Claude Code.";
   const ask = copilot.render("approval", degradeApproval({ decision: "ask", reason: core }, copilot.caps.approval));

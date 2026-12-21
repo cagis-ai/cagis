@@ -237,6 +237,21 @@ for (const a of all) {
       }
     });
 
+    // The fast path keys on the RAW name, so no input may turn a declared read into a non-read: whatever the shape
+    // (missing, null, a string, a number, a list, empty), it never throws and stays a read-only tool. An adapter may
+    // flag the odd shape (a problem → the gate evaluates it); without one it is allowed as a read, like Claude Code's.
+    if (a.caps.approval.readOnly) {
+      test(`[${a.id}] a declared read-only name stays read-only whatever its input shape`, () => {
+        for (const n of a.caps.approval.readOnly) {
+          for (const input of [undefined, null, "a.txt", 42, [], {}]) {
+            const c = a.toCanonical(n, input);
+            assert.ok(READ_ONLY.has(c.toolName), `${n}(${JSON.stringify(input)}) → ${c.toolName}`);
+            assert.ok(c.problem === undefined || (typeof c.problem === "string" && c.problem.trim()), `${n}: a problem is a non-empty string`);
+          }
+        }
+      });
+    }
+
     test(`[${a.id}] caps.approval.timeoutMs is the gate timeout its wiring sets (the watchdog's budget)`, () => {
       const wired = wiredGateTimeouts(a.wirePlan({ command: (h) => `cagis hook ${h} --agent ${a.id}` }).hooks).filter((t) => t !== null);
       if (!wired.length) {
