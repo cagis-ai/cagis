@@ -23,7 +23,7 @@
 //
 //   toCanonical  run_command and manage_task send_input → Bash {command}; write_file / write_to_file → Write;
 //                edit_file / replace_file_content → Edit, or MultiEdit for a list of edits; read_file /
-//                view_file → Read; read_url_content → WebFetch; invoke_subagent / schedule → Task;
+//                view_file → Read; read_url_content → WebFetch; search_web → WebSearch; invoke_subagent / schedule → Task;
 //                call_mcp_tool {ServerName, ToolName, Arguments} and eager mcp_<server>_<tool> →
 //                mcp__<server>__<tool>. Anything else keeps its raw name and input. Argument keys match
 //                case-insensitively (Go's JSON decoding does). A call it cannot fully read (unreadable or
@@ -243,6 +243,17 @@ function fetchCall(name, args) {
   return result("WebFetch", { url: nonEmpty(u) ? u : rawText(u) }, problems);
 }
 
+// search_web → WebSearch {query, ...every other argument} (as Devin and Gemini CLI map their web search), so a
+// WebSearch rule names it the same way for every agent. Its Query under any spelling becomes `query`; the other
+// arguments ride along unchanged so the rules and DLP still see every byte. No query → the arguments' text, flagged.
+function searchCall(name, rawInput, args) {
+  const problems = [];
+  const q = field(args, ["query"], "Query", problems);
+  const rest = isPlainObject(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => lower(k) !== "query")) : {};
+  if (!nonEmpty(q)) problems.push(`no query in the ${name} arguments`);
+  return result("WebSearch", { query: nonEmpty(q) ? q : rawText(q ?? (args ? undefined : rawInput)), ...rest }, problems);
+}
+
 // manage_task send_input types Input into a background task — typically a shell run_command started with
 // IsDaemon — so it is a shell command and is gated as Bash (Bash rules, bashRisk and the shell threat catalog
 // apply). The trailing Enter is dropped, so an end-anchored rule still matches. list/status/kill keep the raw
@@ -366,6 +377,7 @@ function toCanonical(rawName, rawInput, cwd = null) {
   if (EDIT_TOOLS.has(name)) return editCall(name, rawInput, args, cwd);
   if (READ_TOOLS.has(name)) return readCall(name, args, cwd);
   if (FETCH_TOOLS.has(name)) return fetchCall(name, args);
+  if (name === "search_web") return searchCall(name, rawInput, args);
   if (name === "manage_task") return manageTask(name, rawInput, args);
   if (name === "invoke_subagent") return invokeSubagent(rawInput, args);
   if (name === "schedule") return scheduleCall(rawInput, args);
@@ -936,7 +948,7 @@ export default Object.freeze({
   unwire,
   detect,
   docs: Object.freeze({
-    coverage: "PreToolUse gate on EVERY tool (matcher *): run_command and manage_task send_input → Bash, write_file / edit_file → Write / Edit / MultiEdit, read_file → Read, read_url_content → WebFetch, invoke_subagent / schedule → Task, MCP (call_mcp_tool, eager mcp_*) → mcp__<server>__<tool>, any other tool by its raw name; ask → force_ask; prompt DLP on every model call (PreInvocation terminate); tool-output DLP (PostToolUse overwriteResult).",
+    coverage: "PreToolUse gate on EVERY tool (matcher *): run_command and manage_task send_input → Bash, write_file / edit_file → Write / Edit / MultiEdit, read_file → Read, read_url_content → WebFetch, search_web → WebSearch, invoke_subagent / schedule → Task, MCP (call_mcp_tool, eager mcp_*) → mcp__<server>__<tool>, any other tool by its raw name; ask → force_ask; prompt DLP on every model call (PreInvocation terminate); tool-output DLP (PostToolUse overwriteResult).",
     limits: Object.freeze([
       "user hooks FAIL OPEN in Antigravity: a crashed, missing or timed-out hook, a non-zero exit, invalid JSON or an unknown decision lets the tool run. CAGIS always answers with exit 0 and one JSON object. The wired gate ends in a fallback that prints a deny (`|| printf '<deny JSON>'` on macOS/Linux, `|| echo <deny JSON>` on Windows), so a missing runtime or a crash still denies, but a gate that times out (60 s) still fails open. The gate's own watchdog answers first: at the agent's timeout minus a safety margin it renders the CAGIS_FAIL_MODE decision (deny by default) — only a gate stuck in synchronous work, or one that never got to start, still reaches the agent's timeout (48 s here)",
       "Windows: the gate's cmd.exe fallback echoes the deny JSON unquoted (cmd.exe would print single quotes literally, which is invalid JSON and fails open). It is not live-tested yet, so on Windows a missing or crashed runtime may still let tools run (`cagis agents` says so)",

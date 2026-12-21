@@ -200,8 +200,26 @@ test("toCanonical: eager mcp_<server>_<tool> → mcp__<server>__<tool>; an ambig
   assert.deepEqual(ag.toCanonical("mcp__srv__tool", '{"a":1}'), { toolName: "mcp__srv__tool", toolInput: { a: 1 } }, "an already-canonical name passes through");
 });
 
+test("toCanonical: search_web → WebSearch {query, ...the other args} (as Devin and Gemini CLI map their web search)", () => {
+  assert.deepEqual(canon("pre-tool-use-search-web"), { toolName: "WebSearch", toolInput: { query: "antigravity hooks", domain: "antigravity.google" } });
+  assert.deepEqual(ag.toCanonical("search_web", { Query: "q" }), { toolName: "WebSearch", toolInput: { query: "q" } }, "the key is matched case-insensitively and named `query`");
+  assert.deepEqual(ag.toCanonical("search_web", '{"query":"q","Domain":"d"}'), { toolName: "WebSearch", toolInput: { query: "q", Domain: "d" } }, "a JSON-string args object is read");
+  // Two spellings with different text: both are in the subject, and the call is never auto-allowed.
+  const two = ag.toCanonical("search_web", { query: "a", Query: "b" });
+  assert.equal(two.toolName, "WebSearch");
+  assert.equal(two.toolInput.query, "a\nb");
+  assert.match(two.problem, /conflicting Query/);
+  // No query: the arguments' text is the subject, flagged.
+  for (const bad of [{}, { domain: "x" }, { query: "" }, { query: 5 }, null, "plain"]) {
+    const c = ag.toCanonical("search_web", bad);
+    assert.equal(c.toolName, "WebSearch", JSON.stringify(bad));
+    assert.equal(typeof c.toolInput.query, "string", JSON.stringify(bad));
+    assert.match(c.problem, /no query/, JSON.stringify(bad));
+  }
+  assert.ok(/search_web → WebSearch/.test(ag.docs.coverage), "documented");
+});
+
 test("toCanonical: unknown tools keep their RAW name and input; odd names become 'unknown' or their text", () => {
-  assert.deepEqual(canon("pre-tool-use-search-web"), { toolName: "search_web", toolInput: { query: "antigravity hooks", domain: "antigravity.google" } });
   assert.deepEqual(ag.toCanonical("browser_click", { selector: "#go" }), { toolName: "browser_click", toolInput: { selector: "#go" } });
   assert.deepEqual(ag.toCanonical("Bash", { command: "ls" }), { toolName: "Bash", toolInput: { command: "ls" } });
   assert.deepEqual(ag.toCanonical(undefined, undefined), { toolName: "unknown", toolInput: {} });
@@ -996,7 +1014,7 @@ test("gate: the server sees the CANONICAL call — source antigravity, the root 
   await gate({ stdin: fixture("pre-tool-use-subagent") });
   assert.deepEqual(ALLOW.seen[before], { source: "antigravity", sessionId: ROOT, cwd: "/Users/dev/project", toolName: "Bash", subject: "ls -la", risk: "low" });
   for (const [name, toolName, subject] of [["pre-tool-use-write-file", "Write", "/Users/dev/project/src/config.ts"], ["pre-tool-use-edit-file", "Edit", "/Users/dev/project/src/app.ts"],
-    ["pre-tool-use-read-url-content", "WebFetch", "https://example.com/docs/install"], ["pre-tool-use-call-mcp-tool", "mcp__github__create_issue", null], ["pre-tool-use-search-web", "search_web", null],
+    ["pre-tool-use-read-url-content", "WebFetch", "https://example.com/docs/install"], ["pre-tool-use-call-mcp-tool", "mcp__github__create_issue", null], ["pre-tool-use-search-web", "WebSearch", null],
     ["pre-tool-use-manage-task-send-input", "Bash", "git push origin main"], ["pre-tool-use-invoke-subagent", "Task", "Launch subagent: test runner in /Users/dev/project/packages/api"]]) {
     const n = ALLOW.seen.length;
     await gate({ stdin: fixture(name) });

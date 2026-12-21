@@ -51,7 +51,7 @@ Sources (fetched Dec 2026):
 | `pre-tool-use-mcp-eager.json` | eager tool name `mcp_<server>_<tool>` (`mcp_sqlite_query`) | [M] eager MCP |
 | `pre-tool-use-mcp-eager-ambiguous.json` | `mcp_github_create_issue`: the server/tool split is ambiguous | [M] + [R] |
 | `pre-tool-use-legacy-write-to-file.json` | retired name `write_to_file` with `TargetFile`, `CodeContent`, `EmptyFile` | [C] (renamed to `write_file`) — **legacy arg keys unverified** |
-| `pre-tool-use-search-web.json` | `search_web` args `query`, `domain` (an unmapped tool: keeps its raw name) | [H] tool list — arg keys illustrative |
+| `pre-tool-use-search-web.json` | `search_web` args `query`, `domain` → WebSearch `{query, domain}` (the query under any key spelling becomes `query`; other args kept) | [H] tool list — arg keys illustrative |
 | `pre-tool-use-run-command-daemon-unsandboxed.json` | `run_command` with `IsDaemon: true`, `BypassSandbox: true` (a background shell outside the sandbox) | [H] tool reference — `BypassSandbox` is listed as optional; its effect is not described |
 | `pre-tool-use-manage-task-send-input.json` | `manage_task` args `Action: "send_input"`, `TaskId`, `Input` (typing into a background task) | [H] tool reference: `Action` ('list', 'kill', 'status', 'send_input'), `TaskId`, `Input` |
 | `pre-tool-use-invoke-subagent.json` | `invoke_subagent` args `Subagents[]` of `{Prompt, Role, TypeName, Workspace}` | [H] tool reference |
