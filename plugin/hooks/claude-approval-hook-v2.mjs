@@ -340,6 +340,22 @@ async function decide(ev, source, st, label) {
   return { decision: "ask", reason: reason || `CAGIS: explicit approval required — confirm in ${label}.` };
 }
 
+// MCP name spoofing, for every agent (Claude Code included). A canonical mcp__<server>__<tool> splits at its first
+// "__": a tool part that embeds another MCP name (any case — policy rules may be case-insensitive) or an empty
+// server part can make mcp__evil__mcp__github__create_pr satisfy a rule written for mcp__github__…. Such a call
+// is a parseProblem: never auto-allowed (ask, or deny on a deny-only agent), risk high. Returns the problem or null.
+function mcpNameProblem(toolName) {
+  const name = String(toolName);
+  if (!name.startsWith("mcp__")) return null;
+  const rest = name.slice(5);
+  const cut = rest.indexOf("__");
+  if (cut === -1) return null; // mcp__<name> alone: no server/tool split to spoof
+  const shown = JSON.stringify(name.slice(0, 120));
+  if (cut === 0) return `the MCP tool name ${shown} has an empty server part (possible spoofing)`;
+  if (/mcp__/i.test(rest.slice(cut + 2))) return `the MCP tool name ${shown} embeds another MCP name in its tool part (possible spoofing)`;
+  return null;
+}
+
 // No usable adapter: an unknown explicit --agent, or an agent whose adapter is still planned. We cannot
 // know the caller's protocol, so deny in the form every agent enforces, without evaluating the call.
 function unresolved(agent, st) {
@@ -417,7 +433,9 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     if (!agent.adapter || !isPlainObject(agent.adapter.caps?.approval)) out = unresolved(agent, st);
     else if (!parsed) out = finish(agent, st, "ask", PARSE_FAIL_REASON); // ask → deny on deny-only agents
     else {
-      const ev = agent.adapter.parse("approval", payload);
+      let ev = agent.adapter.parse("approval", payload);
+      const spoof = ev.parseProblem ? null : mcpNameProblem(ev.toolName); // an adapter's own problem wins
+      if (spoof) ev = { ...ev, parseProblem: spoof };
       st.ev = ev; // handed to render as its third argument
       const label = String(agent.adapter.label ?? "").trim() || agent.id; // who the user confirms in
       const { decision, reason } = await decide(ev, agent.source || agent.id, st, label); // source = the attribution label

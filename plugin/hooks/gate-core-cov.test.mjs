@@ -125,6 +125,35 @@ test("the default ask reason says to confirm in the calling agent (its label); C
   assert.equal(none.permissionDecisionReason, "CAGIS: explicit approval required — confirm in nolabel2.");
 });
 
+// MCP name spoofing, core-wide (Claude Code included — a deliberate tightening): a canonical mcp__<server>__<tool>
+// whose tool part embeds another MCP name, or whose server part is empty, is never auto-allowed — a policy rule
+// written for mcp__github__… must not be satisfied by mcp__evil__mcp__github__…. The server sees risk high.
+test("a spoofed MCP name (tool part embeds mcp__, or no server part) is never auto-allowed, for every agent", async () => {
+  await withPolicyStub("allow", async (bodies) => {
+    for (const name of ["mcp__evil__mcp__github__create_pr", "mcp____create_pr", "mcp__x__y_MCP__z", "mcp____"]) {
+      const o = await gate({ payload: { session_id: "s", tool_name: name, tool_input: {} } });
+      const d = JSON.parse(o.stdout).hookSpecificOutput;
+      assert.equal(d.permissionDecision, "ask", name);
+      assert.match(d.permissionDecisionReason, /^CAGIS: the MCP tool name .+ \(possible spoofing\) — approve only if you expect it\.$/, name);
+      assert.equal(bodies.at(-1).risk, "high", name);
+    }
+    const deny = await gate({ args: ["--agent", "fake"], adapters: { fake: fake() }, payload: { session_id: "s", tool_name: "mcp__a__mcp__b__c", tool_input: {} } });
+    assert.equal(JSON.parse(deny.stdout).hookSpecificOutput.permissionDecision, "deny", "a deny-only agent blocks it");
+    for (const name of ["mcp__github__create_pr", "mcp__mcp__list", "mcp__a__b__c", "mcp__x"]) {
+      const o = await gate({ payload: { session_id: "s", tool_name: name, tool_input: {} } });
+      assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "allow", `${name} is a plain MCP name`);
+    }
+  });
+});
+
+test("the spoofing check never overwrites an adapter's own parseProblem", async () => {
+  const adapters = { fake: fake({ caps: { approval: { ask: true, updatedInput: false }, prompt: null, output: null }, parse: (h, p) => ({ ...ADAPTERS["claude-code"].parse(h, p), agent: "fake", parseProblem: "adapter: could not read it" }) }) };
+  await withPolicyStub("allow", async () => {
+    const o = await gate({ args: ["--agent", "fake"], adapters, payload: { session_id: "s", tool_name: "mcp__a__mcp__b__c", tool_input: {} } });
+    assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecisionReason, "CAGIS: adapter: could not read it — approve only if you expect it.");
+  });
+});
+
 test("Antigravity: a failed render still answers exit 0 + ONE JSON deny (a non-zero exit is a fail-open hook there)", async () => {
   const ag = ADAPTERS.antigravity;
   let n = 0;

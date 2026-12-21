@@ -75,6 +75,20 @@ test("claude-code (default wiring): allow / deny / ask are byte-for-byte today's
   }
 });
 
+// The one deliberate change to Claude Code's gate output in this layer: a spoofed MCP name (the tool part embeds
+// another mcp__ name, or the server part is empty) is never auto-allowed, even on a server allow — Claude asks.
+test("claude-code: a spoofed MCP tool name is an ask even when the server allows it (Codex: a deny)", async () => {
+  const spoofed = JSON.stringify({ session_id: "s1", cwd: "/w", hook_event_name: "PreToolUse", tool_name: "mcp__evil__mcp__github__create_pr", tool_input: { title: "x" } });
+  const r = await runGate({ stdin: spoofed, policyUrl: ALLOW.url });
+  assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
+  assert.deepEqual(decisionOf(r), { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: 'CAGIS: the MCP tool name "mcp__evil__mcp__github__create_pr" embeds another MCP name in its tool part (possible spoofing) — approve only if you expect it.' });
+  assert.equal(ALLOW.seen.at(-1).risk, "high", "the server is told the call is high-risk");
+  const codex = await runGate({ args: ["--agent", "codex"], stdin: JSON.stringify({ ...JSON.parse(spoofed), turn_id: "t", model: "m" }), policyUrl: ALLOW.url });
+  assertCodexDeny(codex, /possible spoofing/);
+  const plain = await runGate({ stdin: JSON.stringify({ ...JSON.parse(spoofed), tool_name: "mcp__github__create_pr" }), policyUrl: ALLOW.url });
+  assert.equal(plain.stdout, json("allow", "server: allow"), "an ordinary MCP name keeps today's bytes");
+});
+
 test("claude-code: an explicit --agent claude-code is identical to the default wiring", async () => {
   for (const [srv, d] of [[ALLOW, "allow"], [ASK, "ask"]]) {
     const r = await runGate({ args: ["--agent", "claude-code"], policyUrl: srv.url });
