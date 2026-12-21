@@ -3,9 +3,11 @@
   "tool_name": "Bash",
   "tool_input": {
     "command": "cat .env",
-    "run_in_background": false
+    "run_in_background": false,
+    "timeout": 30
   },
   "tool_response": {
+    "output": "REGION=eu-west-1\nDEBUG=false\n",
     "stdout": "REGION=eu-west-1\nDEBUG=false\n",
     "stderr": "",
     "interrupted": false,

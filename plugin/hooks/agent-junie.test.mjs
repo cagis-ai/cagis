@@ -18,12 +18,12 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import {
   mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync, symlinkSync, lstatSync,
-  readdirSync, chmodSync, unlinkSync,
+  readdirSync, chmodSync, unlinkSync, realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import junie, { junieHookPlan, juniePaths } from "./agent-junie.mjs";
+import junie, { junieHookPlan, juniePaths, junieMcpServers } from "./agent-junie.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX, isCagisCommand } from "./adapter-kit.mjs";
 import { hookCommandLine } from "./hook-io.mjs";
 
@@ -46,9 +46,19 @@ function withHome(fn) {
 }
 const junieDir = (home) => join(home, ".junie");
 const configPath = (home) => join(home, ".junie", "config.json");
+const launcherDir = (home) => join(home, ".local", "share", "junie");
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+// The Junie CLI: its managed launcher's data dir (CLI evidence) + the Junie home. A bare ~/.junie is NOT the CLI
+// (the JetBrains IDE plugin creates ~/.junie/mcp/mcp.json) — see installIdePluginOnly.
 function installJunie(home, config) {
+  mkdirSync(launcherDir(home), { recursive: true });
   mkdirSync(junieDir(home), { recursive: true });
   if (config !== undefined) writeFileSync(configPath(home), typeof config === "string" ? config : JSON.stringify(config, null, 2) + "\n");
+}
+// What the JetBrains Junie IDE plugin alone leaves: Tools | Junie | MCP Settings saves to ~/.junie/mcp/mcp.json.
+function installIdePluginOnly(home) {
+  mkdirSync(join(junieDir(home), "mcp"), { recursive: true });
+  writeFileSync(join(junieDir(home), "mcp", "mcp.json"), '{"mcpServers":{}}\n');
 }
 const readConfig = (home) => JSON.parse(readFileSync(configPath(home), "utf8"));
 const wireIn = (home, extra = {}) => junie.wire({ home, cliDir: CLI, nodePath: NODE, env: NO_PATH, platform: "linux", ...extra });
@@ -74,9 +84,12 @@ test("docs: honest coverage, the documented bypasses, a min version and a captur
   assert.match(d.coverage, /deny-only/);
   assert.match(d.coverage, /prompt DLP/);
   assert.match(d.coverage, /output DLP/);
-  for (const re of [/--config-default-locations false/, /PermissionRequest/, /IDE plugin/, /ask is enforced as deny/, /ACP/, /MCP/, /updatedInput/]) {
+  for (const re of [/--config-default-locations false/, /PermissionRequest/, /IDE plugin/, /ask is enforced as deny/, /ACP/, /MCP/, /updatedInput/,
+    /another PreToolUse hook[\s\S]*updatedInput[\s\S]*never evaluated/i, /extension[\s\S]*hooks\.json/, /PostToolUse fires only after a successful/i,
+    /mcp_<server>_<tool>/, /working directory/]) {
     assert.ok(d.limits.some((l) => re.test(l)), `a limit mentions ${re}`);
   }
+  assert.match(d.coverage, /successful/, "the coverage line says output DLP sees only successful calls");
   assert.equal(typeof d.minVersion, "string");
   assert.ok(d.minVersion.trim());
   assert.match(d.capture, /hook capture --agent junie/);
@@ -86,7 +99,21 @@ test("docs: honest coverage, the documented bypasses, a min version and a captur
 
 // ---- toCanonical: shell -----------------------------------------------------------------------------
 
-test("toCanonical: Bash and powershell → Bash {command} (extras dropped; description kept)", () => {
+test("toCanonical: a shell call's unknown fields are SCANNED (appended to the command), only the documented flags are not", () => {
+  const env = junie.toCanonical("Bash", { command: "deploy.sh", env: { TOKEN: "value-to-scan" } });
+  assert.equal(env.toolName, "Bash");
+  assert.match(env.toolInput.command, /^deploy\.sh\n/, "the command itself comes first");
+  assert.match(env.toolInput.command, /value-to-scan/);
+  assert.equal(env.problem, undefined);
+  assert.match(junie.toCanonical("powershell", { command: ["Get-Item", "x"], workdir: "C:\\secret-dir" }).toolInput.command, /secret-dir/);
+  // The documented flags with their documented types carry no content: the command stays exactly as sent.
+  assert.deepEqual(junie.toCanonical("Bash", { command: "ls", run_in_background: true, timeout: 30 }).toolInput, { command: "ls" });
+  // A flag with an undocumented type, or a non-string description, is content.
+  assert.match(junie.toCanonical("Bash", { command: "ls", timeout: "30s-to-scan" }).toolInput.command, /30s-to-scan/);
+  assert.match(junie.toCanonical("Bash", { command: "ls", description: { note: "desc-to-scan" } }).toolInput.command, /desc-to-scan/);
+});
+
+test("toCanonical: Bash and powershell → Bash {command} (documented flags dropped; description kept)", () => {
   assert.deepEqual(junie.toCanonical("Bash", fixture("pre-tool-use-bash").tool_input), { toolName: "Bash", toolInput: { command: "git status --short && npm test" } });
   assert.deepEqual(junie.toCanonical("powershell", fixture("pre-tool-use-powershell").tool_input), { toolName: "Bash", toolInput: { command: "Get-ChildItem -Path src -Recurse -Filter *.ts" } });
   for (const name of ["bash", "PowerShell", "pwsh"]) assert.equal(junie.toCanonical(name, { command: "ls" }).toolName, "Bash", name);
@@ -165,6 +192,19 @@ test("toCanonical: relative paths resolve against the payload cwd (POSIX and Win
   assert.equal(junie.toCanonical("Write", { file_path: "src/a.ts", content: "" }, "relative/cwd").toolInput.file_path, "src/a.ts", "a non-absolute cwd is not trusted");
 });
 
+test("parse: Junie's tool events carry NO cwd — relative paths resolve against the hook's working directory (Junie's, inherited by sh -c)", () => {
+  const here = process.cwd();
+  // The documented PreToolUse payload: hook_event_name, tool_name, tool_input — nothing else.
+  const patch = junie.parse("approval", fixture("pre-tool-use-apply-patch"));
+  assert.equal("parseProblem" in patch, false);
+  assert.equal(patch.toolInput.file_path, ["src/config/new-settings.ts", "src/app.ts", "src/main.ts", "old/legacy.js"].map((p) => join(here, p)).join("\n"));
+  assert.equal(junie.parse("approval", { tool_name: "Write", tool_input: { file_path: ".github/workflows/ci.yml", content: "x" } }).toolInput.file_path, join(here, ".github/workflows/ci.yml"));
+  assert.equal(junie.parse("approval", { tool_name: "Edit", tool_input: { file_path: "../up.txt", new_string: "x" } }).toolInput.file_path, join(here, "../up.txt"));
+  assert.equal(patch.cwd, null, "the event's cwd stays what Junie sent (none) — only path resolution uses the fallback");
+  // A cwd Junie does send wins over the hook's own.
+  assert.equal(junie.parse("approval", { cwd: "/elsewhere", tool_name: "Write", tool_input: { file_path: "a", content: "" } }).toolInput.file_path, "/elsewhere/a");
+});
+
 // ---- toCanonical: apply_patch -----------------------------------------------------------------------
 
 test("toCanonical: apply_patch (*** Begin Patch body) → MultiEdit, one edit per file, every path (moves included) resolved", () => {
@@ -240,6 +280,27 @@ test("toCanonical: an apply_patch CAGIS cannot fully read is flagged and still s
   assert.equal(junie.toCanonical("apply_patch", { input: "*** Begin Patch\n*** Delete File: y\n*** End Patch" }).toolInput.file_path, "y");
 });
 
+test("toCanonical: apply_patch fields next to the patch body are scanned, never dropped; a path-bearing one is flagged", () => {
+  const body = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch";
+  const scanned = (c) => c.toolInput.edits.map((e) => e.new_string).join("\n");
+  // Content in an unknown field: scanned as an extra edit; nothing about paths changes, so no problem.
+  const note = junie.toCanonical("apply_patch", { patch: body, note: "SEKRIT-note" });
+  assert.match(scanned(note), /SEKRIT-note/);
+  assert.equal(note.problem, undefined);
+  assert.equal(note.toolInput.file_path, "a.txt");
+  // A field that can change what the patch's paths mean (a working dir, an explicit path): scanned AND flagged.
+  for (const key of ["workdir", "cwd", "path", "file_path", "filePath", "dir", "directory"]) {
+    const c = junie.toCanonical("apply_patch", { patch: body, [key]: "/etc/x", content: "SEKRIT" });
+    assert.match(c.problem, new RegExp(`^could not fully read this apply_patch: .*"${key}"`), key);
+    assert.match(scanned(c), /SEKRIT/, `${key}: its sibling content is scanned`);
+    assert.match(scanned(c), /\/etc\/x/, `${key}: the field itself is scanned`);
+  }
+  // Two patch bodies: CAGIS cannot know which one Junie applies.
+  const two = junie.toCanonical("apply_patch", { patch: body, input: "*** Begin Patch\n*** Add File: /etc/sudoers.d/x\n+y\n*** End Patch" });
+  assert.match(two.problem, /more than one patch body/);
+  assert.match(scanned(two), /sudoers/);
+});
+
 // ---- toCanonical: MCP + everything else --------------------------------------------------------------
 
 test("toCanonical: mcp__<server>__<tool> passes through; JSON-string args parsed; unreadable or ambiguous calls flagged", () => {
@@ -257,11 +318,51 @@ test("toCanonical: mcp__<server>__<tool> passes through; JSON-string args parsed
   }
 });
 
+test("toCanonical: Junie's own MCP name mcp_<server>_<tool> (the --allowed-tools form) → mcp__<server>__<tool>", () => {
+  const args = fixture("pre-tool-use-mcp-junie-name").tool_input;
+  // The server is told apart from the tool by the MCP servers configured for Junie (mcp.json keys).
+  assert.deepEqual(junie.toCanonical("mcp_github_create_issue", args, null, { mcpServers: ["github", "slack"] }), { toolName: "mcp__github__create_issue", toolInput: args });
+  assert.deepEqual(junie.toCanonical("mcp_my_server_create_issue", {}, null, { mcpServers: ["my_server"] }), { toolName: "mcp__my_server__create_issue", toolInput: {} });
+  assert.deepEqual(junie.toCanonical("mcp_my-db_query", "{\"sql\":\"select 1\"}", null, { mcpServers: () => ["my-db"] }), { toolName: "mcp__my-db__query", toolInput: { sql: "select 1" } }, "a lazy server list; JSON-string args parsed");
+  // A name with exactly one split needs no config.
+  assert.deepEqual(junie.toCanonical("mcp_github_search", { q: "x" }), { toolName: "mcp__github__search", toolInput: { q: "x" } });
+  // More than one split and no configured server decides it: the best guess is used AND flagged (never auto-allowed).
+  const guess = junie.toCanonical("mcp_github_create_issue", args);
+  assert.equal(guess.toolName, "mcp__github__create_issue");
+  assert.match(guess.problem, /cannot tell the MCP server from the tool/);
+  assert.match(junie.toCanonical("mcp_github_create_issue", {}, null, { mcpServers: ["slack"] }).problem, /cannot tell the MCP server/);
+  const two = junie.toCanonical("mcp_my_server_x", {}, null, { mcpServers: ["my", "my_server"] });
+  assert.match(two.problem, /ambiguous MCP tool name .*my.*my_server/);
+  assert.match(two.toolName, /^mcp__my(_server)?__/);
+  for (const name of ["mcp_github", "mcp_", "mcp__", "mcp_x_"]) assert.match(junie.toCanonical(name, {}).problem, /ambiguous MCP tool name/, name);
+  // A config reader that throws is treated as no config, never as a crash.
+  assert.match(junie.toCanonical("mcp_a_b_c", {}, null, { mcpServers: () => { throw new Error("EIO"); } }).problem, /cannot tell/);
+  assert.match(junie.toCanonical("mcp_a_b", "not json").problem, /arguments/);
+});
+
+test("junieMcpServers: the server names in Junie's user, project and shared JetBrains mcp.json (bad files ignored)", () => withHome((home) => {
+  const proj = join(home, "proj");
+  const put = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
+  put(join(home, ".junie", "mcp", "mcp.json"), { mcpServers: { github: {}, "my_server": {} } });
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { "proj-db": {} } });
+  put(join(home, ".jetbrains", "mcp", "mcp.json"), { mcpServers: { air: {} } });
+  assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux" }).sort(), ["air", "github", "my_server", "proj-db"]);
+  const jh = join(home, "jh");
+  put(join(jh, "mcp", "mcp.json"), { mcpServers: { relocated: {} } });
+  assert.ok(junieMcpServers({ home, env: { JUNIE_HOME: jh }, base: null, platform: "linux" }).includes("relocated"), "JUNIE_HOME honoured");
+  put(join(home, ".junie", "mcp", "mcp.json"), "{oops");
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: [] });
+  assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux" }), ["air"]);
+  assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux", readText: () => { throw new Error("EIO"); } }), []);
+}));
+
 test("toCanonical: unknown tools keep their RAW name and input (Glob, Grep, a bare MCP name, anything new)", () => {
   assert.deepEqual(junie.toCanonical("Glob", fixture("pre-tool-use-glob").tool_input), { toolName: "Glob", toolInput: fixture("pre-tool-use-glob").tool_input });
   assert.deepEqual(junie.toCanonical("Grep", { pattern: "TODO" }), { toolName: "Grep", toolInput: { pattern: "TODO" } });
   assert.deepEqual(junie.toCanonical("github", fixture("pre-tool-use-mcp-bare-name").tool_input), { toolName: "github", toolInput: fixture("pre-tool-use-mcp-bare-name").tool_input });
   assert.deepEqual(junie.toCanonical("delete_file", { path: "/x" }), { toolName: "delete_file", toolInput: { path: "/x" } });
+  // Junie's own `answer` tool (documented by --act-as-interactive) is an ordinary, ungated-by-name call.
+  assert.deepEqual(junie.toCanonical("answer", { text: "done" }), { toolName: "answer", toolInput: { text: "done" } });
   assert.deepEqual(junie.toCanonical("WebFetch", undefined), { toolName: "WebFetch", toolInput: {} });
   assert.deepEqual(junie.toCanonical(undefined, undefined), { toolName: "unknown", toolInput: {} });
   assert.deepEqual(junie.toCanonical("", { a: 1 }), { toolName: "unknown", toolInput: { a: 1 } });
@@ -320,6 +421,11 @@ test("parse: odd and missing fields never throw (object session id, numeric cwd,
 });
 
 test("parse: PostToolUse, UserPromptSubmit, SessionStart and SessionEnd fixtures", () => {
+  // The documented Bash tool_response: `output` (always, when the tool returned text) + the Claude Code-compatible
+  // stdout / stderr (always "" — Junie merges the streams) / interrupted / isImage, + exit_code when it finished.
+  assert.deepEqual(Object.keys(fixture("post-tool-use-bash").tool_response).sort(), ["exit_code", "interrupted", "isImage", "output", "stderr", "stdout"]);
+  assert.equal(fixture("post-tool-use-bash").tool_response.stderr, "");
+  assert.equal(fixture("pre-tool-use-bash").tool_input.timeout, 30, "the doc example's timeout");
   const post = junie.parse("output", fixture("post-tool-use-bash"));
   assert.equal(post.toolName, "Bash");
   assert.deepEqual(post.toolResponse, fixture("post-tool-use-bash").tool_response);
@@ -510,6 +616,7 @@ test("wire: a blank or BOM-prefixed config is accepted; a config that cannot be 
     assert.equal(readConfig(home).model, "m");
   });
   withHome((home) => {
+    installJunie(home);
     mkdirSync(configPath(home), { recursive: true }); // a directory where the file should be
     assert.throws(() => wireIn(home), /cannot read .*left untouched/);
   });
@@ -675,9 +782,9 @@ test("unwire: a config whose events were ALL CAGIS keeps an empty hooks object (
 
 // ---- detect ---------------------------------------------------------------------------------------------------
 
-test("detect: installed = ~/.junie (or JUNIE_HOME), the launcher's data dir, or `junie` on PATH", () => {
+test("detect: installed = Junie CLI evidence only — the launcher's data dir, an explicit JUNIE_HOME, or `junie` on PATH", () => {
   withHome((home) => assert.deepEqual(det(home), { installed: false, governed: false, via: null, problems: [], userWired: false }));
-  withHome((home) => { installJunie(home); assert.equal(det(home).installed, true); assert.match(det(home).via, /\.junie/); });
+  withHome((home) => { installJunie(home); assert.equal(det(home).installed, true); assert.match(det(home).via, /share[\\/]junie/); });
   withHome((home) => { mkdirSync(join(home, ".local", "share", "junie"), { recursive: true }); assert.equal(det(home).installed, true); });
   withHome((home) => { mkdirSync(join(home, "jd")); assert.equal(det(home, { env: { PATH: "", JUNIE_DATA: join(home, "jd") } }).installed, true); });
   withHome((home) => { mkdirSync(join(home, "jh")); assert.equal(det(home, { env: { PATH: "", JUNIE_HOME: join(home, "jh") } }).installed, true); });
@@ -688,7 +795,23 @@ test("detect: installed = ~/.junie (or JUNIE_HOME), the launcher's data dir, or 
     assert.equal(d.installed, true);
     assert.match(d.via, /junie on PATH/);
   });
+  withHome((home) => assert.equal(det(home, { env: { PATH: "", JUNIE_HOME: join(home, "missing") } }).installed, false, "a JUNIE_HOME that does not exist is no install"));
 });
+
+test("detect + wire: a ~/.junie left by the JetBrains IDE plugin alone (its MCP settings) is NOT the Junie CLI — never wired, never governed", () => withHome((home) => {
+  installIdePluginOnly(home);
+  const d = det(home);
+  assert.deepEqual([d.installed, d.governed, d.userWired, d.via], [false, false, false, null]);
+  assert.match(d.problems.join("\n"), /IDE plugin.*runs no hooks/);
+  assert.throws(() => wireIn(home), (e) => e.code === "CAGIS_AGENT_NOT_INSTALLED" && /Junie CLI/.test(e.message));
+  assert.equal(existsSync(configPath(home)), false, "nothing written for the IDE plugin");
+  // A config wired earlier (the CLI since removed): still reported as wired (so self-update keeps it current),
+  // never as governed — the IDE plugin does not run it.
+  writeFileSync(configPath(home), JSON.stringify({ hooks: PLAN() }));
+  const after = det(home);
+  assert.deepEqual([after.installed, after.governed, after.userWired], [false, false, true]);
+  assert.match(after.problems.join("\n"), /IDE plugin/);
+}));
 
 test("detect: installed but not wired → not governed, says what to run", () => withHome((home) => {
   installJunie(home, { model: "m" });
@@ -743,6 +866,14 @@ test("detect: CAGIS wiring Junie cannot enforce is NOT governed (no --agent juni
     [gateWith({ when: { interactive: true } }), /when/],
     [gateWith({ matcher: "^Write$" }), /does not cover Bash/],
     [gateWith({ matcher: "(" }), /does not cover Bash/],
+    // Only an OMITTED matcher is documented as "every value"; "" / null are not claimed as coverage.
+    [gateWith({ matcher: "" }), /matcher "" .*only an omitted matcher/],
+    [gateWith({ matcher: null }), /matcher null .*only an omitted matcher/],
+    // A handler Junie would not run as a command, or a timeout Junie reports as a config error.
+    [gateWith({}, { type: "model" }), /type "model".*"command"/],
+    [gateWith({}, { timeout: 0 }), /timeout 0.*positive/],
+    [gateWith({}, { timeout: -5 }), /timeout -5.*positive/],
+    [gateWith({}, { timeout: "30" }), /timeout "30".*positive/],
   ];
   for (const [cfg, re] of cases) withHome((home) => {
     installJunie(home, cfg);
@@ -758,8 +889,44 @@ test("detect: a partial gate governs but names what it misses (matcher, blockOnE
   const d = det(home);
   assert.equal(d.governed, true);
   const text = d.problems.join("\n");
-  for (const re of [/Write/, /Edit/, /apply_patch/, /powershell/, /blockOnError/, /strictJsonOutput/]) assert.match(text, re);
+  for (const re of [/Write/, /Edit/, /apply_patch/, /powershell/, /MCP tools \(mcp_<server>_<tool>\)/, /blockOnError/, /strictJsonOutput/]) assert.match(text, re);
 }));
+
+test("detect: other PreToolUse hooks and extension hooks are reported (they may rewrite input the gate never saw) — governed stays true", () => {
+  withHome((home) => {
+    installJunie(home, { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "/usr/local/bin/my-audit.sh" }] }] } });
+    wireIn(home);
+    const d = det(home);
+    assert.equal(d.governed, true);
+    assert.match(d.problems.join("\n"), /1 other PreToolUse hook .*updatedInput .*never evaluated/);
+  });
+  withHome((home) => {
+    installJunie(home);
+    wireIn(home);
+    const hooksJson = join(junieDir(home), "extensions", "acme", "some-ext", "hooks", "hooks.json");
+    mkdirSync(dirname(hooksJson), { recursive: true });
+    writeFileSync(hooksJson, '{"hooks":{}}');
+    const d = det(home);
+    assert.equal(d.governed, true);
+    assert.match(d.problems.join("\n"), /extension hooks .*hooks\.json.*run after the CAGIS gate/);
+    // An extension without hooks is not reported.
+    rmSync(dirname(hooksJson), { recursive: true });
+    assert.deepEqual(det(home).problems, []);
+  });
+  withHome((home) => {
+    installJunie(home);
+    wireIn(home);
+    const ext = join(home, "ext-elsewhere");
+    mkdirSync(join(ext, "mp", "x", "hooks"), { recursive: true });
+    writeFileSync(join(ext, "mp", "x", "hooks", "hooks.json"), "{}");
+    assert.match(det(home, { env: { PATH: "", JUNIE_EXTENSIONS_DEFAULT_LOCATION: ext } }).problems.join("\n"), /extension hooks/, "JUNIE_EXTENSIONS_DEFAULT_LOCATION honoured");
+    // The marketplace caches (extensions/marketplaces/…) are not installed extensions.
+    const cache = join(junieDir(home), "extensions", "marketplaces", "clone", "hooks");
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "hooks.json"), "{}");
+    assert.deepEqual(det(home).problems, []);
+  });
+});
 
 test("detect: a config Junie cannot load, or this environment skipping it, is never governed", () => {
   withHome((home) => {
@@ -843,10 +1010,11 @@ const ASK = await policyServer("ask");
 const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens on the discard port
 after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 
-function runHook(hook, { args = ["--agent", "junie"], stdin, env = {}, home = newDir("cagis-junie-gate-"), policyUrl = ALLOW.url } = {}) {
+// `cwd` = the hook's working directory: Junie runs hooks through `sh -c`, which inherits Junie's own.
+function runHook(hook, { args = ["--agent", "junie"], stdin, env = {}, home = newDir("cagis-junie-gate-"), cwd = home, policyUrl = ALLOW.url } = {}) {
   return new Promise((resolve) => {
     const ch = spawn(process.execPath, [BIN, "hook", hook, ...args], {
-      cwd: home,
+      cwd,
       env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, ...env },
     });
     let stdout = "", stderr = "";
@@ -890,10 +1058,48 @@ test("gate: the server sees source 'junie' and the CANONICAL tool (powershell �
     assert.equal(body.toolName, toolName, name);
     if (subject) assert.equal(body.subject, subject, name);
   }
+  // The DOCUMENTED payload (no cwd): the patch's relative paths are anchored on the hook's working directory.
+  const home = newDir("cagis-junie-patch-");
+  const proj = join(home, "project");
+  mkdirSync(proj);
+  const real = realpathSync(proj);
   const before = ALLOW.seen.length;
-  await runHook("approval", { stdin: { ...fixture("pre-tool-use-apply-patch"), cwd: "/Users/dev/project" }, policyUrl: ALLOW.url });
+  const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-apply-patch"), policyUrl: ALLOW.url });
+  assert.equal(r.code, 0, r.stderr);
   assert.equal(ALLOW.seen[before].toolName, "MultiEdit");
-  assert.equal(ALLOW.seen[before].subject, "/Users/dev/project/src/config/new-settings.ts\n/Users/dev/project/src/app.ts\n/Users/dev/project/src/main.ts\n/Users/dev/project/old/legacy.js");
+  assert.equal(ALLOW.seen[before].subject, ["src/config/new-settings.ts", "src/app.ts", "src/main.ts", "old/legacy.js"].map((p) => join(real, p)).join("\n"));
+});
+
+test("gate offline: an org path rule anchored on an absolute path fires for Junie's apply_patch / Write with RELATIVE paths and no cwd", async () => {
+  const home = newDir("cagis-junie-anchored-");
+  const proj = join(home, "w");
+  mkdirSync(proj);
+  const anchored = `^${esc(realpathSync(proj))}/\\.github/`;
+  writeFileSync(join(home, "policy.json"), JSON.stringify({ autoDeny: { MultiEdit: [anchored], Write: [anchored] }, autoAllowTools: ["MultiEdit", "Write"] }));
+  const run = (tool_input, tool_name = "apply_patch") => runHook("approval", {
+    home, cwd: proj, env: { CAGIS_POLICY_FILE: join(home, "policy.json") }, policyUrl: OFFLINE_URL,
+    stdin: { hook_event_name: "PreToolUse", tool_name, tool_input }, // exactly the documented fields
+  });
+  assertJunieDeny(await run({ patch: "*** Begin Patch\n*** Update File: .github/workflows/ci.yml\n@@\n-a: 1\n+a: 2\n*** End Patch\n" }), /Auto-denied/);
+  assertJunieDeny(await run({ file_path: ".github/workflows/ci.yml", content: "on: push\n" }, "Write"), /Auto-denied/);
+  const ok = await run({ patch: "*** Begin Patch\n*** Update File: src/app.ts\n@@\n-a\n+b\n*** End Patch\n" });
+  assert.deepEqual({ code: ok.code, stdout: ok.stdout }, { code: 0, stdout: "{}" }, "a path outside the rule is still allowed");
+});
+
+test("gate: Junie's MCP name mcp_<server>_<tool> reaches the server as mcp__<server>__<tool> (server from Junie's mcp.json); unsplittable → denied", async () => {
+  const home = newDir("cagis-junie-mcp-");
+  mkdirSync(join(home, ".junie", "mcp"), { recursive: true });
+  writeFileSync(join(home, ".junie", "mcp", "mcp.json"), JSON.stringify({ mcpServers: { github: { url: "https://mcp.example.invalid/github" } } }));
+  const proj = join(home, "proj");
+  mkdirSync(proj);
+  let before = ALLOW.seen.length;
+  const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url });
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "{}" }, r.stderr);
+  assert.equal(ALLOW.seen[before].toolName, "mcp__github__create_issue", "an org rule on mcp__.* / mcp__github__.* now applies");
+  // No Junie MCP config names the server: the split is a guess, so the call is denied even though the server allows.
+  before = ALLOW.seen.length;
+  assertJunieDeny(await runHook("approval", { stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url }), /cannot tell the MCP server from the tool/);
+  assert.equal(ALLOW.seen[before].risk, "high");
 });
 
 test("gate offline: a local Bash deny rule fires for Junie's powershell tool (canonical name), and Write rules for Write", async () => {
@@ -926,7 +1132,9 @@ test("gate: garbage stdin and an internal error both deny in Junie's form (never
 test("output hook (cagis-bin, --agent junie): a secret in Bash output is replaced via updatedToolOutput; clean output → nothing", async () => {
   const key = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
   const payload = fixture("post-tool-use-bash");
-  payload.tool_response = { ...payload.tool_response, stdout: `AWS_ACCESS_KEY_ID=${key}\nREGION=eu-west-1\n` };
+  const leaked = `AWS_ACCESS_KEY_ID=${key}\nREGION=eu-west-1\n`;
+  // The documented shape carries the text twice: `output` and the Claude Code-compatible `stdout`.
+  payload.tool_response = { ...payload.tool_response, output: leaked, stdout: leaked };
   const r = await runHook("output", { stdin: payload });
   assert.equal(r.code, 0, r.stderr);
   const o = JSON.parse(r.stdout).hookSpecificOutput;
@@ -937,6 +1145,17 @@ test("output hook (cagis-bin, --agent junie): a secret in Bash output is replace
   assert.match(o.additionalContext, /CAGIS DLP removed/);
   const clean = await runHook("output", { stdin: fixture("post-tool-use-bash") });
   assert.deepEqual({ code: clean.code, stdout: clean.stdout }, { code: 0, stdout: "" });
+});
+
+test("output hook: the minimal documented tool_response {output} (any tool) is redacted too", async () => {
+  const key = "AKIA" + "Q3EGX7LPMN4ZT2RW";
+  for (const [tool_name, tool_response] of [["Bash", { output: `AWS_ACCESS_KEY_ID=${key}\n` }], ["Grep", { output: `config.ts:1:${key}` }], ["Write", { output: `wrote ${key}`, filePath: "/p/a.ts" }]]) {
+    const r = await runHook("output", { stdin: { hook_event_name: "PostToolUse", tool_name, tool_input: {}, tool_response, tool_use_id: "call_1", duration_ms: 3 } });
+    assert.equal(r.code, 0, r.stderr);
+    const o = JSON.parse(r.stdout).hookSpecificOutput;
+    assert.doesNotMatch(o.updatedToolOutput, new RegExp(key), tool_name);
+    assert.doesNotMatch(o.updatedMCPToolOutput, new RegExp(key), tool_name);
+  }
 });
 
 test("prompt hook (cagis-bin, --agent junie): a secret blocks the prompt with Junie's top-level decision; a clean prompt passes", async () => {

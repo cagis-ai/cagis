@@ -4,6 +4,6 @@
   "tool_input": {
     "command": "git status --short && npm test",
     "run_in_background": false,
-    "timeout": 120000
+    "timeout": 30
   }
 }

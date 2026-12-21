@@ -2,14 +2,17 @@
 // environment variables — pages dated 2026-12-15) and the verified research (long-tail.verify.json); the facts and
 // their sources are listed in fixtures/agents/junie/README.md.
 //
-//   toCanonical  Bash / powershell → Bash {command}; Write / Edit / Read → the Claude names with their inputs
-//                normalised (relative paths resolved against the payload cwd; content under an unknown field name
-//                is kept as JSON so DLP still scans it); apply_patch → MultiEdit, one edit per file section of a
-//                `*** Begin Patch` body OR a unified diff (the format is undocumented — both are read, and every
-//                header either reading could take is a path: an extra path only tightens); mcp__<server>__<tool>
-//                passes through (JSON-string args parsed); anything else keeps its raw name and input. A call it
-//                cannot fully read (no command, no file path, no file header, unreadable MCP args or name) carries
-//                a `problem` — the gate then never auto-allows it.
+//   toCanonical  Bash / powershell → Bash {command} (unknown fields appended as JSON so DLP scans them); Write /
+//                Edit / Read → the Claude names with their inputs normalised (relative paths resolved against the
+//                payload cwd, else the hook's working directory — Junie's tool events carry no cwd; content under
+//                an unknown field name is kept as JSON so DLP still scans it); apply_patch → MultiEdit, one edit per
+//                file section of a `*** Begin Patch` body OR a unified diff (the format is undocumented — both are
+//                read, and every header either reading could take is a path: an extra path only tightens; fields
+//                next to the patch are scanned); Junie's MCP name mcp_<server>_<tool> → mcp__<server>__<tool>
+//                (server told apart via Junie's mcp.json files), mcp__<server>__<tool> passes through (JSON-string
+//                args parsed); anything else keeps its raw name and input. A call it cannot fully read (no
+//                command, no file path, no file header, a path-bearing field next to a patch, unreadable MCP args,
+//                an MCP name it cannot split) carries a `problem` — the gate then never auto-allows it.
 //   render       approval: Junie reads a TOP-LEVEL {decision, reason} and drops Claude's hookSpecificOutput, and exit 2
 //                blocks regardless of stdout → deny = exit 2 + reason on stderr + {"decision":"deny","reason"};
 //                allow = "{}" (no decision: Junie's own permission flow is left exactly as the user set it). prompt:
@@ -20,11 +23,13 @@
 //                blockOnError + strictJsonOutput so a crashed / timed-out / garbled gate blocks), PostToolUse
 //                (output), SessionEnd (session-end). Never PermissionRequest: exit 0 there AUTO-APPROVES.
 //   unwire       removes only CAGIS handlers (every event, every form CAGIS has written); the user's stay.
-//   detect       installed = the Junie home, the launcher's data dir, or `junie` on PATH; governed = a sync CAGIS gate
-//                with --agent junie covering Bash whose runtime still exists, in a config Junie will load.
+//   detect       installed = Junie CLI evidence (an existing JUNIE_HOME, the launcher's data dir, or `junie` on PATH —
+//                never a bare ~/.junie, which the IDE plugin creates too); governed = a sync "command" CAGIS gate
+//                with --agent junie covering Bash whose runtime still exists, in a config Junie will load. Other
+//                PreToolUse / extension hooks that could rewrite a checked call are reported.
 // Pure module: nothing runs at import time; imports only node built-ins and core helpers (never the registry).
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync, realpathSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32, posix, dirname } from "node:path";
 import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
@@ -62,9 +67,10 @@ function resolvePath(p, cwd) {
 
 // The fields of `input` not consumed, as JSON — content under a field name CAGIS does not know, or a known field
 // with a non-string value (an array of lines, an object), is scanned, never dropped. `used` = keys whose STRING
-// value was taken; `ignore` = keys that carry no content (flags).
-function restJson(input, used, ignore = []) {
-  const rest = Object.fromEntries(Object.entries(input).filter(([k]) => !used.includes(k) && !ignore.includes(k)));
+// value was taken; `flags` = { key: typeof } — a documented flag WITH its documented type carries no content.
+function restJson(input, used, flags = {}) {
+  const isFlag = (k, v) => hasOwn(flags, k) && typeof v === flags[k];
+  const rest = Object.fromEntries(Object.entries(input).filter(([k, v]) => !used.includes(k) && !isFlag(k, v)));
   return Object.keys(rest).length ? safeJson(rest) : "";
 }
 // The first of `keys` holding a string → { key, value }, else { key: null, value: null }.
@@ -79,13 +85,21 @@ function withPath(toolName, toolInput, rawPath) {
   return { toolName, toolInput };
 }
 
+// The documented Bash input is { command, run_in_background, timeout } (hooks doc, PreToolUse example). Any other
+// field (an env, a working dir, content) is appended to the command on its own line as JSON, so the rules and DLP
+// see it — never looser than the command alone (an anchored allow rule then no longer matches).
+const SHELL_FLAGS = { run_in_background: "boolean", timeout: "number" };
 function shellCall(input) {
   if (typeof input === "string") return { toolName: "Bash", toolInput: { command: input } };
   if (isPlainObject(input)) {
     const c = input.command;
-    const description = typeof input.description === "string" ? { description: input.description } : {};
-    if (typeof c === "string") return { toolName: "Bash", toolInput: { command: c, ...description } };
-    if (Array.isArray(c) && c.every((x) => typeof x === "string")) return { toolName: "Bash", toolInput: { command: c.join(" "), ...description } };
+    const cmd = typeof c === "string" ? c : Array.isArray(c) && c.every((x) => typeof x === "string") ? c.join(" ") : null;
+    if (cmd !== null) {
+      const hasDescription = typeof input.description === "string";
+      const rest = restJson(input, hasDescription ? ["command", "description"] : ["command"], SHELL_FLAGS);
+      const description = hasDescription ? { description: input.description } : {};
+      return { toolName: "Bash", toolInput: { command: rest ? `${cmd}\n${rest}` : cmd, ...description } };
+    }
   }
   // No readable command: keep every byte visible to the rules and DLP, and say so.
   return { toolName: "Bash", toolInput: { command: rawText(input) }, problem: "the shell call carries no command string" };
@@ -99,7 +113,7 @@ function writeCall(input, cwd) {
   return withPath("Write", { file_path: resolvePath(p.value ?? "", cwd), content }, p.value);
 }
 
-const EDIT_FLAGS = ["replace_all", "replaceAll"];
+const EDIT_FLAGS = { replace_all: "boolean", replaceAll: "boolean" };
 function editCall(input, cwd) {
   if (!isPlainObject(input)) return { toolName: "Edit", toolInput: { file_path: "", old_string: "", new_string: rawText(input) }, problem: "the Edit call names no file path" };
   const p = pick(input, PATH_KEYS);
@@ -225,18 +239,29 @@ function parseUnified(lines) {
   return out;
 }
 
-function patchText(input) {
-  if (typeof input === "string") return input;
-  if (isPlainObject(input)) for (const k of ["patch", "input", "command"]) if (typeof input[k] === "string") return input[k];
-  return rawText(input);
+// The patch text and everything around it. Junie documents only "the raw `patch` input"; `input` / `command` are
+// read too (other agents' names). Every OTHER field is returned as JSON to be scanned (never dropped), and two
+// kinds of sibling are flagged — the gate then never auto-allows the call: a second patch body (which one does
+// Junie apply?) and a field that can change what the patch's relative paths mean (a working dir, a target path).
+const PATCH_KEYS = ["patch", "input", "command"];
+const PATH_FIELD = /^(?:work_?dir|cwd|dir|directory|root|base_?(?:dir|path)?|paths?|file_?paths?|files?|target(?:_?(?:dir|path))?)$/i;
+function patchInput(input) {
+  if (typeof input === "string") return { text: input, rest: "", problems: [] };
+  const bodies = isPlainObject(input) ? PATCH_KEYS.filter((k) => typeof input[k] === "string") : [];
+  if (!bodies.length) return { text: rawText(input), rest: "", problems: [] };
+  const problems = [];
+  if (bodies.length > 1) problems.push(`more than one patch body (${bodies.join(", ")}) — CAGIS cannot tell which one Junie applies`);
+  const pathKey = Object.keys(input).find((k) => k !== bodies[0] && PATH_FIELD.test(k));
+  if (pathKey !== undefined) problems.push(`a ${JSON.stringify(pathKey)} field next to the patch can change what its paths mean`);
+  return { text: input[bodies[0]], rest: restJson(input, [bodies[0]]), problems };
 }
 
 function applyPatchCall(input, cwd) {
-  const text = patchText(input);
+  const { text, rest, problems: inputProblems } = patchInput(input);
   const lines = text.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
   const v4a = parseV4A(lines);
   const uni = parseUnified(lines);
-  const problems = [...v4a.problems, ...uni.problems];
+  const problems = [...inputProblems, ...v4a.problems, ...uni.problems];
   const raw = [...v4a.paths, ...uni.paths];
   if (!raw.length && trimAll(text)) problems.push("no file header (*** Add/Update/Delete File: <path>, or a ---/+++ diff header) in the patch text");
   const paths = [...new Set(raw.filter((p) => trimAll(p)).map((p) => resolvePath(p, cwd)))];
@@ -246,28 +271,54 @@ function applyPatchCall(input, cwd) {
   const leftover = lines.filter((l, i) => !v4a.covered.has(i) && !uni.covered.has(i) && trimAll(l)).join("\n");
   if (!edits.length) edits.push({ old_string: "", new_string: text });
   else if (leftover) edits.push({ old_string: "", new_string: leftover });
+  if (rest) edits.push({ old_string: "", new_string: rest }); // the fields next to the patch body
   const out = { toolName: "MultiEdit", toolInput: { file_path: paths.join("\n"), edits } };
   return problems.length ? { ...out, problem: `could not fully read this apply_patch: ${problems[0]}` } : out;
 }
 
 // -- MCP ----------------------------------------------------------------------------------------------
+// Junie names an MCP tool `mcp_<server>_<tool>` (the --allowed-tools form, CLI parameters page); CAGIS rules are
+// keyed on `mcp__<server>__<tool>`. Single underscores do not say where the server ends, so the split uses the
+// MCP servers configured for Junie; a name that splits only one way needs none. Anything else is flagged (the
+// gate then never auto-allows it) — with the best-guess canonical name, so an `mcp__.*` rule still applies.
+// Claude's own `mcp__<server>__<tool>` form passes through, in case Junie reports that one.
 const MCP_NAME = /^mcp__(.+?)__(.+)$/;
-function mcpCall(name, input) {
-  const problems = [];
-  if (!MCP_NAME.test(name)) problems.push("ambiguous MCP tool name (expected mcp__<server>__<tool>)");
+function mcpCall(name, input, problems = []) {
+  const out = [...problems];
   let args;
   if (input === undefined || input === null) args = {};
   else if (isPlainObject(input)) args = input;
   else {
     const v = typeof input === "string" ? parseJsonSafe(input, undefined) : undefined;
     if (isPlainObject(v)) args = v;
-    else { args = { input }; problems.push("the MCP arguments are not a JSON object"); }
+    else { args = { input }; out.push("the MCP arguments are not a JSON object"); }
   }
-  return problems.length ? { toolName: name, toolInput: args, problem: problems[0] } : { toolName: name, toolInput: args };
+  return out.length ? { toolName: name, toolInput: args, problem: out[0] } : { toolName: name, toolInput: args };
 }
 
-// `cwd` (optional, absolute) anchors relative file paths, so path rules see /repo/.env, not .env.
-function toCanonical(rawName, rawInput, cwd = null) {
+// `servers` = a list of configured server names, or a function returning one (read lazily — only for an MCP call).
+function serverNames(servers) {
+  let list;
+  try { list = typeof servers === "function" ? servers() : servers; } catch { list = null; }
+  return Array.isArray(list) ? [...new Set(list.filter((s) => typeof s === "string" && s))] : [];
+}
+
+function junieMcpCall(name, input, servers) {
+  const rest = name.slice("mcp_".length);
+  const known = serverNames(servers).filter((s) => rest.startsWith(s + "_") && rest.length > s.length + 1).sort((a, b) => b.length - a.length);
+  const canon = (server) => `mcp__${server}__${rest.slice(server.length + 1)}`;
+  if (known.length === 1) return mcpCall(canon(known[0]), input);
+  if (known.length > 1) return mcpCall(canon(known[0]), input, [`ambiguous MCP tool name ${name} (it fits the configured MCP servers ${known.map((s) => JSON.stringify(s)).join(" and ")})`]);
+  const i = rest.indexOf("_");
+  if (i <= 0 || i === rest.length - 1) return mcpCall(name, input, [`ambiguous MCP tool name ${JSON.stringify(name)} (expected mcp_<server>_<tool>)`]);
+  const server = rest.slice(0, i);
+  if (!rest.slice(i + 1).includes("_")) return mcpCall(canon(server), input);
+  return mcpCall(canon(server), input, [`cannot tell the MCP server from the tool in ${name} (no MCP server configured for Junie fits it, and it splits more than one way)`]);
+}
+
+// `cwd` (optional, absolute) anchors relative file paths, so path rules see /repo/.env, not .env. `mcpServers`
+// (optional: a list or a function returning one) = the MCP server names configured for Junie.
+function toCanonical(rawName, rawInput, cwd = null, opts = {}) {
   const name = typeof rawName === "string" && rawName ? rawName : rawName === undefined || rawName === null || rawName === "" ? "unknown" : String(rawName);
   const lower = name.toLowerCase();
   if (SHELL_TOOLS.has(lower)) return shellCall(rawInput);
@@ -275,21 +326,47 @@ function toCanonical(rawName, rawInput, cwd = null) {
   if (lower === "edit") return editCall(rawInput, cwd);
   if (lower === "read") return readCall(rawInput, cwd);
   if (lower === "apply_patch") return applyPatchCall(rawInput, cwd);
-  if (name.startsWith("mcp__")) return mcpCall(name, rawInput);
+  if (name.startsWith("mcp__")) return mcpCall(name, rawInput, MCP_NAME.test(name) ? [] : ["ambiguous MCP tool name (expected mcp__<server>__<tool>)"]);
+  if (name.startsWith("mcp_")) return junieMcpCall(name, rawInput, isPlainObject(opts) ? opts.mcpServers : null);
   return { toolName: name, toolInput: rawInput ?? {} };
+}
+
+// The MCP server names Junie is configured with: the `mcpServers` keys of <Junie home>/mcp/mcp.json, the
+// JetBrains-shared ~/.jetbrains/mcp/mcp.json and, given the project dir `base`, <base>/.junie/mcp/mcp.json.
+// Best-effort: an unreadable or invalid file contributes nothing (a name that then splits more than one way is
+// flagged, never guessed silently).
+export function junieMcpServers({ home = homedir(), env = process.env, platform = process.platform, base = null, readText = readTextSafe } = {}) {
+  const p = pathApi(platform);
+  const files = [p.join(juniePaths({ home, env, platform }).dir, "mcp", "mcp.json"), p.join(home, ".jetbrains", "mcp", "mcp.json")];
+  if (typeof base === "string" && p.isAbsolute(base)) files.push(p.join(base, ".junie", "mcp", "mcp.json"));
+  const names = [];
+  for (const f of files) {
+    let text = null;
+    try { text = readText(f); } catch { /* deliberate: an unreadable file names no server */ }
+    const obj = typeof text === "string" ? parseJsonSafe(text.replace(/^\uFEFF/, ""), null) : null;
+    if (isPlainObject(obj) && isPlainObject(obj.mcpServers)) names.push(...Object.keys(obj.mcpServers));
+  }
+  return [...new Set(names)];
 }
 
 // ---- parse -----------------------------------------------------------------------------------------
 
-// Junie documents session_id / cwd / project_path only on SessionStart, UserPromptSubmit and ModelResolve (tool
-// events "may" carry more). Without a session id the core keys the session on the cwd, else the hook's own
-// working directory — the same key on every event of a run, SessionEnd included.
+// Junie documents session_id / cwd / project_path only on SessionStart, UserPromptSubmit and ModelResolve — its
+// tool events carry none. Without a session id the core keys the session on the cwd, else the hook's own working
+// directory — the same key on every event of a run, SessionEnd included.
 const cwdOf = (p) => [p.cwd, p.project_path].find((v) => typeof v === "string" && v.trim()) ?? null;
+const ownCwd = () => { try { return process.cwd(); } catch { return null; } }; // throws if the dir was deleted
 
 function parse(hook, payload) {
   const p = isPlainObject(payload) ? payload : {};
   const cwd = cwdOf(p);
-  const ev = claudeShapedEvent(ID, hook, { ...p, cwd: cwd ?? undefined }, (n, i) => toCanonical(n, i, cwd));
+  // Relative paths are anchored on the payload cwd when Junie sends one, else on the hook's working directory:
+  // Junie runs hooks through `sh -c`, which inherits Junie's own (ASSUMED to be the dir it was started in — the
+  // dir its relative paths are relative to; see the fixtures README). An anchored path rule then still fires.
+  const base = cwd ?? ownCwd();
+  let servers = null;
+  const mcpServers = () => (servers ??= junieMcpServers({ base }));
+  const ev = claudeShapedEvent(ID, hook, { ...p, cwd: cwd ?? undefined }, (n, i) => toCanonical(n, i, base, { mcpServers }));
   return { ...ev, raw: payload };
 }
 
@@ -330,19 +407,26 @@ export function juniePaths({ home = homedir(), env = process.env, platform = pro
   return { dir, config: p.join(dir, "config.json") };
 }
 
-// Installed = the Junie home (or its config), the managed launcher's data dir (JUNIE_DATA, default
-// ~/.local/share/junie), or `junie` on PATH.
+// The managed launcher's data dir (installed versions + update archives): JUNIE_DATA, default ~/.local/share/junie.
+function launcherDataDir({ home, env, platform }) {
+  const pa = pathApi(platform);
+  const override = str(env?.JUNIE_DATA).trim();
+  return override ? pa.resolve(override) : pa.join(home, ".local", "share", "junie");
+}
+
+// Installed = Junie CLI evidence only: an explicit JUNIE_HOME that exists ("Home directory for Junie CLI"), the
+// launcher's data dir, or `junie` on PATH. A bare ~/.junie is NOT: the JetBrains Junie IDE plugin creates it too
+// (Tools | Junie | MCP Settings saves ~/.junie/mcp/mcp.json) and runs no hooks — `ideOnly` then says so.
 function junieInstalled({ home, env, platform, exists }) {
   const has = (p) => { try { return Boolean(exists(p)); } catch { return false; } };
-  const paths = juniePaths({ home, env, platform });
-  if (has(paths.config)) return { installed: true, via: paths.config };
-  if (has(paths.dir)) return { installed: true, via: paths.dir };
   const pa = pathApi(platform);
-  const dataOverride = str(env?.JUNIE_DATA).trim();
-  const data = dataOverride ? pa.resolve(dataOverride) : pa.join(home, ".local", "share", "junie");
+  const override = str(env?.JUNIE_HOME).trim();
+  if (override && has(pa.resolve(override))) return { installed: true, via: pa.resolve(override) };
+  const data = launcherDataDir({ home, env, platform });
   if (has(data)) return { installed: true, via: data };
   const onPath = detectPresence({ home, exists, env: env || {}, platform }, { bins: ["junie"] });
-  return onPath.installed ? onPath : { installed: false, via: null };
+  if (onPath.installed) return onPath;
+  return { installed: false, via: null, ideOnly: has(juniePaths({ home, env, platform }).dir) };
 }
 
 const defaultLocationsOff = (env) => /^(?:false|0|no|off)$/i.test(str(env?.JUNIE_CONFIG_DEFAULT_LOCATIONS).trim());
@@ -448,8 +532,12 @@ export function mergeJunieHooks(obj, plan) {
 
 // ---- filesystem ------------------------------------------------------------------------------------
 
-function notInstalled(paths) {
-  const e = new Error(`${LABEL} was not found (no \`junie\` on PATH, no ${paths.dir}) — skipped. Install the Junie CLI, then re-run ${REWIRE}.`);
+const IDE_ONLY = (dir) => `only ${dir} was found, which the JetBrains Junie IDE plugin also creates (its MCP settings) — the IDE plugin runs no hooks, so it is not governed`;
+
+function notInstalled({ home, env, platform }, ideOnly) {
+  const paths = juniePaths({ home, env, platform });
+  const why = ideOnly ? `; ${IDE_ONLY(paths.dir)}` : "";
+  const e = new Error(`${LABEL} CLI was not found (no \`junie\` on PATH, no launcher data dir ${launcherDataDir({ home, env, platform })}, no JUNIE_HOME)${why} — skipped. Install the Junie CLI, then re-run ${REWIRE}.`);
   e.code = "CAGIS_AGENT_NOT_INSTALLED";
   return e;
 }
@@ -510,7 +598,7 @@ function wirePlan({ command }) {
   return { files: [{ path: "~/.junie/config.json", kind: "json" }], hooks: junieHookPlan(command) };
 }
 
-const WIRE_SUMMARY = "gate (deny-only, fails closed): every tool call — shell, Write/Edit/apply_patch, MCP · prompt DLP (TUI prompts) · tool-output DLP";
+const WIRE_SUMMARY = "gate (deny-only, fails closed): every tool call — shell, Write/Edit/apply_patch, MCP · prompt DLP (TUI prompts) · tool-output DLP (successful calls)";
 
 // Wire CAGIS into the Junie user config. Throws (writing nothing) when Junie is not installed (code
 // CAGIS_AGENT_NOT_INSTALLED — its config dir is never created), or when the existing config cannot be read, is
@@ -519,7 +607,8 @@ const WIRE_SUMMARY = "gate (deny-only, fails closed): every tool call — shell,
 // runs, else the package manager's stable PATH link, else the running node (stableNodePath).
 function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, platform = process.platform, nodePath = process.execPath, exists = existsSync } = {}) {
   const paths = juniePaths({ home, env, platform });
-  if (!junieInstalled({ home, env, platform, exists }).installed) throw notInstalled(paths);
+  const inst = junieInstalled({ home, env, platform, exists });
+  if (!inst.installed) throw notInstalled({ home, env, platform }, inst.ideOnly);
   const raw = readExisting(paths.config);
   let before = {};
   if (raw !== null && raw.trim() !== "") {
@@ -583,15 +672,19 @@ function unwire({ home = homedir(), env = process.env, platform = process.platfo
 
 const APPROVAL_CMD = /\bhook\s+approval\b|claude-approval-hook-v2\.mjs/;
 const AGENT_ARG = /--agent[\s=]+["']?junie\b/;
-const ALSO_COVERED = ["powershell", "Write", "Edit", "apply_patch"];
+// Tools the gate must also reach, as [a sample tool name, how to name it in a problem].
+const ALSO_COVERED = [["powershell", "powershell"], ["Write", "Write"], ["Edit", "Edit"], ["apply_patch", "apply_patch"], ["mcp_server_tool", "MCP tools (mcp_<server>_<tool>)"]];
 
-// Does a Junie matcher select this tool? Absent/empty = every tool. Junie documents a regex but not whether it is
-// anchored, so a FULL match is required here: detect never claims coverage Junie might not give.
+// Does a Junie matcher select this tool? Only an OMITTED matcher is documented as "every value"; "" / null are
+// not (a full-match "" selects nothing). Junie documents a regex but not whether it is anchored, so a FULL match
+// is required here: detect never claims coverage Junie might not give.
 function covers(matcher, name) {
-  if (matcher === undefined || matcher === null || matcher === "") return true;
+  if (matcher === undefined) return true;
+  if (typeof matcher !== "string" || matcher === "") return false;
   try { return new RegExp(`^(?:${matcher})$`).test(name); } catch { return false; }
 }
 const restricted = (entry) => entry.when !== undefined && !(isPlainObject(entry.when) && Object.keys(entry.when).length === 0);
+const positiveTimeout = (t) => t === undefined || (typeof t === "number" && Number.isFinite(t) && t > 0);
 
 // Why a wired gate's command cannot start (a node upgrade removed the wired node, ~/.cagis/cli was deleted, the
 // cagis binary moved), else null. Only absolute paths are checked: a PATH-relative word is resolved at run time.
@@ -609,30 +702,67 @@ function missingRuntime(command, platform, exists) {
 // Why one CAGIS gate handler cannot govern Junie, or null when it can.
 function unusable({ entry, handler }) {
   if (!AGENT_ARG.test(handler.command)) return `the CAGIS gate is wired without --agent junie — it answers in Claude Code's format, which Junie ignores (the tool runs); re-run ${REWIRE}`;
+  if (handler.type !== "command") return `the CAGIS gate has type ${JSON.stringify(handler.type)} — Junie runs a PreToolUse hook command only with type "command"; re-run ${REWIRE}`;
+  if (!positiveTimeout(handler.timeout)) return `the CAGIS gate's timeout ${JSON.stringify(handler.timeout) ?? String(handler.timeout)} is not a positive number of seconds — Junie reports it as a hook config error; re-run ${REWIRE}`;
   if (handler.async === true) return `the CAGIS gate is async — Junie cannot block with it; re-run ${REWIRE}`;
   if (restricted(entry)) return `the CAGIS gate entry is restricted by \`when\` conditions — it does not run for every call; re-run ${REWIRE}`;
+  if (entry.matcher === "" || entry.matcher === null) return `the CAGIS gate's matcher ${JSON.stringify(entry.matcher)} is not documented to select every tool (only an omitted matcher is); re-run ${REWIRE}`;
   if (!covers(entry.matcher, "Bash")) return `the CAGIS gate does not cover Bash (matcher ${JSON.stringify(entry.matcher)}); re-run ${REWIRE}`;
   return null;
 }
 
-function detectIn({ home, readText, exists, env, platform }) {
-  const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
-  const inst = junieInstalled({ home, env, platform, exists });
-  if (!inst.installed) return { installed: false, governed: false, via: null, problems: [], userWired: false };
-  const paths = juniePaths({ home, env, platform });
-  const notGoverned = (problems, userWired = false) => ({ installed: true, governed: false, via: inst.via, problems, userWired });
-  const text = read(paths.config);
-  let cfg = {};
-  if (text.trim()) {
-    try { cfg = JSON.parse(text.replace(/^\uFEFF/, "")); } catch {
-      return notGoverned([`${paths.config} is not valid JSON — Junie cannot load the CAGIS hooks from it; fix it, then re-run ${REWIRE}`]);
+const listDirSafe = (dir) => { try { return readdirSync(dir); } catch { return []; } };
+
+// The hooks/hooks.json of every installed extension: <extensions dir>/<marketplace>/<extension>/hooks/hooks.json
+// (extensions dir = JUNIE_EXTENSIONS_DEFAULT_LOCATION, else <Junie home>/extensions; `marketplaces/` holds
+// marketplace caches, not installed extensions). Best-effort and bounded to that layout.
+function extensionHookFiles({ home, env, platform, exists, listDir }) {
+  const pa = pathApi(platform);
+  const override = str(env?.JUNIE_EXTENSIONS_DEFAULT_LOCATION).trim();
+  const root = override ? pa.resolve(override) : pa.join(juniePaths({ home, env, platform }).dir, "extensions");
+  const has = (p) => { try { return exists(p) === true; } catch { return false; } };
+  const found = [];
+  for (const mp of listDir(root)) {
+    if (mp === "marketplaces") continue;
+    for (const ext of listDir(pa.join(root, mp))) {
+      const f = pa.join(root, mp, ext, "hooks", "hooks.json");
+      if (has(f)) found.push(f);
     }
   }
-  const events = isPlainObject(cfg) && isPlainObject(cfg.hooks) ? cfg.hooks : {};
+  return found;
+}
+
+// Other hooks that run with the gate and could rewrite the call after it was checked (informational: governed is
+// unchanged). Junie runs config hooks in list order, then extension hooks; it does not document how several
+// PreToolUse results (decisions, updatedInput) combine.
+function otherHookProblems(events, ctx, configPath) {
+  const out = [];
+  const others = (Array.isArray(events.PreToolUse) ? events.PreToolUse : []).flatMap((e) => e.hooks).filter((h) => !isCagisHandler(h)).length;
+  if (others) out.push(`${others} other PreToolUse hook${others > 1 ? "s" : ""} in ${configPath} run${others > 1 ? "" : "s"} alongside the CAGIS gate — one that returns updatedInput can change the call in a way the gate never evaluated (how Junie combines several PreToolUse results is undocumented)`);
+  const ext = extensionHookFiles(ctx);
+  if (ext.length) out.push(`Junie extension hooks (${ext.join(", ")}) run after the CAGIS gate — one that returns updatedInput can change the call in a way the gate never evaluated; review them with /extensions`);
+  return out;
+}
+
+function detectIn({ home, readText, exists, env, platform, listDir }) {
+  const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
+  const inst = junieInstalled({ home, env, platform, exists });
+  const paths = juniePaths({ home, env, platform });
+  const text = read(paths.config);
+  let cfg = {};
+  let invalid = false;
+  if (text.trim()) {
+    try { cfg = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { invalid = true; }
+  }
+  const events = !invalid && isPlainObject(cfg) && isPlainObject(cfg.hooks) ? cfg.hooks : {};
   const holdsCagis = (entries) => Array.isArray(entries) && entries.some((e) => isPlainObject(e) && Array.isArray(e.hooks) && e.hooks.some(isCagisHandler));
   const userWired = Object.values(events).some(holdsCagis);
+  // No Junie CLI: nothing runs these hooks (the IDE plugin does not), so never governed — even when wired.
+  if (!inst.installed) return { installed: false, governed: false, via: null, problems: inst.ideOnly ? [`${IDE_ONLY(paths.dir)}; install the Junie CLI (\`junie\`), then run ${REWIRE}`] : [], userWired };
+  const notGoverned = (problems) => ({ installed: true, governed: false, via: inst.via, problems, userWired });
+  if (invalid) return notGoverned([`${paths.config} is not valid JSON — Junie cannot load the CAGIS hooks from it; fix it, then re-run ${REWIRE}`]);
   const shape = configProblems(cfg);
-  if (shape.length) return notGoverned([`${paths.config} is not a config Junie can read hooks from (${shape[0]}); fix it, then re-run ${REWIRE}`], userWired);
+  if (shape.length) return notGoverned([`${paths.config} is not a config Junie can read hooks from (${shape[0]}); fix it, then re-run ${REWIRE}`]);
 
   const problems = [];
   const gates = [];
@@ -647,9 +777,10 @@ function detectIn({ home, readText, exists, env, platform }) {
     const gone = missingRuntime(gate.handler.command, platform, exists);
     if (gone) problems.push(`${paths.config}: wired, but ${gone} — Junie cannot start the CAGIS gate (with blockOnError every tool call is then blocked); re-run ${REWIRE}`);
     governed = !gone;
-    for (const name of ALSO_COVERED) if (!covers(gate.entry.matcher, name)) problems.push(`the CAGIS gate's matcher ${JSON.stringify(gate.entry.matcher)} does not cover ${name} — re-run ${REWIRE}`);
+    for (const [name, label] of ALSO_COVERED) if (!covers(gate.entry.matcher, name)) problems.push(`the CAGIS gate's matcher ${JSON.stringify(gate.entry.matcher)} does not cover ${label} — re-run ${REWIRE}`);
     if (gate.handler.blockOnError !== true) problems.push(`the CAGIS gate lacks blockOnError: true — a crashed or timed-out gate lets the tool run; re-run ${REWIRE}`);
     if (gate.handler.strictJsonOutput !== true) problems.push(`the CAGIS gate lacks strictJsonOutput: true — garbled gate output is read as context and the tool runs; re-run ${REWIRE}`);
+    problems.push(...otherHookProblems(events, { home, env, platform, exists, listDir }, paths.config));
   }
   if (holdsCagis(events.PermissionRequest)) problems.push(`a CAGIS handler is wired on PermissionRequest, where exit 0 auto-approves Junie's permission prompts — re-run ${REWIRE} to remove it`);
   if (defaultLocationsOff(env)) {
@@ -660,8 +791,8 @@ function detectIn({ home, readText, exists, env, platform }) {
 }
 
 // Never throws: anything unexpected (a hostile env or filesystem) reads as "not governed".
-function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, env = process.env, platform = process.platform } = {}) {
-  try { return detectIn({ home, readText, exists, env, platform }); } catch (e) {
+function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, env = process.env, platform = process.platform, listDir = listDirSafe } = {}) {
+  try { return detectIn({ home, readText, exists, env, platform, listDir }); } catch (e) {
     return { installed: false, governed: false, via: null, problems: [`could not inspect ${LABEL}'s configuration (${e?.message || e})`], userWired: false };
   }
 }
@@ -685,7 +816,7 @@ export default Object.freeze({
   unwire,
   detect,
   docs: Object.freeze({
-    coverage: "PreToolUse gate on every tool call of the Junie CLI (shell — Bash / powershell —, Write / Edit / apply_patch edits, MCP and any other tool), deny-only (ask is enforced as deny) and fail-closed on a crashed or timed-out gate (blockOnError); prompt DLP on interactive prompts (UserPromptSubmit); tool-output DLP (PostToolUse updatedToolOutput).",
+    coverage: "PreToolUse gate on every tool call of the Junie CLI (shell — Bash / powershell —, Write / Edit / apply_patch edits, MCP and any other tool), deny-only (ask is enforced as deny) and fail-closed on a crashed or timed-out gate (blockOnError); prompt DLP on interactive prompts (UserPromptSubmit); tool-output DLP on successful tool calls (PostToolUse updatedToolOutput).",
     limits: Object.freeze([
       "ask is enforced as deny: whether Junie's ask prompts in batch (-p) or brave runs is undocumented, so CAGIS never relies on it",
       "detokenized input is never re-injected (no updatedInput): a tool that receives a CGS_ token runs with the token",
@@ -693,8 +824,11 @@ export default Object.freeze({
       "only the Junie CLI (TUI, -p, ACP) runs hooks; the JetBrains Junie IDE plugin is not governed",
       "under ACP only SessionStart, PreToolUse and SessionEnd fire (no prompt or output DLP); UserPromptSubmit fires only in the interactive TUI",
       "PermissionRequest is never wired (exit 0 there auto-approves Junie's prompt); a CAGIS handler found on it is removed on the next install",
-      "MCP tool names on tool events are undocumented: org rules written for mcp__<server>__<tool> match only if Junie reports that form; any other name is gated under its raw name with the whole input scanned",
-      "the Edit / Read / powershell input fields and the apply_patch body format are undocumented: a call CAGIS cannot fully read (no command, no file path, no file header) is denied",
+      "MCP calls are recognised by Junie's documented MCP name mcp_<server>_<tool> (the --allowed-tools form; the PreToolUse tool_name format itself is undocumented) and gated as mcp__<server>__<tool>: the server is told apart from the tool by the servers in Junie's mcp.json files (user, project, ~/.jetbrains), and a name that splits more than one way with no configured server deciding it (e.g. an ACP client's server) is denied; server-specific org rules rely on that split. An MCP call Junie reported under a bare name (no mcp_ prefix) would be gated under that raw name, so org rules on mcp__* would not apply to it",
+      "the Edit / Read / powershell input fields and the apply_patch body format are undocumented: a call CAGIS cannot fully read (no command, no file path, no file header, two patch bodies, or a working-dir / path field next to the patch) is denied; any other unknown field is scanned",
+      "tool events carry no cwd: relative file paths are anchored on the hook's working directory — the directory Junie runs in, which its `sh -c` hook launch inherits (assumed, not documented) — so absolute path rules apply to them",
+      "another PreToolUse hook — a user hook in ~/.junie/config.json (run in list order alongside the CAGIS gate) or an installed extension's hooks/hooks.json (run after every config hook) — can return updatedInput that the CAGIS gate never evaluated: how Junie combines several PreToolUse decisions and updatedInputs is undocumented (`cagis agents` lists such hooks)",
+      "PostToolUse fires only after a successful tool call: output DLP never sees the output of a failed call (a shell command that ran and exited non-zero still counts as successful)",
       "tool events carry no documented session id: the chain trail and token vault are keyed on the working directory, so concurrent Junie sessions in one project share them",
       "the prompt and output hooks are best-effort: a crash or timeout there leaves the prompt or tool output unchanged",
     ]),
