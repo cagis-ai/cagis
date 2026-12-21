@@ -66,11 +66,17 @@ test.describe("audit agent attribution", () => {
   });
 
   test("choosing an agent sends source=<id> and resets to page 1; clearing drops the param", async ({ page }) => {
+    // The page's own timers (the search box debounces with setTimeout) fire only when this test advances
+    // the clock, so nothing the page schedules can race the clicks below.
+    const t0 = new Date("2026-12-01T12:00:00Z");
+    await page.clock.install({ time: t0 });
+    await page.clock.pauseAt(t0);
     await signIn(page);
     const lists: URL[] = [];
     page.on("request", (r) => { if (isList(r)) lists.push(new URL(r.url())); });
     await page.goto("/dashboard/audit");
     await expect(tableRow(page, "Bash")).toBeVisible();
+    await expect(page.getByText("Page 1 / 3")).toBeVisible();
     expect(lists.every((u) => !u.searchParams.has("source"))).toBe(true);
 
     // The dropdown offers every agent id by label, plus "All agents".
@@ -78,10 +84,22 @@ test.describe("audit agent attribution", () => {
     await expect(agent.locator("option")).toHaveCount(16);
     await expect(agent.locator("option", { hasText: "Windsurf (Cascade)" })).toHaveCount(1);
 
-    // Go to page 2, then filter: the filtered request must start again from page 1.
-    await page.getByRole("button", { name: /Next/ }).click();
-    await expect.poll(() => lists.at(-1)?.searchParams.get("page")).toBe("2");
+    // Go to page 2. Exact name: a bare /Next/ also matches the Next.js dev-tools button of `npm run dev`.
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(page.getByText("Page 2 / 3")).toBeVisible();
+    expect(lists.at(-1)?.searchParams.get("page")).toBe("2");
 
+    // Fire every timer the page has pending. Nothing was typed in the search box, so nothing may move the
+    // user off the page they chose (an empty search must not "commit" and reset the page).
+    const reset = page
+      .waitForRequest((r) => isList(r) && new URL(r.url()).searchParams.get("page") !== "2", { timeout: 1_500 })
+      .then((r) => r.url(), () => null);
+    await page.clock.runFor(2_000);
+    expect(await reset, "a request left page 2 without any user action").toBeNull();
+    await expect(page.getByText("Page 2 / 3")).toBeVisible();
+
+    // Filter: no page timer is pending, so page=1 in the filtered request can only come from the Agent
+    // select itself.
     const filtered = page.waitForRequest((r) => isList(r) && new URL(r.url()).searchParams.get("source") === "cursor");
     await agent.selectOption("cursor");
     const sent = new URL((await filtered).url());
@@ -105,6 +123,25 @@ test.describe("audit agent attribution", () => {
     await cleared;
     await expect(agent).toHaveValue("");
     await expect(tableRow(page, "Write")).toBeVisible();
+  });
+
+  test("a typed search commits once after the debounce and starts again from page 1", async ({ page }) => {
+    // The search box only schedules a commit when its text differs from the committed query, so the
+    // page reset belongs to a real search, never to page load.
+    const t0 = new Date("2026-12-01T12:00:00Z");
+    await page.clock.install({ time: t0 });
+    await page.clock.pauseAt(t0);
+    await signIn(page);
+    await page.goto("/dashboard/audit");
+    await expect(tableRow(page, "Bash")).toBeVisible();
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(page.getByText("Page 2 / 3")).toBeVisible();
+
+    const searched = page.waitForRequest((r) => isList(r) && new URL(r.url()).searchParams.get("q") === "rm");
+    await page.getByPlaceholder("Search action text…").fill("rm");
+    await page.clock.runFor(400);
+    const sent = new URL((await searched).url());
+    expect(sent.searchParams.get("page")).toBe("1");
   });
 
   test("the decision detail dialog shows the agent label, not the raw id", async ({ page }) => {

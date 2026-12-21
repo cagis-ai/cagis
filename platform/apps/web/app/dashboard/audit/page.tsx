@@ -59,12 +59,15 @@ export default function AuditPage() {
   const [selected, setSelected] = useState<any>(null);
   const [integrity, setIntegrity] = useState<any>(null); // tamper-evident hash-chain verify (admin)
 
-  // Debounce the Action-text search so we don't fire a request per keystroke. Committing a new
-  // query resets to page 1. Setting state to an unchanged value is a no-op (no extra load).
+  // Debounce the Action-text search so we don't fire a request per keystroke. Committing a NEW query
+  // resets to page 1. When the box holds what is already committed (on mount, or typed and erased),
+  // nothing is scheduled: an unchanged search must not move the user off the page they chose.
   useEffect(() => {
-    const t = setTimeout(() => { setQ(qInput.trim()); setPage(1); }, 350);
+    const next = qInput.trim();
+    if (next === q) return;
+    const t = setTimeout(() => { setQ(next); setPage(1); }, 350);
     return () => clearTimeout(t);
-  }, [qInput]);
+  }, [qInput, q]);
 
   // The employee filter + column are admin-only. GET /users is admin-scoped (403 for members), so a
   // successful load doubles as "this viewer is an org admin" and provides the dropdown options.
