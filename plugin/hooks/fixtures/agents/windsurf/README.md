@@ -16,7 +16,7 @@ with an offset) and `model_name`, plus a `tool_info` object whose shape depends 
 | `pre-run-command.json` | pre_run_command | `tool_info: { command_line, cwd }` → canonical `Bash { command }`; cwd → the event cwd |
 | `post-run-command.json` | post_run_command | same `tool_info` as pre; carries no command output (so there is no output DLP) |
 | `pre-write-code.json` | pre_write_code | `tool_info: { file_path, edits: [{ old_string, new_string }] }` with two edits → `MultiEdit` |
-| `pre-write-code-new-file.json` | pre_write_code | a new file: one edit with `old_string: ""` |
+| `pre-write-code-new-file.json` | pre_write_code | a new file: one edit with `old_string: ""` → `Write {file_path, content}` (as every other agent's file creation) |
 | `post-write-code.json` | post_write_code | same `tool_info` as pre |
 | `pre-read-code.json` | pre_read_code | `tool_info: { file_path }` → `Read` (not wired by CAGIS) |
 | `post-read-code.json` | post_read_code | same `tool_info` as pre |

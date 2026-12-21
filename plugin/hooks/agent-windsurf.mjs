@@ -8,7 +8,8 @@
 //                timestamp, model_name, tool_info}. EXIT CODES ONLY: 2 blocks a pre-hook and Cascade shows the
 //                agent stderr; any other code (a crash, a timeout, exit 1) lets the action PROCEED; stdout is never
 //                read. So there is no ask, no input rewrite and no output redaction.
-//   toCanonical  pre/post_run_command → Bash {command}; pre/post_write_code → MultiEdit {file_path, edits};
+//   toCanonical  pre/post_run_command → Bash {command}; pre/post_write_code → MultiEdit {file_path, edits}, or
+//                Write {file_path, content} for a new file (one edit with old_string "");
 //                pre/post_mcp_tool_use → mcp__<server>__<tool> (names normalised the way Claude Code names them,
 //                arguments as an object); pre/post_read_code → Read {file_path}; anything else keeps its raw name.
 //                A gated call it cannot fully read — odd types, no edits, a tool_info field beyond the documented
@@ -126,6 +127,12 @@ function writeCall(info, rawInput) {
   if (extra.length) {
     problems.push(unknownProblem(extra));
     edits.push({ old_string: "", new_string: safeJson(Object.fromEntries(extra.map((k) => [k, info[k]]))) });
+  }
+  // A NEW file — exactly one edit whose old_string Cascade sent as "" (README: how it reports a creation) — is the
+  // whole file's content: Write {file_path, content}, as Claude Code and the other adapters report a creation, so a
+  // Write rule governs it too. Only a call CAGIS read completely; anything else stays MultiEdit.
+  if (!problems.length && raw.length === 1 && raw[0].old_string === "" && typeof raw[0].new_string === "string") {
+    return { toolName: "Write", toolInput: { file_path: fp, content: raw[0].new_string }, problems };
   }
   return { toolName: "MultiEdit", toolInput: { file_path: visible(fp), edits }, problems };
 }
@@ -833,7 +840,7 @@ export default Object.freeze({
   unwire,
   detect,
   docs: Object.freeze({
-    coverage: "Exit-code gate (deny-only) on Cascade terminal commands (pre_run_command → Bash), file writes/edits (pre_write_code → MultiEdit) and MCP tool calls (pre_mcp_tool_use → mcp__<server>__<tool>); prompt DLP block (pre_user_prompt); MCP usage telemetry (post_mcp_tool_use); no tool-output DLP (Cascade post-hooks cannot redact).",
+    coverage: "Exit-code gate (deny-only) on Cascade terminal commands (pre_run_command → Bash), file writes/edits (pre_write_code → MultiEdit; a new file → Write) and MCP tool calls (pre_mcp_tool_use → mcp__<server>__<tool>); prompt DLP block (pre_user_prompt); MCP usage telemetry (post_mcp_tool_use); no tool-output DLP (Cascade post-hooks cannot redact).",
     limits: Object.freeze([
       "ask is enforced as deny (Cascade hooks can only block with exit 2), and detokenized input is never re-injected (no input rewrite)",
       "Cascade proceeds on any exit code but 2, so the wired gate maps every failure to 2 — `<cmd> || exit 2` (bash -c), `…; if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 2 }` (powershell -Command): a gate whose node, cagis-bin.mjs or binary is gone BLOCKS every gated action until `cagis install` re-wires it. It still fails open when Cascade times out or kills the hook (no timeout field, no fail-closed option — the gate's own watchdog denies at 24 s, assuming a 30 s budget), and when an older or hand-written entry lacks the mapping (detect flags it). The prompt and usage hooks fail open by design",

@@ -101,17 +101,31 @@ test("toCanonical: pre/post_run_command → Bash {command: command_line} (cwd is
   assert.deepEqual(windsurf.toCanonical("pre_run_command", { command_line: "" , cwd: "/w" }), { toolName: "Bash", toolInput: { command: "" } }, "an empty command is still a command");
 });
 
-test("toCanonical: pre/post_write_code → MultiEdit {file_path, edits:[{old_string,new_string}]} (every edit kept for DLP)", () => {
+test("toCanonical: pre/post_write_code → MultiEdit {file_path, edits:[{old_string,new_string}]} (every edit kept for DLP); a new file → Write", () => {
   const info = fixture("pre-write-code").tool_info;
   for (const action of ["pre_write_code", "post_write_code"]) {
     const c = windsurf.toCanonical(action, info);
     assert.deepEqual(c, { toolName: "MultiEdit", toolInput: { file_path: info.file_path, edits: info.edits } });
   }
-  const created = windsurf.toCanonical("pre_write_code", fixture("pre-write-code-new-file").tool_info);
-  assert.equal(created.toolName, "MultiEdit");
-  assert.equal(created.toolInput.edits[0].old_string, "");
-  assert.match(created.toolInput.edits[0].new_string, /rsync -a dist/);
-  assert.equal("problem" in created, false);
+  // A NEW file (exactly one edit whose old_string is "") is the whole file's content: Write {file_path, content}, as
+  // Claude Code and every other adapter report a file creation — so a Write rule governs Cascade's too.
+  const nf = fixture("pre-write-code-new-file").tool_info;
+  for (const action of ["pre_write_code", "post_write_code"]) {
+    const created = windsurf.toCanonical(action, nf);
+    assert.deepEqual(created, { toolName: "Write", toolInput: { file_path: nf.file_path, content: nf.edits[0].new_string } }, action);
+    assert.match(created.toolInput.content, /rsync -a dist/);
+  }
+  assert.deepEqual(windsurf.toCanonical("pre_write_code", { file_path: "/w/a", edits: [{ old_string: "", new_string: "" }] }), { toolName: "Write", toolInput: { file_path: "/w/a", content: "" } }, "an empty new file");
+  // Anything else stays MultiEdit: a replacement, several edits, a missing old_string, or a write CAGIS cannot fully read.
+  for (const [info, why] of [
+    [{ file_path: "/w/a", edits: [{ old_string: "x", new_string: "y" }] }, "a replacement"],
+    [{ file_path: "/w/a", edits: [{ old_string: "", new_string: "a" }, { old_string: "", new_string: "b" }] }, "two edits"],
+    [{ file_path: "/w/a", edits: [{ new_string: "x" }] }, "old_string missing (not documented as a creation)"],
+    [{ file_path: "/w/a", edits: [{ old_string: "", new_string: 5 }] }, "a non-string new_string"],
+    [{ file_path: "", edits: [{ old_string: "", new_string: "x" }] }, "no file_path"],
+    [{ file_path: "/w/a", edits: [{ old_string: "", new_string: "x" }], note: "n" }, "an undocumented field"],
+  ]) assert.equal(windsurf.toCanonical("pre_write_code", info).toolName, "MultiEdit", why);
+  assert.ok(/new file[^.]*→ Write/.test(windsurf.docs.coverage), "documented");
   // Unknown keys on an edit are not part of the canonical shape; a missing old_string is an insertion ("").
   assert.deepEqual(windsurf.toCanonical("pre_write_code", { file_path: "/w/a", edits: [{ new_string: "x", extra: 1 }] }).toolInput.edits, [{ old_string: "", new_string: "x" }]);
 });
