@@ -68,7 +68,7 @@ test("windsurf: beta, deny-only exit-code gate, prompt blocking, NO output hook 
   assert.equal(windsurf.id, "windsurf");
   assert.equal(windsurf.status, "beta");
   assert.match(windsurf.label, /Windsurf/);
-  assert.deepEqual(windsurf.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(windsurf.caps.approval, { ask: false, updatedInput: false, channel: "exit", timeoutMs: 30000 });
   assert.deepEqual(windsurf.caps.prompt, { block: true });
   assert.equal(windsurf.caps.output, null);
   assert.equal(ADAPTERS.windsurf, windsurf, "registered under its id");

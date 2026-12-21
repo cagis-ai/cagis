@@ -922,7 +922,8 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: true, updatedInput: false }), // ask → force_ask; no overwrite (see docs.limits)
+    // channel json: only exit 0 + ONE JSON object decides; any non-zero exit (2 included) or a timeout fails open.
+    approval: Object.freeze({ ask: true, updatedInput: false, channel: "json", timeoutMs: TIMEOUT_SEC.approval * 1000 }), // ask → force_ask; no overwrite (see docs.limits)
     prompt: Object.freeze({ block: true }), // PreInvocation terminate
     output: Object.freeze({ rewrite: true, via: "overwriteResult" }),
   }),

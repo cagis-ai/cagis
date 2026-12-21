@@ -74,7 +74,7 @@ test("cursor: beta adapter; deny-only gate (no ask, no input rewrite); prompt bl
   assert.equal(cursor.id, "cursor");
   assert.equal(cursor.label, "Cursor");
   assert.equal(cursor.status, "beta");
-  assert.deepEqual(cursor.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(cursor.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
   assert.deepEqual(cursor.caps.prompt, { block: true });
   assert.deepEqual(cursor.caps.output, { rewrite: "mcp-only" });
   assert.equal(typeof cursor.sniff, "function");

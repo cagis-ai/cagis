@@ -46,6 +46,8 @@ import { stableSessionId, passThrough, readTextSafe, isPlainObject, isCagisComma
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "devin";
+// The gate's hook timeout (seconds) — wired into the hooks file and the watchdog's budget (caps.approval.timeoutMs).
+const GATE_TIMEOUT_SEC = 30;
 const LABEL = "Devin";
 const DEFAULT_DENY = "CAGIS: blocked by policy.";
 const DEFAULT_PROMPT_BLOCK = "CAGIS blocked this prompt.";
@@ -697,7 +699,7 @@ const USAGE_MATCHER = "^(mcp__.+|mcp_call_tool|skill|skill_invoke|run_subagent)$
 export function devinHookPlan(command, { failClosed = true } = {}) {
   const h = (hook, timeout, extra = {}) => ({ type: "command", command: command(hook), timeout, ...extra });
   return {
-    PreToolUse: [{ matcher: "", hooks: [h("approval", 30, failClosed ? { fail_closed: true } : {})] }],
+    PreToolUse: [{ matcher: "", hooks: [h("approval", GATE_TIMEOUT_SEC, failClosed ? { fail_closed: true } : {})] }],
     PostToolUse: [{ matcher: "", hooks: [h("output", 30)] }, { matcher: USAGE_MATCHER, hooks: [h("usage", 10)] }],
     UserPromptSubmit: [{ matcher: "", hooks: [h("prompt", 15)] }],
     SessionStart: [{ matcher: "", hooks: [h("inventory", 15)] }],
@@ -1015,7 +1017,8 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // no "ask" in Devin hooks; updatedInput is MERGED into native args
+    // channel both: exit 2 blocks; a JSON decision:block too. fail_closed is wired.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // no "ask" in Devin hooks; updatedInput is MERGED into native args
     prompt: Object.freeze({ block: true }), // exit 2 blocks the prompt
     // updatedToolOutput is documented only in the CLI changelog (v3000.11.205) and its accepted type is unknown:
     // the redaction is SENT (best-effort), but no rewrite is claimed until a live capture confirms Devin applies it.

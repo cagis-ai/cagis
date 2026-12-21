@@ -11,7 +11,7 @@ import { buildHooksConfig } from "./cagis.mjs";
 test("claude-code: stable, supports ask + updatedInput (Claude Code's native permission prompt + input rewrite)", () => {
   assert.equal(claude.id, "claude-code");
   assert.equal(claude.status, "stable");
-  assert.deepEqual(claude.caps.approval, { ask: true, updatedInput: true });
+  assert.deepEqual(claude.caps.approval, { ask: true, updatedInput: true, channel: "both", timeoutMs: 30000 });
   assert.deepEqual(claude.caps.prompt, { block: true });
   assert.ok(claude.caps.output);
 });

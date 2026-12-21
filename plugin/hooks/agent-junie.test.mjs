@@ -72,7 +72,7 @@ test("junie: beta, deny-only gate without updatedInput; prompt blocking; output 
   assert.equal(junie.id, "junie");
   assert.equal(junie.label, "JetBrains Junie");
   assert.equal(junie.status, "beta");
-  assert.deepEqual(junie.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(junie.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
   assert.deepEqual(junie.caps.prompt, { block: true });
   assert.deepEqual(junie.caps.output, { rewrite: true, via: "updatedToolOutput" });
   assert.equal("sniff" in junie, false, "Junie runs only hooks wired for it — no payload sniffing");

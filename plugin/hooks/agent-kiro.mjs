@@ -40,6 +40,8 @@ import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSa
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "kiro";
+// The gate's hook timeout (seconds) — wired into the hook file and the watchdog's budget (caps.approval.timeoutMs).
+const GATE_TIMEOUT_SEC = 30;
 export const KIRO_HOOK_FILE = "cagis.json";
 const VERSION = "v1";
 const DEFAULT_DENY = "CAGIS: blocked by policy.";
@@ -416,7 +418,7 @@ function render(hook, result) {
 // "*" is the only multi-tool matcher Kiro documents for JSON hook files (wildcard); a tool subset would depend
 // on undocumented matcher syntax, and a matcher Kiro reads differently would silently skip the gate.
 const PLAN = Object.freeze([
-  { name: "cagis-approval-gate", trigger: "PreToolUse", matcher: "*", hook: "approval", timeout: 30, description: "CAGIS approval gate — every tool call (deny-only)" },
+  { name: "cagis-approval-gate", trigger: "PreToolUse", matcher: "*", hook: "approval", timeout: GATE_TIMEOUT_SEC, description: "CAGIS approval gate — every tool call (deny-only)" },
   { name: "cagis-prompt", trigger: "UserPromptSubmit", hook: "prompt", timeout: 15, description: "CAGIS prompt DLP and injection scan" },
   { name: "cagis-usage", trigger: "PostToolUse", matcher: "*", hook: "usage", timeout: 10, description: "CAGIS MCP and sub-agent usage telemetry" },
   { name: "cagis-session-start", trigger: "SessionStart", hook: "inventory", timeout: 30, description: "CAGIS policy-cache sync and signed self-update" },
@@ -838,7 +840,8 @@ export default Object.freeze({
   label: "Kiro",
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // decision key undocumented; updatedInput must be the full native input
+    // channel exit: exit 2 blocks (a JSON decision key is undocumented).
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "exit", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // decision key undocumented; updatedInput must be the full native input
     prompt: Object.freeze({ block: true }),
     output: null, // PostToolUse can only add a reason beside the result — the model still sees the original
   }),

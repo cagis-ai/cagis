@@ -36,6 +36,8 @@ import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObj
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "junie";
+// The gate's hook timeout (seconds) — wired into the hooks file and the watchdog's budget (caps.approval.timeoutMs).
+const GATE_TIMEOUT_SEC = 30;
 const LABEL = "JetBrains Junie";
 const REWIRE = "`cagis install --agent junie`";
 const DEFAULT_DENY = "CAGIS: blocked by policy.";
@@ -441,7 +443,7 @@ export function junieHookPlan(command) {
   return {
     SessionStart: [{ hooks: [{ type: "command", command: command("inventory"), timeout: 10 }] }],
     UserPromptSubmit: [{ hooks: [{ type: "command", command: command("prompt"), timeout: 15 }] }],
-    PreToolUse: [{ hooks: [{ type: "command", command: command("approval"), timeout: 30, blockOnError: true, strictJsonOutput: true }] }],
+    PreToolUse: [{ hooks: [{ type: "command", command: command("approval"), timeout: GATE_TIMEOUT_SEC, blockOnError: true, strictJsonOutput: true }] }],
     PostToolUse: [{ hooks: [{ type: "command", command: command("output"), timeout: 30 }] }],
     SessionEnd: [{ hooks: [{ type: "command", command: command("session-end") }] }],
   };
@@ -804,7 +806,8 @@ export default Object.freeze({
   caps: Object.freeze({
     // Deny-only: whether Junie's "ask" really prompts in batch (-p) or brave runs is undocumented, and an ask that
     // auto-approves would be an allow. No updatedInput: render is not given the native tool shape to rebuild.
-    approval: Object.freeze({ ask: false, updatedInput: false }),
+    // channel both: exit 2 blocks; strictJsonOutput + blockOnError are wired.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }),
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: true, via: "updatedToolOutput" }),
   }),

@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ADAPTERS, AGENT_IDS } from "./agent-registry.mjs";
-import { degradeApproval } from "./adapter-kit.mjs";
+import { degradeApproval, isPlainObject } from "./adapter-kit.mjs";
+import { CHANNELS, verdict, reasonOf } from "./fixtures/agent-oracle.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -21,52 +22,93 @@ const ODD_PAYLOADS = [undefined, null, 42, "str", [], {}, { tool_name: 5, tool_i
 const all = Object.values(ADAPTERS);
 const active = all.filter((a) => a.status !== "planned");
 
-// What an agent following the documented hook contract does with a rendered result.
-function verdict(r) {
-  if (r.exitCode === 2) return r.stderr.trim() ? "deny" : "failed";
-  if (r.exitCode !== 0) return "failed";
-  if (!r.stdout.trim()) return "none";
-  let o;
-  try { o = JSON.parse(r.stdout); } catch { return "failed"; }
-  if (o?.cancel === true) return "deny"; // Cline: {cancel:true} blocks (and ends the task)
-  // Claude-style hookSpecificOutput · Copilot top-level permissionDecision · Cursor permission · decision (Gemini, Antigravity, Junie, Devin)
-  const d = o?.hookSpecificOutput?.permissionDecision ?? o?.permissionDecision ?? o?.permission ?? o?.decision;
-  if (d === "deny" || d === "block") return "deny";
-  if (d === "ask" || d === "force_ask") return "ask";
-  if (d === "allow" || d === "approve") return "allow";
-  return "none";
-}
-const reasonOf = (r) => {
-  try {
-    const o = JSON.parse(r.stdout);
-    return String(o?.hookSpecificOutput?.permissionDecisionReason ?? o?.permissionDecisionReason ?? o?.reason ?? o?.user_message ?? o?.agent_message ?? o?.errorMessage ?? "");
-  } catch { return ""; }
+// How each agent reads a gate result (caps.approval.channel), from the verified vendor research — pinned here so an
+// adapter cannot change how it is graded without this table changing too. See fixtures/agent-oracle.mjs.
+const EXPECTED_CHANNEL = {
+  "claude-code": "both", // exit 2 → stderr (JSON ignored); exit 0 → hookSpecificOutput (top-level decision:block = deprecated deny)
+  codex: "both", // exit 2 + stderr blocks (stdout ignored); an exit-0 JSON deny is honoured
+  cursor: "both", // exit 2 denies; exit 0 → {permission}
+  copilot: "both", // exit 2 denies even if stdout allows; exit 0 → top-level permissionDecision
+  "gemini-cli": "json", // stdout JSON wins over the exit code; only a top-level decision deny/block blocks
+  antigravity: "json", // exit 0 + ONE JSON object only; any non-zero exit (2 included) fails open
+  devin: "both", // exit 2 blocks; JSON decision:block
+  windsurf: "exit", // exit 2 blocks; stdout is never read
+  droid: "both", // exit 2 or a JSON deny blocks
+  junie: "both", // exit 2 blocks; strictJsonOutput decision
+  auggie: "both", // stdout JSON honoured only on exit 0; exit 2 denies
+  kiro: "exit", // exit 2 blocks; a JSON decision key is undocumented
+  cline: "json", // only a valid {"cancel":true} blocks; the SDK ignores exit codes
 };
 
-// The oracle above must understand every block format a supported agent documents, or a correct adapter
-// would fail the gate rules below (and a wrong one could pass). Shapes from the verified vendor research.
-test("verdict oracle: understands every documented agent decision format", () => {
+// Where an adapter wires no gate timeout, the deadline the watchdog works under (caps.approval.timeoutMs) is pinned
+// here: Windsurf's Cascade hooks have no timeout field and no documented default (30 s assumed, like the others);
+// Cline's hook timeout is fixed by Cline (30 s in the VS Code extension, 120 s in the CLI — the shorter one).
+const UNWIRED_TIMEOUT_MS = { windsurf: 30000, cline: 30000 };
+const WIRED_TIMEOUT_UNIT_MS = { "gemini-cli": 1, auggie: 1 }; // these agents take milliseconds; the rest seconds
+
+// Every gate timeout the wiring sets: the timeout / timeoutSec of the handler whose command runs `hook approval`
+// (or of the nearest enclosing entry — Kiro puts it beside `action`). null = a gate handler with no timeout.
+function wiredGateTimeouts(hooks) {
+  const found = [];
+  const walk = (node, outer) => {
+    if (Array.isArray(node)) { for (const x of node) walk(x, outer); return; }
+    if (!isPlainObject(node)) return;
+    const chain = [node, ...outer];
+    for (const [k, v] of Object.entries(node)) {
+      if (["command", "bash", "powershell"].includes(k) && typeof v === "string" && /\bhook approval\b/.test(v)) {
+        const holder = chain.find((o) => "timeoutSec" in o || "timeout" in o);
+        found.push(holder ? holder.timeoutSec ?? holder.timeout : null);
+      }
+      walk(v, chain);
+    }
+  };
+  walk(hooks, []);
+  return found;
+}
+
+// The oracle must understand every block format a supported agent documents AND read it through the right channel,
+// or a correct adapter would fail the gate rules below (and a wrong one could pass). Shapes from the vendor research.
+test("verdict oracle: every documented decision format, graded per decision channel", () => {
   const out = (o, exitCode = 0, stderr = "") => ({ stdout: JSON.stringify(o), stderr, exitCode });
+  const exit2 = { stdout: "", stderr: "CAGIS: no\n", exitCode: 2 };
+  const claudeDeny = out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "r1" } });
+  const dual = out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "r0" }, decision: "block", reason: "r0" }, 2, "r0\n");
+  //   result                                                       both      exit      json      reason
   const cases = [
-    [{ stdout: "", stderr: "CAGIS: no\n", exitCode: 2 }, "deny", "CAGIS: no"], // exit-2 agents (Codex, Devin, Windsurf, Kiro)
-    [{ stdout: "", stderr: "", exitCode: 2 }, "failed", ""],
-    [out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "r1" } }), "deny", "r1"], // Claude Code, Droid
-    [out({ permissionDecision: "deny", permissionDecisionReason: "r2" }), "deny", "r2"], // Copilot (top level)
-    [out({ permissionDecision: "ask", permissionDecisionReason: "r3" }), "ask", "r3"],
-    [out({ permission: "deny", user_message: "r4", agent_message: "a4" }), "deny", "r4"], // Cursor
-    [out({ permission: "ask", agent_message: "a5" }), "ask", "a5"],
-    [out({ decision: "deny", reason: "r6" }), "deny", "r6"], // Gemini CLI, Antigravity, Junie
-    [out({ decision: "block", reason: "r7" }), "deny", "r7"], // Devin JSON form
-    [out({ decision: "force_ask", reason: "r8" }), "ask", "r8"], // Antigravity
-    [out({ decision: "allow" }), "allow", ""],
-    [out({ cancel: true, errorMessage: "r9" }), "deny", "r9"], // Cline
-    [out({ cancel: false }), "none", ""],
-    [out({}), "none", ""],
+    [exit2,                                                         "deny",   "deny",   "failed", "CAGIS: no"], // exit-2 agents; a fail-open crash for Antigravity
+    [{ stdout: "", stderr: "", exitCode: 2 },                       "failed", "failed", "failed", ""],
+    [{ stdout: "", stderr: "boom", exitCode: 1 },                   "failed", "failed", "failed", "boom"],
+    [{ stdout: "", stderr: "", exitCode: 0 },                       "none",   "none",   "none",   ""],
+    [{ stdout: "not json", stderr: "", exitCode: 0 },               "failed", "none",   "failed", ""],
+    [claudeDeny,                                                    "deny",   "none",   "none",   "r1"], // Claude Code, Droid; NOT a Gemini decision
+    [dual,                                                          "deny",   "deny",   "failed", "r0"], // the core's dual form: exit 2 → a failed hook for json agents
+    [out({ permissionDecision: "deny", permissionDecisionReason: "r2" }), "deny", "none", "none", "r2"], // Copilot (top level)
+    [out({ permissionDecision: "ask", permissionDecisionReason: "r3" }), "ask", "none", "none", "r3"],
+    [out({ permission: "deny", user_message: "r4", agent_message: "a4" }), "deny", "none", "none", "r4"], // Cursor
+    [out({ permission: "ask", agent_message: "a5" }),               "ask",    "none",   "none",   "a5"],
+    [out({ decision: "deny", reason: "r6" }),                       "deny",   "none",   "deny",   "r6"], // Gemini CLI, Antigravity, Junie
+    [out({ decision: "block", reason: "r7" }),                      "deny",   "none",   "deny",   "r7"], // Devin JSON form
+    [out({ decision: "force_ask", reason: "r8" }),                  "ask",    "none",   "ask",    "r8"], // Antigravity
+    [out({ decision: "allow" }),                                    "allow",  "none",   "allow",  ""],
+    [out({ cancel: true, errorMessage: "r9" }),                     "deny",   "none",   "deny",   "r9"], // Cline
+    [out({ cancel: true }, 2, "x"),                                 "deny",   "deny",   "failed", "x"],
+    [out({ cancel: false }),                                        "none",   "none",   "none",   ""],
+    [out({}),                                                       "none",   "none",   "none",   ""],
+    [out([1]),                                                      "none",   "none",   "none",   ""],
   ];
-  for (const [r, v, reason] of cases) {
-    assert.equal(verdict(r), v, `verdict of ${r.stdout || "(exit " + r.exitCode + ")"}`);
-    assert.equal((reasonOf(r) || r.stderr).trim(), reason, `reason of ${r.stdout || "(exit " + r.exitCode + ")"}`);
+  for (const [r, both, exit, json, reason] of cases) {
+    const what = r.stdout || `(exit ${r.exitCode})`;
+    assert.deepEqual({ both: verdict(r, "both"), exit: verdict(r, "exit"), json: verdict(r, "json") }, { both, exit, json }, `verdict of ${what} (exit ${r.exitCode})`);
+    assert.equal(reasonOf(r), reason, `reason of ${what}`);
   }
+  assert.throws(() => verdict(exit2, "stdout"), /unknown decision channel/);
+  assert.throws(() => verdict(exit2), /unknown decision channel/);
+});
+
+test("wiredGateTimeouts: finds each gate handler's timeout (own or enclosing entry), null when it has none", () => {
+  assert.deepEqual(wiredGateTimeouts({ A: [{ hooks: [{ command: "x hook approval", timeout: 30 }] }], B: [{ bash: "x hook approval", timeoutSec: 60 }] }), [30, 60]);
+  assert.deepEqual(wiredGateTimeouts({ K: [{ action: { command: "x hook approval" }, timeout: 30 }], W: [{ command: "x hook approval" }] }), [30, null]);
+  assert.deepEqual(wiredGateTimeouts({ C: "x hook approval", P: [{ command: "x hook prompt", timeout: 5 }] }), []);
 });
 
 test("registry is complete: exactly the DESIGN §0 plugin agent ids", () => {
@@ -120,6 +162,9 @@ for (const a of all) {
     else {
       assert.equal(typeof a.caps.approval?.ask, "boolean", "a non-planned adapter must declare its approval caps");
       assert.equal(typeof a.caps.approval?.updatedInput, "boolean");
+      assert.ok(CHANNELS.includes(a.caps.approval.channel), `caps.approval.channel ${a.caps.approval.channel} ∈ ${CHANNELS}`);
+      assert.equal(a.caps.approval.channel, EXPECTED_CHANNEL[a.id], "how this agent reads a gate result (vendor research)");
+      assert.ok(Number.isInteger(a.caps.approval.timeoutMs) && a.caps.approval.timeoutMs >= 5000, `caps.approval.timeoutMs ${a.caps.approval.timeoutMs}`);
     }
   });
 
@@ -175,6 +220,18 @@ for (const a of all) {
     assert.ok(plan.hooks && typeof plan.hooks === "object");
     assert.match(JSON.stringify(plan.hooks), /hook approval/, "a non-planned adapter wires the approval gate");
   });
+
+  if (a.status !== "planned") {
+    test(`[${a.id}] caps.approval.timeoutMs is the gate timeout its wiring sets (the watchdog's budget)`, () => {
+      const wired = wiredGateTimeouts(a.wirePlan({ command: (h) => `cagis hook ${h} --agent ${a.id}` }).hooks).filter((t) => t !== null);
+      if (!wired.length) {
+        assert.ok(a.id in UNWIRED_TIMEOUT_MS, "an adapter that wires no gate timeout needs a pinned, documented budget");
+        assert.equal(a.caps.approval.timeoutMs, UNWIRED_TIMEOUT_MS[a.id]);
+        return;
+      }
+      for (const t of wired) assert.equal(t * (WIRED_TIMEOUT_UNIT_MS[a.id] ?? 1000), a.caps.approval.timeoutMs, `wired ${t}`);
+    });
+  }
 }
 
 // ---- the gate rules (non-planned adapters only) ----------------------------------------------------
@@ -185,25 +242,26 @@ for (const a of active) {
 
   test(`[${a.id}] gate: deny renders as an enforced deny with a non-empty reason`, () => {
     const r = a.render("approval", degradeApproval({ decision: "deny", reason: "CAGIS: blocked by policy." }, caps));
-    assert.equal(verdict(r), "deny");
-    assert.ok((reasonOf(r) || r.stderr).trim(), "deny reason must be non-empty");
+    assert.equal(verdict(r, caps.channel), "deny");
+    assert.ok(reasonOf(r), "deny reason must be non-empty");
   });
 
   test(`[${a.id}] gate: ask is never an allow — an ask when supported, otherwise an enforced deny`, () => {
     const r = a.render("approval", degradeApproval({ decision: "ask", reason: "CAGIS: approve?", updatedInput: ui }, caps));
-    assert.equal(verdict(r), caps.ask ? "ask" : "deny");
+    assert.equal(verdict(r, caps.channel), caps.ask ? "ask" : "deny");
     assert.doesNotMatch(r.stdout, /real-value/, "no updatedInput on a non-allow");
   });
 
   test(`[${a.id}] gate: allow is never rendered as a deny/failure; updatedInput only when supported`, () => {
     const r = a.render("approval", degradeApproval({ decision: "allow", reason: "ok", updatedInput: ui }, caps));
-    assert.ok(["allow", "none"].includes(verdict(r)), `allow rendered as ${verdict(r)}`);
+    assert.ok(["allow", "none"].includes(verdict(r, caps.channel)), `allow rendered as ${verdict(r, caps.channel)}`);
     if (!caps.updatedInput) assert.doesNotMatch(r.stdout, /real-value/);
   });
 }
 
 for (const a of all.filter((x) => x.status === "planned")) {
   test(`[${a.id}] planned: the stub never renders an approval as allow`, () => {
-    for (const decision of ["allow", "ask", "deny"]) assert.equal(verdict(a.render("approval", { decision, reason: "r" })), "deny");
+    // a planned stub renders the dual-form deny: graded the way the exit-code and dual-reading agents read it
+    for (const decision of ["allow", "ask", "deny"]) for (const ch of ["both", "exit"]) assert.equal(verdict(a.render("approval", { decision, reason: "r" }), ch), "deny");
   });
 }

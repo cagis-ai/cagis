@@ -65,7 +65,7 @@ test("auggie: beta, deny-only gate (no ask, no updatedInput), no prompt / output
   assert.equal(auggie.id, "auggie");
   assert.equal(auggie.label, "Augment Auggie");
   assert.equal(auggie.status, "beta");
-  assert.deepEqual(auggie.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(auggie.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
   assert.equal(auggie.caps.prompt, null, "PromptSubmit cannot block or change the prompt");
   assert.equal(auggie.caps.output, null, "PostToolUse cannot rewrite tool output");
   assert.equal(auggie.docs.minVersion, "1.2.0");

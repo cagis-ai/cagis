@@ -28,7 +28,7 @@ import { parseToml } from "./toml-lite.mjs";
 import { hookCommandPaths } from "./hook-io.mjs";
 import {
   codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
-  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex, CODEX_EVENTS,
+  isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex, CODEX_EVENTS, CODEX_TIMEOUT_SEC,
 } from "./codex-wire.mjs";
 
 const ID = "codex";
@@ -357,7 +357,8 @@ export default Object.freeze({
   label: "Codex",
   status: "stable",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // Codex hooks cannot prompt; ask is enforced as deny
+    // channel both: exit 2 + stderr blocks (stdout ignored); an exit-0 JSON deny is honoured.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: CODEX_TIMEOUT_SEC.approval * 1000 }), // Codex hooks cannot prompt; ask is enforced as deny
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: true, via: "block" }), // the model gets the redacted text instead of the result
   }),

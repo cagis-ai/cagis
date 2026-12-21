@@ -30,6 +30,8 @@ import { isPlainObject, readTextSafe, stableSessionId, isCagisCommand, detectPre
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "cursor";
+// The gate's hook timeout (seconds) — wired into hooks.json and the watchdog's budget (caps.approval.timeoutMs).
+const GATE_TIMEOUT_SEC = 30;
 const LABEL = "Cursor";
 const DEFAULT_DENY = "CAGIS: blocked by policy.";
 
@@ -464,9 +466,9 @@ const stripCallOp = (cmd) => (typeof cmd === "string" ? cmd.replace(/^\s*&\s+/, 
 export function cursorHookPlan(command) {
   const gate = command("approval");
   return {
-    beforeShellExecution: [{ command: gate, timeout: 30, failClosed: true }],
-    beforeMCPExecution: [{ command: gate, timeout: 30, failClosed: true }],
-    preToolUse: [{ command: gate, matcher: CURSOR_MATCHERS.approval, timeout: 30, failClosed: true }],
+    beforeShellExecution: [{ command: gate, timeout: GATE_TIMEOUT_SEC, failClosed: true }],
+    beforeMCPExecution: [{ command: gate, timeout: GATE_TIMEOUT_SEC, failClosed: true }],
+    preToolUse: [{ command: gate, matcher: CURSOR_MATCHERS.approval, timeout: GATE_TIMEOUT_SEC, failClosed: true }],
     beforeSubmitPrompt: [{ command: command("prompt"), timeout: 15 }],
     postToolUse: [
       { command: command("output"), matcher: CURSOR_MATCHERS.output, timeout: 30 },
@@ -801,7 +803,8 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }),
+    // channel both: exit 2 denies; exit 0 → {permission}. failClosed is wired, so a timeout blocks.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }),
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: "mcp-only" }),
   }),

@@ -39,7 +39,7 @@ test("interface: beta, deny-only approval (no ask, no updatedInput), prompt bloc
   assert.equal(kiro.id, "kiro");
   assert.equal(kiro.label, "Kiro");
   assert.equal(kiro.status, "beta");
-  assert.deepEqual(kiro.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(kiro.caps.approval, { ask: false, updatedInput: false, channel: "exit", timeoutMs: 30000 });
   assert.deepEqual(kiro.caps.prompt, { block: true });
   assert.equal(kiro.caps.output, null, "Kiro's PostToolUse cannot replace the result the model sees");
   assert.equal("sniff" in kiro, false, "Kiro never runs hooks wired for another agent, so it claims no payloads");

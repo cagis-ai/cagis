@@ -38,7 +38,8 @@ const HANDLER_TYPES = ["command", "mcp_tool", "prompt", "agent"];
 // What CAGIS gates on Codex. Shell tools are reported to hooks as `Bash` (shell, exec_command, local_shell…),
 // file edits as `apply_patch`, MCP tools as `mcp__<server>__<tool>` — Claude Code's mutating set.
 export const CODEX_MATCHERS = Object.freeze({ approval: "^(Bash|apply_patch|mcp__.*)$", output: "^(Bash|mcp__.*)$" });
-const TIMEOUT_SEC = Object.freeze({ approval: 30, prompt: 15, output: 30 });
+export const CODEX_TIMEOUT_SEC = Object.freeze({ approval: 30, prompt: 15, output: 30 });
+const TIMEOUT_SEC = CODEX_TIMEOUT_SEC;
 
 const pathApi = (platform) => (platform === "win32" ? win32 : posix);
 const ownStr = (v) => (typeof v === "string" ? v : "");

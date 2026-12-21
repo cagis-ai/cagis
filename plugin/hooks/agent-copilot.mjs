@@ -41,6 +41,7 @@ const DEFAULT_ASK = "CAGIS: explicit approval required.";
 const DEFAULT_PROMPT_BLOCK = "CAGIS blocked this prompt.";
 const WITHHELD = "[CAGIS DLP: tool output withheld]";
 const MAX_CONTEXT = 8000; // additionalContext is capped at 10 KB by Copilot; CAGIS notices are far shorter
+const GATE_TIMEOUT_SEC = 60; // what the gate is wired with (timeoutSec)
 const MIN_GATE_TIMEOUT = 15; // seconds: below this a slow policy call risks Copilot's fail-open hook timeout
 const GITHUB_MCP = "github-mcp-server-";
 
@@ -468,7 +469,7 @@ export function copilotHookPlan(command, platform = process.platform) {
   return {
     sessionStart: [entry("inventory", 15)],
     userPromptTransformed: [entry("prompt", 30)],
-    preToolUse: [entry("approval", 60, COPILOT_MATCHERS.approval)],
+    preToolUse: [entry("approval", GATE_TIMEOUT_SEC, COPILOT_MATCHERS.approval)],
     postToolUse: [entry("output", 30, COPILOT_MATCHERS.output), entry("usage", 10, COPILOT_MATCHERS.usage)],
     sessionEnd: [entry("session-end", 10)],
   };
@@ -940,7 +941,8 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: true, updatedInput: false }), // interactive ask; no re-injection (docs.limits)
+    // channel both: exit 2 denies whatever stdout says; exit 0 → top-level permissionDecision. A timeout fails open.
+    approval: Object.freeze({ ask: true, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // interactive ask; no re-injection (docs.limits)
     prompt: Object.freeze({ block: true, via: "replace" }), // userPromptTransformed → modifiedTransformedPrompt
     output: Object.freeze({ rewrite: true, via: "modifiedResult" }), // postToolUse → the model reads the redacted text
   }),

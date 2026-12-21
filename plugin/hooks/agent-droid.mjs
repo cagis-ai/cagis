@@ -37,6 +37,8 @@ import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs
 import codex from "./agent-codex.mjs";
 
 const ID = "droid";
+// The gate's hook timeout (seconds) — wired into settings.json and the watchdog's budget (caps.approval.timeoutMs).
+const GATE_TIMEOUT_SEC = 30;
 const LABEL = "Factory Droid";
 const DEFAULT_DENY = "CAGIS: blocked by policy.";
 const DEFAULT_PROMPT_BLOCK = "CAGIS blocked this prompt.";
@@ -239,7 +241,7 @@ export const DROID_MATCHERS = Object.freeze({
 export function droidHookPlan(command) {
   const h = (hook, timeout, extra = {}) => ({ type: "command", command: command(hook), timeout, ...extra });
   return {
-    PreToolUse: [{ matcher: DROID_MATCHERS.approval, hooks: [h("approval", 30, { onFailure: "block" })] }],
+    PreToolUse: [{ matcher: DROID_MATCHERS.approval, hooks: [h("approval", GATE_TIMEOUT_SEC, { onFailure: "block" })] }],
     PostToolUse: [{ matcher: DROID_MATCHERS.usage, hooks: [h("usage", 10)] }],
     UserPromptSubmit: [{ hooks: [h("prompt", 15)] }], // best-effort: a failing DLP hook never blocks the prompt
     SessionStart: [{ hooks: [h("inventory", 15)] }],
@@ -747,7 +749,8 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // Droid's ask does not force a prompt; ask is enforced as deny
+    // channel both: exit 2 or a JSON deny blocks; onFailure block is wired.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // Droid's ask does not force a prompt; ask is enforced as deny
     prompt: Object.freeze({ block: true }),
     output: null, // PostToolUse cannot replace a tool result
   }),

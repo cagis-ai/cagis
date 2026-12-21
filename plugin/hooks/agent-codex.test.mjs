@@ -44,7 +44,7 @@ const ALL_TRUSTED = (hp) => trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = 
 test("codex: stable, deny-only gate; prompt blocking; output replaced via block", () => {
   assert.equal(codex.id, "codex");
   assert.equal(codex.status, "stable");
-  assert.deepEqual(codex.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(codex.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
   assert.deepEqual(codex.caps.prompt, { block: true });
   assert.deepEqual(codex.caps.output, { rewrite: true, via: "block" });
   assert.equal(codex.docs.minVersion, "0.124");

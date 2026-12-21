@@ -83,7 +83,7 @@ test("adapter shape: beta, deny-only gate, prompt block, output rewrite via deny
   assert.equal(gemini.label, "Gemini CLI");
   assert.equal(gemini.status, "beta");
   assert.equal(ADAPTERS["gemini-cli"], gemini, "the registry serves this module");
-  assert.deepEqual(gemini.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(gemini.caps.approval, { ask: false, updatedInput: false, channel: "json", timeoutMs: 30000 });
   assert.deepEqual(gemini.caps.prompt, { block: true });
   assert.equal(gemini.caps.output.rewrite, true);
   assert.equal(typeof gemini.sniff, "function");

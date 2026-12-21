@@ -44,7 +44,7 @@ test("adapter: the registered beta Devin adapter — deny-only gate, prompt bloc
   assert.equal(devin.id, "devin");
   assert.equal(devin.label, "Devin");
   assert.equal(devin.status, "beta");
-  assert.deepEqual(devin.caps.approval, { ask: false, updatedInput: false });
+  assert.deepEqual(devin.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
   assert.deepEqual(devin.caps.prompt, { block: true });
   // updatedToolOutput is changelog-only and its accepted type is unverified: the adapter sends it, but must
   // not CLAIM a rewrite until a live capture confirms Devin applies it.

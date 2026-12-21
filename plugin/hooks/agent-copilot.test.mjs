@@ -57,7 +57,7 @@ test("copilot: beta; interactive ask; prompt blocked by replacing the model-faci
   assert.equal(copilot.id, "copilot");
   assert.equal(copilot.label, "GitHub Copilot");
   assert.equal(copilot.status, "beta");
-  assert.deepEqual(copilot.caps.approval, { ask: true, updatedInput: false });
+  assert.deepEqual(copilot.caps.approval, { ask: true, updatedInput: false, channel: "both", timeoutMs: 60000 });
   assert.deepEqual(copilot.caps.prompt, { block: true, via: "replace" });
   assert.deepEqual(copilot.caps.output, { rewrite: true, via: "modifiedResult" });
   assert.equal(copilot.docs.minVersion, "1.0.86");

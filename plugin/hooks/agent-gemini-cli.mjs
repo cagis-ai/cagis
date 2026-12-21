@@ -924,7 +924,8 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // Gemini's ask can be skipped or override a deny — enforced as deny
+    // channel json: the stdout JSON wins over the exit code; only a top-level decision deny/block blocks. A timeout fails open.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "json", timeoutMs: TIMEOUT_MS.approval }), // Gemini's ask can be skipped or override a deny — enforced as deny
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: true, via: "deny" }), // the model gets "Tool result blocked: <notice + redacted text>"
   }),

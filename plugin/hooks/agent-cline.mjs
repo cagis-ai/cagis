@@ -850,7 +850,9 @@ export default Object.freeze({
   label: LABEL,
   status: "beta",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: false, updatedInput: false }), // cancel:true is the only block, and it ends the task
+    // channel json: only a valid {"cancel":true} blocks (the SDK ignores exit codes). Cline fixes the hook timeout
+    // (30 s in the VS Code extension, 120 s in the CLI): the watchdog works to the shorter one.
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "json", timeoutMs: 30000 }), // cancel:true is the only block, and it ends the task
     prompt: Object.freeze({ block: true }), // enforced by the VS Code extension; the CLI runs it detached
     output: null, // PostToolUse cannot replace a tool's output
   }),

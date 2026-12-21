@@ -18,12 +18,14 @@ import { join, dirname } from "node:path";
 import { claudeShapedEvent, claudeStyleApproval, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand } from "./adapter-kit.mjs";
 
 const ID = "claude-code";
+// The gate's hook timeout (seconds) — wired into settings.json and the watchdog's budget (caps.approval.timeoutMs).
+const GATE_TIMEOUT_SEC = 30;
 
 // The hooks CAGIS wires into ~/.claude/settings.json: event → (matcher) → hook verb + timeout. cagis.mjs
 // buildHooksConfig() is generated from this table; plugin.json must match it (cagis-main-cov parity test).
 export const CLAUDE_HOOK_PLAN = Object.freeze([
   Object.freeze({ event: "UserPromptSubmit", hook: "prompt", timeout: 15 }),
-  Object.freeze({ event: "PreToolUse", matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hook: "approval", timeout: 30 }),
+  Object.freeze({ event: "PreToolUse", matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hook: "approval", timeout: GATE_TIMEOUT_SEC }),
   Object.freeze({ event: "PostToolUse", matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hook: "output", timeout: 30 }),
   Object.freeze({ event: "PostToolUse", matcher: "Task|Skill|mcp__.*", hook: "usage", timeout: 10 }),
   Object.freeze({ event: "SessionStart", hook: "inventory", timeout: 15 }),
@@ -269,7 +271,8 @@ export default Object.freeze({
   label: "Claude Code",
   status: "stable",
   caps: Object.freeze({
-    approval: Object.freeze({ ask: true, updatedInput: true }), // native permission prompt + input rewrite
+    // channel both: exit 2 → stderr (stdout ignored); exit 0 → the hookSpecificOutput JSON. A timeout is a non-blocking error.
+    approval: Object.freeze({ ask: true, updatedInput: true, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // native permission prompt + input rewrite
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: true }),
   }),
