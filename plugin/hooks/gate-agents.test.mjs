@@ -535,8 +535,11 @@ test("detokenize: on deny the real value is NOT attached, and the skip is logged
   assert.doesNotMatch(readFileSync(join(r.home, ".cagis", "logs", "cagis.log"), "utf8"), /real-value/, "the secret never reaches the log");
 });
 
+// 200 KB of short words, not one 200 KB token: the email detector is quadratic on a single run of local-part
+// characters (≈28 s for 200 KB), which now — correctly — trips the gate's watchdog (24 s under Claude Code's 30 s
+// hook timeout) instead of letting a late answer race the agent's own timeout. This test is about the pipe.
 test("a large decision (200 KB updatedInput) reaches the agent COMPLETE through the pipe", async () => {
-  const big = "v".repeat(200_000);
+  const big = "v ".repeat(100_000);
   const r = await runGate({ home: homeWithVault("big", big), stdin: JSON.stringify(bash(`echo ${TOKEN}`, "big")) });
   const o = decisionOf(r); // throws if truncated at the 64 KB pipe buffer
   assert.equal(o.updatedInput.command, `echo ${big}`);

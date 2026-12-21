@@ -807,7 +807,7 @@ export default Object.freeze({
     // Deny-only: whether Junie's "ask" really prompts in batch (-p) or brave runs is undocumented, and an ask that
     // auto-approves would be an allow. No updatedInput: render is not given the native tool shape to rebuild.
     // channel both: exit 2 blocks; strictJsonOutput + blockOnError are wired.
-    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }),
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000, readOnly: Object.freeze(["Read", "Glob", "Grep"]) }),
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: true, via: "updatedToolOutput" }),
   }),

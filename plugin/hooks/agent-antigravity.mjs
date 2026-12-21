@@ -923,7 +923,7 @@ export default Object.freeze({
   status: "beta",
   caps: Object.freeze({
     // channel json: only exit 0 + ONE JSON object decides; any non-zero exit (2 included) or a timeout fails open.
-    approval: Object.freeze({ ask: true, updatedInput: false, channel: "json", timeoutMs: TIMEOUT_SEC.approval * 1000 }), // ask → force_ask; no overwrite (see docs.limits)
+    approval: Object.freeze({ ask: true, updatedInput: false, channel: "json", timeoutMs: TIMEOUT_SEC.approval * 1000, readOnly: Object.freeze([...READ_TOOLS]) }), // ask → force_ask; no overwrite (see docs.limits)
     prompt: Object.freeze({ block: true }), // PreInvocation terminate
     output: Object.freeze({ rewrite: true, via: "overwriteResult" }),
   }),
@@ -952,7 +952,7 @@ export default Object.freeze({
       "prompt DLP runs on every model call: PreInvocation fires before each one, and invocationNum is not a per-turn counter (a resumed conversation starts above 0), so CAGIS cannot tell the first call of a turn. A blocked prompt stops the turn at its first call, but a non-blocking DLP or injection finding is reported once per model call of that turn",
       "prompt DLP stops the turn before the model call (PreInvocation terminate), but the prompt is already in the conversation history; whether a later turn sends it to the model is not documented — rotate a blocked secret",
       "tool-output DLP needs CLI 1.5.22 / App 2.38 (`result`, `overwriteResult`). A failing output hook leaves the original output. An injection warning without a DLP rewrite is not shown to the model (native PostToolUse has no context channel). The runtime `error` text is not scanned",
-      "every tool call (reads, search and MCP included) goes through the gate (matcher *), so read-only tools follow the org's medium-risk policy. Offline, a tool with no policy.json rule asks",
+      "every tool call (reads, search and MCP included) goes through the gate (matcher *). A native read (read_file / view_file → Read) is allowed without a policy call, as Claude Code never gates reads; every other tool, search included, follows the org's medium-risk policy. Offline, a tool with no policy.json rule asks",
       "version floors are not checked: before CLI 1.5.30 / App 2.41.1 Antigravity has fail-open hook bugs (ask/deny ignored on some tools before CLI 1.5.27, force_ask bypassed for file reads and writes before 1.5.24, an empty decision read as deny before 1.5.30). Hook calls under `--dangerously-skip-permissions` / Turbo are unverified",
       "headless `agy -p`: force_ask cannot prompt and is denied (fail closed)",
       "there is no SessionEnd event (Stop fires every turn): a conversation's local token vault and chain trail are not wiped when it ends, and forensic transcript capture is not wired",

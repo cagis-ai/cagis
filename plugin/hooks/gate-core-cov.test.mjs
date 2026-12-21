@@ -312,3 +312,68 @@ test("watchdog: a normal decision is written exactly once; the cleared timer nev
     assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "ask", "the real (offline) decision");
   });
 });
+
+// ---- read-only parity --------------------------------------------------------------------------------------
+// Claude Code's gate never sees Read/Grep/Glob/LS/NotebookRead (its matcher leaves them out). An agent whose hooks
+// cannot leave them out (matcher "*", or none) gets the same: a native read tool its adapter KNOWS
+// (caps.approval.readOnly) is allowed without a policy call — and still recorded in the session's chain trail.
+const { readTrail } = await import("./chains.mjs");
+const reader = (over = {}) => fake({
+  id: "reader",
+  caps: { approval: { ask: false, updatedInput: false, readOnly: Object.freeze(["view_file", "find_text"]) }, prompt: null, output: null },
+  toCanonical: (n, i) => ({ toolName: n === "view_file" ? "Read" : n === "find_text" ? "Grep" : n === "peek" ? "Read" : n || "unknown", toolInput: i || {} }),
+  parse: (hook, p) => {
+    const c = reader().toCanonical(p.tool_name, p.tool_input);
+    return { ...ADAPTERS["claude-code"].parse(hook, { ...p, tool_name: c.toolName, tool_input: c.toolInput }), agent: "reader", rawToolName: p.tool_name, ...(p.problem ? { parseProblem: p.problem } : {}), ...(p.review ? { reviewOnly: true } : {}) };
+  },
+  ...over,
+});
+const READ_REASON = "CAGIS: read-only tool — not gated (parity with Claude Code)";
+
+test("read-only parity: a KNOWN native read tool is allowed without a policy call, and recorded in the chain trail", async () => {
+  await withPolicyStub("deny", async (bodies) => {
+    for (const [raw, sid] of [["view_file", "ro-1"], ["find_text", "ro-2"]]) {
+      const before = readTrail(sid).length;
+      const o = await gate({ args: ["--agent", "reader"], adapters: { reader: reader() }, payload: { session_id: sid, tool_name: raw, tool_input: { file_path: "/w/.env" } } });
+      assert.deepEqual(JSON.parse(o.stdout).hookSpecificOutput, { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: READ_REASON }, raw);
+      assert.equal(readTrail(sid).length, before + 1, "recorded like an evaluated call");
+    }
+    assert.deepEqual(bodies, [], "no policy call for a native read");
+  });
+});
+
+test("read-only parity: a read's chain tags are recorded (a secret in its input tags it secret_access)", async () => {
+  await withPolicyStub("deny", async () => {
+    const key = "AKIA" + "Q3EGX7LPMN4ZT2RW";
+    await gate({ args: ["--agent", "reader"], adapters: { reader: reader() }, payload: { session_id: "ro-tags", tool_name: "find_text", tool_input: { pattern: key } } });
+    assert.deepEqual(readTrail("ro-tags").at(-1), ["secret_access"]);
+  });
+});
+
+test("read-only parity: an UNDECLARED raw name, a parse problem, or a non-read canonical tool is always evaluated", async () => {
+  await withPolicyStub("deny", async (bodies) => {
+    const cases = [
+      { tool_name: "peek", tool_input: { file_path: "/w/a" } }, // maps to Read, but the adapter does not declare it
+      { tool_name: "Read", tool_input: { file_path: "/w/a" } }, // the canonical name itself, not the agent's native one
+      { tool_name: "view_file", tool_input: { file_path: "/w/a" }, problem: "could not read the path" },
+      { tool_name: "Bash", tool_input: { command: "cat /w/a" } },
+    ];
+    for (const p of cases) {
+      const o = await gate({ args: ["--agent", "reader"], adapters: { reader: reader() }, payload: { session_id: "ro-3", ...p } });
+      assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "deny", JSON.stringify(p));
+    }
+    assert.equal(bodies.length, cases.length, "every one reached the policy server");
+  });
+});
+
+test("read-only parity: a review-only read is allowed but never seeds the trail; an adapter without readOnly evaluates reads", async () => {
+  await withPolicyStub("deny", async (bodies) => {
+    const before = readTrail("ro-review").length;
+    const o = await gate({ args: ["--agent", "reader"], adapters: { reader: reader() }, payload: { session_id: "ro-review", tool_name: "view_file", tool_input: { file_path: "/w/a" }, review: true } });
+    assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "allow");
+    assert.equal(readTrail("ro-review").length, before);
+    const claude = await gate({ payload: { session_id: "s", tool_name: "Read", tool_input: { file_path: "/w/a" } } });
+    assert.equal(JSON.parse(claude.stdout).hookSpecificOutput.permissionDecision, "deny", "Claude Code: today's behaviour (evaluated)");
+    assert.equal(bodies.length, 1);
+  });
+});

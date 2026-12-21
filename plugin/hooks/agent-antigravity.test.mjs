@@ -71,7 +71,7 @@ test("antigravity: beta; ask supported (force_ask), no input rewrite; prompt blo
   assert.equal(ag.id, "antigravity");
   assert.equal(ag.label, "Google Antigravity");
   assert.equal(ag.status, "beta");
-  assert.deepEqual(ag.caps.approval, { ask: true, updatedInput: false, channel: "json", timeoutMs: 60000 });
+  assert.deepEqual(ag.caps.approval, { ask: true, updatedInput: false, channel: "json", timeoutMs: 60000, readOnly: ["read_file", "view_file"] });
   assert.deepEqual(ag.caps.prompt, { block: true });
   assert.deepEqual(ag.caps.output, { rewrite: true, via: "overwriteResult" });
   assert.equal(typeof ag.sniff, "function");

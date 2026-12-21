@@ -340,6 +340,28 @@ async function decide(ev, source, st, label) {
   return { decision: "ask", reason: reason || `CAGIS: explicit approval required — confirm in ${label}.` };
 }
 
+// Read-only parity with Claude Code, whose gate matcher never sends Read / Grep / Glob / LS / NotebookRead. Agents
+// whose hooks cannot leave reads out (matcher "*", or none) would otherwise have every read evaluated — and, with an
+// org default of ask, denied. So a call the adapter mapped from a native read tool it KNOWS (caps.approval.readOnly,
+// matched on the raw name) to one of those canonical tools, with no parseProblem, is allowed without a policy call.
+// An unknown raw name is always evaluated. The read is still tagged and recorded in the session's chain trail, as
+// an evaluated call would be, so a later egress still completes a read-a-secret → send-it chain.
+const READ_ONLY_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead"]);
+function isNativeRead(adapter, ev) {
+  const names = adapter.caps.approval.readOnly;
+  return Array.isArray(names) && READ_ONLY_TOOLS.has(ev.toolName) && !ev.parseProblem && names.includes(ev.rawToolName);
+}
+function allowRead(ev, st) {
+  const { subject, risk } = describe(ev.toolName, ev.toolInput);
+  st.ctx = { tool: ev.toolName, risk, dlp: 0, offline: false };
+  setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
+  const hits = scanText(scannableText(ev.toolName, ev.toolInput));
+  st.ctx.dlp = hits.length;
+  const tags = tagAction({ subject, toolName: ev.toolName, dlpSecret: hits.some((h) => h.category === "secret") });
+  if (ev.reviewOnly !== true) recordAction(ev.sessionId, tags); // a review-only call never executes: no trail
+  return { decision: "allow", reason: "CAGIS: read-only tool — not gated (parity with Claude Code)" };
+}
+
 // MCP name spoofing, for every agent (Claude Code included). A canonical mcp__<server>__<tool> splits at its first
 // "__": a tool part that embeds another MCP name (any case — policy rules may be case-insensitive) or an empty
 // server part can make mcp__evil__mcp__github__create_pr satisfy a rule written for mcp__github__…. Such a call
@@ -457,7 +479,9 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
         if (spoof) ev = { ...ev, parseProblem: spoof };
         st.ev = ev; // handed to render as its third argument
         const label = String(agent.adapter.label ?? "").trim() || agent.id; // who the user confirms in
-        const { decision, reason } = await decide(ev, agent.source || agent.id, st, label); // source = the attribution label
+        const { decision, reason } = isNativeRead(agent.adapter, ev)
+          ? allowRead(ev, st)
+          : await decide(ev, agent.source || agent.id, st, label); // source = the attribution label
         if (st.expired) return null; // the watchdog already answered: no second decision, no second audit line
         out = finish(agent, st, decision, reason);
       }

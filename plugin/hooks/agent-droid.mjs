@@ -750,7 +750,7 @@ export default Object.freeze({
   status: "beta",
   caps: Object.freeze({
     // channel both: exit 2 or a JSON deny blocks; onFailure block is wired.
-    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // Droid's ask does not force a prompt; ask is enforced as deny
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000, readOnly: Object.freeze(["Read", "LS", "Glob", "Grep"]) }), // Droid's ask does not force a prompt; ask is enforced as deny
     prompt: Object.freeze({ block: true }),
     output: null, // PostToolUse cannot replace a tool result
   }),

@@ -852,7 +852,7 @@ export default Object.freeze({
   caps: Object.freeze({
     // channel json: only a valid {"cancel":true} blocks (the SDK ignores exit codes). Cline fixes the hook timeout
     // (30 s in the VS Code extension, 120 s in the CLI): the watchdog works to the shorter one.
-    approval: Object.freeze({ ask: false, updatedInput: false, channel: "json", timeoutMs: 30000 }), // cancel:true is the only block, and it ends the task
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "json", timeoutMs: 30000, readOnly: Object.freeze(["read_file", "read_files", "search_codebase", "search_files"]) }), // cancel:true is the only block, and it ends the task
     prompt: Object.freeze({ block: true }), // enforced by the VS Code extension; the CLI runs it detached
     output: null, // PostToolUse cannot replace a tool's output
   }),
@@ -867,7 +867,7 @@ export default Object.freeze({
     coverage: "Global Cline hooks (~/Documents/Cline/Hooks, macOS/Linux): a PreToolUse gate on every Cline tool — commands, file edits and patches, reads, searches, web fetches, sub-agent launches, MCP tools — deny-only, where a block cancels the whole task; prompt DLP on UserPromptSubmit (enforced by the VS Code extension, report-only in the CLI); a task-start sync. No tool-output DLP.",
     limits: Object.freeze([
       "a deny — and every ask, which Cline cannot show — cancels the whole task, not just the tool call (Cline hooks have no per-call deny and no approval prompt)",
-      "every tool is gated, including reads, searches, ask_question and submit_and_exit: under a default-ask policy the first read ends the task — allow routine tools (Read, Grep, ask_question, submit_and_exit, plan_mode_respond) in your CAGIS policy before rolling out",
+      "every tool reaches the gate, including reads, searches, ask_question and submit_and_exit. Native reads and searches (read_file / read_files → Read, search_codebase / search_files → Grep) are allowed without a policy call, as Claude Code never gates reads; under a default-ask policy any other tool ends the task — allow routine tools (ask_question, submit_and_exit, plan_mode_respond) in your CAGIS policy before rolling out",
       "Cline fails OPEN when a hook times out (30 s in the VS Code extension, 120 s in the CLI) or is killed — it runs the tool; a gate that cannot start, crashes or answers garbage is turned into a block by the CAGIS wrapper. The gate's own watchdog answers first: at the agent's timeout minus a safety margin it renders the CAGIS_FAIL_MODE decision (deny by default) — only a gate stuck in synchronous work, or one that never got to start, still reaches the agent's timeout (24 s here, under the extension's 30 s)",
       "the VS Code extension runs no hook while Cline's Enable Hooks setting is off (`cagis agents` reports it from ~/.cline/data/globalState.json, but not an organization's remote config), and the Cline CLI runs none under --yolo",
       "a workspace hook (.clinerules/hooks, .cline/hooks) runs alongside the CAGIS gate: it can block too, and in the CLI a later hook's overrideInput can change a tool input after CAGIS approved it",

@@ -804,7 +804,7 @@ export default Object.freeze({
   status: "beta",
   caps: Object.freeze({
     // channel both: exit 2 denies; exit 0 → {permission}. failClosed is wired, so a timeout blocks.
-    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }),
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000, readOnly: Object.freeze([...READ, "Grep"]) }),
     prompt: Object.freeze({ block: true }),
     output: Object.freeze({ rewrite: "mcp-only" }),
   }),

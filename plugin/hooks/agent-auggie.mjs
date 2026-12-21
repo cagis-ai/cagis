@@ -743,7 +743,7 @@ export default Object.freeze({
   status: "beta",
   caps: Object.freeze({
     // channel both: stdout JSON is honoured only on exit 0; exit 2 denies. A timeout fails open.
-    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: TIMEOUT_MS.approval }), // Auggie implements only "deny"; ask is enforced as deny
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "both", timeoutMs: TIMEOUT_MS.approval, readOnly: Object.freeze([...READ]) }), // Auggie implements only "deny"; ask is enforced as deny
     prompt: null, // PromptSubmit runs in the background and cannot block or change the prompt
     output: null, // PostToolUse cannot rewrite or withhold tool output
   }),

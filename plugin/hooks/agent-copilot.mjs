@@ -942,7 +942,7 @@ export default Object.freeze({
   status: "beta",
   caps: Object.freeze({
     // channel both: exit 2 denies whatever stdout says; exit 0 → top-level permissionDecision. A timeout fails open.
-    approval: Object.freeze({ ask: true, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000 }), // interactive ask; no re-injection (docs.limits)
+    approval: Object.freeze({ ask: true, updatedInput: false, channel: "both", timeoutMs: GATE_TIMEOUT_SEC * 1000, readOnly: Object.freeze(["view", "Read", "grep", "rg", "glob"]) }), // interactive ask; no re-injection (docs.limits)
     prompt: Object.freeze({ block: true, via: "replace" }), // userPromptTransformed → modifiedTransformedPrompt
     output: Object.freeze({ rewrite: true, via: "modifiedResult" }), // postToolUse → the model reads the redacted text
   }),

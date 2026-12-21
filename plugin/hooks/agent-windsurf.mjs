@@ -820,7 +820,7 @@ export default Object.freeze({
   caps: Object.freeze({
     // channel exit: exit 2 blocks, stdout is never read. Cascade hooks have no timeout field and no documented
     // default: the watchdog assumes 30 s, like the other agents.
-    approval: Object.freeze({ ask: false, updatedInput: false, channel: "exit", timeoutMs: 30000 }), // exit codes only: no ask, no input rewrite
+    approval: Object.freeze({ ask: false, updatedInput: false, channel: "exit", timeoutMs: 30000, readOnly: Object.freeze(["pre_read_code"]) }), // exit codes only: no ask, no input rewrite
     prompt: Object.freeze({ block: true }), // pre_user_prompt: exit 2 blocks the prompt
     output: null, // post hooks are observational: Cascade cannot be told to redact a result
   }),

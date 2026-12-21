@@ -67,7 +67,7 @@ test("droid: beta, deny-only gate without updatedInput, prompt blocking, no outp
   assert.equal(droid.id, "droid");
   assert.equal(droid.label, "Factory Droid");
   assert.equal(droid.status, "beta");
-  assert.deepEqual(droid.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
+  assert.deepEqual(droid.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000, readOnly: ["Read", "LS", "Glob", "Grep"] });
   assert.deepEqual(droid.caps.prompt, { block: true });
   assert.equal(droid.caps.output, null, "PostToolUse cannot replace a tool result, so no output capability is claimed");
   assert.match(droid.docs.coverage, /Execute/);

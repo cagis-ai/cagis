@@ -44,6 +44,7 @@ const EXPECTED_CHANNEL = {
 // here: Windsurf's Cascade hooks have no timeout field and no documented default (30 s assumed, like the others);
 // Cline's hook timeout is fixed by Cline (30 s in the VS Code extension, 120 s in the CLI — the shorter one).
 const UNWIRED_TIMEOUT_MS = { windsurf: 30000, cline: 30000 };
+const READ_ONLY = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead"]);
 const WIRED_TIMEOUT_UNIT_MS = { "gemini-cli": 1, auggie: 1 }; // these agents take milliseconds; the rest seconds
 
 // Every gate timeout the wiring sets: the timeout / timeoutSec of the handler whose command runs `hook approval`
@@ -222,6 +223,20 @@ for (const a of all) {
   });
 
   if (a.status !== "planned") {
+    // Read-only parity with Claude Code (whose gate matcher never sends Read/Grep/Glob/LS/NotebookRead): a native
+    // read tool the adapter KNOWS is allowed by the gate without a policy call. Each declared name must map to one of
+    // those canonical tools; Claude Code and Codex declare none (their gate never sees a read — Claude's bytes stay).
+    test(`[${a.id}] caps.approval.readOnly lists only native tools that map to a read-only canonical tool`, () => {
+      const names = a.caps.approval.readOnly;
+      if (a.id === "claude-code" || a.id === "codex") { assert.equal(names, undefined); return; }
+      assert.ok(Array.isArray(names) && Object.isFrozen(names) && names.length > 0, "a frozen, non-empty list");
+      const sample = { file_path: "/w/a.txt", path: "/w/a.txt", paths: ["/w/a.txt"], files: [{ path: "/w/a.txt" }], pattern: "x", query: "x", regex: "x", dir_path: "/w", command: "view", AbsolutePath: "/w/a.txt", operations: [{ mode: "Line", path: "/w/a.txt" }], tool_info: { file_path: "/w/a.txt" } };
+      for (const n of names) {
+        assert.ok(typeof n === "string" && n.trim() === n && n, `${JSON.stringify(n)}: a non-empty tool name`);
+        assert.ok(READ_ONLY.has(a.toCanonical(n, sample).toolName), `${n} → ${a.toCanonical(n, sample).toolName} is not a read-only tool`);
+      }
+    });
+
     test(`[${a.id}] caps.approval.timeoutMs is the gate timeout its wiring sets (the watchdog's budget)`, () => {
       const wired = wiredGateTimeouts(a.wirePlan({ command: (h) => `cagis hook ${h} --agent ${a.id}` }).hooks).filter((t) => t !== null);
       if (!wired.length) {

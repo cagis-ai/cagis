@@ -63,7 +63,7 @@ test("identity: beta, deny-only gate, prompt block, no output rewrite, no sniff"
   assert.equal(cline.id, "cline");
   assert.equal(cline.label, "Cline");
   assert.equal(cline.status, "beta");
-  assert.deepEqual(cline.caps, { approval: { ask: false, updatedInput: false, channel: "json", timeoutMs: 30000 }, prompt: { block: true }, output: null });
+  assert.deepEqual(cline.caps, { approval: { ask: false, updatedInput: false, channel: "json", timeoutMs: 30000, readOnly: ["read_file", "read_files", "search_codebase", "search_files"] }, prompt: { block: true }, output: null });
   // Cline only ever runs the hook files in its own hook directories, so a payload never needs sniffing —
   // and a Cline payload without --agent is never mistaken for Cline (it falls to the default).
   assert.equal("sniff" in cline, false);

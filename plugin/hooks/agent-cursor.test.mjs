@@ -74,7 +74,7 @@ test("cursor: beta adapter; deny-only gate (no ask, no input rewrite); prompt bl
   assert.equal(cursor.id, "cursor");
   assert.equal(cursor.label, "Cursor");
   assert.equal(cursor.status, "beta");
-  assert.deepEqual(cursor.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
+  assert.deepEqual(cursor.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000, readOnly: ["Read", "read_file", "Grep"] });
   assert.deepEqual(cursor.caps.prompt, { block: true });
   assert.deepEqual(cursor.caps.output, { rewrite: "mcp-only" });
   assert.equal(typeof cursor.sniff, "function");
@@ -1322,10 +1322,13 @@ test("gate: a BOM-prefixed Cursor payload is evaluated (the server sees Bash) an
   assert.deepEqual(JSON.parse(r.stdout), { permission: "deny", user_message: "server: deny", agent_message: "server: deny" });
 });
 
-test("gate: an ungated tool reaching the gate keeps its raw name and is decided by policy", async () => {
-  const r = await run({ stdin: fixture("pre-tool-use-grep") });
-  assert.equal(r.stdout, '{"permission":"allow"}');
-  assert.equal(last(ALLOW).toolName, "Grep");
+// Read-only parity with Claude Code: a native read tool (here Grep, which a Claude-imported hook can send) is allowed
+// by the gate without a policy call — even when the policy would deny it. An unknown tool is still evaluated.
+test("gate: a native read (Grep) reaching the gate is allowed without a policy call (parity with Claude Code)", async () => {
+  const n = DENY.seen.length;
+  const r = await run({ stdin: fixture("pre-tool-use-grep"), policyUrl: DENY.url });
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: '{"permission":"allow"}' });
+  assert.equal(DENY.seen.length, n, "no policy call");
 });
 
 // ---- prompt / output / capture end-to-end -----------------------------------------------------------------

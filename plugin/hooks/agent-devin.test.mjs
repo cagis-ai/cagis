@@ -44,7 +44,7 @@ test("adapter: the registered beta Devin adapter — deny-only gate, prompt bloc
   assert.equal(devin.id, "devin");
   assert.equal(devin.label, "Devin");
   assert.equal(devin.status, "beta");
-  assert.deepEqual(devin.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000 });
+  assert.deepEqual(devin.caps.approval, { ask: false, updatedInput: false, channel: "both", timeoutMs: 30000, readOnly: ["read", "grep", "glob", "notebookRead"] });
   assert.deepEqual(devin.caps.prompt, { block: true });
   // updatedToolOutput is changelog-only and its accepted type is unverified: the adapter sends it, but must
   // not CLAIM a rewrite until a live capture confirms Devin applies it.
@@ -1063,7 +1063,6 @@ test("process: every gated Devin tool reaches the policy server under its canoni
     ["pre-tool-use-mcp-call-tool", "mcp__github__create_issue", null],
     ["pre-tool-use-mcp-read-resource", "mcp__github__mcp_read_resource", null],
     ["pre-tool-use-run-subagent", "Task", "Audit dependencies"],
-    ["pre-tool-use-read", "Read", null],
     ["pre-tool-use-unknown-tool", "browser", null],
   ];
   for (const [name, toolName, subject] of cases) {
@@ -1076,6 +1075,15 @@ test("process: every gated Devin tool reaches the policy server under its canoni
     assert.equal(body.cwd, "/Users/dev/project", name);
     if (subject !== null) assert.equal(body.subject, subject, name);
   }
+});
+
+// Devin's gate is wired on every tool (matcher ""), reads included: a native read (read → Read) is allowed without a
+// policy call — parity with Claude Code, whose gate never sees reads.
+test("process: a native Devin read is allowed without a policy call, even under a denying policy", async () => {
+  const before = DENY.seen.length;
+  const r = await gate(fixture("pre-tool-use-read"), { policyUrl: DENY.url, env: { DEVIN_PROJECT_DIR: "/Users/dev/project" } });
+  assert.deepEqual({ code: r.code, stdout: r.stdout, stderr: r.stderr }, { code: 0, stdout: "", stderr: "" });
+  assert.equal(DENY.seen.length, before, "no policy call");
 });
 
 test("process: a download-pipe-to-shell typed into a running shell (write_to_process) is caught as Bash and blocked though the server allows", async () => {
