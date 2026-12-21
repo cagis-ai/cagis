@@ -9,10 +9,11 @@ export const SITE_NAME = "CAGIS.ai";
 export const PRODUCT_NAME = "CAGIS";
 export const TAGLINE = "Guardrails for AI agents.";
 // The one-sentence answer to "what is this?" — the default meta description and the home page's.
-// Keep it under ~155 characters so search results show it whole. It names the stable agents, and any beta
-// agent it names carries "in beta" in the same breath (lib/supported-agents.ts; e2e/seo-lib.spec.ts).
+// Keep it within 160 characters so search results show it whole, and lead with the brand. It names the
+// stable agents, and any beta agent it names carries "in beta" in the same breath, by the surface CAGIS
+// governs (its shortName in lib/supported-agents.ts; e2e/seo-lib.spec.ts).
 export const SITE_DESCRIPTION =
-  "Open-source control plane for AI coding agents (Claude Code, Codex; Cursor, Copilot and more in beta): threat detection, DLP and audit. Free to self-host.";
+  "CAGIS: open-source control plane for AI coding agents (Claude Code, Codex; Cursor and more in beta). On-device threat detection, secret DLP. Free to self-host.";
 export const CONTACT_EMAIL = "admin@cagis.ai";
 
 export const REPO_URL = "https://github.com/cagis-ai/cagis";

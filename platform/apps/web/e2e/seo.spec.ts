@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { MARKETING_ROUTES } from "../lib/site";
-import { BETA_AGENTS } from "../lib/supported-agents";
+import { BETA_AGENTS, SUPPORTED_AGENTS, listOf } from "../lib/supported-agents";
 
 // e2e — the search-engine surface of the public site: what a crawler reads to index, rank, and render a
 // result for cagis.ai. Two audiences are covered on purpose:
@@ -225,6 +225,18 @@ test.describe("what an HTML-only crawler receives (no JavaScript)", () => {
     }
   });
 
+  test("only /features marks up the supported agents, one item per agent, each with its status", async ({ request }) => {
+    for (const path of PAGES) {
+      const lists = ofType(nodes(jsonLdBlocks(await rawHtml(request, path))), "ItemList");
+      if (path !== "/features") { expect(lists, `${path} ItemList`).toHaveLength(0); continue; }
+      expect(lists).toHaveLength(1);
+      expect(lists[0].itemListElement.map((x: any) => x.name)).toEqual(SUPPORTED_AGENTS.map((a) => `${a.name} (${a.status})`));
+      for (const x of lists[0].itemListElement.filter((x: any) => /\(beta\)$/.test(x.name))) {
+        expect(x.description).toMatch(/not yet tested against the live agent/);
+      }
+    }
+  });
+
   test("the core pitch is in the server HTML, not painted in later by script", async ({ request }) => {
     const html = await rawHtml(request, "/");
     expect(html).toMatch(/<h1[^>]*>[\s\S]*?AI (coding )?agents[\s\S]*?<\/h1>/);
@@ -296,9 +308,33 @@ test.describe("crawl directives", () => {
     expect(txt).toMatch(/prompt-injection/i);
     // Codex: its adapter gates shell, apply_patch and MCP, deny-only, and wires prompt and tool-output DLP
     // (plugin/hooks/agent-codex.mjs) — so the old "shell commands only" / "only its approval hook" are gone.
+    // Everything beyond the shell gate is beta: its payloads are synthetic, never captured from a live Codex
+    // (plugin/hooks/fixtures/agents/codex/README.md).
     expect(txt).toMatch(/Codex[^.\n]*deny-only/i);
-    expect(txt).toMatch(/For Codex, a secret in shell or MCP output[^.\n]*redacted text/);
+    expect(txt).toMatch(/Codex \(shell commands, deny-only[^)\n]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP and tool-output DLP\)/);
+    expect(txt).toMatch(/For Codex, a secret in shell or MCP output[^.\n]*redacted text[^.;\n]*in beta, not yet tested against the live agent/);
     expect(txt).not.toMatch(/shell commands only|wires only its approval hook/i);
+    // The agent on each decision is what the endpoint reports: attribution, never authorization (agent-source.ts).
+    expect(txt).toMatch(/coding agent the endpoint reports \(self-reported\)/);
+  });
+
+  test("llms.txt states each capability difference exactly as lib/supported-agents.ts records it", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    // llms.txt is static: these sentences are computed from the data, so flipping e.g. an agent's tool-output
+    // DLP in lib/supported-agents.ts fails here until llms.txt says the same.
+    const names = (xs: readonly { name: string }[]) => listOf(xs.map((a) => a.name));
+    const facts: [string, readonly { name: string }[]][] = [
+      ["Approval prompts (ask) in beta: ", BETA_AGENTS.filter((a) => a.ask)],
+      ["No prompt DLP: ", SUPPORTED_AGENTS.filter((a) => !a.promptDlp)],
+      ["No tool-output DLP: ", SUPPORTED_AGENTS.filter((a) => a.outputDlp === "none")],
+      ["Tool-output DLP on MCP results only: ", SUPPORTED_AGENTS.filter((a) => a.outputDlp === "mcp-only")],
+      ["Tool-output redaction sent but not yet confirmed: ", SUPPORTED_AGENTS.filter((a) => a.outputDlp === "unconfirmed")],
+    ];
+    for (const [lead, agents] of facts) {
+      if (!agents.length) { expect(txt).not.toContain(lead); continue; }
+      const end = lead.startsWith("Approval") ? "; every other beta agent is deny-only." : ".";
+      expect(txt).toContain(`${lead}${names(agents)}${end}`);
+    }
   });
 
   test("llms.txt names the beta agents only as beta, and says capabilities differ by agent", async ({ request }) => {

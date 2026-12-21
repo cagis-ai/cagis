@@ -8,7 +8,7 @@ import {
 import { JsonLd } from "@/components/marketing/json-ld";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd } from "@/lib/structured-data";
-import { BETA_AGENTS } from "@/lib/supported-agents";
+import { BETA_AGENTS, BETA_MEANING } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "About — our mission to make AI adoption safe",
@@ -202,6 +202,13 @@ export default function About() {
                 <Eyebrow>One control plane</Eyebrow>
                 <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Built to reach the agents you run</Heading>
                 <Lead className="mt-3 text-base">From the terminal to hosted surfaces — governed by one policy, one audit trail, one console, and deployed in a single command.</Lead>
+                <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+                  Claude Code and Codex are stable. The {BETA_AGENTS.length} agents in beta are {BETA_MEANING}, and
+                  what CAGIS can enforce differs by agent.{" "}
+                  <Link href="/features#supported-agents" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
+                    See which agents, and what each enforces <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </p>
                 <div className="mt-5 flex flex-wrap gap-3">
                   <Pill tone="primary"><Sparkles className="h-3.5 w-3.5" /> Intelligent detection</Pill>
                   <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Fleet governance</Pill>

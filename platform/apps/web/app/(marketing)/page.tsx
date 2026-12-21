@@ -5,6 +5,7 @@ import { DemoVideo } from "@/components/marketing/demo-video";
 import { CommandBlock } from "@/components/marketing/command-block";
 import { JsonLd } from "@/components/marketing/json-ld";
 import { AgentLists } from "@/components/marketing/supported-agents";
+import { InlineCode } from "@/components/marketing/inline-code";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
   Terminal, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server, UsersRound,
@@ -13,10 +14,11 @@ import { Github } from "@/components/brand/github-icon";
 import { pageMetadata } from "@/lib/seo";
 import { demoVideoLd } from "@/lib/structured-data";
 import { REPO, REPO_URL, SITE_DESCRIPTION } from "@/lib/site";
-import { BETA_AGENTS } from "@/lib/supported-agents";
+import { BETA_AGENTS, namesAndMore } from "@/lib/supported-agents";
 
-// The beta agents the hero names (the rest are counted, and all of them are listed in the Reach section).
-const HERO_BETA = BETA_AGENTS.slice(0, 3);
+// The beta agents the hero names, by the surface CAGIS governs ("Copilot CLI"), the rest counted — all of
+// them are listed in the Reach section.
+const HERO_BETA = namesAndMore(BETA_AGENTS.map((a) => a.shortName), 3);
 
 export const metadata: Metadata = pageMetadata({
   title: "Open-source AI coding agent security & governance",
@@ -66,11 +68,11 @@ export default function Home() {
             Govern <span className="text-brand-gradient">every move</span> your AI coding agents make.
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex — and, in
-            beta, {HERO_BETA.map((a) => a.name).join(", ")} and {BETA_AGENTS.length - HERO_BETA.length} more. Every
-            risky action is evaluated on the endpoint against your policy, secrets are tokenized before
-            they leak, and every decision is audited — security, governance, and cost control you run on
-            your own infrastructure, with every feature included.
+            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex
+            {HERO_BETA && <> — and, in beta, {HERO_BETA}</>}. On Claude Code, every risky action is
+            evaluated on the endpoint against your policy, secrets are tokenized before they leak, and every
+            decision is audited; on the other agents, what CAGIS enforces differs by agent. Security,
+            governance, and cost control you run on your own infrastructure, with every feature included.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <Link href="/open-source#self-host" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">
@@ -209,10 +211,10 @@ export default function Home() {
               />
               <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
                 <span className="font-medium text-foreground">Where the URL + token go:</span> the installer <b className="text-foreground">prompts</b> for your CAGIS
-                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://your-cagis-host/api</code>) and your agent token
+                server URL (e.g. <InlineCode>https://your-cagis-host/api</InlineCode>) and your agent token
                 (Dashboard → <b className="text-foreground">My Agent</b>). To skip the prompts (paste / MDM), pass them:{" "}
-                <code className="rounded bg-secondary px-1 py-0.5 font-mono">…/install.sh | sh -s -- --url https://…/api --token cagis_…</code>.
-                Add <code className="rounded bg-secondary px-1 py-0.5 font-mono">--all-agents</code> to also wire every other supported agent
+                <InlineCode>…/install.sh | sh -s -- --url https://…/api --token cagis_…</InlineCode>.
+                Add <InlineCode>--all-agents</InlineCode> to also wire every other supported agent
                 installed on the machine, beta ones included. Then restart the agents you wired — risky actions are now governed.
               </p>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">

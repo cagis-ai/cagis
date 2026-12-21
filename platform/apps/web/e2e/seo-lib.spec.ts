@@ -1,8 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { MARKETING_ROUTES, SITE_DESCRIPTION, SITE_URL, absoluteUrl } from "../lib/site";
 import { pageMetadata, verificationMeta } from "../lib/seo";
-import { serializeJsonLd, breadcrumbLd, faqLd, siteGraphLd, demoVideoLd } from "../lib/structured-data";
-import { BETA_AGENTS } from "../lib/supported-agents";
+import { serializeJsonLd, breadcrumbLd, faqLd, siteGraphLd, demoVideoLd, supportedAgentsLd } from "../lib/structured-data";
+import { BETA_AGENTS, SUPPORTED_AGENTS } from "../lib/supported-agents";
+
+// The words pages use for the beta agents (e2e/supported-agents.spec.ts keeps that list complete).
+const BETA_WORDS = /\b(Cursor|Copilot|Gemini CLI|Antigravity|Devin|Windsurf|Droid|Junie|Auggie|Kiro|Cline)\b/;
 
 // Pure-function specs for the SEO helpers (no browser, no server). They run in the Playwright suite
 // because that is the web app's only test runner; nothing here touches a page.
@@ -63,30 +66,64 @@ test.describe("structured-data builders", () => {
     expect(outputDlp.length).toBe(1);
     expect(outputDlp[0]).toMatch(/Claude Code 2\.1\.121 or later[^|]*MCP tools/);
     // The markup must not imply parity between agents: Codex is deny-only (agent-codex.mjs caps.approval.ask
-    // false), and the beta agents are listed only as beta, with the note that their coverage differs.
-    expect(app.featureList.some((f: string) => /Codex[^|]*deny-only/.test(f))).toBe(true);
-    const betaEntry = app.featureList.filter((f: string) => /\bCursor\b/.test(f));
+    // false), and what its adapter adds beyond the shell gate — apply_patch and MCP gating, prompt and
+    // tool-output DLP — is beta: its hook payloads are synthetic, never captured from a live Codex
+    // (plugin/hooks/fixtures/agents/codex/README.md).
+    const codex = app.featureList.filter((f: string) => /\bCodex\b/.test(f));
+    expect(codex.length).toBe(1);
+    expect(codex[0]).toMatch(/Codex \(shell commands, deny-only; in beta, not yet tested against the live agent: apply_patch/);
+    // The graph is on EVERY page, and only /features lists the beta agents: here they are counted, never named.
+    const json = JSON.stringify(siteGraphLd());
+    expect(json).not.toMatch(BETA_WORDS);
+    const betaEntry = app.featureList.filter((f: string) => /more coding agents[^|]*\bbeta\b/i.test(f));
     expect(betaEntry.length).toBe(1);
-    expect(betaEntry[0]).toMatch(/\bbeta\b/i);
+    expect(betaEntry[0]).toContain(`${BETA_AGENTS.length} more coding agents`);
     expect(betaEntry[0]).toMatch(/not yet tested against the live agent/i);
     expect(betaEntry[0]).toMatch(/differs by agent/i);
-    for (const a of BETA_AGENTS) expect(betaEntry[0]).toContain(a.name);
-    // Any other string in the graph that names a beta agent must say beta in the same breath.
-    const strings = JSON.stringify(siteGraphLd()).match(/"(?:[^"\\]|\\.)*"/g) ?? [];
-    for (const s of strings.filter((x) => /\b(Cursor|Copilot|Gemini CLI|Antigravity|Devin|Windsurf|Droid|Junie|Auggie|Kiro|Cline)\b/.test(x))) {
-      expect(s).toMatch(/\bbeta\b/i);
-    }
-    // Every decision records the agent that made it (approvals.service.ts logAuto → normalizeAgent).
-    expect(app.featureList.some((f: string) => /records which coding agent/i.test(f))).toBe(true);
+    // Every decision records the agent the endpoint reports (approvals.service.ts logAuto → normalizeAgent) —
+    // self-asserted by the client, so it is attribution, never evidence of which agent ran (agent-source.ts).
+    expect(app.featureList.some((f: string) => /records which coding agent the endpoint reports[^|]*self-reported[^|]*attribution only/i.test(f))).toBe(true);
+    expect(app.featureList.some((f: string) => /coding agent (that )?made the call/i.test(f))).toBe(false);
   });
 
-  test("the site description names the stable agents, stays short, and marks any beta agent it names", () => {
+  test("supportedAgentsLd (the /features markup) lists every supported agent with its status", () => {
+    const ld = supportedAgentsLd();
+    expect(ld["@context"]).toBe("https://schema.org");
+    expect(ld["@type"]).toBe("ItemList");
+    expect(ld.numberOfItems).toBe(SUPPORTED_AGENTS.length);
+    expect(ld.itemListElement).toHaveLength(SUPPORTED_AGENTS.length);
+    for (const [i, a] of SUPPORTED_AGENTS.entries()) {
+      const item = ld.itemListElement[i];
+      expect(item).toMatchObject({ "@type": "ListItem", position: i + 1, name: `${a.name} (${a.status})` });
+      expect(item.description).toContain(a.surface);
+      expect(item.description).toMatch(a.ask ? /allow, ask or deny/ : /deny-only/);
+      if (a.status === "beta" || a.betaParts) expect(item.description).toMatch(/not yet tested against the live agent/);
+      else expect(item.description).not.toMatch(/\bbeta\b/i);
+    }
+    expect(ld.itemListElement[1].description).toMatch(/in beta, not yet tested against the live agent: apply_patch/); // Codex
+  });
+
+  test("faqLd drops the backticks a page renders as <code>, so the markup matches the visible text", () => {
+    const ld = faqLd([{ q: "How?", a: "Run `cagis install --agent <id>`, or `cagis install --all-agents`." }]);
+    expect(ld.mainEntity[0].acceptedAnswer.text).toBe("Run cagis install --agent <id>, or cagis install --all-agents.");
+    expect(faqLd([{ q: "Plain?", a: "No code here." }]).mainEntity[0].acceptedAnswer.text).toBe("No code here.");
+  });
+
+  test("the site description leads with the brand, names the stable agents, stays short, and marks any beta agent it names", () => {
     expect(SITE_DESCRIPTION.length).toBeLessThanOrEqual(160);
     expect(SITE_DESCRIPTION.length).toBeGreaterThanOrEqual(110);
+    expect(SITE_DESCRIPTION).toMatch(/^CAGIS\b/);
+    expect(SITE_DESCRIPTION).toMatch(/on-device/i);
+    expect(SITE_DESCRIPTION).toMatch(/secret/i);
     expect(SITE_DESCRIPTION).toContain("Claude Code");
     expect(SITE_DESCRIPTION).toContain("Codex");
     expect(SITE_DESCRIPTION).toMatch(/\bCursor\b/); // the beta agents are part of the pitch now…
     expect(SITE_DESCRIPTION).toMatch(/\bbeta\b/i);  // …and never without their status
+    // …and named by the surface CAGIS governs: "Copilot CLI", never a bare "Copilot" (the IDE agent is not governed).
+    for (const a of BETA_AGENTS) {
+      const word = a.shortName.split(" ")[0];
+      if (new RegExp(`\\b${word}\\b`).test(SITE_DESCRIPTION)) expect(SITE_DESCRIPTION, a.id).toContain(a.shortName);
+    }
   });
 
   test("demoVideoLd carries an upload time with a UTC offset", () => {

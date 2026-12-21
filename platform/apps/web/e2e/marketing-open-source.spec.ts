@@ -53,8 +53,9 @@ const UNBACKED = new RegExp([
   "node-free", "no runtime to install", "single binary", "zero-dep binary", "compiled binary", "get\\.cagis\\.ai",
   "every tool call, on-device", "ever leaves the machine", "sent anywhere",
   "secrets to the model", "no transcript content", "leaves the machine",
-  // Output DLP, both ways: it is applied on current clients (so not "not rewritten"), and not on older ones or
-  // Codex (so never "never reaches the model").
+  // Output DLP, both ways: it is applied on current clients (so not "not rewritten"), and not on older Claude
+  // Code clients, on beta agents without an output hook, or where an agent may ignore the rewrite (so never
+  // "never reaches the model").
   "not rewritten", "not removed", "never (reach|reaches|enter|enters) the model", "model never sees",
   "never means allow", "treated as deny", "open door", "never loosen", "can't remove them", "verdict is the floor",
   "every capability enforces", "per team or agent", "metered per agent", "per-agent", "carry only",
@@ -299,10 +300,11 @@ test.describe("open-source page", () => {
     // Tool output: replaced where the client applies the rewrite (2.1.5 + Claude Code 2.1.121, or MCP tools),
     // passed through on older clients — and never before the tool runs or telemetry sees it. Codex's adapter
     // now wires tool-output DLP too (agent-codex.mjs caps.output: the model gets the redacted text instead of
-    // the result, for shell and MCP output), and the beta agents differ, so the answer says both.
+    // the result, for shell and MCP output) — in beta, as its payloads were never captured from a live Codex
+    // (fixtures/agents/codex/README.md) — and the beta agents differ, so the answer says all of it.
     await expect(answer).toContainText(OUTPUT_DLP_CLAIM);
     await expect(answer).toContainText(OUTPUT_DLP_OLDER);
-    await expect(answer).toContainText(/For Codex, a secret in shell or MCP output[^.]*redacted text/);
+    await expect(answer).toContainText(/For Codex, a secret in shell or MCP output[^.]*redacted text[^.;]*in beta, not yet tested against the live agent/);
     await expect(answer).toContainText(/beta agents[^.]*differs by agent/i);
     await expect(answer).toContainText(/tool has already run/i);
     await expect(answer).toContainText(/telemetry[^.]*original output/i);
@@ -321,6 +323,10 @@ test.describe("open-source page", () => {
   test("the agents answer separates stable from beta, says what differs, and how to wire each one", async ({ page }) => {
     const answer = page.locator("#faq").getByText(/^Two agents are stable/);
     await expect(answer).toContainText(/Claude Code[^.]*Codex/);
+    // Codex is stable for its shell gate; what its adapter adds is beta (agent-codex.mjs; synthetic fixtures).
+    await expect(answer).toContainText(/Codex \(shell commands, deny-only[^)]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP and tool-output DLP\)/);
+    await expect(answer.getByRole("link", { name: "the features page" })).toHaveAttribute("href", "/features#supported-agents");
+    await expect(answer.locator("code")).toHaveText(["cagis install --agent <id>", "cagis install --all-agents"]);
     await expect(answer).toContainText(/in beta[^.]*not yet tested against the live agent/i);
     await expect(answer).toContainText(`${BETA_AGENTS.length} more are in beta`);
     for (const a of BETA_AGENTS) await expect(answer).toContainText(a.name);

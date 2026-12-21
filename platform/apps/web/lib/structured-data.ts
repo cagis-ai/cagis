@@ -1,14 +1,16 @@
 import {
   CONTACT_EMAIL, DEMO_VIDEO, LICENSE_SPDX, PRODUCT_NAME, REPO, REPO_URL, SITE_NAME, SITE_URL, TAGLINE, absoluteUrl,
 } from "./site";
-import { BETA_AGENTS, BETA_MEANING } from "./supported-agents";
+import { BETA_AGENTS, BETA_MEANING, SUPPORTED_AGENTS, UNTESTED, betaPartsPhrase } from "./supported-agents";
 
 // schema.org structured data (JSON-LD) for the public site. Builders are pure and return plain objects;
 // <JsonLd> renders them. Everything here must be TRUE of the product and visible on the page it sits on —
-// search engines treat markup that the page doesn't back up as spam. A beta agent is never named here
-// without "beta" in the same string (e2e/seo-lib.spec.ts).
+// search engines treat markup that the page doesn't back up as spam. The site-wide graph (on every page)
+// counts the beta agents but never names them; only /features, which lists them, names them
+// (supportedAgentsLd) — each with its status in the same string (e2e/seo-lib.spec.ts).
 
-const listOf = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+// What Codex's adapter adds beyond its shell gate, still in beta (lib/supported-agents.ts betaParts).
+const CODEX_BETA = betaPartsPhrase(SUPPORTED_AGENTS.find((a) => a.id === "codex")!);
 
 /**
  * Serialize for an inline <script type="application/ld+json">. Inside a script element the HTML parser
@@ -25,7 +27,7 @@ const WEBSITE_ID = `${SITE_URL}/#website`;
 const SOFTWARE_ID = `${SITE_URL}/#software`;
 
 const SOFTWARE_DESCRIPTION =
-  "The open-source control plane for AI coding agents such as Claude Code and Codex, with Cursor, GitHub Copilot, Gemini CLI and more in beta: on-device behavioral threat detection, PII and secret detection (DLP), native allow / ask / deny approval policy, a tamper-evident audit trail, fleet inventory, and AI cost control. Self-hosted, AGPL-3.0.";
+  "The open-source control plane for AI coding agents such as Claude Code and Codex, with more agents in beta: on-device behavioral threat detection, PII and secret detection (DLP), native allow / ask / deny approval policy, a tamper-evident audit trail, fleet inventory, and AI cost control. Self-hosted, AGPL-3.0.";
 
 /** Site-wide graph: who publishes the site, the site itself, the software, and where its source lives. */
 export function siteGraphLd() {
@@ -83,10 +85,10 @@ export function siteGraphLd() {
           "Fleet inventory of AI agents, plugins, and MCP servers",
           "Token usage metering; spend and budgets through the optional LLM gateway",
           "Session-quality scoring and ROI view",
-          "Governs Claude Code (allow, ask or deny) and Codex (shell commands, apply_patch edits and MCP tools; deny-only)",
-          `Beta support (${BETA_MEANING}) for ${listOf(BETA_AGENTS.map((a) => a.name))}; what CAGIS enforces differs by agent: most are deny-only, and some have no prompt or tool-output DLP`,
+          `Governs Claude Code (allow, ask or deny) and Codex (shell commands, deny-only${CODEX_BETA ? `; in beta, ${UNTESTED}: ${CODEX_BETA}` : ""})`,
+          `${BETA_AGENTS.length} more coding agents supported in beta (${BETA_MEANING}); what CAGIS enforces differs by agent: most are deny-only, and some have no prompt or tool-output DLP`,
           "Governs MCP tool calls from hosted surfaces via an optional MCP gateway",
-          "Every decision records which coding agent made the call",
+          "Every decision records which coding agent the endpoint reports (self-reported; attribution only)",
         ],
         publisher: { "@id": ORG_ID },
       },
@@ -113,12 +115,36 @@ export function breadcrumbLd(trail: readonly { name: string; path: string }[]) {
   };
 }
 
-/** FAQ markup. The same entries MUST be rendered visibly on the page — pass the array the page maps over. */
+/**
+ * FAQ markup. The same entries MUST be rendered visibly on the page — pass the array the page maps over. An
+ * answer may mark inline code with backticks, which the page renders as <code>: the markup drops them, so its
+ * text matches what is on screen.
+ */
 export function faqLd(faqs: readonly { q: string; a: string }[]) {
   return {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    mainEntity: faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })),
+    mainEntity: faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a.replace(/`/g, "") } })),
+  };
+}
+
+/**
+ * The supported coding agents, for /features — the one page that lists them all (in its table). Each item's
+ * name carries its status; a beta agent's description, and a stable agent's beta parts, say they are not yet
+ * tested against the live agent.
+ */
+export function supportedAgentsLd() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    name: "Coding agents CAGIS supports",
+    numberOfItems: SUPPORTED_AGENTS.length,
+    itemListElement: SUPPORTED_AGENTS.map((a, i) => {
+      const approval = a.ask ? "allow, ask or deny" : "deny-only";
+      const parts = betaPartsPhrase(a);
+      const status = a.status === "beta" ? `beta, ${BETA_MEANING}` : `stable${parts ? `; in beta, ${UNTESTED}: ${parts}` : ""}`;
+      return { "@type": "ListItem", position: i + 1, name: `${a.name} (${a.status})`, description: `${a.surface}; ${approval}; ${status}.` };
+    }),
   };
 }
 

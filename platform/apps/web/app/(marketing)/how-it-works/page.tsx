@@ -10,6 +10,7 @@ import {
 import { JsonLd } from "@/components/marketing/json-ld";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd, demoVideoLd } from "@/lib/structured-data";
+import { BETA_AGENTS, UNTESTED, listOf } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "Claude Code & Codex guardrails: how the gate works",
@@ -27,7 +28,7 @@ const STEPS = [
     n: "01",
     icon: Terminal,
     title: "An agent attempts an action",
-    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex runs a shell command, applies a patch or calls an MCP tool, or an agent supported in beta makes a call its hooks expose. Before it executes, the attempt is intercepted at the agent's pre-tool-use hook (PreToolUse in Claude Code) — the agent is paused, nothing has run yet.",
+    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex runs a shell command (or, in beta, not yet tested against the live agent, applies a patch or calls an MCP tool), or an agent supported in beta makes a call its hooks expose. Before it executes, the attempt is intercepted at the agent's pre-tool-use hook (PreToolUse in Claude Code) — the agent is paused, nothing has run yet.",
   },
   {
     n: "02",
@@ -45,7 +46,7 @@ const STEPS = [
     n: "04",
     icon: ShieldCheck,
     title: "Allow, ask, or deny is enforced",
-    body: "Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog — where the agent's hooks can show one: Claude Code, and — in beta, not yet tested against the live agent — GitHub Copilot CLI and Google Antigravity. Deny-only agents, Codex among them, enforce an ask as a deny. An error inside the gate fails closed and denies.",
+    body: `Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog — where the agent's hooks can show one: Claude Code, and — in beta, ${UNTESTED} — ${listOf(BETA_AGENTS.filter((a) => a.ask).map((a) => a.shortName))}. Deny-only agents, Codex among them, enforce an ask as a deny. An error inside the gate fails closed and denies.`,
   },
   {
     n: "05",

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Fragment } from "react";
 import { Section, Eyebrow, Heading, Lead, Pill, CTABand } from "@/components/marketing/sections";
 import { CommandBlock } from "@/components/marketing/command-block";
 import { JsonLd } from "@/components/marketing/json-ld";
@@ -9,7 +10,8 @@ import {
 } from "lucide-react";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd, faqLd } from "@/lib/structured-data";
-import { BETA_AGENTS, BETA_MEANING } from "@/lib/supported-agents";
+import { BETA_AGENTS, BETA_MEANING, UNTESTED } from "@/lib/supported-agents";
+import { InlineCode } from "@/components/marketing/inline-code";
 import { CONTACT_EMAIL, REPO, REPO_URL } from "@/lib/site";
 
 export const metadata: Metadata = pageMetadata({
@@ -111,8 +113,10 @@ const COMMUNITY = [
 ];
 
 // Rendered visibly below AND emitted as FAQPage structured data from this one array, so the markup can
-// never claim an answer the page doesn't show.
-const FAQS = [
+// never claim an answer the page doesn't show. `backticks` mark inline code (rendered as <code>, dropped from
+// the markup); `link` turns the first occurrence of its text into a link on the page.
+type Faq = { q: string; a: string; link?: { text: string; href: string } };
+const FAQS: readonly Faq[] = [
   {
     q: "Is CAGIS really free?",
     a: "Yes. CAGIS is open source under AGPL-3.0. There is no license fee, no seat cap, and no usage limit — you run it on your own infrastructure and pay only for the servers you already operate.",
@@ -131,11 +135,12 @@ const FAQS = [
   },
   {
     q: "Which AI agents does CAGIS govern?",
-    a: `Two agents are stable: Claude Code (shell commands, file writes and edits, web fetches, sub-agents and MCP tool calls, with allow, ask or deny) and Codex (shell commands, apply_patch file edits and MCP tool calls; deny-only, so an ask is enforced as a deny). ${BETA_AGENTS.length} more are in beta — ${BETA_MEANING}: Cursor, GitHub Copilot (CLI), Gemini CLI, Google Antigravity, Devin, Windsurf (legacy Cascade hooks), Factory Droid, JetBrains Junie (CLI), Augment Auggie, Kiro and Cline. What CAGIS can enforce differs by agent: most are deny-only, and some have no prompt or tool-output DLP — the features page lists each one. Wire an agent with \`cagis install --agent <id>\`, or every supported agent on the machine with \`cagis install --all-agents\`. An optional MCP gateway checks MCP tool calls from hosted surfaces such as claude.ai and Cowork against the same policy (ask is refused there, since there is no approval prompt); their built-in tools are not gated.`,
+    link: { text: "the features page", href: "/features#supported-agents" },
+    a: `Two agents are stable: Claude Code (shell commands, file writes and edits, web fetches, sub-agents and MCP tool calls, with allow, ask or deny) and Codex (shell commands, deny-only, so an ask is enforced as a deny; in beta, ${UNTESTED}: apply_patch file edits, MCP tool calls, prompt DLP and tool-output DLP). ${BETA_AGENTS.length} more are in beta — ${BETA_MEANING}: Cursor, GitHub Copilot (CLI), Gemini CLI, Google Antigravity, Devin, Windsurf (legacy Cascade hooks), Factory Droid, JetBrains Junie (CLI), Augment Auggie (CLI), Kiro (CLI) and Cline. What CAGIS can enforce differs by agent: most are deny-only, and some have no prompt or tool-output DLP — the features page lists each one. Wire an agent with \`cagis install --agent <id>\`, or every supported agent on the machine with \`cagis install --all-agents\`. An optional MCP gateway checks MCP tool calls from hosted surfaces such as claude.ai and Cowork against the same policy (ask is refused there, since there is no approval prompt); their built-in tools are not gated.`,
   },
   {
     q: "Does my data leave my environment?",
-    a: "CAGIS has no vendor cloud: endpoints report only to the server you run — but they do send it content. Each gated action goes to your server for a decision, and by default forensic capture sends every turn's prompt and response text there too (in the Claude Code CLI, audit telemetry also sends the model request and response bodies). Your own CAGIS server tokenizes secrets and masks PII before keeping anything, keeps only bodies with a detection — for 30 days by default — and encrypts them at rest. To stop collecting content, turn off the Forensics capability on the dashboard's People page; CAGIS_NO_OTEL=1 at install, or `cagis otel off`, stops only the CLI telemetry. On the endpoint, a secret typed into a prompt is blocked. A secret in tool output is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat the value. For Codex, a secret in shell or MCP output reaches the model as redacted text instead of the result; on the beta agents, tool-output DLP differs by agent, and some have none. Either way the tool has already run, and the CLI's audit telemetry sees the original output. Integrations that call a third party — an LLM provider, a SIEM, the optional AI quality judge — are ones you configure and switch on.",
+    a: "CAGIS has no vendor cloud: endpoints report only to the server you run — but they do send it content. Each gated action goes to your server for a decision, and by default forensic capture sends every turn's prompt and response text there too (in the Claude Code CLI, audit telemetry also sends the model request and response bodies). Your own CAGIS server tokenizes secrets and masks PII before keeping anything, keeps only bodies with a detection — for 30 days by default — and encrypts them at rest. To stop collecting content, turn off the Forensics capability on the dashboard's People page; CAGIS_NO_OTEL=1 at install, or `cagis otel off`, stops only the CLI telemetry. On the endpoint, a secret typed into a prompt is blocked. A secret in tool output is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat the value. For Codex, a secret in shell or MCP output reaches the model as redacted text instead of the result — in beta, not yet tested against the live agent; on the beta agents, tool-output DLP differs by agent, and some have none. Either way the tool has already run, and the CLI's audit telemetry sees the original output. Integrations that call a third party — an LLM provider, a SIEM, the optional AI quality judge — are ones you configure and switch on.",
   },
   {
     q: "What does AGPL-3.0 mean for me?",
@@ -150,6 +155,28 @@ const FAQS = [
     a: "Yes. Bug reports, documentation, detection rules, and pull requests are welcome. The contributing guide covers setup, the test bar, and the sign-off we ask for on commits.",
   },
 ];
+
+/** A plain-text answer with its `code` spans as <code> and its link as a <Link> — JSX only, no HTML strings. */
+function FaqAnswer({ faq }: { faq: Faq }) {
+  const linked = (text: string, key: number) => {
+    const at = faq.link ? text.indexOf(faq.link.text) : -1;
+    if (!faq.link || at < 0) return <Fragment key={key}>{text}</Fragment>;
+    return (
+      <Fragment key={key}>
+        {text.slice(0, at)}
+        <Link href={faq.link.href} className="font-semibold text-primary hover:underline">{faq.link.text}</Link>
+        {text.slice(at + faq.link.text.length)}
+      </Fragment>
+    );
+  };
+  return (
+    <>
+      {faq.a.split("`").map((part, i) => (i % 2
+        ? <InlineCode key={i} className="text-xs text-foreground/80">{part}</InlineCode>
+        : linked(part, i)))}
+    </>
+  );
+}
 
 export default function OpenSource() {
   return (
@@ -240,8 +267,9 @@ export default function OpenSource() {
               <Lead className="mt-3">
                 Once your server is up, it serves its own installer. Run it on each machine and give it your
                 CAGIS URL and an agent token from the dashboard. It wires Claude Code, and Codex if it is
-                installed, verifies, and starts governing — the endpoint talks to your server, not ours. Pass
-                --all-agents to wire the other supported agents on the machine too, beta ones included.
+                installed, verifies, and starts governing — the endpoint talks to your server, not ours. Pass{" "}
+                <InlineCode className="text-base">--all-agents</InlineCode> to wire the other supported agents on the machine
+                too, beta ones included.
               </Lead>
               <Link href="/how-it-works" className="mt-6 inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">
                 See what the gate does on each action <ArrowRight className="h-4 w-4" />
@@ -323,7 +351,7 @@ export default function OpenSource() {
           {FAQS.map((f) => (
             <div key={f.q} className="rounded-xl border border-border bg-card p-5 shadow-card">
               <h3 className="font-semibold">{f.q}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{f.a}</p>
+              <p className="mt-2 text-sm leading-relaxed text-muted-foreground"><FaqAnswer faq={f} /></p>
             </div>
           ))}
         </div>
