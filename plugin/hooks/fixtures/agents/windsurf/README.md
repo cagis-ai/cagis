@@ -37,6 +37,8 @@ with an offset) and `model_name`, plus a `tool_info` object whose shape depends 
 | `edge-unicode.json` | non-ASCII command and cwd survive untouched |
 | `edge-mcp-ambiguous-name.json` | server `corp__internal`: `mcp__corp__internal__drop_table` does not split back into server + tool, so it is flagged |
 | `edge-mcp-odd-names.json` | spaces/dots in server and tool names are normalised the way Claude Code names MCP tools, and `null` arguments become `{}` |
+| `edge-write-extra-fields.json` | `pre_write_code` with `edits: []` and undocumented `content` / `encoding` fields: flagged (no edits, unknown fields), and the extra fields become a synthetic edit so DLP scans them |
+| `edge-run-extra-fields.json` | `pre_run_command` with undocumented `env` / `stdin` fields: flagged; the rule subject stays `command_line` |
 
 ## Sources
 
@@ -50,11 +52,30 @@ with an offset) and `model_name`, plus a `tool_info` object whose shape depends 
   https://github.com/griddynamics/rosetta/blob/main/docs/hooks/windsurf.md
   - It shows the stdin payload with the common fields, stderr shown to the agent on exit 2 (with
     ": action blocked by hook" appended), and the `bash -c` / `powershell -Command` runners.
+  - Its payloads were captured live (Devin Desktop, 2026-06-29/30). `tool_info` was exactly
+    `{command_line, cwd}` for `pre_run_command` and `{edits, file_path}` for `pre_write_code`. That is why any
+    other `tool_info` field is treated as unreadable and never auto-allowed. `pre_mcp_tool_use` did not fire in
+    that test, so its fields come from the docs only.
+  - "Exit 0 is success, and other non-zero codes don't block." This is why the gate command maps every
+    non-zero exit to 2 (`|| exit 2`).
 - Go types for the hooks file (assistantkit): https://pkg.go.dev/github.com/plexusone/assistantkit/hooks/windsurf
   - These give `command`, `show_output`, `working_directory` and the event constants.
 - Microsoft, about_PowerShell_exe (5.1): https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe?view=powershell-5.1
-  - With `-Command`, a native exit code other than 0/1 is reported as 1 unless the command ends with
-    `exit $LASTEXITCODE`. This is why the Windows wiring ends with it.
+  - With `-Command`, a native exit code other than 0/1 is reported as 1 unless the command exits with it
+    explicitly. So the Windows gate ends with `; if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 2 }` and
+    the other hooks end with `; exit $LASTEXITCODE`. If node.exe never ran, `$LASTEXITCODE` is unset and
+    `exit $LASTEXITCODE` would exit 0, which lets the action proceed. The `if` form exits 2 in that case.
+- JetBrains, "Directories used by the IDE": https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html
+  - Plugins live in `%APPDATA%\JetBrains\<product><version>\plugins` (Windows),
+    `~/Library/Application Support/JetBrains/<product><version>/plugins` (macOS) and
+    `~/.local/share/JetBrains/<product><version>` (Linux). CAGIS looks there for the Windsurf plugin.
+- Verified research, `install_detection` (`research/windsurf.verify.json`):
+  - It lists the Devin Desktop markers: `/Applications/Devin.app`, the per-user IDE data folder
+    (`~/Library/Application Support/Devin/`, `%APPDATA%\Devin\`, `~/.config/Devin/`) and the
+    `~/.codeium/windsurf/bin/devin-desktop` shim.
+  - The Devin CLI keeps its config in `~/.config/devin` (`%APPDATA%\devin`). On a case-insensitive
+    filesystem that is the same folder as the IDE's, so Linux needs the exact-case `Devin` entry and Windows
+    the IDE's `User` subfolder.
 - Devin Desktop changelogs: https://docs.devin.ai/desktop/changelog and https://docs.devin.ai/desktop/changelog-next
   - Cascade was removed in Devin Desktop 3.9.19. Hooks first shipped stable in Windsurf 1.12.31, and
     `pre_user_prompt` arrived in 1.12.41.
@@ -68,8 +89,14 @@ with an offset) and `model_name`, plus a `tool_info` object whose shape depends 
 - **`show_output: false` with a blocking hook.** CAGIS assumes stderr still reaches the agent when the hook exits
   2 (the live test shows stderr reaching the agent; it does not say whether `show_output` was set).
 - **The JetBrains plugin's hooks file.** CAGIS assumes it uses `~/.codeium/hooks.json` and the same payloads. The
-  plugin leaves no documented install marker, so CAGIS detects a JetBrains IDE config folder plus `~/.codeium`.
-- **Windows.** The PowerShell wiring (`& '<runtime>' … ; exit $LASTEXITCODE` in both `command` and `powershell`)
-  follows the docs and Microsoft's reference. It has not been run on a Windows Windsurf.
+  plugin's folder name in the IDE's plugins directory is not documented. CAGIS matches any entry whose name
+  contains `codeium` or `windsurf` (the plugin was "Codeium" before it was renamed "Windsurf").
+- **Devin Desktop markers and version.** The marker paths come from the research, not from a Devin Desktop
+  install. CAGIS cannot read the app version, so it reports every Devin Desktop editor as not governed. That
+  includes a Devin Desktop pinned at 3.8 or earlier, which still runs Cascade.
+- **Windows.** The PowerShell wiring is `& '<runtime>' … ; if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 2 }`
+  for the gate and `…; exit $LASTEXITCODE` for the other hooks, in both `command` and `powershell`. It follows
+  the docs and Microsoft's reference. It has not been run on a Windows Windsurf. The test suite runs it under
+  `pwsh` only when `pwsh` is on PATH.
 - **`trajectory_id` as the conversation id.** It is stable across the hooks of one Cascade conversation per the
   docs, but this has not been checked against a capture.
