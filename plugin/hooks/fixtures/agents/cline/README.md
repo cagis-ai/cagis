@@ -24,7 +24,16 @@ are made up. When a real payload is available, capture it with `cagis hook captu
 | **[sdk-example]** | <https://github.com/cline/cline/blob/main/sdk/examples/hooks/PreToolUse_ClineignoreGuard.sh> — reads both payload shapes, `workspaceRoots[0]` as cwd, prints `{"cancel": false}` on allow |
 | **[docs-cli]** | <https://docs.cline.bot/cli/configuration> — `~/.cline/hooks` and `~/Documents/Cline/Hooks`, `CLINE_DIR`, workspace `.cline/hooks` / legacy `.clinerules/hooks` |
 | **[docs-tools]** | <https://docs.cline.bot/tools-reference/all-cline-tools.md> — v3 tool names (`execute_command`, `write_to_file`, `replace_in_file`, `use_mcp_tool`, …) |
-| **[blog-3.36]** | <https://cline.bot/blog/cline-v3-36-hooks> — hooks introduced in v3.36, "macOS and Linux only" |
+| **[blog-3.36]** | <https://cline.bot/blog/cline-v3-36-hooks> — hooks introduced in v3.36, "macOS and Linux only" (at the time) |
+| **[sdk-agent]** | <https://github.com/cline/cline/blob/main/sdk/packages/agents/src/agent-runtime.ts> — `prepareToolExecution` hands `beforeTool` the model's input (only JSON-like strings normalized), before the tool validates it |
+| **[sdk-defs]** | <https://github.com/cline/cline/blob/main/sdk/packages/core/src/extensions/tools/definitions.ts> — apply_patch validates `ApplyPatchInputUnionSchema` and executes the bare-string form (`typeof validate === "string" ? validate : validate.input`) |
+| **[sdk-routing]** | <https://github.com/cline/cline/blob/main/sdk/packages/core/src/extensions/tools/model-tool-routing.ts> — models whose id contains `codex` / `gpt` (and `openai-native`) get `apply_patch` and lose `editor` |
+| **[sdk-team]** | <https://github.com/cline/cline/blob/main/sdk/packages/core/src/extensions/tools/team/spawn-agent-tool.ts>, `team-tools.ts` and `configured-agent-tool.ts` beside it — `spawn_agent {systemPrompt, task}`, `team_spawn_teammate {agentId, rolePrompt}`, `team_run_task {agentId, task}`, configured agents `subagent_<name>` `{prompt}` |
+| **[sdk-runtime]** | <https://github.com/cline/cline/blob/main/sdk/packages/core/src/runtime/orchestration/runtime-builder.ts> — tools get the session `cwd`; configured agents load from `workspaceRoot ?? cwd` |
+| **[cli-main]** | <https://github.com/cline/cline/blob/main/apps/cli/src/main.ts> and `apps/cli/src/utils/helpers.ts` — `workspaceRoot = resolveWorkspaceRoot(cwd)` = `git rev-parse --show-toplevel`, else cwd |
+| **[ext-state]** | <https://github.com/cline/cline/blob/main/apps/vscode/src/shared/storage/state-keys.ts>, `storage-context.ts` and `ClineFileStorage.ts` beside it, and `apps/vscode/src/core/hooks/hooks-utils.ts` — `hooksEnabled` (default `true`, read as `value ?? true`) lives in `<CLINE_DATA_DIR \| ($CLINE_DIR \|\| ~/.cline)/data>/globalState.json`, a flat JSON object; a file that does not parse is read as `{}` |
+| **[v3-src]** | cline/cline **v3.89.2**: `apps/vscode/src/shared/tools.ts`, `core/task/tools/handlers/WriteToFileToolHandler.ts`, `ApplyPatchHandler.ts`, `SubagentToolHandler.ts`, `subagent/SubagentToolName.ts`, `utils/ToolHookUtils.ts` — v3 tool names, `path \|\| absolutePath`, `new_rule {path, content}`, `apply_patch {input}`, `use_subagents {prompt_1…prompt_5}`, configured `use_subagent_<name> {prompt}`, PreToolUse `{toolName: block.name, parameters: block.params}` gated on `hooksEnabled` |
+| **[changelog]** | <https://github.com/cline/cline/blob/main/CHANGELOG.md> — 3.69.0 "Improve hooks support for Windows PowerShell"; 4.1.16 hooks resolve their workspace (and cwd) from the VS Code window |
 
 ## Fields
 
@@ -40,7 +49,7 @@ are made up. When a real payload is available, capture it with `cagis hook captu
 | `model.{provider,slug}` | extension only | [ext-adapter] |
 | `agent_id`, `parent_agent_id`, `iteration` | CLI only | [cli-payload] |
 | `tool_call.{id,name,input}` | CLI only — `input` is the model's **raw** input (any JSON) | [cli-payload], [sdk-hooks] |
-| `preToolUse.{toolName,parameters}` | both; extension `parameters` = `toStringRecord(input)` (strings kept, everything else JSON-stringified, a non-object input becomes `{}`); CLI = `mapParams(input)` | [ext-adapter], [cli-payload] |
+| `preToolUse.{toolName,parameters}` | both; extension `parameters` = `toStringRecord(input)` (strings kept, everything else JSON-stringified — `null` becomes `"null"` — a non-object input becomes `{}`); CLI = `mapParams(input)` (the same stringification; an array input becomes `{"0": …}`). Every CLI fixture's `parameters` is exactly `mapParams(tool_call.input)` (pinned by a test); v3: `block.params`, all strings | [ext-adapter], [cli-payload], [sdk-hooks], [v3-src] |
 | `postToolUse.{toolName,parameters,result,success,executionTimeMs}` | both; `result` is a string | [ext-adapter], [cli-payload] |
 | `tool_result.{id,name,input,output,error,durationMs,startedAt,endedAt}` | CLI only | [cli-payload] |
 | `userPromptSubmit.{prompt,attachments}` | both | [ext-adapter], [cli-payload] |
@@ -80,6 +89,14 @@ are made up. When a real payload is available, capture it with `cagis hook captu
 | `task-start.json` | extension | `taskStart.taskMetadata` |
 | `post-tool-use.json` | extension | `postToolUse.result` / `success: true` |
 | `post-tool-use-failure.json` | extension | `success: false` → `isError` |
+| `pre-tool-use-apply-patch-string-extension.json` | extension | a bare-string `apply_patch` dropped by `toStringRecord` (`parameters: {}`) → parse problem, never allowed |
+| `pre-tool-use-apply-patch-no-parameters.json` | extension | the same with `parameters` omitted → parse problem |
+| `pre-tool-use-editor-create-nulls-extension.json` | extension | `editor` with `old_text` / `insert_line` sent as null (OpenAI strict mode), stringified to `"null"` → Write |
+| `pre-tool-use-legacy-new-rule.json` | extension v3 | `new_rule {path, content}` → Write on the resolved `.clinerules/…` path |
+| `pre-tool-use-legacy-use-subagents.json` | extension v3 | `use_subagents {prompt_1, prompt_2}` → Task |
+| `pre-tool-use-spawn-agent.json` | CLI | `spawn_agent {systemPrompt, task}` → Task |
+| `pre-tool-use-mcp-long-server.json` | CLI | an MCP name whose 55-char truncation cut the `__` away (`…_<sha1-8>`) → parse problem |
+| `pre-tool-use-mcp-server-named-mcp.json` | CLI | `mcp__github__create_issue` = server `mcp`, tool `github__create_issue` → ambiguous → parse problem |
 
 ## Vendor facts the adapter relies on
 
@@ -100,4 +117,13 @@ are made up. When a real payload is available, capture it with `cagis hook captu
 | v4 tool names/inputs: `run_commands`, `editor {path, old_text?, new_text, insert_line?}`, `apply_patch {input}`, `read_files`, `search_codebase`, `fetch_web_content {requests}`, `skills {skill, args?}`, `ask_question`, `submit_and_exit` | [sdk-tools] |
 | MCP tool name `${server}__${tool}`; if not `[A-Za-z0-9_-]{1,64}` it is sanitized, truncated and suffixed `_<first 8 hex of sha1>`; the input is the arguments object | [sdk-mcp] |
 | Hooks first shipped in Cline v3.36, documented for macOS and Linux | [blog-3.36] |
+| Windows: the extension runs `<Event>.ps1` via `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File` (extensionless files ignored); the SDK runs `.ps1` via `powershell` / `pwsh -File`. CAGIS does not write `.ps1` wrappers yet | [ext-factory], [ext-process], [sdk-hooks], [changelog] |
+| The extension drops a non-object tool input (`toStringRecord` → `{}`); `apply_patch` accepts and executes a bare-string patch, and `beforeTool` sees the input before validation — so `parameters: {}` can stand for a real patch | [ext-adapter], [sdk-tools], [sdk-defs], [sdk-agent] |
+| `codex` / `gpt` models get `apply_patch` instead of `editor` | [sdk-routing] |
+| `editor.old_text` null is treated as omitted (`z.preprocess(null → undefined)`); `insert_line` and `skills.args` are nullable — the extension turns each null into `"null"` | [sdk-tools], [ext-adapter] |
+| v3 `write_to_file`, `replace_in_file` and `new_rule` share one handler reading `path \|\| absolutePath` (`new_rule` writes `content`, like `write_to_file`) | [v3-src] |
+| Sub-agent tools: SDK `spawn_agent`, `team_spawn_teammate`, `team_run_task`, configured `subagent_<name>` (6-char base36 tail when long); v3 `use_subagents`, configured `use_subagent_<name>` | [sdk-team], [v3-src] |
+| MCP name transform: at most 64 chars — `${server}__${tool}` sanitized, cut to 55, + `_` + 8 hex of sha1 (fallback base `mcp_tool`); Cline never adds an `mcp__` prefix itself | [sdk-mcp] |
+| CLI: `workspaceRoots[0]` = the git toplevel of the session cwd; tools resolve relative paths against the session cwd; the SDK spawns file hooks with the runtime's `cwd`. **Not verified against a live CLI capture** — CAGIS therefore resolves a relative path against both when the hook's cwd lies below the root | [cli-main], [cli-payload], [sdk-runtime], [sdk-hooks] |
+| The extension skips every hook while `hooksEnabled` is falsy (`value ?? true`; v3 `ToolHookUtils` and v4 `hooks-adapter` alike); remote (organization) config outranks the stored value | [ext-state], [ext-adapter], [v3-src] |
 | VS Code-family extension id `saoudrizwan.claude-dev` (its `globalStorage` folder marks an install) | <https://marketplace.visualstudio.com/items?itemName=saoudrizwan.claude-dev> |

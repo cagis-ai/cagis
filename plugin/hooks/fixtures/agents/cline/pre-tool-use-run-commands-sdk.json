@@ -26,10 +26,7 @@
   "preToolUse": {
     "toolName": "run_commands",
     "parameters": {
-      "commands": [
-        "npm test",
-        "git status --short"
-      ]
+      "commands": "[\"npm test\",\"git status --short\"]"
     }
   }
 }

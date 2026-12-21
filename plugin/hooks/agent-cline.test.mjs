@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, chmodSync, symlinkSync, unlinkSync,
+  mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, chmodSync, symlinkSync, unlinkSync, realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -117,6 +117,11 @@ const MAPPED = [
   ["pre-tool-use-legacy-use-mcp-tool", "mcp__github__create_issue", { title: "Bug" }],
   ["pre-tool-use-skills", "Skill", { skill: "pdf", args: "report.pdf" }],
   ["pre-tool-use-unknown-tool", "ask_question", { question: "Which database?", options: ["postgres", "mysql"] }],
+  // OpenAI strict mode sends every optional as null and the extension stringifies it to "null": still a create.
+  ["pre-tool-use-editor-create-nulls-extension", "Write", { file_path: `${EXT_ROOT}/config/app.yml`, content: "port: 8080\n" }],
+  ["pre-tool-use-legacy-new-rule", "Write", { file_path: `${EXT_ROOT}/.clinerules/team-style.md`, content: "Always run the linter before committing." }],
+  ["pre-tool-use-spawn-agent", "Task", { description: "Review src/auth for injection bugs", prompt: "You are a careful security reviewer.\n\nReview src/auth for injection bugs", subagent_type: "spawn_agent" }],
+  ["pre-tool-use-legacy-use-subagents", "Task", { description: "Find every TODO in src\nList the failing tests", prompt: "Find every TODO in src\n\nList the failing tests", subagent_type: "use_subagents" }],
 ];
 
 for (const [name, toolName, toolInput] of MAPPED) {
@@ -146,6 +151,11 @@ const PROBLEMS = [
   ["pre-tool-use-name-mismatch", "Read", /two different tools/],
   ["pre-tool-use-missing-fields", "unknown", /names no tool/],
   ["pre-tool-use-odd-types", "42", /not a string/],
+  // The extension drops a bare-string patch (toStringRecord → {}), or omits the empty parameters entirely.
+  ["pre-tool-use-apply-patch-string-extension", "MultiEdit", /no patch text/],
+  ["pre-tool-use-apply-patch-no-parameters", "MultiEdit", /no patch text/],
+  ["pre-tool-use-mcp-long-server", "acme-internal-knowledge-base-production-eu-west-1-prima_8a389cd5", /shortened or sanitized/],
+  ["pre-tool-use-mcp-server-named-mcp", "mcp__mcp__github__create_issue", /ambiguous/],
 ];
 for (const [name, toolName, problem] of PROBLEMS) {
   test(`parse(approval) ${name} → ${toolName} with a parseProblem (never auto-allowed)`, () => {
@@ -156,6 +166,63 @@ for (const [name, toolName, problem] of PROBLEMS) {
     assert.ok(ev.sessionId && ev.sessionId !== "default");
   });
 }
+
+// Cline's mapParams (CLI + SDK): strings kept, every other value JSON-stringified, a non-object input → {}.
+const mapParams = (input) => (!input || typeof input !== "object" ? {} : Object.fromEntries(Object.entries(input).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)])));
+const sdkFixtures = () => readdirSync(FIX).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).filter((n) => "tool_call" in fx(n));
+
+test("fixtures: every CLI payload carries preToolUse.parameters exactly as Cline's mapParams builds them", () => {
+  for (const name of sdkFixtures()) {
+    const p = fx(name);
+    if (name === "pre-tool-use-name-mismatch") { assert.ok(Object.values(p.preToolUse.parameters).every((v) => typeof v === "string"), name); continue; }
+    assert.deepEqual(p.preToolUse.parameters, mapParams(p.tool_call.input), name);
+  }
+});
+
+test("parse: the CLI's stringified preToolUse.parameters alone (no tool_call) canonicalizes the same way", () => {
+  const checked = [];
+  for (const name of sdkFixtures()) {
+    const p = fx(name);
+    // A non-object input is lost by mapParams (→ {}), and an unmapped tool keeps its raw, now-stringified input.
+    if (!p.tool_call.input || typeof p.tool_call.input !== "object" || Array.isArray(p.tool_call.input)) continue;
+    if (["pre-tool-use-name-mismatch", "pre-tool-use-unknown-tool"].includes(name)) continue;
+    const full = cline.parse("approval", p);
+    const { tool_call: _dropped, ...paramsOnly } = p;
+    const alone = cline.parse("approval", paramsOnly);
+    assert.equal(alone.toolName, full.toolName, name);
+    assert.deepEqual(alone.toolInput, full.toolInput, name);
+    assert.equal("parseProblem" in alone, "parseProblem" in full, name);
+    checked.push(name);
+  }
+  assert.ok(checked.length >= 10, `only ${checked.length} CLI fixtures checked`);
+  // The bare-string input the CLI's mapParams drops is a problem on the parameters path (never auto-allowed).
+  const { tool_call: _gone, ...stringInput } = fx("pre-tool-use-string-input-sdk");
+  assert.match(cline.parse("approval", stringInput).parseProblem, /no command/);
+});
+
+// The CLI reports the git toplevel as workspaceRoots[0] but its tools resolve relative paths against the session
+// cwd (the hook process's cwd). When the hook runs inside the workspace but below its root, a relative path is
+// evaluated against BOTH, so an anchored path rule cannot be stepped around by running `cline` in a subdirectory.
+test("parse: a CLI relative path is resolved against the workspace root AND the session cwd below it", () => {
+  const sub = `${SDK_ROOT}/packages/web`;
+  const patch = cline.parse("approval", fx("pre-tool-use-apply-patch"), { processCwd: sub });
+  assert.deepEqual(patch.toolInput.file_path.split("\n"), [
+    `${SDK_ROOT}/docs/new.md`, `${sub}/docs/new.md`, `${SDK_ROOT}/src/a.ts`, `${sub}/src/a.ts`,
+    `${SDK_ROOT}/src/b.ts`, `${sub}/src/b.ts`, `${SDK_ROOT}/tmp/old.txt`, `${sub}/tmp/old.txt`,
+  ]);
+  assert.equal(patch.cwd, SDK_ROOT, "the reported cwd stays the workspace root");
+  assert.equal("parseProblem" in patch, false);
+  const read = cline.parse("approval", fx("pre-tool-use-read-files"), { processCwd: sub });
+  assert.equal(read.toolInput.file_path, `${SDK_ROOT}/src/a.ts\n${sub}/src/a.ts\n/etc/hosts`, "an absolute path resolves once");
+  const rel = { ...fx("pre-tool-use-editor-create"), tool_call: { id: "c", name: "editor", input: { path: ".env", new_text: "X=1" } } };
+  assert.deepEqual(cline.parse("approval", rel, { processCwd: sub }).toolInput, { file_path: `${SDK_ROOT}/.env\n${sub}/.env`, content: "X=1" });
+  // The session cwd is always inside the git toplevel: a hook cwd elsewhere is not the tools' cwd, so it is ignored —
+  // as is one equal to the root (one resolution) and the extension's payload (its hooks run at the workspace root).
+  for (const processCwd of ["/", "/home/dev/other-app", "/home/dev/acme-app-2", SDK_ROOT, "relative/dir", ""]) {
+    assert.deepEqual(cline.parse("approval", rel, { processCwd }).toolInput.file_path, `${SDK_ROOT}/.env`, processCwd);
+  }
+  assert.equal(cline.parse("approval", fx("pre-tool-use-editor-replace"), { processCwd: `${EXT_ROOT}/src` }).toolInput.file_path, `${EXT_ROOT}/src/app.ts`);
+});
 
 test("parse: the multi-URL fetch keeps every URL and prompt visible to the rules and DLP", () => {
   assert.deepEqual(cline.parse("approval", fx("pre-tool-use-fetch-web-content-multi")).toolInput, { url: "https://a.example.com\nhttps://b.example.net/x", prompt: "p1\np2" });
@@ -273,6 +340,72 @@ test("toCanonical: apply_patch it cannot fully read carries a problem; relative 
   assert.equal(crlf.problem, undefined);
 });
 
+test("toCanonical: an apply_patch with no patch text at all is a problem (the extension drops a bare-string patch)", () => {
+  for (const input of [{}, null, undefined, "", "   \n", { input: "" }, { input: "  " }, { patch: "" }]) {
+    const c = cline.toCanonical("apply_patch", input);
+    assert.equal(c.toolName, "MultiEdit", JSON.stringify(input));
+    assert.match(c.problem, /no patch text/, JSON.stringify(input));
+    assert.deepEqual(c.toolInput, { file_path: "", edits: [{ old_string: "", new_string: "" }] });
+  }
+});
+
+test("toCanonical: editor optionals sent as null (raw, or stringified to \"null\" by the extension) are absent", () => {
+  const ed = (input) => cline.toCanonical("editor", input, "/r");
+  const create = { toolName: "Write", toolInput: { file_path: "/r/a.yml", content: "x" } };
+  assert.deepEqual(ed({ path: "a.yml", old_text: null, new_text: "x", insert_line: null }), create);
+  assert.deepEqual(ed({ path: "a.yml", old_text: "null", new_text: "x", insert_line: "null" }), create);
+  assert.deepEqual(ed({ path: "a.yml", old_text: "null", new_text: "x" }), create, "never a literal old_string \"null\"");
+  assert.deepEqual(ed({ path: "a.yml", new_text: "x", insert_line: "" }), create);
+  assert.deepEqual(ed({ path: "a.yml", old_text: "y", new_text: "x", insert_line: "null" }), { toolName: "Edit", toolInput: { file_path: "/r/a.yml", old_string: "y", new_string: "x" } });
+  assert.deepEqual(ed({ path: "a.yml", old_text: "null", new_text: "x", insert_line: "3" }), { toolName: "Edit", toolInput: { file_path: "/r/a.yml", old_string: "", new_string: "x" } });
+  // Other nullable optionals: skills.args, a structured command's args.
+  assert.deepEqual(cline.toCanonical("skills", { skill: "pdf", args: "null" }), { toolName: "Skill", toolInput: { skill: "pdf", args: "" } });
+  assert.deepEqual(cline.toCanonical("skills", { skill: "pdf", args: null }), { toolName: "Skill", toolInput: { skill: "pdf", args: "" } });
+  assert.deepEqual(cline.toCanonical("run_commands", { command: "ls", args: "null" }), { toolName: "Bash", toolInput: { command: "ls" } });
+});
+
+test("toCanonical: v3 new_rule is a Write; every v3 file tool also reads absolutePath", () => {
+  assert.deepEqual(cline.toCanonical("new_rule", { path: ".clinerules/x.md", content: "RULE TEXT" }, "/repo"), { toolName: "Write", toolInput: { file_path: "/repo/.clinerules/x.md", content: "RULE TEXT" } });
+  assert.deepEqual(cline.toCanonical("new_rule", { absolutePath: "/repo/.clinerules/y.md", content: "R" }), { toolName: "Write", toolInput: { file_path: "/repo/.clinerules/y.md", content: "R" } });
+  assert.match(cline.toCanonical("new_rule", { content: "R" }).problem, /no file path/);
+  assert.deepEqual(cline.toCanonical("write_to_file", { absolutePath: "/abs/a.md", content: "c" }), { toolName: "Write", toolInput: { file_path: "/abs/a.md", content: "c" } });
+  assert.deepEqual(cline.toCanonical("replace_in_file", { absolutePath: "/abs/a.md", diff: "d" }), { toolName: "Edit", toolInput: { file_path: "/abs/a.md", old_string: "", new_string: "d" } });
+  // Cline reads `path || absolutePath`: path wins when both are present.
+  assert.equal(cline.toCanonical("write_to_file", { path: "/p", absolutePath: "/q", content: "c" }).toolInput.file_path, "/p");
+});
+
+test("toCanonical: sub-agent launches (SDK spawn_agent / team / configured agents, v3 use_subagents) → Task", () => {
+  const task = (description, prompt, subagent_type) => ({ toolName: "Task", toolInput: { description, prompt, subagent_type } });
+  assert.deepEqual(cline.toCanonical("spawn_agent", { task: "do x" }), task("do x", "do x", "spawn_agent"));
+  assert.deepEqual(cline.toCanonical("use_subagents", { prompt: "one" }), task("one", "one", "use_subagents"));
+  assert.deepEqual(cline.toCanonical("use_subagents", { prompt_1: " a ", prompt_3: "c", prompt_2: "" }), task("a\nc", "a\n\nc", "use_subagents"));
+  assert.deepEqual(cline.toCanonical("use_subagent_reviewer", { prompt: "review it" }), task("review it", "review it", "reviewer"));
+  assert.deepEqual(cline.toCanonical("subagent_code_reviewer", { prompt: "review it" }), task("review it", "review it", "code_reviewer"));
+  assert.deepEqual(cline.toCanonical("team_spawn_teammate", { agentId: "qa", rolePrompt: "You test things" }), task("You test things", "You test things", "qa"));
+  assert.deepEqual(cline.toCanonical("team_run_task", { agentId: "qa", task: "run the suite", runMode: "sync" }), task("run the suite", "run the suite", "qa"));
+  for (const [n, i] of [["spawn_agent", { systemPrompt: "s" }], ["use_subagents", {}], ["use_subagents", { prompt_1: "  " }], ["subagent_x", {}], ["team_run_task", { agentId: "qa" }], ["team_spawn_teammate", { rolePrompt: "r" }], ["spawn_agent", "do it"]]) {
+    const c = cline.toCanonical(n, i);
+    assert.equal(c.toolName, "Task", n);
+    assert.match(c.problem, /no task text|no sub-agent/, `${n} ${JSON.stringify(i)}`);
+  }
+  // A configured-agent name with an 8-hex tail may equally be a shortened MCP name: Task, but never auto-allowed.
+  assert.match(cline.toCanonical("subagent_kb_deadbeef", { prompt: "p" }).problem, /shortened/);
+});
+
+test("toCanonical: MCP names Cline never produces unshortened — mcp__ prefixes and …_<8 hex> tails", () => {
+  // Cline never prefixes mcp__ itself: an mcp__ name is a server literally called "mcp".
+  assert.deepEqual(cline.toCanonical("mcp__search", { q: 1 }), { toolName: "mcp__mcp__search", toolInput: { q: 1 } });
+  assert.match(cline.toCanonical("mcp__github__create_issue", {}).problem, /ambiguous/);
+  // A server name long enough that truncation cut the __ separator away: kept raw, but never auto-allowed.
+  const long = cline.toCanonical(`${"a".repeat(55)}_9f5cd422`, { cmd: "x" });
+  assert.equal(long.toolName, `${"a".repeat(55)}_9f5cd422`);
+  assert.deepEqual(long.toolInput, { cmd: "x" });
+  assert.match(long.problem, /shortened or sanitized/);
+  assert.match(cline.toCanonical("mcp_tool_1a2b3c4d", {}).problem, /shortened or sanitized/);
+  // Not every underscore is suspicious.
+  for (const n of ["list_files", "load_mcp_documentation", "browser_action", "web_search_12345678x"]) assert.equal(cline.toCanonical(n, {}).problem, undefined, n);
+});
+
 test("toCanonical: MCP names — SDK server__tool, legacy use_mcp_tool, and the names it cannot split safely", () => {
   assert.deepEqual(cline.toCanonical("fs-server__read-file", { p: 1 }), { toolName: "mcp__fs-server__read-file", toolInput: { p: 1 } });
   assert.deepEqual(cline.toCanonical("srv__tool", '{"a":1}'), { toolName: "mcp__srv__tool", toolInput: { a: 1 } });
@@ -368,10 +501,15 @@ test("wire: Cline not installed → CAGIS_AGENT_NOT_INSTALLED, nothing created (
 // A POSIX temp HOME joined with win32 separators: read it back through the host's separators.
 const winExists = (p) => existsSync(p.replace(/\\/g, "/"));
 
-test("wire: Windows with Cline → a clear refusal (CAGIS_AGENT_UNSUPPORTED), nothing written", () => {
+test("wire: Windows with Cline → a clear refusal (CAGIS_AGENT_UNSUPPORTED), nothing written — and an accurate reason", () => {
   const home = newHome();
-  assert.throws(() => cline.wire(wireCtx(home, { platform: "win32", exists: winExists })), (e) => e.code === "CAGIS_AGENT_UNSUPPORTED" && /Windows/.test(e.message));
+  // Cline itself runs <Event>.ps1 hooks on Windows; it is CAGIS that does not wire them yet.
+  const why = (e) => e.code === "CAGIS_AGENT_UNSUPPORTED" && /Cline runs <Event>\.ps1 hooks on Windows/.test(e.message) && /CAGIS does not wire them yet/.test(e.message) && !/documents hooks for macOS and Linux/.test(e.message);
+  assert.throws(() => cline.wire(wireCtx(home, { platform: "win32", exists: winExists })), why);
   assert.equal(existsSync(join(home, "Documents")), false);
+  const d = cline.detect({ home, env: { PATH: "" }, platform: "win32", exists: winExists });
+  assert.match(d.problems.join("\n"), /Cline runs <Event>\.ps1 hooks on Windows/);
+  assert.doesNotMatch(d.problems.join("\n") + cline.docs.limits.join("\n"), /documents hooks for macOS and Linux/);
 });
 
 test("wire: writes three owner-only executable sh wrappers, the gate fail-closed, and reports what it did", () => {
@@ -439,6 +577,46 @@ test("wire: refuses to overwrite the user's own hook file of the same name — a
     assert.equal(readFileSync(join(dir, event), "utf8"), mine);
     assert.deepEqual(readdirSync(dir), [event], "no other wrapper was written");
   }
+});
+
+test("wire: the refusal never advises merging into the CAGIS wrapper — it points at a folder Cline also runs", () => {
+  const home = newHome();
+  mkdirSync(hooksDir(home), { recursive: true });
+  writeFileSync(join(hooksDir(home), "PreToolUse"), "#!/bin/sh\necho '{\"cancel\":false}'\n", { mode: 0o755 });
+  assert.throws(() => cline.wire(wireCtx(home)), (e) => !/merge/i.test(e.message) && /\.clinerules\/hooks/.test(e.message));
+});
+
+// A CAGIS-marked wrapper that differs from what CAGIS renders (hand-edited, or written by another CAGIS version)
+// may hold the user's own logic: every replacement or removal of one is backed up first, never over an older backup.
+test("wire / unwire: a hand-edited CAGIS wrapper is backed up before it is replaced or removed — every time", () => {
+  const home = newHome();
+  const dir = hooksDir(home);
+  cline.wire(wireCtx(home));
+  const gate = join(dir, "PreToolUse");
+  const pristine = readFileSync(gate, "utf8");
+  const edit1 = pristine.replace("out=$(cagis_hook)", "my_audit \"$@\"\nout=$(cagis_hook)");
+  writeFileSync(gate, edit1, { mode: 0o700 });
+  const r1 = cline.wire(wireCtx(home));
+  assert.equal(readFileSync(gate, "utf8"), pristine, "the gate is restored");
+  assert.equal(readFileSync(`${gate}.pre-cagis.bak`, "utf8"), edit1);
+  assert.equal(statSync(`${gate}.pre-cagis.bak`).mode & 0o077, 0);
+  assert.ok(r1.warnings.some((w) => w.includes(`${gate}.pre-cagis.bak`)), r1.warnings.join("\n"));
+  const edit2 = pristine.replace("out=$(cagis_hook)", "my_other_audit\nout=$(cagis_hook)");
+  writeFileSync(gate, edit2, { mode: 0o700 });
+  const r2 = cline.wire(wireCtx(home));
+  assert.equal(readFileSync(`${gate}.pre-cagis.bak`, "utf8"), edit1, "an earlier backup is never overwritten");
+  assert.equal(readFileSync(`${gate}.pre-cagis-2.bak`, "utf8"), edit2);
+  assert.ok(r2.warnings.some((w) => w.includes(`${gate}.pre-cagis-2.bak`)));
+  // Re-wiring a pristine wrapper backs nothing up and warns about nothing.
+  assert.deepEqual(cline.wire(wireCtx(home)).warnings, []);
+  // unwire: the pristine wrappers go without a trace; an edited one is saved first.
+  const edit3 = pristine.replace("out=$(cagis_hook)", "third\nout=$(cagis_hook)");
+  writeFileSync(gate, edit3, { mode: 0o700 });
+  const u = cline.unwire({ home, env: { PATH: "" }, platform: "darwin" });
+  assert.equal(u.removed, 3);
+  assert.deepEqual(u.backups, [`${gate}.pre-cagis-3.bak`]);
+  assert.equal(readFileSync(`${gate}.pre-cagis-3.bak`, "utf8"), edit3);
+  assert.equal(existsSync(gate), false);
 });
 
 test("wire: refuses a directory, or a CAGIS-marked file whose command is not CAGIS's (hand-edited)", () => {
@@ -570,14 +748,14 @@ test("unwire: removes only the CAGIS wrappers; the user's hooks (and a hand-edit
   writeFileSync(join(dir, "PreToolUse.sh"), "#!/bin/sh\necho mine\n", { mode: 0o755 });
   writeFileSync(join(dir, "TaskCancel"), "#!/bin/sh\n# cagis-managed: cline TaskCancel\ncagis_hook() { /usr/local/bin/mine; }\n", { mode: 0o755 });
   const r = cline.unwire({ home, env: { PATH: "" }, platform: "darwin" });
-  assert.deepEqual(r, { changed: true, removed: 3, files: EVENTS.map((e) => join(dir, e)) });
+  assert.deepEqual(r, { changed: true, removed: 3, files: EVENTS.map((e) => join(dir, e)), backups: [] });
   assert.deepEqual(readdirSync(dir).sort(), ["PreToolUse.sh", "TaskCancel"]);
-  assert.deepEqual(cline.unwire({ home, env: { PATH: "" }, platform: "darwin" }), { changed: false, removed: 0, files: [] });
+  assert.deepEqual(cline.unwire({ home, env: { PATH: "" }, platform: "darwin" }), { changed: false, removed: 0, files: [], backups: [] });
 });
 
 test("unwire: nothing wired / Cline gone → no change, nothing created; Linux removes from every hooks dir", () => {
   const home = newHome(false);
-  assert.deepEqual(cline.unwire({ home, env: {}, platform: "darwin" }), { changed: false, removed: 0, files: [] });
+  assert.deepEqual(cline.unwire({ home, env: {}, platform: "darwin" }), { changed: false, removed: 0, files: [], backups: [] });
   assert.deepEqual(readdirSync(home), []);
   const lx = newHome();
   const xdg = join(lx, "usr-bin");
@@ -627,6 +805,48 @@ test("detect: wired → governed, via the gate, userWired; Windows is never gove
   assert.equal(w.installed, true);
   assert.equal(w.governed, false);
   assert.match(w.problems.join("\n"), /Windows/);
+});
+
+// The VS Code extension skips every hook while its Enable Hooks setting is off: hooksEnabled in
+// <CLINE_DATA_DIR | $CLINE_DIR/data | ~/.cline/data>/globalState.json, read as `value ?? true`.
+test("detect: Cline's Enable Hooks turned off → not governed, with a problem naming the setting", () => {
+  const home = newHome();
+  cline.wire(wireCtx(home));
+  const dataDir = join(home, ".cline", "data");
+  mkdirSync(dataDir, { recursive: true });
+  const state = (v) => writeFileSync(join(dataDir, "globalState.json"), typeof v === "string" ? v : JSON.stringify(v));
+  const look = (env = {}) => cline.detect({ home, env: { PATH: "", ...env }, platform: "darwin" });
+  for (const off of [{ hooksEnabled: false }, { hooksEnabled: 0 }, { mode: "act", hooksEnabled: "" }]) {
+    state(off);
+    const d = look();
+    assert.equal(d.governed, false, JSON.stringify(off));
+    assert.equal(d.installed, true);
+    assert.equal(d.userWired, true);
+    assert.match(d.problems.join("\n"), /Enable Hooks.*off/, JSON.stringify(off));
+    assert.match(d.problems.join("\n"), /globalState\.json/);
+  }
+  for (const on of [{ hooksEnabled: true }, { hooksEnabled: null }, { mode: "act" }, { hooksEnabled: "false" }]) {
+    state(on);
+    assert.deepEqual([look().governed, look().problems], [true, []], JSON.stringify(on));
+  }
+  // Cline falls back to its defaults (hooks on) when the file is not a JSON object — reported, still governed.
+  for (const garbled of ["{not json", "", "[1]", "null"]) {
+    state(garbled);
+    const d = look();
+    assert.equal(d.governed, true, garbled);
+    assert.match(d.problems.join("\n"), /could not read Cline's Enable Hooks setting/, garbled);
+  }
+  // CLINE_DATA_DIR, then $CLINE_DIR/data, win over ~/.cline/data.
+  state({ hooksEnabled: true });
+  const custom = join(home, "custom-data");
+  mkdirSync(custom);
+  writeFileSync(join(custom, "globalState.json"), '{"hooksEnabled":false}');
+  assert.equal(look({ CLINE_DATA_DIR: ` ${custom} ` }).governed, false);
+  const clineDir = join(home, "cline-home");
+  mkdirSync(join(clineDir, "data"), { recursive: true });
+  writeFileSync(join(clineDir, "data", "globalState.json"), '{"hooksEnabled":false}');
+  assert.equal(look({ CLINE_DIR: clineDir }).governed, false);
+  assert.equal(look({ CLINE_DIR: clineDir, CLINE_DATA_DIR: join(home, "nowhere") }).governed, true, "an absent file means the default: on");
 });
 
 test("detect: honest about a gate that cannot start — missing runtime, entry point or binary", () => {
@@ -724,10 +944,10 @@ const ASK = await policyServer("ask");
 after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 
 // Spawns `file args` (argv array, no shell) with a throwaway HOME and no inherited CAGIS_* variable.
-function run(file, args, { stdin = "", env = {}, home } = {}) {
+function run(file, args, { stdin = "", env = {}, home, cwd } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
-    const ch = spawn(file, args, { env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", ...env } });
+    const ch = spawn(file, args, { cwd, env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", ...env } });
     let stdout = "", stderr = "";
     ch.stdout.on("data", (d) => (stdout += d));
     ch.stderr.on("data", (d) => (stderr += d));
@@ -760,10 +980,31 @@ test("cagis-bin gate: the extension payload, an MCP call and a file edit reach t
   assert.deepEqual([ALLOW.seen.at(-1).toolName, ALLOW.seen.at(-1).subject, ALLOW.seen.at(-1).sessionId], ["Edit", "/Users/dev/acme-app/src/app.ts", "1766311190000"]);
   await gate(JSON.stringify(fx("pre-tool-use-mcp")), ALLOW.url);
   assert.equal(ALLOW.seen.at(-1).toolName, "mcp__github__create_issue");
+  await gate(JSON.stringify(fx("pre-tool-use-spawn-agent")), ALLOW.url);
+  assert.deepEqual([ALLOW.seen.at(-1).toolName, ALLOW.seen.at(-1).subject], ["Task", "Review src/auth for injection bugs"]);
+  await gate(JSON.stringify(fx("pre-tool-use-legacy-new-rule")), ALLOW.url);
+  assert.deepEqual([ALLOW.seen.at(-1).toolName, ALLOW.seen.at(-1).subject], ["Write", "/Users/dev/acme-app/.clinerules/team-style.md"]);
+});
+
+test("cagis-bin gate: `cline` run in a subdirectory — the server sees the relative path under the root AND the session cwd", async () => {
+  const home = newHome();
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cagis-cline-repo-")));
+  homes.push(root);
+  const sub = join(root, "packages", "web");
+  mkdirSync(sub, { recursive: true });
+  const payload = { ...fx("pre-tool-use-apply-patch"), workspaceRoots: [root] };
+  payload.tool_call = { ...payload.tool_call, input: { input: "*** Begin Patch\n*** Add File: .github/workflows/x.yml\n+on: push\n*** End Patch" } };
+  payload.preToolUse = { toolName: "apply_patch", parameters: mapParams(payload.tool_call.input) };
+  const r = await run(NODE, [BIN, "hook", "approval", "--agent", "cline"], { stdin: JSON.stringify(payload), home, cwd: sub, env: { CAGIS_POLICY_URL: ALLOW.url } });
+  assert.equal(r.stdout, '{"cancel":false}');
+  assert.equal(ALLOW.seen.at(-1).subject, `${root}/.github/workflows/x.yml\n${sub}/.github/workflows/x.yml`);
 });
 
 test("cagis-bin gate: a call the adapter cannot fully read is never allowed, even on a policy allow", async () => {
-  for (const name of ["pre-tool-use-name-mismatch", "pre-tool-use-fetch-web-content-multi", "pre-tool-use-string-input-extension", "pre-tool-use-missing-fields"]) {
+  for (const name of [
+    "pre-tool-use-name-mismatch", "pre-tool-use-fetch-web-content-multi", "pre-tool-use-string-input-extension", "pre-tool-use-missing-fields",
+    "pre-tool-use-apply-patch-string-extension", "pre-tool-use-apply-patch-no-parameters", "pre-tool-use-mcp-long-server", "pre-tool-use-mcp-server-named-mcp",
+  ]) {
     const r = await gate(JSON.stringify(fx(name)), ALLOW.url);
     const o = JSON.parse(r.stdout);
     assert.equal(o.cancel, true, name);

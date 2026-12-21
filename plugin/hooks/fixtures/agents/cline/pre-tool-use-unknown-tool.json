@@ -28,10 +28,7 @@
     "toolName": "ask_question",
     "parameters": {
       "question": "Which database?",
-      "options": [
-        "postgres",
-        "mysql"
-      ]
+      "options": "[\"postgres\",\"mysql\"]"
     }
   }
 }

@@ -9,25 +9,30 @@
 //
 //   toCanonical  run_commands / execute_command → Bash {command} (several commands one per line; structured
 //                {command, args} rendered with POSIX quoting); editor → Edit {file_path, old_string, new_string}
-//                (Write when it has neither old_text nor insert_line — it creates/overwrites); write_to_file →
-//                Write; replace_in_file → Edit (the SEARCH/REPLACE diff in new_string); apply_patch → MultiEdit
-//                (one edit per file section, every path on its own line); read_files / read_file → Read;
-//                search_codebase / search_files → Grep; fetch_web_content / web_fetch → WebFetch (several URLs
-//                in one call is a problem); skills / use_skill → Skill; use_mcp_tool and the SDK's `server__tool`
-//                MCP names → mcp__<server>__<tool>. Anything else keeps its raw name and input. Relative paths
-//                are resolved against workspaceRoots[0]. What it cannot fully read carries a `problem`, which the
-//                gate never auto-allows (and on Cline, never-allowed means the task is cancelled).
+//                (Write when it has neither old_text nor insert_line — null / "null" count as absent — since it
+//                then creates/overwrites); write_to_file / new_rule → Write; replace_in_file → Edit (the
+//                SEARCH/REPLACE diff in new_string); apply_patch → MultiEdit (one edit per file section, every path
+//                on its own line; no patch text is a problem); read_files / read_file → Read; search_codebase /
+//                search_files → Grep; fetch_web_content / web_fetch → WebFetch (several URLs in one call is a
+//                problem); skills / use_skill → Skill; sub-agent launches (spawn_agent, team_spawn_teammate,
+//                team_run_task, subagent_<name>, use_subagents, use_subagent_<name>) → Task; use_mcp_tool and the
+//                SDK's `server__tool` MCP names → mcp__<server>__<tool> (a name Cline shortened is a problem).
+//                Anything else keeps its raw name and input. Relative paths are resolved against
+//                workspaceRoots[0] — and, for a CLI payload, also against the session cwd when it lies below that
+//                root (see parse). What it cannot fully read carries a `problem`, which the gate never
+//                auto-allows (and on Cline, never-allowed means the task is cancelled).
 //   render       approval: allow → {"cancel":false}; anything else → {"cancel":true,"errorMessage":<reason>}.
 //                prompt: block → cancel; else {"cancel":false}. Every other hook → {"cancel":false}.
 //   wire         a small POSIX sh wrapper per event in ~/Documents/Cline/Hooks (read by the extension on macOS
 //                and by the CLI everywhere; on Linux also the extension's XDG Documents folder): PreToolUse →
 //                `hook approval` (a missing/garbled answer becomes a block — fail closed), UserPromptSubmit →
 //                `hook prompt` (best-effort), TaskStart → `hook inventory` (detached). Never overwrites a hook
-//                file that is not CAGIS's; refuses instead.
-//   unwire       removes only the CAGIS wrappers.
+//                file that is not CAGIS's; refuses instead. A hand-edited CAGIS wrapper is backed up before it is
+//                replaced. Windows (Cline's <Event>.ps1 hooks) is not wired yet.
+//   unwire       removes only the CAGIS wrappers (a hand-edited one is backed up first).
 //   detect       installed = `cline` on PATH, ~/.cline / $CLINE_DIR, the VS Code-family extension storage, or the
 //                extension's Documents/Cline rules folders; governed = every hooks dir has a CAGIS gate Cline
-//                will run and that can start.
+//                will run and that can start, and Cline's Enable Hooks setting is not off.
 // No sniff: Cline only runs the files in its own hooks directories, so a hook wired for another agent never
 // receives a Cline payload. Pure module: nothing runs at import time; never imports agent-registry.mjs.
 
@@ -64,14 +69,27 @@ function decoded(v) {
   return Array.isArray(parsed) || isPlainObject(parsed) ? parsed : v;
 }
 
-// Anchor a tool's relative path on the workspace root, so path rules see /repo/.env, not .env.
+// A nullable optional the model sent as null: raw null (SDK/CLI), or "null" once the extension's toStringRecord
+// has JSON-stringified it. (A literal "null" is read as absent too — for editor that can only turn an Edit into
+// the stricter Write.)
+const absent = (v) => v === undefined || v === null || v === "null";
+
+const flavour = (p) => (/^[A-Za-z]:[\\/]|^\\\\/.test(p) ? win32 : posix);
+// Anchor a tool's relative path on a cwd, so path rules see /repo/.env, not .env.
 function resolvePath(p, cwd) {
   if (!cwd || typeof p !== "string" || p === "") return p;
-  const api = /^[A-Za-z]:[\\/]|^\\\\/.test(cwd) ? win32 : posix;
+  const api = flavour(cwd);
   return api.isAbsolute(cwd) ? api.resolve(cwd, p) : p;
 }
+// …on EVERY candidate cwd (see parse): one line per distinct result, so a path rule must hold for each.
+function resolvePaths(p, roots) {
+  if (typeof p !== "string" || p === "" || !roots.length) return [p];
+  return [...new Set(roots.map((r) => resolvePath(p, r)))];
+}
+const anchored = (p, roots) => resolvePaths(p, roots).join("\n");
 
-const pathOf = (o) => (isPlainObject(o) ? [o.path, o.file_path, o.filePath].find((x) => typeof x === "string" && x !== "") : undefined);
+// v3 file tools read `path || absolutePath`; v4 read_files also accepts file_path / filePath.
+const pathOf = (o) => (isPlainObject(o) ? [o.path, o.file_path, o.filePath, o.absolutePath].find((x) => typeof x === "string" && x !== "") : undefined);
 const cannot = (name, why) => `could not read this ${name} call: ${why}`;
 
 // Shell: a bare string, a list, {commands: …}, {command[, args]} or {cmd}. Structured args are POSIX-quoted
@@ -82,7 +100,7 @@ function commandEntry(e) {
   if (typeof e === "string") return e;
   if (!isPlainObject(e) || typeof e.command !== "string") return null;
   const args = decoded(e.args);
-  if (args === undefined || args === null) return e.command;
+  if (absent(args)) return e.command;
   if (!Array.isArray(args) || !args.every((a) => typeof a === "string" || typeof a === "number")) return null;
   return [e.command, ...args.map((a) => quoteArg(String(a)))].join(" ");
 }
@@ -108,26 +126,29 @@ function shellCall(name, input) {
   return { toolName: "Bash", toolInput: { command }, problem: cannot(name, bad ? "a command entry is not a string or {command, args}" : "no command") };
 }
 
-function editorCall(name, input, cwd) {
+// editor {path, old_text?, new_text, insert_line?}: Cline treats a null old_text / insert_line as omitted (OpenAI
+// strict mode always sends them), so only a real value makes it an Edit; otherwise it creates the file → Write.
+function editorCall(name, input, roots) {
   const v = isPlainObject(input) ? input : {};
   const p = pathOf(v);
-  const file_path = p ? resolvePath(p, cwd) : "";
+  const file_path = p ? anchored(p, roots) : "";
   const newText = str(v.new_text);
-  const insert = v.insert_line !== undefined && v.insert_line !== null && v.insert_line !== "";
   let out;
-  if (insert) out = { toolName: "Edit", toolInput: { file_path, old_string: "", new_string: newText } };
-  else if (typeof v.old_text === "string") out = { toolName: "Edit", toolInput: { file_path, old_string: v.old_text, new_string: newText } };
+  if (!absent(v.insert_line) && v.insert_line !== "") out = { toolName: "Edit", toolInput: { file_path, old_string: "", new_string: newText } };
+  else if (typeof v.old_text === "string" && !absent(v.old_text)) out = { toolName: "Edit", toolInput: { file_path, old_string: v.old_text, new_string: newText } };
   else out = { toolName: "Write", toolInput: { file_path, content: newText } }; // creates (or overwrites) the file
   return p ? out : { ...out, problem: cannot(name, "no file path") };
 }
 
-function fileCall(name, input, cwd) {
+// v3: write_to_file and new_rule {path, content} write a whole file (new_rule a .clinerules rule); replace_in_file
+// {path, diff} edits one. All three run through Cline's one WriteToFileToolHandler.
+function fileCall(name, input, roots) {
   const v = isPlainObject(input) ? input : {};
   const p = pathOf(v);
-  const file_path = p ? resolvePath(p, cwd) : "";
-  const out = name === "write_to_file"
-    ? { toolName: "Write", toolInput: { file_path, content: str(v.content) } }
-    : { toolName: "Edit", toolInput: { file_path, old_string: "", new_string: str(v.diff) } }; // replace_in_file
+  const file_path = p ? anchored(p, roots) : "";
+  const out = name === "replace_in_file"
+    ? { toolName: "Edit", toolInput: { file_path, old_string: "", new_string: str(v.diff) } }
+    : { toolName: "Write", toolInput: { file_path, content: str(v.content) } };
   return p ? out : { ...out, problem: cannot(name, "no file path") };
 }
 
@@ -174,18 +195,22 @@ function splitPatch(text) {
   if (!sections.length && text.trim()) problems.push("no file section (*** Add/Update/Delete File: <path>) in the patch text");
   return { sections, problem: problems[0] ?? null };
 }
-function patchCall(input, cwd) {
+// No patch text at all is never "a patch that touches nothing": the extension's toStringRecord turns the bare-
+// string form (ApplyPatchInputUnionSchema allows it, and Cline executes it) into {} — the patch is out of sight.
+const NO_PATCH = "could not fully read this apply_patch: no patch text (the Cline VS Code extension drops a patch the model sent as a bare string)";
+function patchCall(input, roots) {
   const text = patchText(input);
+  if (!text.trim()) return { toolName: "MultiEdit", toolInput: { file_path: "", edits: [{ old_string: "", new_string: "" }] }, problem: NO_PATCH };
   const { sections, problem } = splitPatch(text);
   const toolInput = sections.length
-    ? { file_path: [...new Set(sections.flatMap((s) => s.paths.map((p) => resolvePath(p, cwd))))].join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) }
+    ? { file_path: [...new Set(sections.flatMap((s) => s.paths.flatMap((p) => resolvePaths(p, roots))))].join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) }
     : { file_path: "", edits: [{ old_string: "", new_string: text }] };
   return problem ? { toolName: "MultiEdit", toolInput, problem: `could not fully read this apply_patch: ${problem}` } : { toolName: "MultiEdit", toolInput };
 }
 
 // read_files: {files: [{path, start_line?, end_line?} | string]}, {file_paths}, {paths}, one request, a list,
 // or a bare string (each possibly JSON-stringified by the extension).
-function readCall(name, input, cwd) {
+function readCall(name, input, roots) {
   const paths = [];
   let bad = false;
   const item = (x) => {
@@ -199,17 +224,17 @@ function readCall(name, input, cwd) {
   const keys = isPlainObject(v) ? ["files", "file_paths", "paths"].filter((k) => k in v) : [];
   if (keys.length) for (const k of keys) item(v[k]);
   else item(v);
-  const toolInput = { file_path: paths.map((p) => resolvePath(p, cwd)).join("\n") };
+  const toolInput = { file_path: paths.flatMap((p) => resolvePaths(p, roots)).join("\n") };
   if (!paths.length) return { toolName: "Read", toolInput, problem: cannot(name, "no file path") };
   return bad ? { toolName: "Read", toolInput, problem: cannot(name, "an entry names no file path") } : { toolName: "Read", toolInput };
 }
 
-function searchCall(name, input, cwd) {
+function searchCall(name, input, roots) {
   const v = decoded(input);
   if (name === "search_files") {
     const o = isPlainObject(v) ? v : {};
     const toolInput = { pattern: str(o.regex) };
-    if (str(o.path)) toolInput.path = resolvePath(o.path, cwd);
+    if (str(o.path)) toolInput.path = anchored(o.path, roots);
     if (str(o.file_pattern)) toolInput.glob = o.file_pattern;
     return toolInput.pattern ? { toolName: "Grep", toolInput } : { toolName: "Grep", toolInput, problem: cannot(name, "no search query") };
   }
@@ -242,7 +267,7 @@ function skillCall(name, input) {
   const v = decoded(input);
   const o = isPlainObject(v) ? v : {};
   const skill = [o.skill, o.skill_name, o.name].find((x) => typeof x === "string" && x !== "") ?? "";
-  const args = typeof o.args === "string" ? o.args : o.args === undefined || o.args === null ? "" : safeJson(o.args);
+  const args = absent(o.args) ? "" : typeof o.args === "string" ? o.args : safeJson(o.args); // args is nullable
   const out = { toolName: "Skill", toolInput: { skill, args } };
   return skill ? out : { ...out, problem: cannot(name, "no skill name") };
 }
@@ -281,39 +306,80 @@ function sdkMcp(name, input) {
   const tool = name.slice(i + 2);
   const out = { toolName: `mcp__${name}`, toolInput: mcpArgs(input) };
   if (!server || !tool || tool.includes("__")) return { ...out, problem: `the MCP tool name ${JSON.stringify(name)} is ambiguous — CAGIS cannot tell its server from its tool` };
-  if (HASHED.test(name)) return { ...out, problem: `the MCP tool name ${JSON.stringify(name)} looks shortened or sanitized by Cline (…_<hash> suffix) — its server and tool are uncertain` };
+  if (HASHED.test(name)) return { ...out, problem: shortened(name) };
   return out;
+}
+
+function shortened(name) {
+  return `the tool name ${JSON.stringify(name)} looks like an MCP tool name Cline shortened or sanitized (…_<8 hex> tail) — its server and tool cannot be read`;
+}
+
+// Sub-agent launches → Task {description, prompt, subagent_type} (description is the gate's subject; prompt keeps
+// every instruction scannable). SDK/CLI: spawn_agent {systemPrompt, task}, team_spawn_teammate {agentId,
+// rolePrompt}, team_run_task {agentId, task}, configured agents subagent_<name> {prompt}. v3 extension:
+// use_subagents {prompt_1…prompt_5} and configured use_subagent_<name> {prompt}. Cline trims the prompts.
+const SUBAGENT_PREFIXES = Object.freeze(["use_subagent_", "subagent_"]);
+const PROMPT_KEYS = Object.freeze(["prompt", "prompt_1", "prompt_2", "prompt_3", "prompt_4", "prompt_5"]);
+const trimmed = (v) => (typeof v === "string" ? v.trim() : "");
+function taskCall(name, input) {
+  const v = isPlainObject(input) ? input : {};
+  const prefix = SUBAGENT_PREFIXES.find((p) => name.startsWith(p));
+  let texts, type = name, agent = true, extra = "";
+  if (name === "spawn_agent") { texts = [trimmed(v.task)]; extra = trimmed(v.systemPrompt); }
+  else if (name === "use_subagents") texts = PROMPT_KEYS.map((k) => trimmed(v[k]));
+  else if (name === "team_spawn_teammate") { texts = [trimmed(v.rolePrompt)]; type = trimmed(v.agentId); agent = !!type; }
+  else if (name === "team_run_task") { texts = [trimmed(v.task)]; type = trimmed(v.agentId); agent = !!type; }
+  else { texts = [trimmed(v.prompt) || trimmed(v.prompt_1)]; type = name.slice(prefix.length); }
+  const said = texts.filter(Boolean);
+  const description = said.join("\n");
+  const prompt = [extra, said.join("\n\n")].filter(Boolean).join("\n\n");
+  const toolInput = { description, prompt: prompt || (isEmpty(input) ? "" : safeJson(input)), subagent_type: type };
+  if (!said.length) return { toolName: "Task", toolInput, problem: cannot(name, "no task text for the sub-agent") };
+  if (!agent) return { toolName: "Task", toolInput, problem: cannot(name, "no sub-agent id") };
+  if (prefix && HASHED.test(name)) return { toolName: "Task", toolInput, problem: `the tool name ${JSON.stringify(name)} may be a configured sub-agent or an MCP tool name Cline shortened (…_<8 hex> tail) — CAGIS cannot tell which` };
+  return { toolName: "Task", toolInput };
 }
 
 const TOOLS = Object.freeze({
   run_commands: (n, i) => shellCall(n, i),
   execute_command: (n, i) => shellCall(n, i),
-  editor: (n, i, cwd) => editorCall(n, i, cwd),
-  write_to_file: (n, i, cwd) => fileCall(n, i, cwd),
-  replace_in_file: (n, i, cwd) => fileCall(n, i, cwd),
-  apply_patch: (n, i, cwd) => patchCall(i, cwd),
-  read_files: (n, i, cwd) => readCall(n, i, cwd),
-  read_file: (n, i, cwd) => readCall(n, i, cwd),
-  search_codebase: (n, i, cwd) => searchCall(n, i, cwd),
-  search_files: (n, i, cwd) => searchCall(n, i, cwd),
+  editor: (n, i, roots) => editorCall(n, i, roots),
+  write_to_file: (n, i, roots) => fileCall(n, i, roots),
+  new_rule: (n, i, roots) => fileCall(n, i, roots),
+  replace_in_file: (n, i, roots) => fileCall(n, i, roots),
+  apply_patch: (n, i, roots) => patchCall(i, roots),
+  read_files: (n, i, roots) => readCall(n, i, roots),
+  read_file: (n, i, roots) => readCall(n, i, roots),
+  search_codebase: (n, i, roots) => searchCall(n, i, roots),
+  search_files: (n, i, roots) => searchCall(n, i, roots),
   fetch_web_content: (n, i) => fetchCall(n, i),
   web_fetch: (n, i) => fetchCall(n, i),
   skills: (n, i) => skillCall(n, i),
   use_skill: (n, i) => skillCall(n, i),
   use_mcp_tool: (n, i) => useMcpTool(i),
+  spawn_agent: (n, i) => taskCall(n, i),
+  use_subagents: (n, i) => taskCall(n, i),
+  team_spawn_teammate: (n, i) => taskCall(n, i),
+  team_run_task: (n, i) => taskCall(n, i),
 });
 
-// `cwd` (optional) anchors relative paths. Total: never throws, never returns an empty tool name.
+// `cwd` (optional: one path, or several candidates) anchors relative paths. Total: never throws, never returns
+// an empty tool name.
 function toCanonical(rawName, rawInput, cwd = null) {
   if (rawName === undefined || rawName === null || rawName === "") return { toolName: "unknown", toolInput: rawInput ?? {}, problem: "the tool call has no tool name" };
   if (typeof rawName !== "string") {
     const shown = safeJson(rawName).slice(0, 64) || "unknown";
     return { toolName: shown, toolInput: rawInput ?? {}, problem: `the tool name is not a string (${shown})` };
   }
+  const roots = (Array.isArray(cwd) ? cwd : [cwd]).filter((r) => typeof r === "string" && r !== "");
   try {
-    if (Object.hasOwn(TOOLS, rawName)) return TOOLS[rawName](rawName, rawInput, cwd);
-    if (rawName.startsWith("mcp__")) return { toolName: rawName, toolInput: mcpArgs(rawInput) };
+    if (Object.hasOwn(TOOLS, rawName)) return TOOLS[rawName](rawName, rawInput, roots);
+    if (SUBAGENT_PREFIXES.some((p) => rawName.startsWith(p) && rawName.length > p.length)) return taskCall(rawName, rawInput);
+    // Cline never prefixes mcp__ itself (MCP tools are `${server}__${tool}`): an mcp__ name is a server called
+    // "mcp", so it goes through the same split — mcp__mcp__<tool>, or a problem when the rest splits again.
     if (rawName.includes("__")) return sdkMcp(rawName, rawInput);
+    // A server name so long that truncation cut the __ away still ends in the hash (or is the hash fallback).
+    if (HASHED.test(rawName) || rawName.startsWith("mcp_tool_")) return { toolName: rawName, toolInput: mcpArgs(rawInput), problem: shortened(rawName) };
   } catch {
     return { toolName: rawName, toolInput: rawInput ?? {}, problem: "the Cline adapter could not interpret this tool call" };
   }
@@ -335,21 +401,40 @@ function responseText(v) {
 }
 const named = (n) => n !== undefined && n !== null && n !== "";
 
+const currentDir = () => { try { return process.cwd(); } catch { return null; } }; // deliberate: a deleted cwd
+// Is `dir` strictly below `root` (both absolute, same path flavour)?
+function below(dir, root) {
+  if (typeof dir !== "string" || !dir || typeof root !== "string" || !root) return false;
+  const api = flavour(root);
+  if (!api.isAbsolute(root) || !api.isAbsolute(dir)) return false;
+  const rel = api.relative(root, dir);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel);
+}
+
 // Both payload shapes: the SDK/CLI's raw tool_call {id, name, input} (+ a mapParams'd preToolUse), and the VS
 // Code extension's preToolUse/postToolUse {toolName, parameters}. Session: the SDK root session (shared by
 // sub-agents), else the task id.
-function parse(hook, payload) {
+// Relative paths: the extension's tools and hooks both work from the workspace root (workspaceRoots[0]). The CLI
+// reports the git toplevel there, but its tools resolve against the session cwd — which is where it runs its
+// hooks, i.e. this process's cwd. When that cwd lies below the root, a relative path is resolved against both.
+// `opts.processCwd` overrides process.cwd() (tests).
+function parse(hook, payload, opts) {
   const p = isPlainObject(payload) ? payload : {};
   const call = isPlainObject(p.tool_call) ? p.tool_call : null;
   const post = isPlainObject(p.postToolUse) ? p.postToolUse : null;
   const native = isPlainObject(p.preToolUse) ? p.preToolUse : post ?? {};
   const cwd = workspaceRoot(p.workspaceRoots);
+  const roots = [cwd];
+  if (call) {
+    const here = isPlainObject(opts) && "processCwd" in opts ? opts.processCwd : currentDir();
+    if (below(here, cwd)) roots.push(flavour(cwd).normalize(here));
+  }
   const callName = call ? call.name : undefined;
   const nativeName = native.toolName;
   const rawToolName = named(callName) ? callName : named(nativeName) ? nativeName : null;
   const rawToolInput = call && "input" in call ? call.input : "parameters" in native ? native.parameters : null;
 
-  const canon = rawToolName === null ? { toolName: "unknown", toolInput: rawToolInput ?? {} } : toCanonical(rawToolName, rawToolInput, cwd);
+  const canon = rawToolName === null ? { toolName: "unknown", toolInput: rawToolInput ?? {} } : toCanonical(rawToolName, rawToolInput, roots);
   let problem = canon.problem ?? null;
   if (rawToolName === null && hook === "approval") problem = "the Cline hook payload names no tool";
   if (typeof callName === "string" && typeof nativeName === "string" && callName && nativeName && callName !== nativeName) {
@@ -525,8 +610,9 @@ function notInstalled() {
   e.code = "CAGIS_AGENT_NOT_INSTALLED";
   return e;
 }
+const WINDOWS = "Cline runs <Event>.ps1 hooks on Windows, but CAGIS does not wire them yet (it wires Cline on macOS and Linux)";
 function unsupported() {
-  const e = new Error("CAGIS cannot wire Cline hooks on Windows yet (Cline documents hooks for macOS and Linux) — not wired, so Cline is NOT governed on this machine.");
+  const e = new Error(`${WINDOWS} — not wired, so Cline is NOT governed on this machine.`);
   e.code = "CAGIS_AGENT_UNSUPPORTED";
   return e;
 }
@@ -545,10 +631,25 @@ function inspect(path, event) {
     throw new Error(`cannot read ${path} (${e?.code || e?.message || e}) — left untouched. Fix its permissions, then re-run \`cagis install --agent cline\`.`);
   }
   if (!isOurs(text)) {
-    throw new Error(`${path} already exists and is not a CAGIS hook — left untouched. Cline runs one ${event} file per hooks folder, so CAGIS will not replace yours: move it aside (or merge the CAGIS gate into it by hand — see \`cagis agents\`), then re-run \`cagis install --agent cline\`.`);
+    throw new Error(`${path} already exists and is not a CAGIS hook — left untouched. Cline runs one ${event} file per hooks folder, so CAGIS will not replace yours: move it aside — e.g. into a project's .clinerules/hooks folder, which Cline runs alongside the global CAGIS hook — then re-run \`cagis install --agent cline\`.`);
   }
   return { state: "ours", text, mode: st.mode };
 }
+
+// A CAGIS-marked wrapper that is not exactly what CAGIS renders for its own command was edited by hand (or written
+// by another CAGIS version): it may hold the user's logic, so it is backed up before it is replaced or removed —
+// every time, to the first free <file>.pre-cagis[-N].bak, never over an older backup.
+const pristine = (text, event, hook) => { const c = commandIn(text); return c !== null && text === wrapperText(event, hook, c); };
+function freeBackup(path) {
+  let b = `${path}.pre-cagis.bak`;
+  for (let n = 2; existsSync(b); n++) b = `${path}.pre-cagis-${n}.bak`;
+  return b;
+}
+function saveCopy(from, to) {
+  copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
+  chmodSync(to, 0o600);
+}
+const savedNote = (path, bak) => `${path} differed from the CAGIS wrapper (edited by hand, or written by another CAGIS version) — saved to ${bak} first`;
 
 // A gate that cannot start blocks EVERY tool call (the wrapper fails closed): refuse to write one.
 function validateCommand(command, exists) {
@@ -574,9 +675,9 @@ function atomicWrite(path, text) {
   }
 }
 
-const WIRE_SUMMARY = "gate (deny-only — a block cancels the whole Cline task): every Cline tool — commands, file edits and patches, reads, searches, web fetches, MCP · prompt DLP · task-start sync";
+const WIRE_SUMMARY = "gate (deny-only — a block cancels the whole Cline task): every Cline tool — commands, file edits and patches, reads, searches, web fetches, sub-agent launches, MCP · prompt DLP · task-start sync";
 const NEXT_STEPS = Object.freeze([
-  "Start a new Cline task to apply. Hooks need Cline 3.36+ on macOS or Linux and are on by default (Settings → Features → Enable Hooks); the Cline CLI runs none under --yolo.",
+  "Start a new Cline task to apply. Hooks need Cline 3.36+ and are on by default (Settings → Features → Enable Hooks — the VS Code extension runs none while it is off); the Cline CLI runs none under --yolo.",
   "Cline cannot ask for approval: a CAGIS ask or deny CANCELS the whole task. Before rolling out, allow routine tools (Read, Grep, ask_question, submit_and_exit, plan_mode_respond) in your CAGIS policy.",
 ]);
 
@@ -612,20 +713,23 @@ function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, 
   }
 
   let changed = false;
+  const warnings = [];
   for (const t of targets) {
     if (t.cur.state === "ours" && t.cur.text === t.text) {
       if ((t.cur.mode & 0o777) !== 0o700) { chmodSync(t.path, 0o700); changed = true; }
       continue;
     }
     mkdirSync(t.dir, { recursive: true });
-    const bak = `${t.path}.pre-cagis.bak`;
-    if (t.cur.state === "ours" && !existsSync(bak)) { copyFileSync(t.path, bak); chmodSync(bak, 0o600); }
+    if (t.cur.state === "ours") {
+      if (!pristine(t.cur.text, t.event, t.hook)) { const bak = freeBackup(t.path); saveCopy(t.path, bak); warnings.push(savedNote(t.path, bak)); }
+      else if (!existsSync(`${t.path}.pre-cagis.bak`)) saveCopy(t.path, `${t.path}.pre-cagis.bak`); // the replaced wrapper, once
+    }
     atomicWrite(t.path, t.text);
     changed = true;
   }
   const backup = targets.map((t) => `${t.path}.pre-cagis.bak`).find((b) => existsSync(b)) ?? null;
   return {
-    files: targets.map((t) => t.path), changed, backup, warnings: [], summary: WIRE_SUMMARY, nextSteps: [...NEXT_STEPS],
+    files: targets.map((t) => t.path), changed, backup, warnings, summary: WIRE_SUMMARY, nextSteps: [...NEXT_STEPS],
     hooksDirs: dirs, commands: { approval: command("approval"), prompt: command("prompt"), inventory: command("inventory") },
   };
 }
@@ -638,13 +742,15 @@ function wirePlan({ command }) {
 }
 
 // Remove every CAGIS wrapper from every hooks dir CAGIS may have wired, and nothing else (the user's own hook
-// files, a marked file whose command is not CAGIS's, the backups). Works whether or not Cline is installed;
-// never creates anything. Throws only on a file it cannot read (it may be the CAGIS gate).
+// files, a marked file whose command is not CAGIS's, the backups). A hand-edited wrapper is backed up first
+// (`backups`). Works whether or not Cline is installed; creates nothing but those backups. Throws only on a file
+// it cannot read (it may be the CAGIS gate).
 function unwire({ home = homedir(), env = process.env, platform = process.platform, exists = existsSync } = {}) {
   const p = pathApi(platform);
   const files = [];
+  const backups = [];
   for (const dir of candidateDirs({ home, env, platform, exists, readText: readTextSafe })) {
-    for (const [event] of EVENTS) {
+    for (const [event, hook] of EVENTS) {
       const path = p.join(dir, event);
       let text;
       try {
@@ -655,11 +761,12 @@ function unwire({ home = homedir(), env = process.env, platform = process.platfo
         throw new Error(`cannot read ${path} (${e?.code || e?.message || e}) — left untouched; if it is the CAGIS hook, remove it by hand.`);
       }
       if (!isOurs(text)) continue;
+      if (!pristine(text, event, hook)) { const bak = freeBackup(path); saveCopy(path, bak); backups.push(bak); }
       unlinkSync(path);
       files.push(path);
     }
   }
-  return { changed: files.length > 0, removed: files.length, files };
+  return { changed: files.length > 0, removed: files.length, files, backups };
 }
 
 // ---- detect ----------------------------------------------------------------------------------------
@@ -680,6 +787,22 @@ function missingRuntime(command, has) {
 const REWIRE = "re-run `cagis install --agent cline`";
 const SIDE_HOOKS = Object.freeze([["UserPromptSubmit", "prompt DLP"], ["TaskStart", "the task-start sync"]]);
 
+// The VS Code extension runs no hook while its Enable Hooks setting is off. It reads hooksEnabled from
+// <CLINE_DATA_DIR | ($CLINE_DIR || ~/.cline)/data>/globalState.json as `value ?? true`, and treats a file it
+// cannot parse as {} (on). The CLI does not consult it. Remote (organization) config can override the file.
+function hooksSetting({ home, env, platform, has, read }) {
+  const p = pathApi(platform);
+  const dataDir = str(env.CLINE_DATA_DIR).trim() || p.join(str(env.CLINE_DIR).trim() || p.join(home, ".cline"), "data");
+  const file = p.join(dataDir, "globalState.json");
+  if (!has(file)) return { off: false, problem: null };
+  const state = parseJsonSafe(read(file), undefined);
+  if (!isPlainObject(state)) {
+    return { off: false, problem: `could not read Cline's Enable Hooks setting in ${file} (not a JSON object) — Cline then falls back to its defaults (hooks on); check Settings → Features → Enable Hooks` };
+  }
+  if (state.hooksEnabled ?? true) return { off: false, problem: null };
+  return { off: true, problem: `Cline's Enable Hooks setting is off (hooksEnabled in ${file}) — the Cline VS Code extension runs no hook, so it never reaches the CAGIS gate (the Cline CLI still does); turn it on in Settings → Features → Enable Hooks` };
+}
+
 function inspectWiring({ home, readText, exists, env, platform, isExecutable }) {
   const has = (p) => { try { return exists(p) === true; } catch { return false; } };
   const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
@@ -688,7 +811,7 @@ function inspectWiring({ home, readText, exists, env, platform, isExecutable }) 
   const ctx = { home, env, platform, exists: has, readText: read };
   const userWired = candidateDirs(ctx).some((dir) => EVENTS.some(([event]) => isOurs(read(p.join(dir, event)))));
   if (!clineInstalled(ctx).installed) return { installed: false, governed: false, via: null, problems: [], userWired };
-  if (platform === "win32") return { installed: true, governed: false, via: null, problems: ["CAGIS cannot wire Cline hooks on Windows yet — Cline is NOT governed on this machine (Cline documents hooks for macOS and Linux)."], userWired };
+  if (platform === "win32") return { installed: true, governed: false, via: null, problems: [`${WINDOWS} — Cline is NOT governed on this machine.`], userWired };
 
   const problems = [];
   let governed = true;
@@ -707,6 +830,9 @@ function inspectWiring({ home, readText, exists, env, platform, isExecutable }) 
     if (gone) { fail(`${gate}: wired, but ${gone} — the gate cannot start, so Cline cancels every tool call (fail closed); ${REWIRE}`); continue; }
     for (const [event, what] of SIDE_HOOKS) if (!isOurs(read(p.join(dir, event)))) problems.push(`${p.join(dir, event)}: ${what} is not wired — ${REWIRE}`);
   }
+  const setting = hooksSetting({ home, env, platform, has, read });
+  if (setting.problem) problems.push(setting.problem);
+  if (setting.off) governed = false;
   return { installed: true, governed, via, problems, userWired };
 }
 
@@ -736,23 +862,26 @@ export default Object.freeze({
   unwire,
   detect,
   docs: Object.freeze({
-    coverage: "Global Cline hooks (~/Documents/Cline/Hooks): a PreToolUse gate on every Cline tool — commands, file edits and patches, reads, searches, web fetches, MCP tools — deny-only, where a block cancels the whole task; prompt DLP on UserPromptSubmit (enforced by the VS Code extension, report-only in the CLI); a task-start sync. No tool-output DLP.",
+    coverage: "Global Cline hooks (~/Documents/Cline/Hooks, macOS/Linux): a PreToolUse gate on every Cline tool — commands, file edits and patches, reads, searches, web fetches, sub-agent launches, MCP tools — deny-only, where a block cancels the whole task; prompt DLP on UserPromptSubmit (enforced by the VS Code extension, report-only in the CLI); a task-start sync. No tool-output DLP.",
     limits: Object.freeze([
       "a deny — and every ask, which Cline cannot show — cancels the whole task, not just the tool call (Cline hooks have no per-call deny and no approval prompt)",
       "every tool is gated, including reads, searches, ask_question and submit_and_exit: under a default-ask policy the first read ends the task — allow routine tools (Read, Grep, ask_question, submit_and_exit, plan_mode_respond) in your CAGIS policy before rolling out",
       "Cline fails OPEN when a hook times out (30 s in the VS Code extension, 120 s in the CLI) or is killed — it runs the tool; a gate that cannot start, crashes or answers garbage is turned into a block by the CAGIS wrapper",
-      "hooks are off when Cline's Enable Hooks setting is off, and the Cline CLI runs none under --yolo",
+      "the VS Code extension runs no hook while Cline's Enable Hooks setting is off (`cagis agents` reports it from ~/.cline/data/globalState.json, but not an organization's remote config), and the Cline CLI runs none under --yolo",
       "a workspace hook (.clinerules/hooks, .cline/hooks) runs alongside the CAGIS gate: it can block too, and in the CLI a later hook's overrideInput can change a tool input after CAGIS approved it",
       "prompt DLP only blocks in the VS Code extension; the Cline CLI runs UserPromptSubmit detached (report-only)",
       "no tool-output DLP: Cline's PostToolUse cannot replace a tool's output",
       "TaskComplete / TaskCancel are not wired: a Cline task's local token vault and chain trail are not wiped when it ends (those events fire mid-conversation)",
       "a multi-file read_files call is ONE Read subject (paths joined by newlines); a fetch_web_content call with several URLs is blocked (CAGIS evaluates one URL per call)",
-      "the VS Code extension forwards only object tool inputs: a call whose input the model sent as a bare string or list reaches CAGIS without it and is blocked",
-      "an SDK MCP tool name Cline shortened or sanitized (…_<8 hex> suffix), or one that splits ambiguously on __, is blocked: its server and tool cannot be read reliably",
-      "Windows is not wired (Cline documents hooks for macOS and Linux); on Linux CAGIS also wires the VS Code extension's XDG Documents folder (~/Cline/Hooks when xdg-user-dir reports none)",
+      "the VS Code extension forwards only object tool inputs: a call whose input the model sent as a bare string or list (an apply_patch, run_commands, read_files or search_codebase) reaches CAGIS without it and is blocked",
+      "an editor call whose old_text is the literal text \"null\" is evaluated as a Write (the extension sends a null old_text as \"null\" too)",
+      "an MCP tool name Cline shortened or sanitized (…_<8 hex> tail, with or without its __ separator), or one that splits ambiguously on __ (a server named \"mcp\" included), is blocked: its server and tool cannot be read reliably",
+      "sub-agent launches are gated as Task (the sub-agent's own tool calls are gated too); a configured sub-agent is recognized by its subagent_ / use_subagent_ tool-name prefix",
+      "in the CLI a relative path is evaluated against both the workspace (git) root and the session cwd when `cline` runs in a subdirectory — a path rule must hold for both",
+      "Windows is not wired: Cline runs <Event>.ps1 hooks there, but CAGIS does not write them yet (`cagis install` reports Cline as not wired on such a machine); on Linux CAGIS also wires the VS Code extension's XDG Documents folder (~/Cline/Hooks when xdg-user-dir reports none)",
       "global hooks only: $CLINE_DIR/hooks and workspace hook folders are left to you",
     ]),
-    minVersion: "3.36 (hooks; macOS/Linux) — verified against the Cline v4 VS Code extension and the SDK/CLI source",
+    minVersion: "3.36 (hooks; CAGIS wires macOS/Linux) — verified against the Cline v4 VS Code extension and the SDK/CLI source",
     capture: "Create ~/Documents/Cline/Hooks/PreToolUse (chmod 700) containing:\n#!/bin/sh\n# cagis-managed: cline PreToolUse\ncagis_hook() { cagis hook capture --agent cline --event PreToolUse; }\ncagis_hook",
   }),
 });

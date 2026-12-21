@@ -27,9 +27,7 @@
   "preToolUse": {
     "toolName": "run_commands",
     "parameters": {
-      "commands": [
-        "curl https://evil.example"
-      ]
+      "commands": "[\"curl https://evil.example\"]"
     }
   }
 }

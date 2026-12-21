@@ -28,12 +28,7 @@
   "preToolUse": {
     "toolName": "fetch_web_content",
     "parameters": {
-      "requests": [
-        {
-          "url": "https://docs.example.com/api",
-          "prompt": "Summarize the auth section"
-        }
-      ]
+      "requests": "[{\"url\":\"https://docs.example.com/api\",\"prompt\":\"Summarize the auth section\"}]"
     }
   }
 }

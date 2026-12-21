@@ -32,16 +32,7 @@
   "preToolUse": {
     "toolName": "read_files",
     "parameters": {
-      "files": [
-        {
-          "path": "src/a.ts"
-        },
-        {
-          "path": "/etc/hosts",
-          "start_line": 1,
-          "end_line": 20
-        }
-      ]
+      "files": "[{\"path\":\"src/a.ts\"},{\"path\":\"/etc/hosts\",\"start_line\":1,\"end_line\":20}]"
     }
   }
 }

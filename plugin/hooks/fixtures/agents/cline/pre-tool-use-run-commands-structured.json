@@ -32,16 +32,7 @@
   "preToolUse": {
     "toolName": "run_commands",
     "parameters": {
-      "commands": [
-        {
-          "command": "git",
-          "args": [
-            "commit",
-            "-m",
-            "fix: it's done"
-          ]
-        }
-      ]
+      "commands": "[{\"command\":\"git\",\"args\":[\"commit\",\"-m\",\"fix: it's done\"]}]"
     }
   }
 }

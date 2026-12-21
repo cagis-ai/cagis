@@ -32,16 +32,7 @@
   "preToolUse": {
     "toolName": "fetch_web_content",
     "parameters": {
-      "requests": [
-        {
-          "url": "https://a.example.com",
-          "prompt": "p1"
-        },
-        {
-          "url": "https://b.example.net/x",
-          "prompt": "p2"
-        }
-      ]
+      "requests": "[{\"url\":\"https://a.example.com\",\"prompt\":\"p1\"},{\"url\":\"https://b.example.net/x\",\"prompt\":\"p2\"}]"
     }
   }
 }
