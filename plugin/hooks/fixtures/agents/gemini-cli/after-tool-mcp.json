@@ -1,0 +1,39 @@
+{
+  "session_id": "5f0c1e2a-7b3d-4c8e-9a10-2b3c4d5e6f70",
+  "transcript_path": "/Users/dev/.gemini/tmp/project/chats/session-2026-12-20T10-15-5f0c1e2a.jsonl",
+  "cwd": "/Users/dev/project",
+  "hook_event_name": "AfterTool",
+  "timestamp": "2026-12-20T10:15:00.000Z",
+  "tool_name": "mcp_github_get_issue",
+  "tool_input": {
+    "owner": "acme",
+    "repo": "widgets",
+    "issue_number": 7
+  },
+  "tool_response": {
+    "llmContent": [
+      {
+        "text": "Issue #7: Flaky test"
+      },
+      {
+        "text": "[Tool 'get_issue' provided the following image data with mime-type: image/png]"
+      },
+      {
+        "inlineData": {
+          "mimeType": "image/png",
+          "data": "iVBORw0KGgo="
+        }
+      }
+    ],
+    "returnDisplay": "Issue #7: Flaky test"
+  },
+  "mcp_context": {
+    "server_name": "github",
+    "tool_name": "get_issue",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-github"
+    ]
+  }
+}
