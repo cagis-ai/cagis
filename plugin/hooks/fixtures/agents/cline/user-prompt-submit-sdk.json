@@ -1,0 +1,19 @@
+{
+  "clineVersion": "",
+  "hookName": "prompt_submit",
+  "timestamp": "2026-12-21T10:15:00.000Z",
+  "taskId": "conv_7d1e9b",
+  "sessionContext": {
+    "rootSessionId": "sess_4c2f80"
+  },
+  "workspaceRoots": [
+    "/home/dev/acme-app"
+  ],
+  "userId": "dev",
+  "agent_id": "agent_main",
+  "parent_agent_id": null,
+  "userPromptSubmit": {
+    "prompt": "Add a health check endpoint",
+    "attachments": []
+  }
+}

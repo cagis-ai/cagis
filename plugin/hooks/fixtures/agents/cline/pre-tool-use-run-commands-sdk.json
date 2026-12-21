@@ -1,0 +1,32 @@
+{
+  "clineVersion": "",
+  "hookName": "tool_call",
+  "timestamp": "2026-12-21T10:15:00.000Z",
+  "taskId": "conv_7d1e9b",
+  "sessionContext": {
+    "rootSessionId": "sess_4c2f80"
+  },
+  "workspaceRoots": [
+    "/home/dev/acme-app"
+  ],
+  "userId": "dev",
+  "agent_id": "agent_main",
+  "parent_agent_id": null,
+  "iteration": 3,
+  "tool_call": {
+    "id": "call_01",
+    "name": "run_commands",
+    "input": {
+      "commands": [
+        "npm test",
+        "git status --short"
+      ]
+    }
+  },
+  "preToolUse": {
+    "toolName": "run_commands",
+    "parameters": {
+      "commands": "[\"npm test\",\"git status --short\"]"
+    }
+  }
+}
