@@ -1,9 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { discoverAgents, formatAgents } from "./cagis-agents.mjs";
-import { AGENT_IDS } from "./agent-registry.mjs";
+import { ADAPTERS, AGENT_IDS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 const byAgent = (list) => Object.fromEntries(list.map((a) => [a.agent, a]));
+// The real registry ships no planned adapter today; the planned rows ("not supported yet", the capture hint)
+// stay for future agents and are exercised through a synthetic stub injected as the adapter table.
+const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 test("claude-code: governed when settings.json hooks reference the CAGIS hook", () => {
   const a = byAgent(discoverAgents({ claudeInstalled: true, claudeSettings: { hooks: { PreToolUse: [{ hooks: [{ command: "node ~/.cagis/cli/claude-approval-hook-v2.mjs" }] }] } } }));
@@ -89,15 +94,20 @@ test("one row per registry adapter, in registry order, each with the same shape"
 });
 
 test("detected[id] feeds each row; a planned agent is never governed, whatever its detect says", () => {
-  const a = byAgent(discoverAgents({ detected: {
-    cursor: { installed: true, governed: true, via: "x", problems: ["CAGIS does not support Cursor yet"] },
+  const rows = discoverAgents({ detected: {
+    "zz-planned": { installed: true, governed: true, via: "x", problems: ["CAGIS does not support Planned Test Agent yet"] },
+    cursor: { installed: true, governed: true, via: "~/.cursor/hooks.json", problems: [] },
     "gemini-cli": { installed: true },
     codex: { installed: true, governed: true, via: "hooks.json", needsTrust: false, problems: [] },
-  } }));
-  assert.equal(a.cursor.installed, true);
-  assert.equal(a.cursor.governed, false);
-  assert.equal(a.cursor.via, null);
-  assert.deepEqual(a.cursor.problems, ["CAGIS does not support Cursor yet"]);
+  } }, { adapters: WITH_PLANNED });
+  assert.deepEqual(rows.map((r) => r.agent), Object.keys(WITH_PLANNED), "one row per adapter of the table, in its order");
+  const a = byAgent(rows);
+  assert.equal(a["zz-planned"].installed, true);
+  assert.equal(a["zz-planned"].governed, false);
+  assert.equal(a["zz-planned"].via, null);
+  assert.deepEqual(a["zz-planned"].problems, ["CAGIS does not support Planned Test Agent yet"]);
+  assert.equal(a.cursor.governed, true, "a beta adapter's detect() decides");
+  assert.equal(a.cursor.via, "~/.cursor/hooks.json");
   assert.equal(a["gemini-cli"].governed, false);
   assert.equal(a.codex.governed, true, "detected.codex is used when there is no legacy `codex` key");
 });
@@ -113,24 +123,29 @@ test("claude-code is honest: a CAGIS hook that is not a Bash-covering gate does 
 });
 
 test("formatAgents: columns agent · installed · governed · status, problems under the row, advice per ungoverned agent", () => {
+  const opts = { adapters: WITH_PLANNED };
   const rows = discoverAgents({ detected: {
     "claude-code": { installed: true, governed: true, via: "settings.json hooks", problems: [] },
     codex: { installed: true, governed: false, needsTrust: false, problems: ["no CAGIS gate in hooks.json"] },
-    cursor: { installed: true, governed: false, problems: ["CAGIS does not support Cursor yet (adapter planned) — not governed"] },
-  } });
-  const out = formatAgents(rows);
+    cursor: { installed: true, governed: false, problems: ["no CAGIS gate on Cursor's shell commands"] },
+    "zz-planned": { installed: true, governed: false, problems: ["CAGIS does not support Planned Test Agent yet (adapter planned) — not governed"] },
+  } }, opts);
+  const out = formatAgents(rows, opts);
   assert.match(out, /agent\s+installed\s+governed by CAGIS\s+status/);
   assert.match(out, /claude-code\s+yes\s+yes \(settings\.json hooks\)\s+stable/);
   assert.match(out, /codex\s+yes\s+NO — not gated\s+stable\n\s+· no CAGIS gate in hooks\.json/);
-  assert.match(out, /cursor\s+yes\s+NO — not supported yet\s+planned/);
-  assert.match(out, /copilot\s+no\s+—\s+planned/);
-  assert.match(out, /2 installed agent\(s\) NOT governed: codex, cursor/);
+  assert.match(out, /cursor\s+yes\s+NO — not gated\s+beta\n\s+· no CAGIS gate on Cursor's shell commands/);
+  assert.match(out, /zz-planned\s+yes\s+NO — not supported yet\s+planned/);
+  assert.match(out, /copilot\s+no\s+—\s+beta/);
+  assert.match(out, /3 installed agent\(s\) NOT governed: codex, cursor, zz-planned/);
   assert.match(out, /Codex → run 'cagis install --codex'/);
-  assert.match(out, /Cursor → not supported by this CAGIS version yet .*cagis hook capture --agent cursor/);
+  assert.match(out, /Cursor → run 'cagis install --agent cursor'\./);
+  assert.match(out, /Planned Test Agent → not supported by this CAGIS version yet .*cagis hook capture --agent zz-planned/);
   assert.doesNotMatch(out, /Claude Code →/);
   assert.match(out, /Read-only/);
   const allGood = formatAgents(discoverAgents({ detected: { "claude-code": { installed: true, governed: true, via: "plugin", problems: [] } } }));
   assert.doesNotMatch(allGood, /NOT governed/);
+  assert.doesNotMatch(allGood, /zz-planned/, "the real registry is the default table");
 });
 
 test("formatAgents: an ungoverned Claude Code, an untrusted Codex and a non-planned agent each get their own advice", () => {
@@ -175,7 +190,9 @@ test("CLI: a managed hooks.json governs Codex; requirements.toml turning hooks o
   }
 });
 
-test("CLI: a planned agent that is installed is listed as NOT governed with the capture hint", async () => {
+// Was "a planned agent that is installed … with the capture hint" (cursor was a planned stub). Cursor is a beta
+// adapter now; the planned row and its capture hint are pinned in-process above with a synthetic stub.
+test("CLI: an installed beta agent with no CAGIS gate is listed as NOT governed, with its install advice", async () => {
   const { spawnSync } = await import("node:child_process");
   const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -187,9 +204,10 @@ test("CLI: a planned agent that is installed is listed as NOT governed with the 
     const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
     const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /cursor\s+yes\s+NO — not supported yet\s+planned/);
+    assert.match(r.stdout, /cursor\s+yes\s+NO — not gated\s+beta\n\s+· no CAGIS gate on Cursor's shell commands/);
     assert.match(r.stdout, /claude-code\s+no\s+—\s+stable/);
-    assert.match(r.stdout, /cagis hook capture --agent cursor/);
+    assert.match(r.stdout, /Cursor → run 'cagis install --agent cursor'\./);
+    assert.doesNotMatch(r.stdout, /not supported yet|cagis hook capture/, "no planned wording for a supported agent");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
