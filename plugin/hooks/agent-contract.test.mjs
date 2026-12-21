@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -128,6 +128,14 @@ test("every agent-*.mjs adapter module is registered under its own id (and nothi
     seen.add(a.id);
   }
   assert.deepEqual([...seen].sort(), [...AGENT_IDS].sort(), "every registered adapter comes from exactly one agent-*.mjs file");
+});
+
+test("no adapter imports another adapter (shared readers live in core modules such as apply-patch.mjs)", () => {
+  for (const f of readdirSync(HERE).filter((x) => /^agent-[a-z0-9-]+\.mjs$/.test(x) && x !== "agent-registry.mjs")) {
+    const src = readFileSync(join(HERE, f), "utf8");
+    const imports = [...src.matchAll(/^import[^;]*?from\s+["']([^"']+)["']/gm)].map((m) => m[1]);
+    assert.deepEqual(imports.filter((m) => /(^|\/)agent-[a-z0-9-]+\.mjs$/.test(m)), [], `${f} imports another adapter`);
+  }
 });
 
 test("importing the registry (and so every adapter) has NO side effects: no output, no files, no stdin read", () => {

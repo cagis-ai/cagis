@@ -84,7 +84,7 @@ test("the adapter imports only node built-ins and core helpers — never another
   const src = readFileSync(join(HERE, "agent-copilot.mjs"), "utf8");
   const specs = [...src.matchAll(/^import\s[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]);
   assert.ok(specs.length > 0);
-  for (const s of specs) assert.ok(s.startsWith("node:") || ["./adapter-kit.mjs", "./hook-io.mjs"].includes(s), `imports ${s}`);
+  for (const s of specs) assert.ok(s.startsWith("node:") || ["./adapter-kit.mjs", "./hook-io.mjs", "./apply-patch.mjs"].includes(s), `imports ${s}`);
 });
 
 // ---- toCanonical: the canonical tool contract (DESIGN §1) --------------------------------------------

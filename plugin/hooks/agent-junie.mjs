@@ -34,6 +34,7 @@ import { homedir } from "node:os";
 import { win32, posix, dirname } from "node:path";
 import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
+import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 
 const ID = "junie";
 // The gate's hook timeout (seconds) — wired into the hooks file and the watchdog's budget (caps.approval.timeoutMs).
@@ -136,110 +137,10 @@ function readCall(input, cwd) {
 }
 
 // -- apply_patch --------------------------------------------------------------------------------------
-// `*** Begin Patch` bodies, read as a SUPERSET of Codex's grammar: any line that trims to something shaped like
-// `*** Add|Update|Delete File: p` or `*** Move to: p` (any case or spacing, any indentation) names a file.
-const V4A_FILE = /^\*{2,}\s*(?:add|delete|update)\s*file\s*:(.*)$/i;
-const V4A_MOVE = /^\*{2,}\s*move\s*to\s*:(.*)$/i;
-const V4A_FENCE = /^\*\*\* (?:Begin|End) Patch$/;
-
-function newParse() {
-  return { paths: [], sections: [], problems: [], covered: new Set() };
-}
-function addPath(out, p) {
-  if (!trimAll(p)) out.problems.push("a file header names no path");
-  else if (PATH_CONTROL.test(p)) out.problems.push("a file path contains a control character");
-  out.paths.push(p);
-}
-
-function parseV4A(lines) {
-  const out = newParse();
-  let cur = null;
-  lines.forEach((line, i) => {
-    const t = trimAll(line);
-    const file = t.match(V4A_FILE);
-    const move = file ? null : t.match(V4A_MOVE);
-    if (file || move) {
-      addPath(out, trimAll((file || move)[1]));
-      if (file) { cur = []; out.sections.push(cur); }
-    } else if (V4A_FENCE.test(t)) {
-      out.covered.add(i);
-      if (t.endsWith("End Patch")) cur = null;
-      return;
-    }
-    if (cur) { cur.push(line); out.covered.add(i); }
-  });
-  return out;
-}
-
-// Unified diffs: a `--- a` line directly followed by `+++ b` is a file header anywhere (even where a strict
-// reader would count it as hunk content — superset), as are `diff --git`, `rename|copy from|to` and `Index:`.
-// git's a/ b/ prefixes are stripped when the pair uses them; /dev/null is not a file. A lone `--- x` (a removed
-// "-- x" SQL comment line) is content.
-const DEV_NULL = "/dev/null";
-const GIT_PATHS = /^a\/(.+) b\/(.+)$/;
-const MOVED = /^(?:rename|copy) (?:from|to) (.*)$/;
-function headerPath(raw, out) {
-  let p = raw.split("\t")[0]; // a timestamp follows a tab
-  if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
-    p = p.slice(1, -1);
-    if (p.includes("\\")) out.problems.push("a quoted path uses escapes CAGIS does not decode");
-  }
-  return p;
-}
-
-function parseUnified(lines) {
-  const out = newParse();
-  let cur = null;
-  const open = (extra = {}) => { cur = { lines: [], named: false, paired: false, ...extra }; out.sections.push(cur); };
-  const take = (i) => { cur.lines.push(lines[i]); out.covered.add(i); };
-  const closeGit = () => {
-    if (!cur || cur.git === undefined || cur.named) return;
-    const m = cur.git.match(GIT_PATHS);
-    if (!m) { out.problems.push('could not read the file paths of a "diff --git" header'); return; }
-    addPath(out, m[1]);
-    addPath(out, m[2]);
-  };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.startsWith("diff --git ")) {
-      closeGit();
-      open({ git: line.slice("diff --git ".length) });
-      take(i);
-      continue;
-    }
-    if (line.startsWith("--- ") && i + 1 < lines.length && lines[i + 1].startsWith("+++ ")) {
-      if (!cur || cur.paired) { closeGit(); open(); }
-      const a = headerPath(line.slice(4), out);
-      const b = headerPath(lines[i + 1].slice(4), out);
-      const git = (a === DEV_NULL || a.startsWith("a/")) && (b === DEV_NULL || b.startsWith("b/"));
-      for (const p of [a, b]) if (p !== DEV_NULL) addPath(out, git ? p.slice(2) : p);
-      cur.named = true;
-      cur.paired = true;
-      take(i);
-      take(++i);
-      continue;
-    }
-    const moved = line.match(MOVED);
-    if (moved && cur && cur.git !== undefined) {
-      addPath(out, moved[1]);
-      cur.named = true;
-      take(i);
-      continue;
-    }
-    if (line.startsWith("Index: ")) {
-      closeGit();
-      open();
-      addPath(out, trimAll(line.slice("Index: ".length)));
-      cur.named = true;
-      take(i);
-      continue;
-    }
-    if (cur) take(i);
-  }
-  closeGit();
-  out.sections = out.sections.map((s) => s.lines);
-  return out;
-}
+// `*** Begin Patch` bodies and unified diffs, read by the shared reader (apply-patch.mjs) as a SUPERSET of both
+// grammars: a freeform header at any indentation or in another spelling names its file (another spelling is also a
+// problem), and a `--- a` line directly followed by `+++ b` is a file header anywhere, as are `diff --git`,
+// `rename|copy from|to` and `Index:`.
 
 // The patch text and everything around it. Junie documents only "the raw `patch` input"; `input` / `command` are
 // read too (other agents' names). Every OTHER field is returned as JSON to be scanned (never dropped), and two
@@ -260,22 +161,11 @@ function patchInput(input) {
 
 function applyPatchCall(input, cwd) {
   const { text, rest, problems: inputProblems } = patchInput(input);
-  const lines = text.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
-  const v4a = parseV4A(lines);
-  const uni = parseUnified(lines);
-  const problems = [...inputProblems, ...v4a.problems, ...uni.problems];
-  const raw = [...v4a.paths, ...uni.paths];
-  if (!raw.length && trimAll(text)) problems.push("no file header (*** Add/Update/Delete File: <path>, or a ---/+++ diff header) in the patch text");
-  const paths = [...new Set(raw.filter((p) => trimAll(p)).map((p) => resolvePath(p, cwd)))];
-  const strip = (s) => { const c = [...s]; while (c.length > 1 && c[c.length - 1] === "") c.pop(); return c.join("\n"); };
-  const edits = [...v4a.sections, ...uni.sections].map((s) => ({ old_string: "", new_string: strip(s) }));
-  // Text outside every file section (a preamble, stray lines) is scanned too.
-  const leftover = lines.filter((l, i) => !v4a.covered.has(i) && !uni.covered.has(i) && trimAll(l)).join("\n");
-  if (!edits.length) edits.push({ old_string: "", new_string: text });
-  else if (leftover) edits.push({ old_string: "", new_string: leftover });
+  const { paths, edits, problems } = readApplyPatch(text, { resolve: (p) => resolvePath(p, cwd), unified: true, agent: "Junie" });
   if (rest) edits.push({ old_string: "", new_string: rest }); // the fields next to the patch body
+  const all = [...inputProblems, ...problems];
   const out = { toolName: "MultiEdit", toolInput: { file_path: paths.join("\n"), edits } };
-  return problems.length ? { ...out, problem: `could not fully read this apply_patch: ${problems[0]}` } : out;
+  return all.length ? { ...out, problem: APPLY_PATCH_PROBLEM + all[0] } : out;
 }
 
 // -- MCP ----------------------------------------------------------------------------------------------

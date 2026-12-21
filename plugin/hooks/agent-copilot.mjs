@@ -32,6 +32,7 @@ import { homedir } from "node:os";
 import { win32, posix } from "node:path";
 import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
+import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 
 const ID = "copilot";
 const LABEL = "GitHub Copilot";
@@ -159,49 +160,12 @@ function strReplace(name, rd, cwd) {
 
 // ---- apply_patch -----------------------------------------------------------------------------------
 // Copilot's apply_patch (GPT models) takes the freeform patch grammar: *** Begin Patch / *** Add File: p /
-// *** Update File: p [*** Move to: q] / *** Delete File: p / *** End Patch. Copilot's parser is not published, so
-// CAGIS reads the SUPERSET of any plausible reading: a header on ANY line (indented, inside a hunk or not) starts a
-// file section and adds its path, and a Move adds its target — an extra path can only make the gate stricter. Text
-// outside every section is still scanned. What CAGIS cannot read with confidence (a header-like line in another
-// spelling, a control character in a path, text with no file section at all) is a problem, and the call is DENIED.
-const WS = "\\s\\u0085"; // JS \s plus U+0085 NEL (whitespace to Rust-based patch readers)
-const TRIM = new RegExp(`^[${WS}]+|[${WS}]+$`, "g");
-const PATCH_HEADERS = Object.freeze(["*** Add File: ", "*** Delete File: ", "*** Update File: "]);
-const MOVE_TO = "*** Move to: ";
-const HEADERISH = /^\*{2,}\s*(?:(?:add|delete|update)\s*file|move\s*to)\s*:/i; // what a header looks like, any spelling
-const PATH_CONTROL = /[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]/;
-
-function splitPatch(text) {
-  const sections = [];
-  const stray = [];
-  const problems = [];
-  let cur = null;
-  const addPath = (path) => {
-    if (PATH_CONTROL.test(path)) problems.push("a file path contains a control character");
-    cur.paths.push(path);
-  };
-  for (const raw of text.split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    const t = line.replace(TRIM, "");
-    const marker = PATCH_HEADERS.find((h) => t.startsWith(h));
-    if (marker) {
-      cur = { paths: [], lines: [line] };
-      sections.push(cur);
-      addPath(t.slice(marker.length));
-      continue;
-    }
-    if (t === "*** End Patch") { cur = null; continue; }
-    if (t === "*** Begin Patch") continue;
-    if (cur && t.startsWith(MOVE_TO)) addPath(t.slice(MOVE_TO.length));
-    else if (HEADERISH.test(t)) problems.push(`a header-like line CAGIS cannot read as a file header (${JSON.stringify(t.slice(0, 40))})`);
-    if (cur) cur.lines.push(line);
-    else if (t) stray.push(line);
-  }
-  for (const s of sections) while (s.lines.length > 1 && s.lines[s.lines.length - 1] === "") s.lines.pop();
-  if (!sections.length && text.replace(TRIM, "")) problems.push("no file section (*** Add/Update/Delete File: <path>) in the patch text");
-  return { sections, stray, problem: problems[0] ?? null };
-}
-
+// *** Update File: p [*** Move to: q] / *** Delete File: p / *** End Patch. Copilot's parser is not published, so it
+// is read by the shared reader (apply-patch.mjs) as the SUPERSET of any plausible reading: a header at any
+// indentation adds its path, a Move adds its target, a header in another spelling adds its path too — an extra path
+// can only make the gate stricter. Text outside every section is still scanned. What CAGIS cannot read with
+// confidence (a header-like line in another spelling, a control character in a path, text with no file section at
+// all) is a problem, and the call is DENIED.
 function patchText(input) {
   if (typeof input === "string") return input;
   if (isPlainObject(input)) for (const k of ["input", "patch", "command"]) if (typeof input[k] === "string") return input[k];
@@ -218,16 +182,9 @@ function applyPatch(raw, cwd) {
   } else if (raw !== undefined && raw !== null && !isPlainObject(raw)) {
     return denied(result("MultiEdit", { file_path: "", edits: [{ old_string: "", new_string: safeJson(raw) }] }, unreadable("apply_patch", "is not an object")));
   }
-  const text = patchText(input);
-  const { sections, stray, problem } = splitPatch(text);
-  let toolInput = { file_path: "", edits: [{ old_string: "", new_string: text }] };
-  if (sections.length) {
-    const paths = [...new Set(sections.flatMap((s) => s.paths.map((p) => resolvePath(p, cwd))))];
-    const edits = sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") }));
-    if (stray.length) edits.push({ old_string: "", new_string: stray.join("\n") });
-    toolInput = { file_path: paths.join("\n"), edits };
-  }
-  const why = problem ? `could not fully read this apply_patch: ${problem}` : toolInput.file_path ? null : noPath("apply_patch");
+  const { paths, edits, problems } = readApplyPatch(patchText(input), { resolve: (p) => resolvePath(p, cwd), agent: "Copilot" });
+  const toolInput = { file_path: paths.join("\n"), edits };
+  const why = problems.length ? APPLY_PATCH_PROBLEM + problems[0] : toolInput.file_path ? null : noPath("apply_patch");
   return why ? denied(result("MultiEdit", toolInput, why)) : result("MultiEdit", toolInput);
 }
 

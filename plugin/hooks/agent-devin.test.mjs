@@ -222,13 +222,17 @@ test("toCanonical: edit → Edit, relative paths resolved against cwd; an edits[
   assert.match(canon("edit", { old_string: "a", new_string: "b" }).problem, /path/);
 });
 
-test("toCanonical: apply_patch → ONE MultiEdit listing every patched path (resolved) with the raw patch text", () => {
+test("toCanonical: apply_patch → MultiEdit, one edit per file section (as every adapter reads it), every patched path resolved", () => {
   const p = fixture("pre-tool-use-apply-patch");
   const c = canon(p.tool_name, p.tool_input, "/Users/dev/project");
   assert.equal(c.toolName, "MultiEdit");
   assert.equal(c.problem, undefined);
   assert.equal(c.toolInput.file_path, "/Users/dev/project/src/app.ts\n/Users/dev/project/.env.example\n/Users/dev/project/old/legacy.js");
-  assert.deepEqual(c.toolInput.edits, [{ old_string: "", new_string: p.tool_input.patch }]);
+  assert.deepEqual(c.toolInput.edits, [
+    { old_string: "", new_string: "*** Update File: src/app.ts\n@@\n-const a = 1;\n+const a = 2;" },
+    { old_string: "", new_string: "*** Add File: .env.example\n+REGION=eu-west-1" },
+    { old_string: "", new_string: "*** Delete File: old/legacy.js" },
+  ]);
   const moved = canon("apply_patch", "*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n@@\n-x\n+y\n*** End Patch", "/r");
   assert.equal(moved.toolInput.file_path, "/r/a.ts\n/r/b.ts");
   const indented = canon("apply_patch", { input: "*** Begin Patch\n  *** Add File: /etc/cron.d/job\n+* * * * * root x\n*** End Patch" });
@@ -362,6 +366,18 @@ test("parse: a PreToolUse exec payload → NormalizedEvent with the canonical to
   assert.equal(ev.isError, false);
   assert.equal(ev.raw, p);
   assert.equal("parseProblem" in ev, false);
+});
+
+test("parse: with no cwd, workspace root or DEVIN_PROJECT_DIR, relative paths anchor on the hook's own working directory", () => {
+  // Devin documents no cwd field; DEVIN_PROJECT_DIR is its project root. Without both, a relative path must still be
+  // anchored (like Junie and Cline anchor on the hook's working directory) — else a rule written for /repo/... misses it.
+  const patch = devin.parse("approval", fixture("pre-tool-use-apply-patch"), NO_ENV, "/hook/dir");
+  assert.equal(patch.toolInput.file_path, "/hook/dir/src/app.ts\n/hook/dir/.env.example\n/hook/dir/old/legacy.js");
+  assert.equal(patch.cwd, null, "the event's cwd stays what Devin sent (none) — only path resolution uses the fallback");
+  assert.equal(devin.parse("approval", fixture("pre-tool-use-edit"), NO_ENV, "/hook/dir").toolInput.file_path, "/hook/dir/src/app.ts");
+  assert.equal(devin.parse("approval", fixture("pre-tool-use-edit"), { DEVIN_PROJECT_DIR: "/p" }, "/hook/dir").toolInput.file_path, "/p/src/app.ts", "DEVIN_PROJECT_DIR wins over the hook's dir");
+  // The default fallback is the process's own working directory.
+  assert.equal(devin.parse("approval", fixture("pre-tool-use-edit"), NO_ENV).toolInput.file_path, join(process.cwd(), "src/app.ts"));
 });
 
 test("parse: cwd comes from the payload, else DEVIN_PROJECT_DIR — and anchors relative paths", () => {

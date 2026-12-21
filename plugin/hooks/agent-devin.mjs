@@ -7,7 +7,8 @@
 //   toCanonical  Devin's native tools → CAGIS's canonical (Claude Code) names, so org rules keyed on `Bash`,
 //                `Write`, `mcp__…` apply: exec / bash / shell / powershell and write_to_process (stdin typed
 //                into a running shell) → Bash {command}; write → Write; edit → Edit (edits[] → MultiEdit);
-//                apply_patch → ONE MultiEdit listing every patched path; notebook_edit → NotebookEdit;
+//                apply_patch → MultiEdit (shared reader: one edit per file section, every patched path, relative
+//                ones anchored on cwd / DEVIN_PROJECT_DIR / the hook's own dir); notebook_edit → NotebookEdit;
 //                read / grep / glob / notebook_read → Read / Grep / Glob / NotebookRead; webfetch → WebFetch;
 //                web_search → WebSearch; run_subagent → Task; skill / skill_invoke → Skill; mcp__* passes
 //                through; mcp_call_tool → mcp__<server>__<tool>; mcp_read_resource / mcp_list_tools →
@@ -44,6 +45,7 @@ import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stableSessionId, passThrough, readTextSafe, isPlainObject, isCagisCommand, detectPresence, parseJsonSafe } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
+import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 
 const ID = "devin";
 // The gate's hook timeout (seconds) — wired into the hooks file and the watchdog's budget (caps.approval.timeoutMs).
@@ -199,54 +201,28 @@ function editCall(o, cwd) {
 }
 
 // apply_patch: the OpenAI patch grammar (*** Begin Patch / *** Add|Update|Delete File: p / *** Move to: q /
-// *** End Patch) — read as a SUPERSET (a header is recognised at any indentation: an extra path only makes the
-// gate stricter) — or a unified diff (---/+++ lines). Paths that cannot be read with confidence → problem.
-const PATCH_HEADER = /^\*\*\* (?:Add|Update|Delete) File: (.*)$/;
-const PATCH_MOVE = /^\*\*\* Move to: (.*)$/;
-const HEADERISH = /^\*{2,}\s*(?:(?:add|delete|update)\s*file|move\s*to)\s*:/i;
-const UNIFIED = /^(?:\+\+\+|---) (.*)$/;
-const PATH_CONTROL = /[\x00-\x1f\x7f\u0085\u2028\u2029]/;
-
-function patchPaths(text) {
-  const paths = [];
-  const unified = [];
-  let problem = null;
-  const add = (list, p) => {
-    if (PATH_CONTROL.test(p)) problem = problem || "a file path contains a control character";
-    else if (!p.trim()) problem = problem || "a file header names no path";
-    else list.push(p.trim());
-  };
-  for (const raw of text.split("\n")) {
-    const line = raw.replace(/\r$/, "").trim();
-    const m = line.match(PATCH_HEADER) || line.match(PATCH_MOVE);
-    if (m) { add(paths, m[1]); continue; }
-    if (HEADERISH.test(line)) { problem = problem || `a header-like line CAGIS cannot read (${JSON.stringify(line.slice(0, 40))})`; continue; }
-    const u = line.match(UNIFIED);
-    if (u) {
-      const p = u[1].replace(/\t.*$/, "").replace(/^[ab]\//, "");
-      if (p !== "/dev/null") add(unified, p);
-    }
-  }
-  const found = paths.length ? paths : unified; // grammar headers win: a "--- x" hunk line is not a file
-  if (!found.length && !problem) problem = "no file header (*** Add/Update/Delete File: <path>, or a ---/+++ diff header) in the patch";
-  return { paths: found, problem };
-}
-
-// ONE MultiEdit for the whole call. Two different patch texts → BOTH are read (every path gated, every text
-// scanned) with a problem; other fields are appended for DLP.
+// *** End Patch) or a unified diff (---/+++ lines), read by the shared reader every adapter uses (apply-patch.mjs)
+// as a SUPERSET of both — one edit per file section, every path resolved. Paths that cannot be read with confidence
+// → problem. Two different patch texts → BOTH are read (every path gated, every text scanned) with a problem; other
+// fields are appended for DLP.
 function patchCall(rawInput, obj, cwd) {
   const t = obj ? pickAll(obj, PATCH_KEYS, true) : { keys: [], values: typeof rawInput === "string" && rawInput.trim() ? [rawInput] : [] };
   if (!t.values.length) {
-    return result("MultiEdit", { file_path: "", edits: [{ old_string: "", new_string: safeJson(rawInput ?? null) }] }, "could not fully read this apply_patch: no patch text");
+    return result("MultiEdit", { file_path: "", edits: [{ old_string: "", new_string: safeJson(rawInput ?? null) }] }, APPLY_PATCH_PROBLEM + "no patch text");
   }
   const problems = [t.values.length > 1 ? `ambiguous patch fields (${t.keys.join(", ")}) — every patch is checked` : null];
   const paths = [];
-  for (const text of t.values) { const r = patchPaths(text); paths.push(...r.paths); problems.push(r.problem); }
-  const edits = t.values.map((text) => ({ old_string: "", new_string: text }));
+  const edits = [];
+  for (const text of t.values) {
+    const r = readApplyPatch(text, { resolve: (p) => resolvePath(p, cwd), unified: true, agent: "Devin" });
+    paths.push(...r.paths);
+    edits.push(...r.edits);
+    problems.push(...r.problems);
+  }
   const extra = obj ? rest(obj, t.keys) : "";
   if (extra) edits.push({ old_string: "", new_string: extra });
   const problem = problemOf(problems);
-  return result("MultiEdit", { file_path: [...new Set(paths.map((p) => resolvePath(p, cwd)))].join("\n"), edits }, problem ? `could not fully read this apply_patch: ${problem}` : null);
+  return result("MultiEdit", { file_path: [...new Set(paths)].join("\n"), edits }, problem ? APPLY_PATCH_PROBLEM + problem : null);
 }
 
 function notebookEditCall(o, cwd) {
@@ -422,16 +398,22 @@ function responseText(v) {
   return typeof v === "string" ? v : safeJson(v);
 }
 
-// `env` is a test seam (the core calls parse(hook, payload)); it supplies DEVIN_PROJECT_DIR.
-function parse(hook, payload, env = process.env) {
+const ownCwd = () => { try { return process.cwd(); } catch { return null; } }; // throws if the dir was deleted
+
+// `env` and `processCwd` are test seams (the core calls parse(hook, payload)): env supplies DEVIN_PROJECT_DIR,
+// processCwd stands in for the hook's own working directory.
+function parse(hook, payload, env = process.env, processCwd = undefined) {
   const p = isPlainObject(payload) ? payload : {};
   const roots = Array.isArray(p.workspace_roots) ? p.workspace_roots : [];
   const cwd = str(p.cwd) || str(roots[0]) || projectDir(env) || null;
+  // Relative paths are anchored on that cwd, else on the hook's own working directory (Devin runs hooks from its
+  // session — the same fallback Junie and Cline use), so an anchored path rule still fires. ev.cwd stays as sent.
+  const base = cwd || (processCwd === undefined ? ownCwd() : processCwd);
   const rawToolName = p.tool_name ?? null;
   const rawToolInput = p.tool_input ?? null;
   let canon;
   let problem = null;
-  try { canon = toCanonical(rawToolName, rawToolInput, cwd); } catch { canon = null; problem = "the Devin adapter could not interpret this tool call"; }
+  try { canon = toCanonical(rawToolName, rawToolInput, base); } catch { canon = null; problem = "the Devin adapter could not interpret this tool call"; }
   if (isPlainObject(canon) && typeof canon.problem === "string" && canon.problem.trim()) problem = canon.problem;
   if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) {
     canon = { toolName: rawToolName ? String(rawToolName) : "unknown", toolInput: rawToolInput || {} };

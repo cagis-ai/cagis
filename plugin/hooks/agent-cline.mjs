@@ -45,6 +45,7 @@ import { posix, win32 } from "node:path";
 import { randomBytes } from "node:crypto";
 import { stableSessionId, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
+import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 
 const ID = "cline";
 const LABEL = "Cline";
@@ -153,47 +154,14 @@ function fileCall(name, input, roots) {
 }
 
 // apply_patch: *** Begin Patch / *** Add File: p / *** Update File: p [*** Move to: q] / *** Delete File: p /
-// *** End Patch. Headers are matched on the trimmed line (any indentation — the superset: an extra path can
-// only make the gate stricter); a header-like line it cannot read, a header without a path, a control
-// character in a path, or a non-empty patch with no file section is a problem.
-const HEADERS = Object.freeze(["*** Add File:", "*** Delete File:", "*** Update File:"]);
-const MOVE_TO = "*** Move to:";
-const HEADERISH = /^\*{2,}\s*(?:(?:add|delete|update)\s*file|move\s*to)\s*:/i;
-const PATH_CONTROL = /[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]/;
+// *** End Patch, read by the shared reader (apply-patch.mjs) as a superset (a header at any indentation, a path
+// with or without a space after the colon — Cline takes both — an extra path can only make the gate stricter); a
+// header-like line in another spelling, a header without a path, a control character in a path, or a non-empty
+// patch with no file section is a problem.
 function patchText(input) {
   if (typeof input === "string") return input;
   if (isPlainObject(input)) for (const k of ["input", "patch", "command"]) if (typeof input[k] === "string") return input[k];
   return isEmpty(input) ? "" : safeJson(input);
-}
-function splitPatch(text) {
-  const sections = [];
-  const problems = [];
-  let cur = null;
-  const addPath = (raw) => {
-    const path = raw.trim();
-    if (PATH_CONTROL.test(path)) problems.push("a file path contains a control character");
-    else if (!path) problems.push("a file header names no path");
-    else cur.paths.push(path);
-  };
-  for (const raw of text.split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    const probe = line.trim();
-    const header = HEADERS.find((m) => probe.startsWith(m));
-    if (header) {
-      cur = { paths: [], lines: [line] };
-      sections.push(cur);
-      addPath(probe.slice(header.length));
-      continue;
-    }
-    if (probe === "*** End Patch") { cur = null; continue; }
-    if (probe === "*** Begin Patch") continue;
-    if (cur && probe.startsWith(MOVE_TO)) { addPath(probe.slice(MOVE_TO.length)); cur.lines.push(line); continue; }
-    if (HEADERISH.test(probe)) problems.push(`a header-like line Cline may read differently (${JSON.stringify(probe.slice(0, 40))})`);
-    if (cur) cur.lines.push(line);
-  }
-  for (const s of sections) while (s.lines.length > 1 && s.lines[s.lines.length - 1] === "") s.lines.pop();
-  if (!sections.length && text.trim()) problems.push("no file section (*** Add/Update/Delete File: <path>) in the patch text");
-  return { sections, problem: problems[0] ?? null };
 }
 // No patch text at all is never "a patch that touches nothing": the extension's toStringRecord turns the bare-
 // string form (ApplyPatchInputUnionSchema allows it, and Cline executes it) into {} — the patch is out of sight.
@@ -201,11 +169,9 @@ const NO_PATCH = "could not fully read this apply_patch: no patch text (the Clin
 function patchCall(input, roots) {
   const text = patchText(input);
   if (!text.trim()) return { toolName: "MultiEdit", toolInput: { file_path: "", edits: [{ old_string: "", new_string: "" }] }, problem: NO_PATCH };
-  const { sections, problem } = splitPatch(text);
-  const toolInput = sections.length
-    ? { file_path: [...new Set(sections.flatMap((s) => s.paths.flatMap((p) => resolvePaths(p, roots))))].join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) }
-    : { file_path: "", edits: [{ old_string: "", new_string: text }] };
-  return problem ? { toolName: "MultiEdit", toolInput, problem: `could not fully read this apply_patch: ${problem}` } : { toolName: "MultiEdit", toolInput };
+  const { paths, edits, problems } = readApplyPatch(text, { resolve: (p) => resolvePaths(p, roots), lenientMarkers: true, agent: "Cline" });
+  const toolInput = { file_path: paths.join("\n"), edits };
+  return problems.length ? { toolName: "MultiEdit", toolInput, problem: APPLY_PATCH_PROBLEM + problems[0] } : { toolName: "MultiEdit", toolInput };
 }
 
 // read_files: {files: [{path, start_line?, end_line?} | string]}, {file_paths}, {paths}, one request, a list,

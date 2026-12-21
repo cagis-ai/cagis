@@ -26,6 +26,7 @@ import { join, win32, posix } from "node:path";
 import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject } from "./adapter-kit.mjs";
 import { parseToml } from "./toml-lite.mjs";
 import { hookCommandPaths } from "./hook-io.mjs";
+import { readApplyPatch, resolveAgainst, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 import {
   codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
   isCagisHandler, codexHookStates, findHookState, readStaleTrust, wireCodex, unwireCodex, CODEX_EVENTS, CODEX_TIMEOUT_SEC,
@@ -59,81 +60,12 @@ function patchText(input) {
   return input === undefined || input === null ? "" : safeJson(input);
 }
 
-// apply_patch's freeform grammar: *** Begin Patch / *** Add File: p / *** Update File: p [*** Move to: q] /
-// *** Delete File: p / *** End Patch. One section per file header; a Move belongs to its Update.
-//
-// Read EXACTLY as Codex reads it (apply-patch/src/streaming_parser.rs @ rust-v0.179.0): lines split on "\n"
-// with one trailing "\r" dropped; outside an Update hunk a header is matched on line.trim() (Unicode
-// whitespace), inside one on line.trim_end() — so " *** Add File: x" after an Add File body IS a new file to
-// Codex, and must be one to CAGIS. Where CAGIS's reading could differ from some Codex version it takes the
-// SUPERSET (an indented header-looking context line inside an Update hunk still adds its path): an extra path
-// can only make the gate stricter. What it cannot read with confidence it flags as `problem` (no file section
-// in a non-empty patch, a header-like line no Codex parser takes, a control character inside a path) and the
-// gate fails closed on it.
-const WS = "\\s\\u0085"; // JS \s ∪ Rust char::is_whitespace (U+0085 NEL is Rust whitespace, not JS)
-const TRIM_START = new RegExp(`^[${WS}]+`);
-const TRIM_END = new RegExp(`[${WS}]+$`);
-const trimEnd = (s) => s.replace(TRIM_END, "");
-const trimAll = (s) => trimEnd(s).replace(TRIM_START, "");
-const HEADERS = Object.freeze([["add", "*** Add File: "], ["delete", "*** Delete File: "], ["update", "*** Update File: "]]);
-const MOVE_TO = "*** Move to: ";
-const HEADERISH = /^\*{2,}\s*(?:(?:add|delete|update)\s*file|move\s*to)\s*:/i; // what a header looks like, any spelling
-const PATH_CONTROL = /[\x00-\x08\x0a-\x1f\x7f\u0085\u2028\u2029]/;
-
-function headerIn(s) {
-  for (const [kind, marker] of HEADERS) if (s.startsWith(marker)) return { kind, path: s.slice(marker.length) };
-  return null;
-}
-
-function splitPatch(text) {
-  const sections = [];
-  const problems = [];
-  let cur = null;
-  let inUpdate = false;
-  const addPath = (path) => {
-    if (PATH_CONTROL.test(path)) problems.push("a file path contains a control character");
-    else if (!trimAll(path)) problems.push("a file header names no path");
-    cur.paths.push(path);
-  };
-  for (const raw of text.split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    const full = trimAll(line);
-    const probe = inUpdate ? trimEnd(line) : full; // Codex: trim_end inside an Update hunk, trim elsewhere
-    const header = headerIn(probe);
-    if (header) {
-      cur = { paths: [], lines: [line] };
-      sections.push(cur);
-      addPath(header.path);
-      inUpdate = header.kind === "update";
-      continue;
-    }
-    if (probe === "*** End Patch") { cur = null; inUpdate = false; continue; }
-    if (probe === "*** Begin Patch") continue;
-    // Superset: a Move (any indentation) and, inside an Update hunk, an indented header-looking context line.
-    const loose = full.startsWith(MOVE_TO) ? { path: full.slice(MOVE_TO.length) } : inUpdate ? headerIn(full) : null;
-    if (loose && cur) addPath(loose.path);
-    else if (loose || HEADERISH.test(full)) problems.push(`a header-like line Codex would not read as a file header (${JSON.stringify(full.slice(0, 40))})`);
-    if (cur) cur.lines.push(line);
-  }
-  for (const s of sections) while (s.lines.length > 1 && s.lines[s.lines.length - 1] === "") s.lines.pop();
-  if (!sections.length && trimAll(text)) problems.push("no file section (*** Add/Update/Delete File: <path>) in the patch text");
-  return { sections, problem: problems.length ? problems[0] : null };
-}
-
-function resolvePath(p, cwd) {
-  if (!cwd) return p;
-  const api = /^[A-Za-z]:[\\/]|^\\\\/.test(cwd) ? win32 : posix;
-  return api.resolve(cwd, p);
-}
-
-// → { input: canonical MultiEdit input, problem: string|null }. file_path lists every path on its own line;
-// the gate evaluates each one as its own subject.
+// apply_patch → MultiEdit through the shared reader (apply-patch.mjs: Codex-exact, read as a superset — DESIGN §1):
+// one edit per file section, file_path lists every path (resolved against cwd) on its own line, and the gate
+// evaluates each one as its own subject. What it cannot read with confidence is a problem; the gate fails closed.
 function patchToMultiEdit(rawInput, cwd) {
-  const text = patchText(rawInput);
-  const { sections, problem } = splitPatch(text);
-  if (!sections.length) return { input: { file_path: "", edits: [{ old_string: "", new_string: text }] }, problem };
-  const paths = [...new Set(sections.flatMap((s) => s.paths.map((p) => resolvePath(p, cwd))))];
-  return { input: { file_path: paths.join("\n"), edits: sections.map((s) => ({ old_string: "", new_string: s.lines.join("\n") })) }, problem };
+  const { paths, edits, problems } = readApplyPatch(patchText(rawInput), { resolve: resolveAgainst(cwd), agent: "Codex" });
+  return { input: { file_path: paths.join("\n"), edits }, problem: problems[0] ?? null };
 }
 
 function mcpInput(input) {
@@ -149,7 +81,7 @@ function toCanonical(rawName, rawInput, cwd = null) {
   if (SHELL_TOOLS.has(name)) return { toolName: "Bash", toolInput: { command: shellCommand(rawInput) } };
   if (name === "apply_patch") {
     const { input, problem } = patchToMultiEdit(rawInput, cwd);
-    return problem ? { toolName: "MultiEdit", toolInput: input, problem: `could not fully read this apply_patch: ${problem}` } : { toolName: "MultiEdit", toolInput: input };
+    return problem ? { toolName: "MultiEdit", toolInput: input, problem: APPLY_PATCH_PROBLEM + problem } : { toolName: "MultiEdit", toolInput: input };
   }
   if (name.startsWith("mcp__")) return { toolName: name, toolInput: mcpInput(rawInput) };
   return { toolName: name, toolInput: rawInput ?? {} };

@@ -24,8 +24,8 @@
 //     is only a partial gate in Droid — its regex matcher reaches Edit and Task alone, and it fails open — so
 //     detect() reports it and never counts it as governance.
 //
-// Imports only Node built-ins and leaf CAGIS modules (adapter-kit, hook-io, the Codex adapter for the shared
-// apply-patch reader) — never agent-registry.mjs. Nothing runs at import time.
+// Imports only Node built-ins and leaf CAGIS modules (adapter-kit, hook-io, apply-patch) — never another adapter
+// or agent-registry.mjs. Nothing runs at import time.
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, realpathSync, renameSync, rmSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
@@ -34,7 +34,7 @@ import {
   claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence,
 } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
-import codex from "./agent-codex.mjs";
+import { readApplyPatch, resolveAgainst } from "./apply-patch.mjs";
 
 const ID = "droid";
 // The gate's hook timeout (seconds) — wired into settings.json and the watchdog's budget (caps.approval.timeoutMs).
@@ -117,12 +117,17 @@ function edit(rawInput) {
   return filePath ? out : { ...out, problem: "could not read the file path of this Edit call" };
 }
 
-// ApplyPatch takes the apply_patch grammar (*** Begin Patch / *** Add|Update|Delete File: …); the Codex adapter's
-// reader is the one CAGIS trusts for it: one MultiEdit, every path (resolved against cwd) on its own line.
+// ApplyPatch takes the apply_patch grammar (*** Begin Patch / *** Add|Update|Delete File: …), read by the shared
+// reader every adapter uses (apply-patch.mjs): one MultiEdit, one edit per file section, every path (resolved
+// against cwd) on its own line. The patch text is the first string of command / patch / input, else the input.
+const PATCH_KEYS = ["command", "patch", "input"];
 function applyPatch(rawInput, cwd) {
-  const c = codex.toCanonical("apply_patch", nativeInput(rawInput), cwd);
-  if (!c.problem) return c;
-  return { ...c, problem: c.problem.replace(/apply_patch/g, "ApplyPatch").replace(/\bCodex\b/g, "the apply-patch format") };
+  const input = nativeInput(rawInput);
+  const key = isPlainObject(input) ? PATCH_KEYS.find((k) => typeof input[k] === "string") : undefined;
+  const text = typeof input === "string" ? input : key ? input[key] : input === undefined || input === null ? "" : safeJson(input);
+  const { paths, edits, problems } = readApplyPatch(text, { resolve: resolveAgainst(cwd), agent: "Droid" });
+  const out = { toolName: "MultiEdit", toolInput: { file_path: paths.join("\n"), edits } };
+  return problems.length ? { ...out, problem: `could not fully read this ApplyPatch: ${problems[0]}` } : out;
 }
 
 function fetchUrl(rawInput) {

@@ -90,4 +90,6 @@ Windsurf). The legacy Cascade agent (Windsurf ≤ 3.8, JetBrains plugin) uses a 
   Desktop's bundled Devin Local has no CLI on PATH, so its version is reported as unreadable.
 - **Where `fail_closed` goes** — CAGIS puts it on the handler object, as in the verified research example.
 - **Whether `cwd` / `transcript_path` are sent** — not documented; the adapter uses them when present and
-  otherwise falls back to `DEVIN_PROJECT_DIR`.
+  otherwise falls back to `DEVIN_PROJECT_DIR`. With neither, relative tool paths are anchored on the hook's own
+  working directory (ASSUMED to be the session's, as for Junie and Cline) so an anchored path rule still applies;
+  the event's `cwd` stays unset.
