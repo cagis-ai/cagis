@@ -64,6 +64,10 @@ export async function startTestApp() {
     await seq.query("ALTER TABLE audit_bodies ADD COLUMN IF NOT EXISTS ext_id text").catch(() => {});
     await seq.query("CREATE UNIQUE INDEX IF NOT EXISTS audit_bodies_org_ext ON audit_bodies(org_id, ext_id) WHERE ext_id IS NOT NULL").catch(() => {});
     await seq.query("CREATE INDEX IF NOT EXISTS audit_bodies_org_session ON audit_bodies(org_id, session_id) WHERE session_id IS NOT NULL").catch(() => {});
+    // Reporting-agent attribution (common/agent-source): the Detection / SecurityFinding models write `agent`
+    // on every insert, so a leftover table without it would fail every DLP / injection record.
+    await seq.query("ALTER TABLE detections ADD COLUMN IF NOT EXISTS agent text").catch(() => {});
+    await seq.query("ALTER TABLE security_findings ADD COLUMN IF NOT EXISTS agent text").catch(() => {});
     return app;
   });
   await app.listen(0, "127.0.0.1");

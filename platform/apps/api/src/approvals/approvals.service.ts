@@ -5,6 +5,8 @@ import { randomBytes } from "node:crypto";
 import { Op } from "sequelize";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { GENESIS, CHAIN_ALG as SHARED_CHAIN_ALG, hashRow, signCheckpoint } from "../common/chain";
+import { AGENT_IDS, DEFAULT_AGENT, isAgentId, normalizeAgent } from "../common/agent-source";
+import { storableScalar } from "../common/storable-text";
 
 // --- Tamper-evident hash chain over the governance-decision log (per org) ---
 // Rows are KEYED (HMAC, see common/chain.ts chainKey): a DB-only actor without the signing secret can't
@@ -103,10 +105,23 @@ export class ApprovalsService {
 
   // Paginated, filtered audit list. scope = { orgId } (admins) or { userId } (members).
   // Returns rows + total (for the active filter) + per-outcome counts (for the tabs).
-  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; status?: string; risk?: string; tool?: string; from?: string; to?: string; page?: number; pageSize?: number }) {
+  async list(f: { orgId?: string; userId?: string; employee?: string; q?: string; status?: string; risk?: string; tool?: string; source?: string | null; from?: string; to?: string; page?: number; pageSize?: number }) {
     const base: any = {};
     if (f.orgId) base.orgId = f.orgId;
     if (f.userId) base.userId = f.userId;
+    // Agent filter (the controller has already parsed it with agentFilter → a canonical id). Re-checked
+    // here as defence in depth: a value outside the vocabulary matches NO rows rather than being dropped
+    // (dropping would widen the view to every agent). The buckets partition the log, so every row is in
+    // exactly one: claude-code also matches legacy rows with no recorded source (a missing source means an
+    // old Claude Code plugin); `other` is "anything unrecognised", so besides the literal "other" it matches
+    // every non-NULL source that is not another known id, which reaches the free text the removed
+    // /v1/approvals endpoint stored. ANDs into `base`, so the tab counts honour it too.
+    if (f.source) {
+      if (!isAgentId(f.source)) base.source = { [Op.in]: [] };
+      else if (f.source === DEFAULT_AGENT) base.source = { [Op.or]: [DEFAULT_AGENT, null] };
+      else if (f.source === "other") base.source = { [Op.notIn]: AGENT_IDS.filter((id) => id !== "other"), [Op.not]: null };
+      else base.source = f.source;
+    }
     // Risk + tool filters power the security-overview tile drill-downs ("High-risk actions",
     // "Most-blocked tools"). Risk is an allow-list (a bogus value is ignored, never a literal); tool is
     // an exact tool_name match, bounded. Both AND into `base` so the tab counts honour them too.
@@ -156,27 +171,33 @@ export class ApprovalsService {
   // per-org tamper-evident hash chain. Serialized per org with a Postgres advisory lock inside a txn
   // so concurrent decisions can't fork the chain. Never throws (fire-and-forget caller); on a chain
   // error the row is still recorded UNCHAINED so no decision is lost.
-  async logAuto(data: { orgId: string; userId: string; toolName?: string; subject?: string; risk?: string; decision: string; reason?: string; matchedRuleId?: string | null; policyHash?: string | null; sessionId?: string | null; cwd?: string | null }) {
+  // `source` is the agent id the client reported. It is normalised HERE, before the row hash is computed
+  // (contentString binds it), so the chained value is always one of AGENT_IDS. Attribution only.
+  // Every other text value is made STORABLE here too (common/storable-text), for the same reason: verify
+  // recomputes the hash over what Postgres returns, so a value Postgres would alter on the way in (a lone
+  // surrogate from cutting an emoji, a NUL, a number in a text column) must be fixed BEFORE it is hashed,
+  // or that row (and verify for the whole org from then on) reads as tampered.
+  async logAuto(data: { orgId: string; userId: string; source?: unknown; toolName?: unknown; subject?: unknown; risk?: unknown; decision: string; reason?: unknown; matchedRuleId?: string | null; policyHash?: string | null; sessionId?: unknown; cwd?: unknown }) {
     const now = new Date();
     const row: any = {
       id: "ap_" + randomBytes(12).toString("hex"),
       orgId: data.orgId,
       userId: data.userId,
-      source: "claude-code",
-      toolName: data.toolName || null,
+      source: normalizeAgent(data.source),
+      toolName: storableScalar(data.toolName, 200) ?? null,
       summary: null,
-      subject: data.subject || null,
-      risk: data.risk || null,
-      cwd: data.cwd ? String(data.cwd).slice(0, 500) : null,
-      sessionId: data.sessionId ? String(data.sessionId).slice(0, 200) : null, // #15 — correlate the decision to its session (powers coverage attestation)
+      subject: storableScalar(data.subject) ?? null,
+      risk: storableScalar(data.risk) ?? null,
+      cwd: storableScalar(data.cwd, 500) ?? null,
+      sessionId: storableScalar(data.sessionId, 200) ?? null, // #15 — correlate the decision to its session (powers coverage attestation)
       status: data.decision,
       decidedBy: "policy",
-      reason: data.reason || null,
+      reason: storableScalar(data.reason) ?? null, // may quote client-sent DLP detector names
       // #2 — bind the decision to the rule that fired + a content hash of the effective policy in force
       // at evaluate() time, so a past decision can be deterministically re-derived (the snapshot itself
       // is stored content-addressed in policy_snapshots). content_ver=2 pulls these into the row hash.
-      matchedRuleId: data.matchedRuleId || null,
-      policyHash: data.policyHash || null,
+      matchedRuleId: storableScalar(data.matchedRuleId) ?? null,
+      policyHash: storableScalar(data.policyHash) ?? null,
       contentVer: 2,
       createdAt: now,
       resolvedAt: now,

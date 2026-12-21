@@ -216,3 +216,33 @@ test("no deploy file or workflow still points at the old personal Docker Hub ima
   // git grep: 0 = matches found, 1 = none, anything else = git itself failed (not a pass).
   assert.equal(r.status, 1, `files still naming the old image:\n${r.stdout}${r.stderr}`);
 });
+
+// ── Docker Compose (Mode B) ──────────────────────────────────────────────────────────────────────────
+// Compose bootstraps with DB_SYNC=1, and Sequelize sync() creates missing tables but never adds a column to
+// an existing one. An install upgraded in place keeps its Postgres volume, so without migrate.sql new models
+// run against old tables (a 500, or a "recorded" row that was never written). Like the k8s migrate
+// initContainer, the api service must apply the idempotent migrate.sql on EVERY boot, before it serves.
+// (platform/apps/api/test/integration/compose-boot.int.test.mjs boots this command against an old schema.)
+function composeService(name) {
+  const lines = read("docker-compose.stack.yml").split("\n");
+  const start = lines.indexOf(`  ${name}:`);
+  assert.ok(start >= 0, `docker-compose.stack.yml defines the ${name} service`);
+  const block = [];
+  for (let i = start + 1; i < lines.length && (!lines[i].trim() || lines[i].startsWith("    ")); i++) block.push(lines[i]);
+  return block.join("\n");
+}
+
+test("compose: the api service applies migrate.sql on every boot, before the API starts", () => {
+  const api = composeService("api");
+  const own = api.match(/^\s+command:\s*(\[.*\])\s*$/m);
+  assert.ok(own, "the api service sets its own command: the image CMD starts the API without migrating");
+  const script = JSON.parse(own[1]).join(" ");
+  const migrateAt = script.indexOf("node platform/apps/api/dist/migrate.js");
+  const mainAt = script.indexOf("node platform/apps/api/dist/main.js");
+  assert.ok(migrateAt >= 0, "it runs the migrator");
+  assert.ok(mainAt > migrateAt, "the migration runs before the API");
+  assert.match(script, /migrate\.js\s*&&/, "a failed migration stops the boot (fail loud, like the k8s initContainer), never a half-migrated API");
+  assert.match(script, /\bexec node platform\/apps\/api\/dist\/main\.js/, "exec: the API replaces the shell, so `docker compose stop` reaches it");
+  // migrate.js resolves migrate.sql relative to itself; the runtime image must ship it there.
+  assert.match(read("Dockerfile"), /^COPY --from=builder \/app\/platform \.\/platform$/m, "platform/deploy/migrate.sql is in the image");
+});

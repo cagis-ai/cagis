@@ -231,6 +231,10 @@ export class Detection extends Model {
   // (evaluate() subject, OTLP bodies). The metadata-only hook path leaves it null.
   @Column(DataType.TEXT) sample: string;
   @Column(DataType.JSONB) meta: any;
+  // The reporting agent (common/agent-source AGENT_IDS) — attribution only. `source`/`channel` above are the
+  // SURFACE (prompt / output / tool name / otel:*), not the agent. Null where no agent reported it (OTLP,
+  // transcript, legacy rows).
+  @Column(DataType.TEXT) agent: string;
 }
 
 // Forensic content-review tier: retained (redacted, encrypted) LLM bodies that contained a
@@ -434,6 +438,7 @@ export class SecurityFinding extends Model {
   @Column(DataType.TEXT) userEmail: string;
   @Column(DataType.TEXT) subject: string; // non-sensitive label only (never raw matched content)
   @Column(DataType.JSONB) meta: any;
+  @Column(DataType.TEXT) agent: string; // reporting agent (AGENT_IDS), attribution only; null for server-derived findings (MCP / integrity)
 }
 
 // Per-org head anchor for the approvals hash chain: the highest issued seq + its rowHash, updated
