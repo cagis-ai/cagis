@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "webfetch",
+  "tool_input": {
+    "url": "https://example.com/docs",
+    "prompt": "Summarise the install steps"
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

@@ -1,0 +1,6 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Refactor the config loader — keep the API stable.",
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

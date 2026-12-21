@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "exec",
+  "tool_input": {
+    "command": "npm test",
+    "shell_id": "main"
+  },
+  "tool_response": {
+    "success": false,
+    "output": "",
+    "error": "npm ERR! Test failed."
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

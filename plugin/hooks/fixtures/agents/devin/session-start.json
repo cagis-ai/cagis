@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "session_id": "devin-5f2c1a7e-session"
+}

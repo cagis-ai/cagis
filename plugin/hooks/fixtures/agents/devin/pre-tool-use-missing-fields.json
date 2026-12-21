@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "exec",
+  "prompt_id": "prompt-0b9d3e41"
+}

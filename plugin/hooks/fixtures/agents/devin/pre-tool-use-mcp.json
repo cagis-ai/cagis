@@ -1,0 +1,17 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__github__create_issue",
+  "tool_input": {
+    "owner": "acme",
+    "repo": "widgets",
+    "title": "Flaky test",
+    "body": "See CI run 42."
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41",
+  "tool_provenance": {
+    "kind": "mcp",
+    "server": "github",
+    "config": "~/.config/devin/mcp_config.json"
+  }
+}

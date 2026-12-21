@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": 7,
+  "tool_input": "not an object",
+  "session_id": {
+    "nested": true
+  },
+  "prompt_id": 5
+}

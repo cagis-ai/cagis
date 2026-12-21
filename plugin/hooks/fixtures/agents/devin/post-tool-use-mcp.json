@@ -1,0 +1,16 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__github__get_issue",
+  "tool_input": {
+    "owner": "acme",
+    "repo": "widgets",
+    "number": 42
+  },
+  "tool_response": {
+    "success": true,
+    "output": "{\"title\":\"Flaky test\",\"state\":\"open\"}",
+    "error": null
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}
