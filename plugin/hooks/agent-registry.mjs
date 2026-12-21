@@ -48,10 +48,12 @@ const boundId = (v) => normId(v).replace(/[^\x20-\x7e]/g, "").slice(0, 64);
 //   1. `--agent <id>` (our own wiring) — an UNKNOWN or empty explicit id returns adapter null: the gate must
 //      deny (fail closed) and best-effort hooks exit 0. It never falls back to another agent's format.
 //   2. CAGIS_SOURCE env (the existing `CAGIS_SOURCE=codex …` Codex wiring) — only when `useEnv` (the approval
-//      gate; the legacy wiring never wired anything else). An unrecognised OR planned value selects nothing:
-//      before adapters it simply meant the Claude Code behaviour (plugin/adapters/codex/README.md told users to
-//      wire other harnesses as `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), which the default reproduces — but
-//      it stays the audit label (`source`), as main sent it. Only an explicit `--agent <planned>` fails closed.
+//      gate; the legacy wiring never wired anything else). A value naming a SUPPORTED adapter (stable or beta)
+//      selects it, so the gate answers in that agent's native format (CAGIS_SOURCE=cursor → Cursor's JSON and
+//      deny semantics). An unrecognised OR planned value selects nothing: it is the DIY wiring for a harness
+//      CAGIS has no adapter for (`CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), which the Claude Code default
+//      serves — but it stays the audit label (`source`), as main sent it. Only an explicit `--agent <planned>`
+//      fails closed.
 //   3. sniff — the first adapter whose sniff(payload) is true (payloads arriving through hooks another agent
 //      imported from ~/.claude/settings.json). A throwing sniff counts as false.
 //   4. claude-code.

@@ -8,13 +8,20 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADAPTERS, AGENT_IDS, getAdapter, resolveAgent, resolveHookEvent, isCagisCommand, buildCommand } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
+
+// The real registry ships no planned adapter today, but the planned paths stay for future agents: they are
+// exercised through a synthetic stub injected via the `adapters` parameter, never through a real agent id.
+const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 // ---- getAdapter ------------------------------------------------------------------------------------
 
 test("getAdapter: known ids return their adapter; unknown / prototype keys return null", () => {
   assert.equal(getAdapter("claude-code").id, "claude-code");
   assert.equal(getAdapter("codex").id, "codex");
-  assert.equal(getAdapter("cursor").status, "planned");
+  assert.equal(getAdapter("cursor").id, "cursor");
+  assert.equal(getAdapter("cursor").status, "beta", "Cursor is a supported (beta) adapter, no longer a planned stub");
   for (const bad of ["bogus", "", undefined, null, "__proto__", "constructor", "toString", "hasOwnProperty", "Codex"]) {
     assert.equal(getAdapter(bad), null, `getAdapter(${JSON.stringify(bad)})`);
   }
@@ -63,9 +70,18 @@ test("resolveAgent: an UNKNOWN or EMPTY explicit --agent resolves to NO adapter 
 });
 
 test("resolveAgent: an explicit PLANNED agent resolves to its stub (the gate denies on caps.approval === null)", () => {
-  const r = resolveAgent({ args: ["--agent", "cursor"], env: {} });
-  assert.equal(r.id, "cursor");
+  const r = resolveAgent({ args: ["--agent", "zz-planned"], env: {}, adapters: WITH_PLANNED });
+  assert.deepEqual([r.id, r.via, r.source], ["zz-planned", "arg", "zz-planned"]);
+  assert.equal(r.adapter, PLANNED);
   assert.equal(r.adapter.caps.approval, null);
+});
+
+test("resolveAgent: an explicit BETA agent resolves to its real adapter (with an approval capability)", () => {
+  const r = resolveAgent({ args: ["--agent", "cursor"], env: {} });
+  assert.deepEqual([r.id, r.via, r.source], ["cursor", "arg", "cursor"]);
+  assert.equal(r.adapter, ADAPTERS.cursor);
+  assert.equal(typeof r.adapter.caps.approval, "object");
+  assert.notEqual(r.adapter.caps.approval, null);
 });
 
 test("resolveAgent: CAGIS_SOURCE back-compat — the existing `CAGIS_SOURCE=codex …` Codex wiring still resolves to codex", () => {
@@ -82,12 +98,28 @@ test("resolveAgent: an unrecognised CAGIS_SOURCE is ignored (today it meant the 
   assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "" } }).via, "default");
 });
 
-test("resolveAgent: a PLANNED CAGIS_SOURCE falls through like an unknown one (README DIY recipe `CAGIS_SOURCE=<harness>` keeps working)", () => {
-  // plugin/adapters/codex/README.md told users to wire other harnesses as `CAGIS_SOURCE=<harness>
-  // CAGIS_DENY_ONLY=1 …`; those wirings must keep today's Claude-format output, not start denying everything.
-  const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: "cursor" }, payload: {} });
+// Decision: a CAGIS_SOURCE that names a SUPPORTED adapter (stable or beta) selects that adapter for the gate,
+// so the gate answers in that agent's native format with its deny semantics (CAGIS_SOURCE=cursor → Cursor's
+// JSON + exit 2). Was: every value but `codex` kept Claude Code's format (README's old DIY recipe).
+test("resolveAgent: a CAGIS_SOURCE naming a SUPPORTED adapter (stable or beta) selects that adapter", () => {
+  const supported = AGENT_IDS.filter((id) => ADAPTERS[id].status !== "planned");
+  assert.ok(supported.includes("cursor") && supported.includes("cline"), "the beta adapters are supported");
+  for (const id of supported) {
+    const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: id }, payload: { tool_name: "Bash", tool_input: { command: "ls" } } });
+    assert.equal(r.adapter, ADAPTERS[id], id);
+    assert.deepEqual([r.id, r.via, r.source], [id, "env", id], id);
+  }
+  const cursor = resolveAgent({ args: [], env: { CAGIS_SOURCE: " Cursor " } });
+  assert.deepEqual([cursor.id, cursor.via], ["cursor", "env"], "trimmed + lower-cased like --agent");
+});
+
+test("resolveAgent: a PLANNED CAGIS_SOURCE falls through like an unknown one (the DIY recipe for harnesses without an adapter)", () => {
+  // `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1 …` is the documented wiring for a harness CAGIS has no adapter
+  // for; a value that names only a planned stub must keep Claude-format output, not start denying everything.
+  const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: "zz-planned" }, payload: {}, adapters: WITH_PLANNED });
   assert.equal(r.id, "claude-code");
   assert.equal(r.via, "default");
+  assert.equal(r.adapter, ADAPTERS["claude-code"]);
 });
 
 // `source` is the audit label the gate sends (attribution only): the env label survives even when it names no
@@ -96,8 +128,9 @@ test("resolveAgent: `source` is the attribution label — the adapter id, or the
   assert.equal(resolveAgent({ args: [], env: {} }).source, "claude-code");
   assert.equal(resolveAgent({ args: ["--agent", "codex"], env: { CAGIS_SOURCE: "cursor" } }).source, "codex");
   assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "codex" } }).source, "codex");
-  for (const [env, label] of [["cursor", "cursor"], ["My-Wrapper ", "my-wrapper"], ["foo", "foo"]]) {
-    const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: env } });
+  assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "cursor" } }).source, "cursor");
+  for (const [env, label] of [["zz-planned", "zz-planned"], ["My-Wrapper ", "my-wrapper"], ["foo", "foo"]]) {
+    const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: env }, adapters: WITH_PLANNED });
     assert.deepEqual([r.id, r.via, r.source], ["claude-code", "default", label], env);
   }
   const garbage = resolveAgent({ args: [], env: { CAGIS_SOURCE: "x".repeat(300) + "\u0007\n" } }).source;
@@ -112,8 +145,11 @@ test("resolveAgent: useEnv:false ignores CAGIS_SOURCE entirely (adapter AND labe
 });
 
 test("resolveAgent: CAGIS_SOURCE wins over a sniff; a sniff wins over the default", () => {
-  const adapters = { ...ADAPTERS, sniffy: sniffer("sniffy", (p) => p && p.hook_event_name === "beforeShellExecution") };
-  const payload = { hook_event_name: "beforeShellExecution", command: "ls" };
+  // A neutral event name no real adapter claims (a Cursor-only event such as beforeShellExecution would be
+  // sniffed by the real Cursor adapter first, which sits before the injected one in registry order).
+  const adapters = { ...ADAPTERS, sniffy: sniffer("sniffy", (p) => p && p.hook_event_name === "zz-sniffy-event") };
+  const payload = { hook_event_name: "zz-sniffy-event", command: "ls" };
+  assert.equal(resolveAgent({ args: [], env: {}, payload }).id, "claude-code", "no real adapter claims the neutral payload");
   assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "codex" }, payload, adapters }).id, "codex");
   const s = resolveAgent({ args: [], env: {}, payload, adapters });
   assert.equal(s.id, "sniffy");
@@ -172,10 +208,18 @@ test("resolveHookEvent: CAGIS_SOURCE never selects the adapter of a best-effort 
 });
 
 test("resolveHookEvent: an unknown, empty or PLANNED explicit agent → null (the hook exits 0 silently, sends nothing)", () => {
-  for (const args of [["--agent", "bogus"], ["--agent"], ["--agent", ""], ["--agent", "cursor"], ["--agent", "cline"]]) {
+  for (const args of [["--agent", "bogus"], ["--agent"], ["--agent", ""], ["--agent", "zz-planned"]]) {
     for (const cap of [undefined, "prompt", "output"]) {
-      assert.equal(resolveHookEvent({ hook: "usage", cap, args, env: {}, payload: { tool_name: "Skill" } }), null, `${JSON.stringify(args)} cap=${cap}`);
+      assert.equal(resolveHookEvent({ hook: "usage", cap, args, env: {}, payload: { tool_name: "Skill" }, adapters: WITH_PLANNED }), null, `${JSON.stringify(args)} cap=${cap}`);
     }
+  }
+});
+
+test("resolveHookEvent: an explicit BETA agent resolves to its own adapter and event (it is not a planned stub)", () => {
+  for (const id of ["cursor", "cline"]) {
+    const h = resolveHookEvent({ hook: "usage", args: ["--agent", id], env: {}, payload: { tool_name: "Skill" } });
+    assert.equal(h.adapter, ADAPTERS[id], id);
+    assert.equal(h.ev.agent, id);
   }
 });
 
