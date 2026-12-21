@@ -5,6 +5,7 @@ import { generateId, encryptSecret, decryptSecret } from "../common/crypto";
 import { DETECTORS, scanText, scanWith, redactForStorage, redactForLLM, compileEmailAllowlist, EmailAllow } from "./detectors";
 import { compileSafe } from "./threats";
 import { WebhooksService } from "../webhooks/webhooks.service";
+import { tsRange } from "../common/ts-range";
 import { Op, fn, col } from "sequelize";
 
 const slug = (s: string) => "cd_" + String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
@@ -76,10 +77,8 @@ export class DlpService {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 25));
     const where: any = { orgId, expiresAt: { [Op.gt]: new Date() } };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.ts = ts;
+    const ts = tsRange(opts.from, opts.to);
+    if (ts) where.ts = ts;
     if (opts.employee) where.userEmail = opts.employee;
     if (opts.surface) where.surface = opts.surface;
     if (opts.session) where.sessionId = String(opts.session).slice(0, 200);
@@ -99,10 +98,8 @@ export class DlpService {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 25));
     const where: any = { orgId, expiresAt: { [Op.gt]: new Date() }, sessionId: { [Op.ne]: null } };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.ts = ts;
+    const ts = tsRange(opts.from, opts.to);
+    if (ts) where.ts = ts;
     if (opts.employee) where.userEmail = opts.employee;
     const grouped: any[] = await this.auditBodies.findAll({
       where,
@@ -305,6 +302,7 @@ export class DlpService {
   async list(orgId: string, opts: { page?: number; pageSize?: number; from?: string; to?: string; employee?: string; detector?: string; source?: string; action?: string; category?: string } = {}) {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
+    const ts = tsRange(opts.from, opts.to); // validate first: a bad bound is a 400 before any query
 
     // detector → category, so we can both filter by category and annotate each row for display.
     const dets = await this.detectorList(orgId);
@@ -312,10 +310,7 @@ export class DlpService {
     for (const d of dets) catOf[d.id] = d.category;
 
     const where: any = { orgId };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.ts = ts;
+    if (ts) where.ts = ts;
     if (opts.employee) where.userEmail = opts.employee;
     if (opts.source) where.source = opts.source;
     if (opts.action) where.action = opts.action;
