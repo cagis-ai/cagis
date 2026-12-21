@@ -1,0 +1,11 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "0f6c1a52-7e1d-4b8e-9c55-2a9d8f1e3b70",
+  "cwd": "/Users/dev/project",
+  "project_path": "/Users/dev/project",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "src/relative.ts",
+    "content": "export {};\n"
+  }
+}

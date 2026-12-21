@@ -1,0 +1,17 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "cat .env",
+    "run_in_background": false
+  },
+  "tool_response": {
+    "stdout": "REGION=eu-west-1\nDEBUG=false\n",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "exit_code": 0
+  },
+  "tool_use_id": "call_7f3a",
+  "duration_ms": 412
+}

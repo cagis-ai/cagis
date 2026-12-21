@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "github",
+  "tool_input": {
+    "method": "create_issue",
+    "owner": "acme",
+    "repo": "api",
+    "title": "Flaky test"
+  }
+}
