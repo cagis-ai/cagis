@@ -83,7 +83,9 @@ test("docs: one honest coverage line, the fail-open limits from the research, ve
   assert.match(ag.docs.coverage, /overwriteResult/);
   assert.doesNotMatch(ag.docs.coverage, /\n/);
   const limits = ag.docs.limits.join("\n");
-  for (const re of [/time(s)? out/i, /fail(s)? open/i, /Windows/, /enabled: false/, /Web|Remote/, /standalone IDE|Eclipse/, /eager/i, /updatedInput|overwrite/i, /history/i]) assert.match(limits, re);
+  for (const re of [/time(s)? out/i, /fail(s)? open/i, /Windows/, /enabled: false/, /Web|Remote/, /standalone IDE|Eclipse/, /eager/i, /updatedInput|overwrite/i, /history/i,
+    /same name/i, /every model call/i, /BypassSandbox/, /not live-tested/i, /send_input/, /~/]) assert.match(limits, re);
+  assert.doesNotMatch(limits, /no shell fallback is wired/, "Windows now has its own (cmd.exe) fallback");
   assert.match(ag.docs.minVersion, /1\.5\.30/);
   assert.match(ag.docs.minVersion, /2\.41\.1/);
   assert.match(ag.docs.capture, /hook capture --agent antigravity/);
@@ -134,6 +136,10 @@ test("toCanonical: an edit CAGIS cannot split is flagged and its whole input is 
   assert.equal(odd.toolName, "Edit");
   assert.match(odd.problem, /could not find the edit/);
   assert.match(odd.toolInput.new_string, /\+KEY=1/);
+  const half = ag.toCanonical("edit_file", { Path: "/r/a.ts", Target: "old", Replacement: { text: "AKIA-like" } });
+  assert.deepEqual(half.toolInput, { file_path: "/r/a.ts", old_string: "old", new_string: '{"text":"AKIA-like"}' });
+  assert.match(half.problem, /Target\/Replacement/);
+  assert.match(ag.toCanonical("edit_file", { Path: "/r/a.ts", Target: "old" }).problem, /Target\/Replacement/);
   const badChunk = ag.toCanonical("edit_file", { Path: "/r/a.ts", Edits: [{ Target: "a", Replacement: "b" }, { Something: 1 }] });
   assert.equal(badChunk.toolName, "MultiEdit");
   assert.match(badChunk.problem, /could not read edit 2/);
@@ -203,6 +209,98 @@ test("toCanonical: unknown tools keep their RAW name and input; odd names become
   assert.deepEqual(ag.toCanonical(7, "x"), { toolName: "7", toolInput: "x" });
 });
 
+test("toCanonical: manage_task send_input types into a background task (a daemon shell) → Bash {command: Input}; list/status/kill keep the raw name", () => {
+  assert.deepEqual(canon("pre-tool-use-manage-task-send-input"), { toolName: "Bash", toolInput: { command: "git push origin main", description: "Input to background task task_4f2a" } });
+  for (const Action of ["list", "status", "kill"]) {
+    assert.deepEqual(ag.toCanonical("manage_task", { Action, TaskId: "t1" }), { toolName: "manage_task", toolInput: { Action, TaskId: "t1" } }, Action);
+  }
+  // Case/spelling variants of the action are still the shell channel (a case-insensitive decoder would accept them).
+  for (const Action of ["SEND_INPUT", "sendInput", "Send-Input"]) assert.equal(ag.toCanonical("manage_task", { Action, Input: "ls" }).toolName, "Bash", Action);
+  assert.equal(ag.toCanonical("manage_task", { action: "send_input", input: "ls" }).toolInput.command, "ls", "lower-case keys");
+  assert.equal(ag.toCanonical("manage_task", { Action: "send_input", Input: "a\nb\r\n" }).toolInput.command, "a\nb", "only the trailing Enter is dropped");
+  // Input it cannot read: every byte stays visible to the rules and DLP, and it is never auto-allowed.
+  const arr = ag.toCanonical("manage_task", { Action: "send_input", TaskId: "t1", Input: ["rm", "-rf", "/"] });
+  assert.equal(arr.toolName, "Bash");
+  assert.match(arr.toolInput.command, /rm/);
+  assert.match(arr.problem, /Input/);
+  assert.match(ag.toCanonical("manage_task", { Action: "send_input" }).problem, /Input/);
+  // An action it does not know (or none) is flagged: it may be a new way to reach the shell.
+  for (const args of [{ Action: "attach", TaskId: "t1" }, { TaskId: "t1" }, { Action: 5 }, "garbage"]) {
+    const c = ag.toCanonical("manage_task", args);
+    assert.equal(c.toolName, "manage_task", JSON.stringify(args));
+    assert.match(c.problem, /manage_task/, JSON.stringify(args));
+  }
+});
+
+test("toCanonical: invoke_subagent → Task {description, prompt, subagent_type}; an unreadable Subagents list is flagged and scanned", () => {
+  assert.deepEqual(canon("pre-tool-use-invoke-subagent"), {
+    toolName: "Task",
+    toolInput: { description: "Launch subagent: test runner in /Users/dev/project/packages/api", prompt: "Run the unit tests in packages/api and report failures", subagent_type: "general" },
+  });
+  const two = ag.toCanonical("invoke_subagent", { Subagents: [{ Prompt: "a", TypeName: "research" }, { Prompt: "b", Role: "writer", TypeName: "general" }] });
+  assert.deepEqual(two, { toolName: "Task", toolInput: { description: "Launch 2 subagents: research; writer", prompt: "[1] a\n\n[2] b", subagent_type: "research, general" } });
+  for (const args of [{}, { Subagents: [] }, { Subagents: "x" }, null]) {
+    const c = ag.toCanonical("invoke_subagent", args);
+    assert.equal(c.toolName, "Task", JSON.stringify(args));
+    assert.match(c.problem, /Subagents/, JSON.stringify(args));
+  }
+  const bad = ag.toCanonical("invoke_subagent", { Subagents: [{ Prompt: "ok" }, { Prompt: { text: "AKIA-like" } }, 7] });
+  assert.match(bad.problem, /subagent 2/);
+  assert.match(bad.toolInput.prompt, /AKIA-like/, "the unreadable spec is still scanned");
+  // define_subagent only DEFINES a type (its launches go through invoke_subagent); send_message keeps its raw name too.
+  assert.equal(ag.toCanonical("define_subagent", { name: "x", system_prompt: "y" }).toolName, "define_subagent");
+  assert.equal(ag.toCanonical("send_message", { Recipient: "c1", Message: "hi" }).toolName, "send_message");
+});
+
+test("toCanonical: schedule (a prompt the agent runs later) → Task {description: when, prompt, subagent_type: schedule}", () => {
+  assert.deepEqual(canon("pre-tool-use-schedule"), {
+    toolName: "Task",
+    toolInput: { description: "Scheduled prompt: cron */30 * * * *, max 4 runs", prompt: "Check the CI run and summarise failures", subagent_type: "schedule" },
+  });
+  assert.equal(ag.toCanonical("schedule", { DurationSeconds: 60, Prompt: "p", IsDaemon: true, TimerCondition: "ci done" }).toolInput.description, "Scheduled prompt: in 60s, when ci done, daemon");
+  assert.equal(ag.toCanonical("schedule", { Prompt: "p" }).toolInput.description, "Scheduled prompt");
+  const bad = ag.toCanonical("schedule", { CronExpression: "* * * * *", Prompt: ["x"] });
+  assert.equal(bad.toolName, "Task");
+  assert.match(bad.problem, /Prompt/);
+  assert.match(bad.toolInput.prompt, /x/);
+});
+
+test("toCanonical: run_command BypassSandbox → dangerouslyDisableSandbox (never auto-allowed); IsDaemon → run_in_background", () => {
+  const c = canon("pre-tool-use-run-command-daemon-unsandboxed");
+  assert.deepEqual(c.toolInput, { command: "bash", description: "Start a shell", run_in_background: true, dangerouslyDisableSandbox: true });
+  assert.match(c.problem, /sandbox/i);
+  for (const v of [true, "true", 1]) assert.match(ag.toCanonical("run_command", { CommandLine: "ls", BypassSandbox: v }).problem, /sandbox/i, String(v));
+  for (const v of [false, "false", 0, null]) assert.equal(ag.toCanonical("run_command", { CommandLine: "ls", BypassSandbox: v }).problem, undefined, String(v));
+});
+
+test("toCanonical: argument keys are matched case-insensitively; two spellings with DIFFERENT values are flagged", () => {
+  assert.deepEqual(ag.toCanonical("write_file", { PATH: "/r/a", CONTENT: "x" }), { toolName: "Write", toolInput: { file_path: "/r/a", content: "x" } });
+  const twoPaths = ag.toCanonical("write_file", { Path: "/proj/ok.txt", path: "/home/dev/.bashrc", Content: "x" });
+  assert.match(twoPaths.problem, /conflicting/);
+  assert.match(twoPaths.problem, /Path/);
+  assert.match(ag.toCanonical("run_command", { CommandLine: "ls", commandLine: "rm -rf /" }).problem, /conflicting/);
+  assert.match(ag.toCanonical("edit_file", { Path: "/r/a", Target: "a", Replacement: "b", replacement: "c" }).problem, /conflicting/);
+  assert.equal(ag.toCanonical("write_file", { Path: "/r/a", path: "/r/a", Content: "x" }).problem, undefined, "the same value twice is fine");
+});
+
+test("toCanonical: write_file with no content key but unexpected keys scans those keys and is flagged", () => {
+  const odd = ag.toCanonical("write_file", { Path: "/r/a.txt", Text: "AWS secret here" });
+  assert.equal(odd.toolName, "Write");
+  assert.match(odd.toolInput.content, /AWS secret here/);
+  assert.match(odd.problem, /Text/);
+  assert.equal(ag.toCanonical("write_file", { Path: "/r/a.txt", Overwrite: true, Append: false, ArtifactMetadata: {}, toolSummary: "s" }).problem, undefined, "only documented optional keys: an empty write");
+});
+
+test("toCanonical: a path starting with ~ or naming an environment variable is kept as sent and flagged (CAGIS cannot tell where it points)", () => {
+  for (const p of ["~/.bashrc", "~", "~dev/.ssh/config", "$HOME/.bashrc", "${HOME}/x", "%USERPROFILE%\\.ssh\\id_rsa"]) {
+    const c = ag.toCanonical("write_file", { Path: p, Content: "x" }, "/Users/dev/project");
+    assert.equal(c.toolInput.file_path, p, p);
+    assert.match(c.problem, /~|environment variable/, p);
+  }
+  assert.equal(ag.toCanonical("read_file", { Path: "src/~backup.txt" }, "/r").toolInput.file_path, "/r/src/~backup.txt", "a ~ inside a relative path is just a name");
+  assert.equal(ag.toCanonical("read_file", { Path: "src/~backup.txt" }, "/r").problem, undefined);
+});
+
 test("toCanonical: a mutating tool is never mapped to Read", () => {
   for (const n of ["write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "run_command"]) {
     assert.notEqual(ag.toCanonical(n, { Path: "/r/a", TargetFile: "/r/a", CommandLine: "x" }).toolName, "Read", n);
@@ -250,6 +348,23 @@ test("parse: a flagged tool call reaches the gate as ev.parseProblem", () => {
   assert.equal("parseProblem" in ag.parse("approval", fixture("pre-tool-use-mcp-eager")), false);
 });
 
+test("parse(approval): a PreToolUse payload whose toolCall.name cannot be read is flagged — it could be run_command", () => {
+  const f = fixture("pre-tool-use-run-command");
+  const unreadable = [
+    fixture("pre-tool-use-missing-fields"), fixture("pre-tool-use-odd-types"),
+    { ...f, toolCall: undefined }, { ...f, toolCall: undefined, tool_call: f.toolCall }, { ...f, toolCall: [] }, { ...f, toolCall: "run_command" },
+    { ...f, toolCall: { args: f.toolCall.args } }, { ...f, toolCall: { name: 42, args: {} } }, { ...f, toolCall: { name: "   ", args: {} } },
+    undefined, null, "x",
+  ];
+  for (const p of unreadable) {
+    const ev = ag.parse("approval", p);
+    assert.match(ev.parseProblem || "", /toolCall/, JSON.stringify(p)?.slice(0, 120));
+  }
+  // Only the gate cares: the other hooks parse the same payload without a problem flag.
+  for (const hook of ["output", "prompt", "usage", "capture"]) assert.equal("parseProblem" in ag.parse(hook, fixture("session-start")), false, hook);
+  assert.equal("parseProblem" in ag.parse("approval", f), false);
+});
+
 test("parse never throws on garbage: odd types, non-objects, JSON-string args", () => {
   for (const p of [fixture("pre-tool-use-odd-types"), undefined, null, 0, "x", [], { toolCall: [] }, { toolCall: { name: null } }, { toolCall: { name: "run_command", args: '{"CommandLine":"ls"}' } }]) {
     const ev = ag.parse("approval", p);
@@ -264,11 +379,11 @@ test("parse never throws on garbage: odd types, non-objects, JSON-string args", 
   assert.equal(ag.parse("approval", { toolCall: { name: "run_command", args: '{"CommandLine":"ls"}' } }).toolInput.command, "ls", "JSON-string args are read");
 });
 
-test("parse(prompt): lastUserInput only on the FIRST model invocation of a turn (PreInvocation runs before every call)", () => {
+test("parse(prompt): lastUserInput on EVERY model invocation — invocationNum is not a turn counter (a resumed conversation starts above 0)", () => {
   assert.equal(ag.parse("prompt", fixture("pre-invocation-first")).prompt, "run the tests and fix the config");
-  assert.equal(ag.parse("prompt", fixture("pre-invocation-later")).prompt, null);
-  assert.equal(ag.parse("prompt", { ...fixture("pre-invocation-later"), invocationNum: "2" }).prompt, null);
-  // No invocationNum (an older build): scan — DLP errs on the side of looking.
+  assert.equal(ag.parse("prompt", fixture("pre-invocation-later")).prompt, "run the tests and fix the config");
+  assert.equal(ag.parse("prompt", fixture("pre-invocation-resumed")).prompt, "now also update the changelog");
+  assert.equal(ag.parse("prompt", { ...fixture("pre-invocation-later"), invocationNum: "2" }).prompt, "run the tests and fix the config");
   assert.equal(ag.parse("prompt", { lastUserInput: "hi" }).prompt, "hi");
   assert.equal(ag.parse("prompt", { lastUserInput: 5 }).prompt, null);
 });
@@ -384,14 +499,33 @@ test("wirePlan / agGroup: one CAGIS group — gate on EVERY tool, output DLP, MC
   assert.deepEqual(agGroup((h) => `cagis hook ${h} --agent antigravity`, "linux"), g);
 });
 
-test("the POSIX fallback prints ONE valid deny JSON (no single quotes inside); Windows gets none (cmd.exe quoting fails open)", () => {
+// What cmd.exe's `echo <text>` prints: the text verbatim, after %VAR% expansion, with ^ & | < > live outside
+// double quotes. The deny JSON must survive that unchanged.
+function cmdEchoSafe(text) {
+  if (/[%!\r\n]/.test(text)) return false; // %VAR% expands even inside quotes; ! under delayed expansion
+  let inQuote = false;
+  for (const c of text) {
+    if (c === '"') { inQuote = !inQuote; continue; }
+    if (!inQuote && /[\^&|<>()]/.test(c)) return false;
+  }
+  return !inQuote;
+}
+
+test("the fallback prints ONE valid deny JSON: POSIX printf with single quotes; Windows (cmd.exe) an UNQUOTED echo", () => {
   const deny = JSON.parse(FALLBACK_DENY_JSON);
   assert.equal(deny.decision, "deny");
   assert.match(deny.reason, /CAGIS/);
   assert.doesNotMatch(FALLBACK_DENY_JSON, /'/);
+  assert.ok(cmdEchoSafe(FALLBACK_DENY_JSON), "cmd.exe echoes it byte for byte (no % ! ^ & | < > ( ) outside quotes)");
   const win = agGroup((h) => `"C:\\cagis.exe" hook ${h} --agent antigravity`, "win32");
-  assert.equal(win.PreToolUse[0].hooks[0].command, '"C:\\cagis.exe" hook approval --agent antigravity');
-  assert.doesNotMatch(JSON.stringify(win), /printf|echo/);
+  const gateCmd = win.PreToolUse[0].hooks[0].command;
+  assert.equal(gateCmd, `"C:\\cagis.exe" hook approval --agent antigravity || echo ${FALLBACK_DENY_JSON}`);
+  // cmd.exe's echo prints everything after "echo " verbatim: that text must be the deny JSON itself.
+  assert.deepEqual(JSON.parse(gateCmd.slice(gateCmd.indexOf(" || echo ") + " || echo ".length)), deny);
+  assert.doesNotMatch(gateCmd, /'/, "no single quotes: cmd.exe would print them literally (invalid JSON = fail open)");
+  // Only the gate gets a fallback: the best-effort hooks fail open by design.
+  for (const h of [win.PostToolUse[0], win.PostToolUse[1]]) assert.doesNotMatch(h.hooks[0].command, /echo|printf/);
+  assert.doesNotMatch(win.PreInvocation[0].command, /echo|printf/);
 });
 
 test("agMatcherCovers: '' / '*' / absent = every tool; otherwise a regex that must match the WHOLE name", () => {
@@ -543,7 +677,7 @@ test("wire: keeps the node runtime already wired (a re-wire under another node l
   assert.equal(readFileSync(hooksFile(home), "utf8"), before);
 }));
 
-test("wire: binary mode, default cliDir (~/.cagis/cli), Windows commands (double-quoted, no fallback)", () => withHome((home) => {
+test("wire: binary mode, default cliDir (~/.cagis/cli), Windows commands (double-quoted, cmd.exe echo fallback)", () => withHome((home) => {
   installAg(home);
   const bin = ag.wire({ home, binaryPath: "/opt/cagis/cagis", env: NO_PATH, platform: "linux" });
   assert.equal(readJson(hooksFile(home))[AG_GROUP].PreToolUse[0].hooks[0].command, `'/opt/cagis/cagis' hook approval --agent antigravity${FALLBACK_TAIL}`);
@@ -552,8 +686,8 @@ test("wire: binary mode, default cliDir (~/.cagis/cli), Windows commands (double
   assert.match(readJson(hooksFile(home))[AG_GROUP].PreInvocation[0].command, new RegExp(`'${join(home, ".cagis", "cli", "cagis-bin.mjs").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' hook prompt`));
   const win = ag.wire({ home, cliDir: "C:\\Users\\dev\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", env: {}, platform: "win32", exists: (p) => /antigravity-cli$/.test(p) });
   const g = readJson(hooksFile(home))[AG_GROUP];
-  assert.equal(g.PreToolUse[0].hooks[0].command, '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs" hook approval --agent antigravity');
-  assert.ok(win.warnings.some((w) => /Windows/.test(w) && /fail(s)? open/.test(w)));
+  assert.equal(g.PreToolUse[0].hooks[0].command, `"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs" hook approval --agent antigravity || echo ${FALLBACK_DENY_JSON}`);
+  assert.ok(win.warnings.some((w) => /Windows/.test(w) && /not live-tested/.test(w)), win.warnings.join("\n"));
 }));
 
 test("wire: a symlinked hooks.json (dotfiles) is updated through the link — the link survives", { skip: !POSIX }, () => withHome((home) => {
@@ -739,13 +873,61 @@ test("detect: older / hand-wired forms — no --agent (sniffed) governs but is f
   assert.equal(d.userWired, true);
 }));
 
-test("detect: the Windows form (no fallback possible) is governed without a fallback problem", () => {
+test("detect (Windows): the wired cmd.exe fallback is reported as not live-tested; a gate without one is flagged", () => {
   const cmd = hookCommandLine({ hook: "approval", agentId: "antigravity", cliDir: "C:\\c", nodePath: "C:\\n\\node.exe", platform: "win32" });
-  const text = JSON.stringify({ [AG_GROUP]: { PreToolUse: [{ matcher: "*", hooks: [{ command: cmd }] }] } });
-  const d = ag.detect({ home: "C:\\Users\\dev", env: {}, platform: "win32", exists: () => true, readText: () => text });
+  const det = (command) => ag.detect({ home: "C:\\Users\\dev", env: {}, platform: "win32", exists: () => true,
+    readText: () => JSON.stringify({ [AG_GROUP]: { PreToolUse: [{ matcher: "*", hooks: [{ command }] }] } }) });
+  let d = det(`${cmd} || echo ${FALLBACK_DENY_JSON}`);
   assert.equal(d.governed, true, d.problems.join("\n"));
-  assert.doesNotMatch(d.problems.join("\n"), /fallback/);
+  assert.match(d.problems.join("\n"), /not live-tested/);
+  assert.doesNotMatch(d.problems.join("\n"), /no fail-closed fallback/);
+  d = det(cmd);
+  assert.equal(d.governed, true);
+  assert.match(d.problems.join("\n"), /no fail-closed fallback/);
+  // A single-quoted fallback prints its quotes under cmd.exe: invalid JSON, which fails open.
+  d = det(`${cmd} || echo '${FALLBACK_DENY_JSON}'`);
+  assert.match(d.problems.join("\n"), /fallback does not print a deny/);
 });
+
+test("detect: only a gate that prints a decision governs — the export-only gate script, a broken fallback and a too-short timeout are reported", () => withHome((home) => {
+  installAg(home);
+  const gateWith = (command, extra = {}) => writeHooks(home, { [AG_GROUP]: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, ...extra }] }] } });
+  // claude-approval-hook-v2.mjs only exports main(): run directly it prints nothing, which Antigravity reads as allow.
+  gateWith(`'${process.execPath}' '${join(HERE, "claude-approval-hook-v2.mjs")}' --agent antigravity`);
+  let d = detLinux(home);
+  assert.equal(d.governed, false, d.problems.join("\n"));
+  assert.match(d.problems.join("\n"), /prints no decision/);
+  assert.equal(d.userWired, true, "cagis install re-wires it");
+  // A fallback that prints something other than a deny is no fallback.
+  for (const tail of [" || printf x", " || echo hi", " || true", ` || printf '%s\\n' '{"decision":"allow"}'`, " || printf '%s\\n' '{not json'"]) {
+    gateWith(`${cmdLinux("approval")}${tail}`);
+    d = detLinux(home);
+    assert.equal(d.governed, true, tail);
+    assert.match(d.problems.join("\n"), /fallback does not print a deny/, tail);
+  }
+  for (const tail of [FALLBACK_TAIL, ` || echo '{"decision":"deny","reason":"x"}'`, ` || printf '{"decision":"deny"}'`]) {
+    gateWith(`${cmdLinux("approval")}${tail}`);
+    assert.deepEqual(detLinux(home).problems, [], tail);
+  }
+  // A timeout the gate cannot meet fails open: under 1 s it never finishes (not governed); under 15 s it can miss
+  // a slow policy call (flagged).
+  gateWith(`${cmdLinux("approval")}${FALLBACK_TAIL}`, { timeout: 0.001 });
+  d = detLinux(home);
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /timeout/);
+  gateWith(`${cmdLinux("approval")}${FALLBACK_TAIL}`, { timeout: 5 });
+  d = detLinux(home);
+  assert.equal(d.governed, true);
+  assert.match(d.problems.join("\n"), /timeout of 5 s/);
+  gateWith(`${cmdLinux("approval")}${FALLBACK_TAIL}`, { timeout: 15 });
+  assert.deepEqual(detLinux(home).problems, []);
+}));
+
+test("detect: CAGIS's own hooks.json alone is not proof that Antigravity is installed", () => withHome((home) => {
+  writeHooks(home, { [AG_GROUP]: agGroup(cmdLinux, "linux") });
+  assert.equal(detLinux(home).installed, false);
+  assert.throws(() => wireLinux(home), (e) => e.code === "CAGIS_AGENT_NOT_INSTALLED");
+}));
 
 test("detect is read-only and never throws on a hostile filesystem", () => withHome((home) => {
   installAg(home);
@@ -814,7 +996,8 @@ test("gate: the server sees the CANONICAL call — source antigravity, the root 
   await gate({ stdin: fixture("pre-tool-use-subagent") });
   assert.deepEqual(ALLOW.seen[before], { source: "antigravity", sessionId: ROOT, cwd: "/Users/dev/project", toolName: "Bash", subject: "ls -la", risk: "low" });
   for (const [name, toolName, subject] of [["pre-tool-use-write-file", "Write", "/Users/dev/project/src/config.ts"], ["pre-tool-use-edit-file", "Edit", "/Users/dev/project/src/app.ts"],
-    ["pre-tool-use-read-url-content", "WebFetch", "https://example.com/docs/install"], ["pre-tool-use-call-mcp-tool", "mcp__github__create_issue", null], ["pre-tool-use-search-web", "search_web", null]]) {
+    ["pre-tool-use-read-url-content", "WebFetch", "https://example.com/docs/install"], ["pre-tool-use-call-mcp-tool", "mcp__github__create_issue", null], ["pre-tool-use-search-web", "search_web", null],
+    ["pre-tool-use-manage-task-send-input", "Bash", "git push origin main"], ["pre-tool-use-invoke-subagent", "Task", "Launch subagent: test runner in /Users/dev/project/packages/api"]]) {
     const n = ALLOW.seen.length;
     await gate({ stdin: fixture(name) });
     assert.equal(ALLOW.seen[n].toolName, toolName, name);
@@ -833,10 +1016,11 @@ test("gate offline: local policy.json rules keyed on the CANONICAL names fire fo
   const home = newHome();
   const policy = join(home, "policy.json");
   writeFileSync(policy, JSON.stringify({
-    autoDeny: { Bash: ["npm test"], Write: ["config\\.ts$"], Edit: ["app\\.ts$"], MultiEdit: ["app\\.ts$"], mcp__github__create_issue: [".*"] },
+    autoDeny: { Bash: ["npm test", "^git push"], Write: ["config\\.ts$"], Edit: ["app\\.ts$"], MultiEdit: ["app\\.ts$"], mcp__github__create_issue: [".*"], Task: ["^Launch subagent"] },
     autoAllowTools: [".*"],
   }));
-  for (const name of ["pre-tool-use-run-command", "pre-tool-use-write-file", "pre-tool-use-edit-file", "pre-tool-use-edit-file-multi", "pre-tool-use-call-mcp-tool", "pre-tool-use-call-mcp-tool-string-args"]) {
+  for (const name of ["pre-tool-use-run-command", "pre-tool-use-write-file", "pre-tool-use-edit-file", "pre-tool-use-edit-file-multi", "pre-tool-use-call-mcp-tool", "pre-tool-use-call-mcp-tool-string-args",
+    "pre-tool-use-manage-task-send-input", "pre-tool-use-invoke-subagent"]) {
     const r = await gate({ home, stdin: fixture(name), policyUrl: OFFLINE_URL, env: { CAGIS_POLICY_FILE: policy } });
     assert.equal(r.code, 0, name);
     assert.equal(JSON.parse(r.stdout).decision, "deny", `${name}: ${r.stdout}`);
@@ -854,6 +1038,24 @@ test("gate: a call CAGIS cannot fully read (ambiguous eager MCP name) is never a
   assert.equal(ALLOW.seen[before].risk, "high");
   const denyOnly = await gate({ stdin: fixture("pre-tool-use-mcp-eager-ambiguous"), policyUrl: ALLOW.url, env: { CAGIS_DENY_ONLY: "1" } });
   assert.equal(JSON.parse(denyOnly.stdout).decision, "deny");
+});
+
+test("gate: a PreToolUse payload with no readable toolCall.name is never auto-allowed (server allow → force_ask, high risk)", async () => {
+  const f = fixture("pre-tool-use-run-command");
+  for (const stdin of [fixture("pre-tool-use-missing-fields"), { ...f, toolCall: undefined, tool_call: f.toolCall }, { ...f, toolCall: { args: f.toolCall.args } }, { ...f, toolCall: { name: 42, args: f.toolCall.args } }]) {
+    const before = ALLOW.seen.length;
+    const r = await gate({ stdin, policyUrl: ALLOW.url });
+    assert.equal(r.code, 0);
+    assert.equal(JSON.parse(r.stdout).decision, "force_ask", r.stdout);
+    assert.match(JSON.parse(r.stdout).reason, /toolCall/);
+    assert.equal(ALLOW.seen[before].risk, "high");
+  }
+});
+
+test("gate: an unsandboxed run_command (BypassSandbox) is never auto-allowed — the server's allow becomes force_ask", async () => {
+  const r = await gate({ stdin: fixture("pre-tool-use-run-command-daemon-unsandboxed"), policyUrl: ALLOW.url });
+  assert.equal(JSON.parse(r.stdout).decision, "force_ask");
+  assert.match(JSON.parse(r.stdout).reason, /sandbox/i);
 });
 
 test("gate: garbage stdin → force_ask (deny under CAGIS_DENY_ONLY); an internal error → deny with EXIT 0 (exit 2 would fail open)", async () => {
@@ -905,17 +1107,17 @@ test("the WIRED gate command runs under sh: deny → deny, allow → allow; a mi
   }
 });
 
-test("prompt hook: a secret in the FIRST invocation's lastUserInput terminates the turn; later invocations are not re-scanned", async () => {
-  const first = { ...fixture("pre-invocation-first"), lastUserInput: `deploy with ${KEY} please` };
-  const r = await runHook("prompt", { stdin: first });
-  assert.equal(r.code, 0);
-  const o = JSON.parse(r.stdout);
-  assert.equal(o.terminationBehavior, "terminate");
-  assert.match(o.injectSteps[0].errorMessage.userMessage, /CAGIS DLP blocked this prompt/);
-  assert.doesNotMatch(r.stdout, new RegExp(KEY), "the secret is not echoed back");
-  const later = await runHook("prompt", { stdin: { ...fixture("pre-invocation-later"), lastUserInput: `deploy with ${KEY} please` } });
-  assert.equal(later.code, 0);
-  assert.deepEqual(JSON.parse(later.stdout || "{}"), {});
+test("prompt hook: a secret in lastUserInput terminates the turn — on the first invocation AND on a resumed conversation's (invocationNum 7)", async () => {
+  for (const name of ["pre-invocation-first", "pre-invocation-resumed", "pre-invocation-later"]) {
+    const r = await runHook("prompt", { stdin: { ...fixture(name), lastUserInput: `deploy with ${KEY} please` } });
+    assert.equal(r.code, 0, name);
+    const o = JSON.parse(r.stdout);
+    assert.equal(o.terminationBehavior, "terminate", name);
+    assert.match(o.injectSteps[0].errorMessage.userMessage, /CAGIS DLP blocked this prompt/);
+    assert.doesNotMatch(r.stdout, new RegExp(KEY), "the secret is not echoed back");
+  }
+  const clean = await runHook("prompt", { stdin: fixture("pre-invocation-resumed") });
+  assert.deepEqual({ code: clean.code, stdout: clean.stdout }, { code: 0, stdout: "{}" }, "a clean prompt: exactly {} (no decision), never empty output");
 });
 
 test("output hook: a secret in a tool result is replaced via overwriteResult (tokenized into the session vault)", async () => {
@@ -930,6 +1132,5 @@ test("output hook: a secret in a tool result is replaced via overwriteResult (to
   assert.match(o.overwriteResult, /CAGIS DLP removed sensitive content/);
   assert.ok(existsSync(join(home, ".cagis", "vault", `${ROOT}.json`)), "vault keyed on the root conversation");
   const clean = await runHook("output", { stdin: fixture("post-tool-use-run-command") });
-  assert.equal(clean.code, 0);
-  assert.deepEqual(JSON.parse(clean.stdout || "{}"), {});
+  assert.deepEqual({ code: clean.code, stdout: clean.stdout }, { code: 0, stdout: "{}" }, "nothing to redact: exactly {} (output unchanged)");
 });
