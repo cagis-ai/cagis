@@ -254,8 +254,8 @@ Everything is then served under **http://localhost:8080/** (the dashboard at the
 | `/mcp` | MCP gateway (claude.ai / Cowork connector) |
 | `/llm` | LLM gateway (model proxy + metering) |
 
-The API bootstraps a fresh schema on first boot (`DB_SYNC=1`). The DB starts with **no org/user** —
-create the first admin, then sign in at the root URL:
+The API applies `platform/deploy/migrate.sql` on every boot and bootstraps a fresh schema (`DB_SYNC=1`).
+The DB starts with **no org/user** — create the first admin, then sign in at the root URL:
 
 ```bash
 docker compose -f docker-compose.stack.yml exec \
@@ -268,9 +268,10 @@ Notes:
   if unset — the one-time step above writes real ones to `.env`. Keep them **stable**: do not generate
   them inline on the `up` command, because a new `SESSION_SECRET` on the next run makes stored secrets
   undecryptable and a new chain key fails audit verification.
-- **Upgrades:** Compose bootstraps the schema on a **fresh** database (`DB_SYNC=1`); it does not apply
-  `platform/deploy/migrate.sql` to an existing one. For a long-lived install use the single-host scripts
-  or Kubernetes, which migrate on every start.
+- **Upgrades:** the api service runs `platform/deploy/migrate.sql` (idempotent, additive) before the API
+  starts on every boot, as the single-host scripts and Kubernetes do, so `docker compose -f
+  docker-compose.stack.yml up --build` on an existing volume upgrades its schema in place. If the
+  migration fails, the api container exits and logs `[migrate] FAILED` instead of serving.
 - **Port:** set `CAGIS_HTTP_PORT` if `8080` is taken (e.g. `CAGIS_HTTP_PORT=8088`).
 - **Base path:** the image serves the dashboard at the **root** by default. To host it under a sub-path
   instead (e.g. `https://host/cagis`), build with `--build-arg WEB_BASE_PATH=/cagis --build-arg
