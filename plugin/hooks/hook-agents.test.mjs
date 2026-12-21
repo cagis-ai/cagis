@@ -317,6 +317,22 @@ test("garbage stdin: every best-effort hook exits 0 with no output, for Claude C
   }
 });
 
+// Windows PowerShell pipes a UTF-8 BOM in front of the payload; hook-io readStdin drops it, so every hook still
+// reads the payload (before: JSON.parse threw and each DLP hook silently let the secret through).
+test("a BOM-prefixed payload is read by every best-effort hook (prompt blocked, output redacted, usage + session-end sent)", async () => {
+  const bom = (o) => "\uFEFF" + JSON.stringify(o);
+  const prompt = await runHook("prompt", { stdin: bom(promptPayload("claude-code", `key=${KEY}`)) });
+  assert.equal(JSON.parse(prompt.stdout).decision, "block", prompt.stdout);
+  assert.equal(one(prompt, "/v1/dlp/event").action, "blocked");
+  const output = await runHook("output", { stdin: bom(outputPayload("claude-code", `KEY=${KEY}\n`)) });
+  assert.match(JSON.parse(output.stdout).hookSpecificOutput.additionalContext, /CAGIS DLP detected a secret/);
+  assert.doesNotMatch(output.stdout, new RegExp(KEY));
+  const usage = await runHook("usage", { stdin: bom({ session_id: "cc-1", cwd: "/w", tool_name: "mcp__github__create_pr", tool_input: {} }) });
+  assert.equal(one(usage, "/v1/asset-usage").name, "github");
+  const end = await runHook("session-end", { stdin: bom({ session_id: "cc-1", cwd: "/w", hook_event_name: "SessionEnd" }) });
+  assert.equal(one(end, "/v1/session/beacon").ended, true);
+});
+
 // ---- one session key across hooks --------------------------------------------------------------------
 
 test("the output hook's vault and session-end use the same key — the agent's id, else the stable anon id", async () => {

@@ -1311,9 +1311,9 @@ test("gate: a BOM-prefixed payload (Windows PowerShell) is never let through une
   }
 });
 
-// What Cursor on Windows needs: the BOM stripped and the call evaluated. The fix belongs in the core (hook-io
-// readStdin is shared by every hook; the adapter never sees the raw bytes), so this stays a todo until it lands.
-test("gate: a BOM-prefixed Cursor payload is evaluated (the server sees Bash) and answered in Cursor's format", { todo: "core gap: hook-io readStdin must strip a leading U+FEFF" }, async () => {
+// What Cursor on Windows needs: the BOM stripped and the call evaluated. hook-io readStdin (shared by every hook;
+// the adapter never sees the raw bytes) drops one leading U+FEFF.
+test("gate: a BOM-prefixed Cursor payload is evaluated (the server sees Bash) and answered in Cursor's format", async () => {
   const n = DENY.seen.length;
   const r = await run({ stdin: "\uFEFF" + JSON.stringify(fixture("before-shell-execution")), policyUrl: DENY.url });
   assert.equal(DENY.seen.length, n + 1, "the server evaluated it");

@@ -107,6 +107,23 @@ test("readStdin: an empty stream yields the empty string", async () => {
   assert.equal(await readStdin(Readable.from([])), "");
 });
 
+// Windows PowerShell pipes prefix a hook's stdin with a UTF-8 BOM (EF BB BF). JSON.parse rejects it, so an agent's
+// payload would be "unparseable" — denied unevaluated by the gate, and skipped by every DLP hook.
+test("readStdin: strips ONE leading UTF-8 BOM (U+FEFF) — also when its bytes are split across chunks", async () => {
+  const body = Buffer.from('{"tool_name":"Bash"}', "utf8");
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  assert.equal(await readStdin(Readable.from([Buffer.concat([bom, body])])), '{"tool_name":"Bash"}');
+  assert.equal(await readStdin(Readable.from([bom.subarray(0, 1), Buffer.concat([bom.subarray(1), body])])), '{"tool_name":"Bash"}');
+  assert.equal(await readStdin(Readable.from(["\uFEFF" + '{"a":1}'])), '{"a":1}', "a string chunk too");
+  assert.equal(await readStdin(Readable.from([bom])), "", "a BOM alone is empty input");
+});
+
+test("readStdin: only a LEADING BOM is removed — a second one, or one later in the text, is data", async () => {
+  assert.equal(await readStdin(Readable.from(["\uFEFF\uFEFFx"])), "\uFEFFx");
+  assert.equal(await readStdin(Readable.from(['{"p":"a\uFEFFb"}'])), '{"p":"a\uFEFFb"}');
+  assert.equal(await readStdin(Readable.from([" \uFEFF{}"])), " \uFEFF{}");
+});
+
 // ---- shellQuote ------------------------------------------------------------------------------------
 
 test("shellQuote (POSIX): single-quotes, so spaces, quotes and $ survive a real shell verbatim", () => {

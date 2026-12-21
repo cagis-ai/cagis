@@ -1,6 +1,6 @@
 // hook-io.mjs — the I/O primitives every CAGIS hook shares, whatever agent invoked it.
 //
-//   readStdin(stream?)                       whole stdin as UTF-8 (multi-byte safe across chunks)
+//   readStdin(stream?)                       whole stdin as UTF-8 (multi-byte safe across chunks, leading BOM dropped)
 //   writeAndExit({stdout, stderr, exitCode}) write both streams, exit ONLY after both have flushed
 //   shellQuote(path, platform?)              quote a path for a hook command line (POSIX '…' / Windows "…")
 //   parseArgs(argv)                          → { agent, event, flags, positionals } for `hook <name> …` args
@@ -22,10 +22,14 @@ import { realpathSync, accessSync, statSync, constants as fsConstants } from "no
 
 const realIo = () => ({ stdout: process.stdout, stderr: process.stderr, exit: (c) => process.exit(c) });
 
+// One leading U+FEFF is dropped: Windows PowerShell pipes prefix a hook's stdin with a UTF-8 BOM, which JSON.parse
+// rejects — the gate would deny every call unevaluated and the DLP hooks would skip it. Every hook reads through
+// here, so they all accept a BOM-prefixed payload. Decoded after concatenation, so a BOM split across chunks counts.
 export async function readStdin(stream = process.stdin) {
   const chunks = [];
   for await (const c of stream) chunks.push(typeof c === "string" ? Buffer.from(c, "utf8") : c);
-  return Buffer.concat(chunks).toString("utf8");
+  const text = Buffer.concat(chunks).toString("utf8");
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 // Exit code as an integer; anything unusable is 0. A numeric string ("2") is honoured so a sloppy
