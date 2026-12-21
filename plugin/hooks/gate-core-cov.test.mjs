@@ -1,7 +1,8 @@
 // In-process tests of the approval gate's adapter plumbing, through main(args, { stdin, io, adapters }).
 // Covers the fail-closed paths no shipped adapter can reach: a render that throws or returns garbage, a
-// parse that throws, a registry lookup that throws — each must still end in ONE enforced deny — and a
-// sniff-resolved adapter driving the output format.
+// parse that throws, a registry lookup that throws — each must still end in ONE enforced deny — a
+// sniff-resolved adapter driving the output format, and the planned-agent paths (the real registry ships no
+// planned adapter today, so a synthetic plannedAdapter is injected).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
@@ -17,7 +18,9 @@ process.env.CAGIS_EVAL_TIMEOUT_MS = "800";
 for (const k of ["CAGIS_SOURCE", "CAGIS_DENY_ONLY", "CAGIS_FAIL_MODE", "CAGIS_TOKEN", "CAGIS_POLICY_FILE"]) delete process.env[k];
 const { main } = await import("./claude-approval-hook-v2.mjs");
 const { ADAPTERS } = await import("./agent-registry.mjs");
-const { claudeStyleApproval } = await import("./adapter-kit.mjs");
+const { claudeStyleApproval, plannedAdapter } = await import("./adapter-kit.mjs");
+const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 // Run the gate in-process; capture what it would print and the exit code it would use.
 async function gate({ args = [], payload = { session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } }, adapters, raw } = {}) {
@@ -91,4 +94,39 @@ test("a SNIFFED adapter drives the output: its caps (deny-only) apply to a paylo
   assert.match(d.permissionDecisionReason, /cannot prompt for approval/);
   const plain = await gate({ adapters });
   assert.equal(JSON.parse(plain.stdout).hookSpecificOutput.permissionDecision, "ask", "a Claude payload is not sniffed");
+});
+
+// Replace fetch for one block: record every policy POST body and answer `decision`.
+async function withPolicyStub(decision, fn) {
+  const saved = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, opts) => { bodies.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => ({ decision, reason: `server: ${decision}` }) }; };
+  try { return await fn(bodies); } finally { globalThis.fetch = saved; }
+}
+
+test("an explicit PLANNED agent denies in the dual form, says it is not supported, and is never evaluated", async () => {
+  await withPolicyStub("allow", async (bodies) => {
+    const o = await gate({ args: ["--agent", "zz-planned"], adapters: WITH_PLANNED });
+    assert.ok(isDualDeny(o), JSON.stringify(o));
+    assert.match(o.stderr, /the 'zz-planned' agent is not supported by this CAGIS version yet \(adapter planned\) — blocked \(fail closed\)/);
+    const garbage = await gate({ args: ["--agent", "zz-planned"], adapters: WITH_PLANNED, raw: "{not json" });
+    assert.ok(isDualDeny(garbage), "unparseable stdin too");
+    assert.deepEqual(bodies, [], "a server allow can never reach a planned agent");
+  });
+});
+
+test("a PLANNED CAGIS_SOURCE falls through to Claude Code's format; the raw value stays the audit source", async () => {
+  process.env.CAGIS_SOURCE = "zz-planned";
+  try {
+    await withPolicyStub("ask", async (bodies) => {
+      const o = await gate({ adapters: WITH_PLANNED });
+      assert.equal(o.exit, 0);
+      assert.equal(o.stderr, "");
+      assert.deepEqual(JSON.parse(o.stdout).hookSpecificOutput, { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "server: ask" });
+      assert.equal(bodies.length, 1);
+      assert.equal(bodies[0].source, "zz-planned");
+    });
+  } finally {
+    delete process.env.CAGIS_SOURCE;
+  }
 });

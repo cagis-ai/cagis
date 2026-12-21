@@ -1,7 +1,10 @@
 // The approval gate end-to-end through cagis-bin (`hook approval [--agent <id>]`), per agent, with a
 // throwaway HOME and loopback policy servers. Pins: Claude Code output unchanged byte-for-byte; Codex
-// deny-only (ask → deny, rendered as exit 2 + stderr; allow = empty stdout); an unknown/planned explicit agent DENIES in the dual form (JSON + exit 2) without a
-// policy call; garbage stdin; the source sent to the server; and the fail-closed paths of the gate.
+// deny-only (ask → deny, rendered as exit 2 + stderr; allow = empty stdout); a beta adapter (Cursor) chosen by
+// --agent or CAGIS_SOURCE answers in its own format; an unknown explicit agent DENIES in the dual form (JSON +
+// exit 2) without a policy call (a planned one too — pinned in-process in gate-core-cov.test.mjs, since the
+// real registry ships no planned adapter); garbage stdin; the source sent to the server; and the fail-closed
+// paths of the gate.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -261,14 +264,30 @@ test("--agent bogus → DENY in the dual form (JSON deny + reason on stderr + ex
   assert.equal(logged.source, "bogus");
 });
 
-test("--agent with no value, and a planned agent (cursor), also deny in the dual form", async () => {
-  for (const args of [["--agent"], ["--agent", "cursor"]]) {
-    const r = await runGate({ args, policyUrl: ALLOW.url });
-    assert.equal(r.code, 2, JSON.stringify(args));
-    assert.equal(decisionOf(r).permissionDecision, "deny");
-    assert.match(r.stderr, /\S/);
-  }
-  assert.match((await runGate({ args: ["--agent", "cursor"] })).stderr, /not supported/);
+test("--agent with no value also denies in the dual form", async () => {
+  const before = ALLOW.seen.length;
+  const r = await runGate({ args: ["--agent"], policyUrl: ALLOW.url });
+  assert.equal(r.code, 2);
+  assert.equal(decisionOf(r).permissionDecision, "deny");
+  assert.match(r.stderr, /\S/);
+  assert.equal(ALLOW.seen.length, before);
+});
+
+// Was: `--agent cursor` stood for a PLANNED agent (dual-form deny, "not supported"). Cursor is a beta adapter
+// now: the call is evaluated and answered in Cursor's own protocol. The planned deny is pinned in-process.
+const cursorFixture = (name) => JSON.parse(readFileSync(join(HERE, "fixtures", "agents", "cursor", `${name}.json`), "utf8"));
+const cursorDeny = (reason) => ({ code: 2, stdout: JSON.stringify({ permission: "deny", user_message: reason, agent_message: reason }), stderr: reason + "\n" });
+
+test("--agent cursor (a beta adapter): evaluated, answered in Cursor's format — ask enforced as deny (exit 2), allow is {permission:allow}", async () => {
+  const stdin = JSON.stringify(cursorFixture("before-shell-execution"));
+  const before = ASK.seen.length;
+  const ask = await runGate({ args: ["--agent", "cursor"], stdin, policyUrl: ASK.url });
+  assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, cursorDeny("server: ask" + SUFFIX));
+  assert.equal(ASK.seen.length, before + 1, "evaluated by the server");
+  assert.equal(ASK.seen[before].source, "cursor");
+  assert.equal(ASK.seen[before].toolName, "Bash", "Cursor's shell event is the canonical Bash");
+  const allow = await runGate({ args: ["--agent", "cursor"], stdin, policyUrl: ALLOW.url });
+  assert.deepEqual({ code: allow.code, stdout: allow.stdout, stderr: allow.stderr }, { code: 0, stdout: '{"permission":"allow"}', stderr: "" });
 });
 
 test("an unrecognised CAGIS_SOURCE keeps today's Claude Code behaviour (no deny-only, no dual form)", async () => {
@@ -278,9 +297,10 @@ test("an unrecognised CAGIS_SOURCE keeps today's Claude Code behaviour (no deny-
 });
 
 // main sent CAGIS_SOURCE verbatim as the audit `source`; the server normalises an unknown value to "other".
-// Rendering falls back to Claude Code, but the label must not be rewritten to "claude-code".
-test("an unrecognised or planned CAGIS_SOURCE is still the audit label (server POST and local log)", async () => {
-  for (const [env, label] of [[{ CAGIS_SOURCE: "cursor" }, "cursor"], [{ CAGIS_SOURCE: "foo", CAGIS_DENY_ONLY: "1" }, "foo"]]) {
+// Rendering falls back to Claude Code, but the label must not be rewritten to "claude-code". (A planned value
+// behaves the same — pinned in-process in gate-core-cov.test.mjs.)
+test("an unrecognised CAGIS_SOURCE is still the audit label (server POST and local log)", async () => {
+  for (const [env, label] of [[{ CAGIS_SOURCE: "my-harness" }, "my-harness"], [{ CAGIS_SOURCE: "foo", CAGIS_DENY_ONLY: "1" }, "foo"]]) {
     const before = ALLOW.seen.length;
     const r = await runGate({ env, policyUrl: ALLOW.url });
     assert.equal(ALLOW.seen[before].source, label);
@@ -288,10 +308,28 @@ test("an unrecognised or planned CAGIS_SOURCE is still the audit label (server P
   }
 });
 
-test("the README's DIY wiring `CAGIS_SOURCE=cursor CAGIS_DENY_ONLY=1` keeps working (deny-only Claude format, exit 0)", async () => {
-  const env = { CAGIS_SOURCE: "cursor", CAGIS_DENY_ONLY: "1" };
+// Decision: a CAGIS_SOURCE naming a SUPPORTED adapter (stable or beta) selects that adapter, so the gate answers
+// in the agent's native format with its deny semantics. Was: "the README's DIY wiring `CAGIS_SOURCE=cursor
+// CAGIS_DENY_ONLY=1` keeps working (deny-only Claude format, exit 0)" — from when Cursor had no adapter.
+// Supported agents are wired with `cagis install --agent <id>`; the payload here is Claude-shaped on purpose,
+// so it is CAGIS_SOURCE (not a payload sniff) that picks Cursor.
+test("CAGIS_SOURCE=cursor selects the Cursor adapter: Cursor's JSON, ask → deny at exit 2, attributed to cursor", async () => {
+  for (const env of [{ CAGIS_SOURCE: "cursor" }, { CAGIS_SOURCE: "cursor", CAGIS_DENY_ONLY: "1" }]) {
+    const before = ASK.seen.length;
+    const ask = await runGate({ env, policyUrl: ASK.url });
+    assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, cursorDeny("server: ask" + SUFFIX), JSON.stringify(env));
+    assert.equal(ASK.seen[before].source, "cursor");
+    assert.equal(logLines(ask.home).find((l) => l.event === "gate.decision").source, "cursor");
+    const allow = await runGate({ env, policyUrl: ALLOW.url });
+    assert.deepEqual({ code: allow.code, stdout: allow.stdout }, { code: 0, stdout: '{"permission":"allow"}' });
+  }
+});
+
+// The DIY wiring is now only for a harness CAGIS has NO adapter for: deny-only, Claude Code's format, exit 0.
+test("the DIY wiring for a harness without an adapter, `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`, is deny-only Claude format (exit 0)", async () => {
+  const env = { CAGIS_SOURCE: "my-harness", CAGIS_DENY_ONLY: "1" };
   const ask = await runGate({ env, policyUrl: ASK.url });
-  assert.deepEqual({ code: ask.code, stdout: ask.stdout }, { code: 0, stdout: json("deny", "server: ask" + SUFFIX) });
+  assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, { code: 0, stdout: json("deny", "server: ask" + SUFFIX), stderr: "" });
   assert.equal((await runGate({ env, policyUrl: ALLOW.url })).stdout, json("allow", "server: allow"));
 });
 

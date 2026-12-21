@@ -409,7 +409,8 @@ scripted path is in [`platform/DEPLOY.md`](platform/DEPLOY.md) → *Quick start*
 | `CAGIS_API_BASE` | Platform API base URL (or config `apiBase`). |
 | `CAGIS_POLICY_URL` | Policy-evaluate endpoint (defaults to `<apiBase>/v1/policy/evaluate`). |
 | `CAGIS_FAIL_MODE` | Decision when policy is unresolvable — `deny` (default, fail-closed) / `ask` / `allow`. |
-| `CAGIS_SOURCE` | Legacy agent label, read by the **approval gate only** (new wiring passes `--agent <id>`). `codex` selects the Codex adapter (deny-only); any other value keeps Claude Code's format but is still sent as the audit `source` (the server maps unknown labels to `other`). Ignored by the prompt/output/usage/session hooks. |
+| `CAGIS_SOURCE` | Legacy agent label, read by the **approval gate only**. Wire a supported agent with `cagis install --agent <id>` (its hooks then pass `--agent <id>`; see `cagis agents`). A value that names a supported adapter (stable or beta, e.g. `codex`, `cursor`) selects that adapter, so the gate answers in that agent's own format with its deny semantics. Any other value keeps Claude Code's format but is still sent as the audit `source` (the server maps unknown labels to `other`): for a harness CAGIS has **no adapter** for, wire the gate as `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1 cagis hook approval`. Ignored by the prompt/output/usage/session hooks. |
+| `CAGIS_DENY_ONLY` | `1` makes the approval gate deny-only: an `ask` is enforced as a deny (for a harness that cannot prompt for approval). |
 | `CAGIS_DLP_TOKENIZE` | `0` disables secret tokenization (default on). |
 
 **Offline / on-device policy** — optional `policy.json` (auto-allow/deny lists) and a `threatPolicy`
