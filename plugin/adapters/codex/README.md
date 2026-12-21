@@ -36,10 +36,11 @@ Requires Codex **0.124 or newer**, where hooks are on by default (`[features] ho
 legacy name).
 
 ```bash
-cagis install --codex
+cagis install --agent codex     # --codex is the same thing
 ```
 
-`curl …/install.sh | sh` also passes `--codex` unless you add `--no-codex`.
+`curl …/install.sh | sh` also passes `--codex` unless you add `--no-codex`. Codex is stable; the other
+agents CAGIS supports are listed in the [support matrix](../../../README.md#supported-agents).
 
 What the installer does:
 
@@ -91,17 +92,66 @@ fix or unwire a broken installation rather than ignore it.
 Codex 0.172 and older do not know the field and ignore it. On those versions a crashed gate lets the call
 run.
 
-## Limits
+## Notes
 
-- **Not gated:**
-  - `write_stdin` to a running exec session, which also means no PostToolUse scan of a session that is still running;
-  - `view_image`;
-  - hosted web search;
-  - other non-shell built-ins.
-- **A multi-file `apply_patch` is one `MultiEdit`.** Its `file_path` holds every path on its own line, so an anchored (`^…$`) path rule matches only the first or last line. Write path rules unanchored, or match on a path fragment.
-- **Ask becomes deny, and there is no `updatedInput`** (see above).
+- **A multi-file `apply_patch` is one `MultiEdit`.** Its `file_path` holds every path on its own line. CAGIS's local path rules, the threat scan and chain tags are applied to each path, and the strictest result wins. A server-side path rule sees the whole multi-line value, so an anchored (`^…$`) server rule matches only the first or last line: write server path rules unanchored, or match on a path fragment.
 - **SessionStart is not wired for Codex.** The capability and DLP-policy caches refresh when Claude Code starts a session, or on `cagis sync --agent codex` (the agent-neutral sync: it never touches `~/.claude`).
-- **DLP events and injection findings from the prompt and output hooks are attributed only once the server change lands.** Every CAGIS POST from a Codex hook names the agent: the session and tool-failure beacons carry `source: "codex"`, and DLP events and injection findings carry a new `agent: "codex"` field (their `source` / `surface` still names the surface, e.g. `prompt`, `output:Bash`). The server stores that `agent` field after its agent-attribution change.
-- **SessionEnd is not wired for Codex** (Codex 0.145+ has the event). So the local token vault and chain trail of a Codex session are not wiped when it ends. `cagis hook session-end --agent codex` clears them if you wire it yourself.
+- **SessionEnd is not wired for Codex** (Codex 0.145+ has the event). `cagis hook session-end --agent codex` clears a session's local token vault and chain trail if you wire it yourself.
+- **Every CAGIS POST from a Codex hook names the agent.** The session and tool-failure beacons carry `source: "codex"`. DLP events and injection findings carry `agent: "codex"`, and their `source` / `surface` still names the surface (e.g. `prompt`, `output:Bash`). The server stores that agent with each event.
 - **To remove CAGIS from Codex, run `cagis unwire codex`.** It deletes only the CAGIS entries from `hooks.json` (your own hooks stay) and stops updates from re-wiring Codex.
 - **Only the Codex CLI's hook payloads were checked.** Fixtures under `plugin/hooks/fixtures/agents/codex/` are synthetic, built from the source. Whether the IDE extension and desktop app send identical payloads is unverified.
+
+## Details
+
+Everything below is generated from `plugin/hooks/agent-codex.mjs` (its `status`, `docs` and wiring plan) by
+`node scripts/gen-agent-docs.mjs`. To change it, change the adapter and re-run the script.
+
+<!-- BEGIN GENERATED: agent-docs — do not edit by hand; run `node scripts/gen-agent-docs.mjs` -->
+| | |
+|---|---|
+| **Agent** | Codex (`codex`) |
+| **Status** | stable |
+| **Minimum version** | 0.124 |
+| **Install** | `cagis install --agent codex` |
+| **Adapter** | `plugin/hooks/agent-codex.mjs` |
+| **Hook files (default locations)** | `~/.codex/hooks.json` |
+
+### What CAGIS covers
+
+PreToolUse gate on shell commands (Bash / exec_command), apply_patch file edits and MCP tools (deny-only); prompt DLP (UserPromptSubmit); tool-output DLP on shell and MCP results (PostToolUse — the model receives the redacted text instead of the result).
+
+### Limits
+
+- ask is enforced as deny (Codex hooks cannot prompt for approval)
+- detokenized input is never re-injected (no updatedInput)
+- user hooks run only after a one-time trust review in Codex (/hooks), and again after CAGIS changes them; managed hooks (/etc/codex) need none
+- not gated: write_stdin to a running exec session, view_image, hosted web search, and other non-shell built-ins
+- a multi-file apply_patch is ONE MultiEdit (one audit row) whose file_path lists every path on its own line; local path rules, the threat scan and chain tags are applied to EACH path (the strictest result wins), and a patch CAGIS cannot fully read is denied
+- onFailure:block (a crashed or timed-out gate blocks the tool) needs Codex 0.173+; older Codex runs the tool
+- SessionStart is not wired: capability / DLP-policy caches refresh only when Claude Code starts a session or on `cagis sync`
+- SessionEnd is not wired: a Codex session's local token vault and chain trail are not wiped when it ends
+
+### Record real payloads
+
+Add to \~/.codex/hooks.json, then trust it in /hooks:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cagis hook capture --agent codex --event PreToolUse"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Use Codex as usual, then run `cagis captures` to list the redacted payloads saved in `~/.cagis/captures/`. Take the capture hook out again when you are done, and send the files to us: see [Record real payloads and send them to us](../../../README.md#record-real-payloads-and-send-them-to-us).
+<!-- END GENERATED: agent-docs -->
