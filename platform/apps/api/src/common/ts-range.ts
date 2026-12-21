@@ -8,7 +8,8 @@ const MAX_BOUND_LEN = 64;
 export type TsRange = { [Op.gte]?: Date; [Op.lte]?: Date };
 
 // The inclusive [from, to] timestamp window behind the dashboard's date filters, as a Sequelize operator
-// object for `where.ts`, or undefined when neither bound was given (so the caller applies no ts filter).
+// object for a timestamptz column (`where.ts`, or `where.date` on the connector day tables), or undefined
+// when neither bound was given (so the caller applies no date filter).
 //
 // Callers MUST branch on the return value, never on Object.keys() of a range: Op.gte / Op.lte are Symbol
 // keys, which Object.keys skips — the bug that silently dropped every from/to filter this replaces.
