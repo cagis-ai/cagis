@@ -370,7 +370,8 @@ const sniff = (payload) => isPlainObject(payload) && (sniffCamel(payload) || sni
 // ---- render ----------------------------------------------------------------------------------------
 
 const json = (o) => ({ stdout: JSON.stringify(o), stderr: "", exitCode: 0 });
-// The core's default ask wording names Claude Code; Copilot's users confirm in Copilot.
+// The core's default ask wording names the calling agent's label; a reason that still says "confirm in Claude Code"
+// (an older CAGIS core, a server-written reason) is reworded too — Copilot's users confirm in Copilot.
 const forCopilot = (reason) => reason.replace(/confirm in Claude Code/g, "confirm in GitHub Copilot");
 
 function deny(reason) {

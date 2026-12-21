@@ -214,8 +214,9 @@ function newState() {
 }
 
 // The decision for one canonical tool call: { decision: allow|deny|ask, reason }. Returns early instead
-// of exiting; the caller degrades + renders it for the resolved agent.
-async function decide(ev, source, st) {
+// of exiting; the caller degrades + renders it for the resolved agent. `label` names the agent the user
+// confirms in (the adapter's label — "Claude Code" for Claude Code).
+async function decide(ev, source, st, label) {
   const toolName = ev.toolName;
   const toolInput = ev.toolInput;
   // Subject/risk are derived from the TOKENIZED input — a tokenized secret stays a token to the
@@ -336,7 +337,7 @@ async function decide(ev, source, st) {
   if (effect === "deny") return { decision: "deny", reason: reason || "Auto-denied by policy." };
   // ask = explicit user approval required → defer to the agent's native permission prompt (a
   // deny-only agent gets a block instead, via degradeApproval).
-  return { decision: "ask", reason: reason || "CAGIS: explicit approval required — confirm in Claude Code." };
+  return { decision: "ask", reason: reason || `CAGIS: explicit approval required — confirm in ${label}.` };
 }
 
 // No usable adapter: an unknown explicit --agent, or an agent whose adapter is still planned. We cannot
@@ -418,7 +419,8 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     else {
       const ev = agent.adapter.parse("approval", payload);
       st.ev = ev; // handed to render as its third argument
-      const { decision, reason } = await decide(ev, agent.source || agent.id, st); // source = the attribution label
+      const label = String(agent.adapter.label ?? "").trim() || agent.id; // who the user confirms in
+      const { decision, reason } = await decide(ev, agent.source || agent.id, st, label); // source = the attribution label
       out = finish(agent, st, decision, reason);
     }
   } catch (e) {

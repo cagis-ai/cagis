@@ -104,6 +104,27 @@ test("render receives the parsed NormalizedEvent as its third argument (the deny
   assert.equal(calls[0].ev, undefined, "no payload, no event");
 });
 
+// The offline / explicit-approval ask names the agent the user must confirm in: its adapter's label. Claude Code's
+// bytes are unchanged ("confirm in Claude Code"); a deny-only agent gets the same sentence, degraded to a deny.
+test("the default ask reason says to confirm in the calling agent (its label); Claude Code's wording is unchanged", async () => {
+  const claude = JSON.parse((await gate()).stdout).hookSpecificOutput;
+  assert.deepEqual(claude, { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "CAGIS: explicit approval required — confirm in Claude Code." });
+  const asker = fake({ id: "asker", label: "Asker IDE", caps: { approval: { ask: true, updatedInput: false }, prompt: null, output: null } });
+  const ask = JSON.parse((await gate({ args: ["--agent", "asker"], adapters: { asker } })).stdout).hookSpecificOutput;
+  assert.equal(ask.permissionDecision, "ask");
+  assert.equal(ask.permissionDecisionReason, "CAGIS: explicit approval required — confirm in Asker IDE.");
+  const denier = fake({ id: "denier", label: "Denier CLI" });
+  const deny = JSON.parse((await gate({ args: ["--agent", "denier"], adapters: { denier } })).stdout).hookSpecificOutput;
+  assert.equal(deny.permissionDecision, "deny");
+  assert.match(deny.permissionDecisionReason, /^CAGIS: explicit approval required — confirm in Denier CLI\. \(blocked/);
+  const unlabelled = fake({ id: "nolabel", label: "  ", caps: { approval: { ask: true, updatedInput: false }, prompt: null, output: null } });
+  const plain = JSON.parse((await gate({ args: ["--agent", "nolabel"], adapters: { nolabel: unlabelled } })).stdout).hookSpecificOutput;
+  assert.equal(plain.permissionDecisionReason, "CAGIS: explicit approval required — confirm in nolabel.", "no usable label → the agent id");
+  const missing = { ...unlabelled, id: "nolabel2", label: undefined };
+  const none = JSON.parse((await gate({ args: ["--agent", "nolabel2"], adapters: { nolabel2: missing } })).stdout).hookSpecificOutput;
+  assert.equal(none.permissionDecisionReason, "CAGIS: explicit approval required — confirm in nolabel2.");
+});
+
 test("Antigravity: a failed render still answers exit 0 + ONE JSON deny (a non-zero exit is a fail-open hook there)", async () => {
   const ag = ADAPTERS.antigravity;
   let n = 0;
