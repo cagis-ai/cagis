@@ -8,8 +8,11 @@ import {
   ClipboardCheck, ShieldCheck, Bot, GitPullRequest, Trophy, Scale,
 } from "lucide-react";
 import { JsonLd } from "@/components/marketing/json-ld";
+import { SupportedAgentsTable } from "@/components/marketing/supported-agents";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd } from "@/lib/structured-data";
+import { REPO } from "@/lib/site";
+import { BETA_AGENTS, BETA_MEANING, STABLE_AGENTS } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "AI agent security, DLP & governance features",
@@ -19,7 +22,8 @@ export const metadata: Metadata = pageMetadata({
   keywords: [
     "AI agent security features", "behavioral threat detection", "secret DLP tokenization",
     "AI approval policy", "open source AI governance platform", "AI cost management", "AI audit trail",
-    "Codex governance", "AI session quality", "AI coding ROI", "developer productivity analytics",
+    "Codex governance", "Cursor hooks security", "GitHub Copilot CLI governance", "Gemini CLI security",
+    "AI session quality", "AI coding ROI", "developer productivity analytics",
   ],
 });
 
@@ -28,14 +32,14 @@ const SECURITY = [
   { icon: GitBranch, title: "Multi-step chain detection", body: "Correlates the actions in a session to catch attacks that span calls: secret-read → egress, disable-defenses → egress, and credential-theft → lateral movement — patterns no single rule would flag." },
   { icon: Fingerprint, title: "Shell-AST de-obfuscation", body: "A POSIX shell tokenizer resolves quoting, ${IFS}, comments, and metacharacter tricks before evaluation, so an evasion can't smuggle a dangerous command past the rules." },
   { icon: Lock, title: "Fails closed, offline-first", body: "The gate runs on the endpoint and keeps enforcing a local policy with no network. An error inside the gate fails closed (deny). If the hook cannot run at all — removed, Node missing, timed out — the agent falls back to its own permission settings, and CAGIS flags sessions that report in without gate decisions." },
-  { icon: Eye, title: "PII & secret DLP", body: "A secret typed into a prompt is blocked before it is sent; PII in a prompt is flagged, and per-detector policy decides what blocks. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. Codex isn't covered. Each DLP event records the detector, the count and a short redacted snippet." },
+  { icon: Eye, title: "PII & secret DLP", body: "A secret typed into a prompt is blocked before it is sent; PII in a prompt is flagged, and per-detector policy decides what blocks. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. For Codex, a secret in shell or MCP output reaches the model as redacted text instead of the result; on the beta agents, prompt and output DLP differ by agent (see the table below). Each DLP event records the detector, the count and a short redacted snippet." },
   { icon: ShieldAlert, title: "Redacted, encrypted retention", body: "Before your server keeps a flagged prompt or response, secrets are swapped for vault tokens, PII is masked and the body is encrypted at rest — kept 30 days by default, for forensic review." },
   { icon: ShieldCheck, title: "Prompt-injection & jailbreak detection", body: "A rule catalog scans the user's prompt and — critically — tool output for injected instructions, including indirect injection hidden in fetched content. Prompts: reported, and blocking high-severity injection is opt-in. Tool output: reported, and the model is told to treat it as untrusted data." },
 ];
 
 const GOVERNANCE = [
-  { icon: ScrollText, title: "Native approval policy", body: "Set allow, deny, or ask per action. \"Ask\" defers to the agent's own permission prompt — no custom dialog to learn — so governance rides on the workflow developers already use." },
-  { icon: FileCheck2, title: "Every decision audited", body: "Each allow, ask, or deny is recorded locally and on the server, attributed to a user and session, with the rule that fired — a defensible record for security and compliance reviews." },
+  { icon: ScrollText, title: "Native approval policy", body: "Set allow, deny, or ask per action. \"Ask\" defers to the agent's own permission prompt — no custom dialog to learn — so governance rides on the workflow developers already use. Where CAGIS cannot rely on an agent's hooks to prompt (Codex, and most agents supported in beta), an ask is enforced as a deny." },
+  { icon: FileCheck2, title: "Every decision audited", body: "Each allow, ask, or deny is recorded locally and on the server, attributed to a user, a session and the coding agent that made the call, with the rule that fired — and the Audit page filters by agent. A defensible record for security and compliance reviews." },
   { icon: UsersRound, title: "Per-user identity", body: "Decisions and events carry user and session identity via SSO, so you can answer who ran what, where, and when — across the whole fleet, not just one laptop." },
   { icon: Server, title: "Central policy push", body: "Author policy once in the multi-tenant console and push it to every endpoint over MDM/SSO. Rollouts are consistent and instant; no per-machine drift." },
   { icon: ClipboardCheck, title: "Compliance-ready evidence", body: "Normalized events and a tamper-evident, hash-chained decision log map to the controls you report against, turning day-to-day enforcement into audit evidence you can hand an assessor." },
@@ -43,7 +47,7 @@ const GOVERNANCE = [
 ];
 
 const AGENTS = [
-  { icon: Terminal, title: "Claude Code & Codex", body: "A PreToolUse gate governs Claude Code natively — shell, file edits, web fetches, sub-agents and MCP calls — and Codex through an adapter that gates its shell commands (block-only). One policy and one audit trail, with a normalized event schema underneath." },
+  { icon: Terminal, title: `Claude Code, Codex & ${BETA_AGENTS.length} in beta`, body: `A pre-tool-use gate governs Claude Code natively — shell, file edits, web fetches, sub-agents and MCP calls — and Codex through its hooks: shell, apply_patch edits and MCP calls, deny-only. ${BETA_AGENTS.length} more agents are supported in beta through their own hooks. Each adapter maps the agent's tools to one canonical schema, so one policy and one audit trail span them — what each agent can enforce differs.` },
   { icon: Network, title: "Hosted surfaces via MCP gateway", body: "Route MCP tool calls from claude.ai and Cowork through the optional MCP gateway and they are checked against your policy: allowed calls proceed, denied ones are refused, and so is \"ask\", which has no approval prompt there. The surfaces' built-in tools are not gated." },
   { icon: Boxes, title: "AI asset inventory", body: "See the agents, plugins, and MCP servers running on every endpoint — the shadow-AI surface most orgs can't currently enumerate — in one fleet-wide inventory." },
   { icon: Download, title: "One-command deploy", body: "The endpoint gate is zero-dependency — Node.js built-ins only, nothing to npm install. Install it with a single command — curl … | sh — and it's governing from first run." },
@@ -148,16 +152,39 @@ export default function Features() {
       <Section id="agents">
         <div className="mx-auto max-w-2xl text-center">
           <Eyebrow className="justify-center">Agent management</Eyebrow>
-          <Heading className="mt-4">Every agent, every surface, one policy</Heading>
+          <Heading className="mt-4">Your coding agents and hosted surfaces, one policy</Heading>
           <Lead className="mt-3">
             From the terminal to hosted surfaces, CAGIS reaches the agents your teams actually use — with a
-            single install, a live inventory, and the same governance everywhere.
+            single install, a live inventory, and one policy and audit trail across them. What each agent can
+            enforce depends on its hooks, and the table below says exactly what.
           </Lead>
         </div>
         <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           {AGENTS.map((c) => <FeatureCard key={c.title} icon={c.icon} title={c.title}>{c.body}</FeatureCard>)}
         </div>
-        <div className="mt-8 rounded-2xl border border-border bg-card p-6 shadow-card sm:p-8">
+
+        {/* The one place every supported agent is listed with what differs — rendered from lib/supported-agents.ts. */}
+        <div id="supported-agents" className="mt-12 scroll-mt-20">
+          <div className="mx-auto max-w-3xl text-center">
+            <Heading as="h3" className="text-2xl sm:text-3xl">Supported agents</Heading>
+            <Lead className="mt-3 text-base">
+              {STABLE_AGENTS.map((a) => a.name).join(" and ")} are stable. {BETA_AGENTS.length} more agents are in beta: {BETA_MEANING}, so expect
+              gaps — and please{" "}
+              <a href={REPO.issues} target="_blank" rel="noreferrer" className="font-semibold text-primary hover:underline">report what you find</a>.
+              Approval prompts, prompt DLP and tool-output DLP differ by agent.
+            </Lead>
+          </div>
+          <div className="mt-8"><SupportedAgentsTable /></div>
+          <p className="mx-auto mt-5 max-w-3xl text-center text-sm leading-relaxed text-muted-foreground">
+            Wire one with <code className="rounded bg-secondary px-1 py-0.5 font-mono text-xs text-foreground/80">cagis install --agent &lt;id&gt;</code> (repeatable),
+            or every supported agent installed on the machine with{" "}
+            <code className="rounded bg-secondary px-1 py-0.5 font-mono text-xs text-foreground/80">cagis install --all-agents</code>.
+            The endpoint installer wires Claude Code, and Codex if it is installed. Deny-only means an ask is
+            enforced as a deny, because CAGIS cannot rely on the agent&apos;s hooks to show an approval prompt.
+          </p>
+        </div>
+
+        <div className="mt-12 rounded-2xl border border-border bg-card p-6 shadow-card sm:p-8">
           <div className="grid items-center gap-6 lg:grid-cols-[1.2fr_1fr]">
             <div>
               <Heading as="h3" className="text-2xl sm:text-3xl">Deployed in one command</Heading>
@@ -169,6 +196,7 @@ export default function Features() {
                 <Pill tone="primary"><Terminal className="h-3.5 w-3.5" /> Claude Code</Pill>
                 <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Codex</Pill>
                 <Pill tone="primary"><Network className="h-3.5 w-3.5" /> Hosted surfaces</Pill>
+                <Pill><Bot className="h-3.5 w-3.5" /> + {BETA_AGENTS.length} agents in beta</Pill>
               </div>
             </div>
             <div className="rounded-xl border border-border bg-sidebar p-5 font-mono text-sm text-white/90 shadow-card">

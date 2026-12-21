@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { MARKETING_ROUTES } from "../lib/site";
+import { BETA_AGENTS } from "../lib/supported-agents";
 
 // e2e — the search-engine surface of the public site: what a crawler reads to index, rank, and render a
 // result for cagis.ai. Two audiences are covered on purpose:
@@ -290,10 +291,30 @@ test.describe("crawl directives", () => {
     // banned here. What is required instead is the claim WITH its limits, and none of the old "not removed".
     expect(txt).toMatch(/CGS_[^.\n]*Claude Code 2\.1\.121 or later[^.\n]*MCP tools/);
     expect(txt).toMatch(/older clients[^.\n]*reaches the model unchanged/i);
-    expect(txt).toMatch(/Codex isn't covered/);
     expect(txt).not.toMatch(/not removed|not rewritten|never (reach|reaches|enter|enters) the model/i);
     expect(txt).toMatch(/Forensics/);
-    expect(txt).toMatch(/Codex[^.\n]*shell commands only/i);
     expect(txt).toMatch(/prompt-injection/i);
+    // Codex: its adapter gates shell, apply_patch and MCP, deny-only, and wires prompt and tool-output DLP
+    // (plugin/hooks/agent-codex.mjs) — so the old "shell commands only" / "only its approval hook" are gone.
+    expect(txt).toMatch(/Codex[^.\n]*deny-only/i);
+    expect(txt).toMatch(/For Codex, a secret in shell or MCP output[^.\n]*redacted text/);
+    expect(txt).not.toMatch(/shell commands only|wires only its approval hook/i);
+  });
+
+  test("llms.txt names the beta agents only as beta, and says capabilities differ by agent", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    const betaNames = ["Cursor", "Copilot", "Gemini CLI", "Antigravity", "Devin", "Windsurf", "Droid", "Junie", "Auggie", "Kiro", "Cline"];
+    const lines = txt.split("\n").filter((l) => betaNames.some((n) => new RegExp(`\\b${n}\\b`).test(l)));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l, l).toMatch(/\bbeta\b/i);
+    // llms.txt is a static file: these tie it to lib/supported-agents.ts, so a new beta agent can't be
+    // left out of it, or counted wrong.
+    for (const a of BETA_AGENTS) expect(txt).toContain(a.name);
+    expect(txt).toContain(`${BETA_AGENTS.length} more agents in beta`);
+    expect(txt).toMatch(/not yet tested against the live agent/i);
+    expect(txt).toMatch(/differs by agent/i);
+    expect(txt).toContain("cagis install --agent <id>");
+    expect(txt).toMatch(/Agent column/);
+    expect(txt).not.toMatch(/(spend|cost|budgets?) (per|by) agent|per-agent/i);
   });
 });

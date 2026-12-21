@@ -4,14 +4,19 @@ import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } fro
 import { DemoVideo } from "@/components/marketing/demo-video";
 import { CommandBlock } from "@/components/marketing/command-block";
 import { JsonLd } from "@/components/marketing/json-ld";
+import { AgentLists } from "@/components/marketing/supported-agents";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
-  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server, UsersRound,
+  Terminal, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server, UsersRound,
 } from "lucide-react";
 import { Github } from "@/components/brand/github-icon";
 import { pageMetadata } from "@/lib/seo";
 import { demoVideoLd } from "@/lib/structured-data";
 import { REPO, REPO_URL, SITE_DESCRIPTION } from "@/lib/site";
+import { BETA_AGENTS } from "@/lib/supported-agents";
+
+// The beta agents the hero names (the rest are counted, and all of them are listed in the Reach section).
+const HERO_BETA = BETA_AGENTS.slice(0, 3);
 
 export const metadata: Metadata = pageMetadata({
   title: "Open-source AI coding agent security & governance",
@@ -30,7 +35,7 @@ const SELF_HOST_CMD = `git clone ${REPO_URL} && cd cagis && ./setup.sh && ./star
 
 const PILLARS = [
   { k: "C", word: "Cost", desc: "Token & spend metering, budgets via the optional LLM gateway, and optimization." },
-  { k: "A", word: "Agent", desc: "Govern Claude Code, Codex, and hosted AI surfaces." },
+  { k: "A", word: "Agent", desc: `Govern Claude Code, Codex, ${BETA_AGENTS.length} more agents in beta, and hosted AI surfaces.` },
   { k: "G", word: "Governance", desc: "Native approval policy — allow, ask, or deny — fully audited." },
   { k: "I", word: "Intelligence", desc: "Threat detection, DLP, and inventory without the friction." },
   { k: "S", word: "Security", desc: "60-rule catalog, chains, shell-AST, secret tokenization." },
@@ -61,7 +66,8 @@ export default function Home() {
             Govern <span className="text-brand-gradient">every move</span> your AI coding agents make.
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex. Every
+            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex — and, in
+            beta, {HERO_BETA.map((a) => a.name).join(", ")} and {BETA_AGENTS.length - HERO_BETA.length} more. Every
             risky action is evaluated on the endpoint against your policy, secrets are tokenized before
             they leak, and every decision is audited — security, governance, and cost control you run on
             your own infrastructure, with every feature included.
@@ -186,10 +192,9 @@ export default function Home() {
               <Eyebrow>One control plane</Eyebrow>
               <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Everywhere your agents run</Heading>
               <Lead className="mt-3 text-base">From the terminal to hosted surfaces — governed by one policy, one audit trail, one console.</Lead>
+              <AgentLists className="mt-5" />
               <div className="mt-5 flex flex-wrap gap-3">
-                <Pill tone="primary"><Terminal className="h-3.5 w-3.5" /> Claude Code</Pill>
-                <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Codex</Pill>
-                <Pill tone="primary"><Network className="h-3.5 w-3.5" /> Hosted surfaces</Pill>
+                <Pill tone="primary"><Network className="h-3.5 w-3.5" /> Hosted surfaces via the MCP gateway</Pill>
                 <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dependency gate</Pill>
               </div>
             </div>
@@ -197,7 +202,7 @@ export default function Home() {
               <CommandBlock
                 lines={[
                   "# one command, served by your own CAGIS server — installs the gate,",
-                  "# wires Claude Code + Codex, asks for your server URL + agent token, verifies.",
+                  "# wires Claude Code (+ Codex if installed), asks for your server URL + agent token, verifies.",
                   "curl -fsSL https://<your-cagis-host>/install.sh | sh",
                 ]}
                 copyText={"curl -fsSL https://<your-cagis-host>/install.sh | sh"}
@@ -207,7 +212,8 @@ export default function Home() {
                 server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://your-cagis-host/api</code>) and your agent token
                 (Dashboard → <b className="text-foreground">My Agent</b>). To skip the prompts (paste / MDM), pass them:{" "}
                 <code className="rounded bg-secondary px-1 py-0.5 font-mono">…/install.sh | sh -s -- --url https://…/api --token cagis_…</code>.
-                Then restart Claude Code — risky actions are now governed.
+                Add <code className="rounded bg-secondary px-1 py-0.5 font-mono">--all-agents</code> to also wire every other supported agent
+                installed on the machine, beta ones included. Then restart the agents you wired — risky actions are now governed.
               </p>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                 Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add cagis-ai/cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.

@@ -8,6 +8,7 @@ import {
 import { JsonLd } from "@/components/marketing/json-ld";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd } from "@/lib/structured-data";
+import { BETA_AGENTS } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "About — our mission to make AI adoption safe",
@@ -22,7 +23,7 @@ export const metadata: Metadata = pageMetadata({
 
 const PILLARS = [
   { k: "C", word: "Cost", desc: "Token and spend metering, budgets, adoption analytics, and an ROI view — so AI value is measured, not assumed." },
-  { k: "A", word: "Agent", desc: "Claude Code and Codex on the endpoint, plus MCP tool calls from hosted surfaces through the optional gateway — under one policy." },
+  { k: "A", word: "Agent", desc: `Claude Code and Codex on the endpoint, ${BETA_AGENTS.length} more agents in beta with coverage that differs by agent, plus MCP tool calls from hosted surfaces through the optional gateway — under one policy.` },
   { k: "G", word: "Governance", desc: "A native allow / ask / deny policy, every decision audited and attributed to a user and session." },
   { k: "I", word: "Intelligence", desc: "Detection that understands intent — chains, obfuscation, and behavior — plus session-quality scoring, not just keywords." },
   { k: "S", word: "Security", desc: "A 60-rule behavioral catalog enforced on-device, even offline — and an error in the gate fails closed." },
@@ -199,7 +200,7 @@ export default function About() {
             <div className="grid items-center gap-8 lg:grid-cols-[1.2fr_1fr]">
               <div>
                 <Eyebrow>One control plane</Eyebrow>
-                <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Built to reach every agent you run</Heading>
+                <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Built to reach the agents you run</Heading>
                 <Lead className="mt-3 text-base">From the terminal to hosted surfaces — governed by one policy, one audit trail, one console, and deployed in a single command.</Lead>
                 <div className="mt-5 flex flex-wrap gap-3">
                   <Pill tone="primary"><Sparkles className="h-3.5 w-3.5" /> Intelligent detection</Pill>

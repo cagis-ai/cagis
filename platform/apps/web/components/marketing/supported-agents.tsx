@@ -1,0 +1,110 @@
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { BETA_AGENTS, BETA_MEANING, STABLE_AGENTS, SUPPORTED_AGENTS, type AgentStatus, type SupportedAgent } from "@/lib/supported-agents";
+
+// The supported coding agents, rendered from lib/supported-agents.ts (which mirrors the plugin's adapter
+// registry). Beta agents always carry their badge next to the name — the supported-agents spec checks that
+// on every public page. All text is plain JSX children (React escapes it).
+
+export function StatusBadge({ status }: { status: AgentStatus }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold",
+        status === "beta" ? "bg-warning/10 text-amber-700 ring-1 ring-inset ring-warning/25" : "bg-success/10 text-success ring-1 ring-inset ring-success/20",
+      )}
+    >
+      {status === "beta" ? "Beta" : "Stable"}
+    </span>
+  );
+}
+
+const OUTPUT_LABEL: Record<SupportedAgent["outputDlp"], string> = {
+  redacted: "Redacted",
+  "mcp-only": "MCP results only",
+  unconfirmed: "Sent, unconfirmed",
+  none: "None",
+};
+
+function Cell({ main, note, muted }: { main: string; note?: string; muted?: boolean }) {
+  return (
+    <td className="px-4 py-3 align-top">
+      <div className={cn("font-medium", muted ? "text-muted-foreground" : "text-foreground")}>{main}</div>
+      {note && <div className="mt-0.5 text-xs leading-snug text-muted-foreground">{note}</div>}
+    </td>
+  );
+}
+
+/** Every supported agent with its status and what CAGIS enforces on it — the one place the differences are spelled out. */
+export function SupportedAgentsTable() {
+  return (
+    <>
+      {/* Six columns don't fit a phone: the table scrolls inside its card (never the page), and says so. */}
+      <p className="mb-2 text-center text-xs text-muted-foreground lg:hidden">Scroll the table sideways to see every column.</p>
+      <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-card">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[60rem] text-left text-sm">
+            <caption className="sr-only">Supported coding agents: status and what CAGIS enforces on each</caption>
+            <thead className="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-4 py-3 font-semibold">Agent</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Status</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Approval</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Prompt DLP</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Tool-output DLP</th>
+                <th scope="col" className="px-4 py-3 font-semibold">What is gated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {SUPPORTED_AGENTS.map((a) => (
+                <tr key={a.id} className="border-t border-border">
+                  <th scope="row" className="px-4 py-3 align-top font-normal">
+                    <div className="font-semibold text-foreground">{a.name}</div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">{a.surface}</div>
+                    <code className="mt-1 inline-block whitespace-nowrap rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground/80">--agent {a.id}</code>
+                  </th>
+                  <td className="px-4 py-3 align-top"><StatusBadge status={a.status} /></td>
+                  {a.ask
+                    ? <Cell main="Allow, ask or deny" note={a.askNote} />
+                    : <Cell main="Deny-only" note={["ask is enforced as deny", a.askNote].filter(Boolean).join("; ")} />}
+                  {a.promptDlp ? <Cell main="Blocks" note={a.promptNote} /> : <Cell main="None" muted />}
+                  <Cell main={OUTPUT_LABEL[a.outputDlp]} note={a.outputNote} muted={a.outputDlp === "none"} />
+                  <td className="px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">{a.gated}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Compact lists for the home page: the stable agents, then the beta ones, each beta one badged. */
+export function AgentLists({ className }: { className?: string }) {
+  const item = "inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium shadow-card";
+  return (
+    <div className={className}>
+      <div className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Stable</div>
+      <ul aria-label="Stable agents" className="mt-2 flex flex-wrap gap-2">
+        {STABLE_AGENTS.map((a) => <li key={a.id} className={cn(item, "border-primary/25 bg-primary/10 text-primary")}>{a.name}</li>)}
+      </ul>
+      <div className="mt-4 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Beta</div>
+      <ul aria-label={`${BETA_AGENTS.length} agents in beta`} className="mt-2 flex flex-wrap gap-2">
+        {BETA_AGENTS.map((a) => (
+          <li key={a.id} className={item}>
+            {a.name} <span className="rounded-full bg-warning/10 px-1.5 text-[10px] font-semibold uppercase text-amber-700">beta</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+        The beta agents are {BETA_MEANING}. What CAGIS can enforce differs by agent: most are deny-only, and some
+        have no prompt or tool-output DLP.{" "}
+        <Link href="/features#supported-agents" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
+          See what each agent enforces <ArrowRight className="h-3.5 w-3.5" />
+        </Link>
+      </p>
+    </div>
+  );
+}

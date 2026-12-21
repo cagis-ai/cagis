@@ -9,9 +9,10 @@ export const SITE_NAME = "CAGIS.ai";
 export const PRODUCT_NAME = "CAGIS";
 export const TAGLINE = "Guardrails for AI agents.";
 // The one-sentence answer to "what is this?" — the default meta description and the home page's.
-// Keep it under ~155 characters so search results show it whole.
+// Keep it under ~155 characters so search results show it whole. It names the stable agents, and any beta
+// agent it names carries "in beta" in the same breath (lib/supported-agents.ts; e2e/seo-lib.spec.ts).
 export const SITE_DESCRIPTION =
-  "CAGIS is the open-source control plane for AI coding agents (Claude Code, Codex): on-device threat detection, secret DLP and audit. Free to self-host.";
+  "Open-source control plane for AI coding agents (Claude Code, Codex; Cursor, Copilot and more in beta): threat detection, DLP and audit. Free to self-host.";
 export const CONTACT_EMAIL = "admin@cagis.ai";
 
 export const REPO_URL = "https://github.com/cagis-ai/cagis";
@@ -38,14 +39,16 @@ export function absoluteUrl(path: string): string {
 // route when its copy changes — crawlers use <lastmod> to decide what to re-fetch, and learn to ignore a
 // site whose every page claims to have changed "just now".
 const CONTENT_UPDATED = "2026-12-15";
+// The supported-agents copy (stable + beta agents) changed these routes.
+const AGENTS_UPDATED = "2026-12-21";
 
 type ChangeFrequency = "weekly" | "monthly";
 export const MARKETING_ROUTES: readonly { path: string; label: string; priority: number; changeFrequency: ChangeFrequency; lastModified: string }[] = [
-  { path: "/", label: "Home", priority: 1.0, changeFrequency: "weekly", lastModified: CONTENT_UPDATED },
-  { path: "/features", label: "Features", priority: 0.9, changeFrequency: "monthly", lastModified: CONTENT_UPDATED },
-  { path: "/how-it-works", label: "How it works", priority: 0.9, changeFrequency: "monthly", lastModified: CONTENT_UPDATED },
-  { path: "/open-source", label: "Open source", priority: 0.9, changeFrequency: "monthly", lastModified: CONTENT_UPDATED },
-  { path: "/about", label: "About", priority: 0.7, changeFrequency: "monthly", lastModified: CONTENT_UPDATED },
+  { path: "/", label: "Home", priority: 1.0, changeFrequency: "weekly", lastModified: AGENTS_UPDATED },
+  { path: "/features", label: "Features", priority: 0.9, changeFrequency: "monthly", lastModified: AGENTS_UPDATED },
+  { path: "/how-it-works", label: "How it works", priority: 0.9, changeFrequency: "monthly", lastModified: AGENTS_UPDATED },
+  { path: "/open-source", label: "Open source", priority: 0.9, changeFrequency: "monthly", lastModified: AGENTS_UPDATED },
+  { path: "/about", label: "About", priority: 0.7, changeFrequency: "monthly", lastModified: AGENTS_UPDATED },
   { path: "/contact", label: "Contact", priority: 0.6, changeFrequency: "monthly", lastModified: CONTENT_UPDATED },
 ];
 

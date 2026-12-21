@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
-import { MARKETING_ROUTES, SITE_URL, absoluteUrl } from "../lib/site";
+import { MARKETING_ROUTES, SITE_DESCRIPTION, SITE_URL, absoluteUrl } from "../lib/site";
 import { pageMetadata, verificationMeta } from "../lib/seo";
 import { serializeJsonLd, breadcrumbLd, faqLd, siteGraphLd, demoVideoLd } from "../lib/structured-data";
+import { BETA_AGENTS } from "../lib/supported-agents";
 
 // Pure-function specs for the SEO helpers (no browser, no server). They run in the Playwright suite
 // because that is the web app's only test runner; nothing here touches a page.
@@ -61,8 +62,31 @@ test.describe("structured-data builders", () => {
     const outputDlp = app.featureList.filter((f: string) => /tool output[^|]*tokeniz/i.test(f));
     expect(outputDlp.length).toBe(1);
     expect(outputDlp[0]).toMatch(/Claude Code 2\.1\.121 or later[^|]*MCP tools/);
-    // Codex coverage is shell commands only; the markup must not imply parity with Claude Code.
-    expect(app.featureList.some((f: string) => /Codex \(shell commands\)/.test(f))).toBe(true);
+    // The markup must not imply parity between agents: Codex is deny-only (agent-codex.mjs caps.approval.ask
+    // false), and the beta agents are listed only as beta, with the note that their coverage differs.
+    expect(app.featureList.some((f: string) => /Codex[^|]*deny-only/.test(f))).toBe(true);
+    const betaEntry = app.featureList.filter((f: string) => /\bCursor\b/.test(f));
+    expect(betaEntry.length).toBe(1);
+    expect(betaEntry[0]).toMatch(/\bbeta\b/i);
+    expect(betaEntry[0]).toMatch(/not yet tested against the live agent/i);
+    expect(betaEntry[0]).toMatch(/differs by agent/i);
+    for (const a of BETA_AGENTS) expect(betaEntry[0]).toContain(a.name);
+    // Any other string in the graph that names a beta agent must say beta in the same breath.
+    const strings = JSON.stringify(siteGraphLd()).match(/"(?:[^"\\]|\\.)*"/g) ?? [];
+    for (const s of strings.filter((x) => /\b(Cursor|Copilot|Gemini CLI|Antigravity|Devin|Windsurf|Droid|Junie|Auggie|Kiro|Cline)\b/.test(x))) {
+      expect(s).toMatch(/\bbeta\b/i);
+    }
+    // Every decision records the agent that made it (approvals.service.ts logAuto → normalizeAgent).
+    expect(app.featureList.some((f: string) => /records which coding agent/i.test(f))).toBe(true);
+  });
+
+  test("the site description names the stable agents, stays short, and marks any beta agent it names", () => {
+    expect(SITE_DESCRIPTION.length).toBeLessThanOrEqual(160);
+    expect(SITE_DESCRIPTION.length).toBeGreaterThanOrEqual(110);
+    expect(SITE_DESCRIPTION).toContain("Claude Code");
+    expect(SITE_DESCRIPTION).toContain("Codex");
+    expect(SITE_DESCRIPTION).toMatch(/\bCursor\b/); // the beta agents are part of the pitch now…
+    expect(SITE_DESCRIPTION).toMatch(/\bbeta\b/i);  // …and never without their status
   });
 
   test("demoVideoLd carries an upload time with a UTC offset", () => {

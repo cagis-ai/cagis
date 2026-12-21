@@ -27,7 +27,7 @@ const STEPS = [
     n: "01",
     icon: Terminal,
     title: "An agent attempts an action",
-    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex tries to run a shell command. Before it executes, the attempt is intercepted at the PreToolUse boundary — the agent is paused, nothing has run yet.",
+    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex runs a shell command, applies a patch or calls an MCP tool, or an agent supported in beta makes a call its hooks expose. Before it executes, the attempt is intercepted at the agent's pre-tool-use hook (PreToolUse in Claude Code) — the agent is paused, nothing has run yet.",
   },
   {
     n: "02",
@@ -45,7 +45,7 @@ const STEPS = [
     n: "04",
     icon: ShieldCheck,
     title: "Allow, ask, or deny is enforced",
-    body: "Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog. An error inside the gate fails closed and denies.",
+    body: "Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog — where the agent's hooks can show one: Claude Code, and — in beta, not yet tested against the live agent — GitHub Copilot CLI and Google Antigravity. Deny-only agents, Codex among them, enforce an ask as a deny. An error inside the gate fails closed and denies.",
   },
   {
     n: "05",
@@ -57,7 +57,7 @@ const STEPS = [
 
 const VERDICTS = [
   { label: "allow", cls: "bg-success/10 text-success", desc: "Safe — runs immediately." },
-  { label: "ask", cls: "bg-warning/10 text-amber-700", desc: "Defers to the agent's own prompt." },
+  { label: "ask", cls: "bg-warning/10 text-amber-700", desc: "Defers to the agent's own prompt; a deny where it has none." },
   { label: "deny", cls: "bg-destructive/10 text-destructive", desc: "Blocked at the boundary." },
 ];
 
@@ -251,7 +251,9 @@ export default function HowItWorks() {
           <p className="mx-auto mt-8 max-w-2xl text-center text-sm text-muted-foreground">
             Ships as zero-dependency hooks with a one-command install
             <span className="mx-1 rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground/80">curl … | sh</span>
-            — and normalizes every event to one schema across Claude Code, Codex, and hosted surfaces.
+            — and normalizes every event to one schema across Claude Code, Codex, the agents supported in beta,
+            and hosted surfaces. Which agents are covered, and how far, is listed on the{" "}
+            <Link href="/features#supported-agents" className="font-semibold text-primary hover:underline">features page</Link>.
           </p>
         </Section>
       </section>

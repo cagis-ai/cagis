@@ -1,10 +1,14 @@
 import {
   CONTACT_EMAIL, DEMO_VIDEO, LICENSE_SPDX, PRODUCT_NAME, REPO, REPO_URL, SITE_NAME, SITE_URL, TAGLINE, absoluteUrl,
 } from "./site";
+import { BETA_AGENTS, BETA_MEANING } from "./supported-agents";
 
 // schema.org structured data (JSON-LD) for the public site. Builders are pure and return plain objects;
 // <JsonLd> renders them. Everything here must be TRUE of the product and visible on the page it sits on —
-// search engines treat markup that the page doesn't back up as spam.
+// search engines treat markup that the page doesn't back up as spam. A beta agent is never named here
+// without "beta" in the same string (e2e/seo-lib.spec.ts).
+
+const listOf = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
 /**
  * Serialize for an inline <script type="application/ld+json">. Inside a script element the HTML parser
@@ -21,7 +25,7 @@ const WEBSITE_ID = `${SITE_URL}/#website`;
 const SOFTWARE_ID = `${SITE_URL}/#software`;
 
 const SOFTWARE_DESCRIPTION =
-  "The open-source control plane for AI coding agents such as Claude Code and Codex: on-device behavioral threat detection, PII and secret detection (DLP), native allow / ask / deny approval policy, a tamper-evident audit trail, fleet inventory, and AI cost control. Self-hosted, AGPL-3.0.";
+  "The open-source control plane for AI coding agents such as Claude Code and Codex, with Cursor, GitHub Copilot, Gemini CLI and more in beta: on-device behavioral threat detection, PII and secret detection (DLP), native allow / ask / deny approval policy, a tamper-evident audit trail, fleet inventory, and AI cost control. Self-hosted, AGPL-3.0.";
 
 /** Site-wide graph: who publishes the site, the site itself, the software, and where its source lives. */
 export function siteGraphLd() {
@@ -79,7 +83,10 @@ export function siteGraphLd() {
           "Fleet inventory of AI agents, plugins, and MCP servers",
           "Token usage metering; spend and budgets through the optional LLM gateway",
           "Session-quality scoring and ROI view",
-          "Governs Claude Code, Codex (shell commands), and MCP tool calls from hosted surfaces via an MCP gateway",
+          "Governs Claude Code (allow, ask or deny) and Codex (shell commands, apply_patch edits and MCP tools; deny-only)",
+          `Beta support (${BETA_MEANING}) for ${listOf(BETA_AGENTS.map((a) => a.name))}; what CAGIS enforces differs by agent: most are deny-only, and some have no prompt or tool-output DLP`,
+          "Governs MCP tool calls from hosted surfaces via an optional MCP gateway",
+          "Every decision records which coding agent made the call",
         ],
         publisher: { "@id": ORG_ID },
       },
