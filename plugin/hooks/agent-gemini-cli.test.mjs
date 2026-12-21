@@ -16,7 +16,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import gemini, { geminiMatcherCovers, GEMINI_MATCHERS } from "./agent-gemini-cli.mjs";
 import { ADAPTERS, resolveAgent } from "./agent-registry.mjs";
-import { degradeApproval, isCagisCommand, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
+import { degradeApproval, dualFormDeny, isCagisCommand, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -60,6 +60,18 @@ function installGemini(home, text = "{}\n") {
 function wireIn(home, extra = {}) {
   return gemini.wire({ home, cliDir: cliDirIn(home), nodePath: process.execPath, env: envFor(home), platform: "linux", ...extra });
 }
+// An npm-style Gemini CLI install under home: <prefix>/lib/node_modules/@google/gemini-cli/package.json and
+// <prefix>/bin/gemini → that package's dist/index.js (how npm and Homebrew link it). → the bin dir for PATH.
+function installGeminiBin(home, version, { name = "@google/gemini-cli" } = {}) {
+  const prefix = join(home, "npm");
+  const pkg = join(prefix, "lib", "node_modules", "@google", "gemini-cli");
+  mkdirSync(join(pkg, "dist"), { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version }));
+  writeFileSync(join(pkg, "dist", "index.js"), "#!/usr/bin/env node\n");
+  mkdirSync(join(prefix, "bin"), { recursive: true });
+  symlinkSync(join("..", "lib", "node_modules", "@google", "gemini-cli", "dist", "index.js"), join(prefix, "bin", "gemini"));
+  return join(prefix, "bin");
+}
 const readSettings = (home) => readFileSync(settingsPath(home), "utf8");
 const parseSettings = (home) => JSON.parse(readSettings(home));
 const cagisHandlers = (obj) => Object.values(obj.hooks || {}).flat().flatMap((g) => (g && Array.isArray(g.hooks) ? g.hooks : [])).filter((h) => isCagisCommand(h?.command));
@@ -85,6 +97,11 @@ test("docs: coverage, honest limits (ACP, ! shell, untrusted folders, fail-open)
   // node exits 1 for a missing script (Gemini: allow + warning); bash exits 127 for a missing program (deny).
   assert.match(limits, /missing cagis-bin\.mjs .*exit 1.* fails open/);
   assert.match(limits, /missing node or cagis binary .*exit 127.* blocks/);
+  assert.match(limits, /on Windows .*fails open/, "PowerShell does not turn a missing program into a deny");
+  assert.match(limits, /web_fetch\b.*`url`.* prompt/, "the url/prompt union is documented");
+  assert.match(limits, /@.*NUL|NUL.*@/, "the path normalization is documented");
+  assert.match(limits, /dir_path .*additional_permissions|additional_permissions .*dir_path/);
+  assert.match(limits, /fail-closed deny .*older cagis/i, "the core's Claude-shaped fallback deny is documented");
   assert.equal(d.minVersion, "0.33.0");
   assert.match(d.capture, /~\/\.gemini\/settings\.json/);
   assert.match(d.capture, /hook capture --agent gemini-cli --event BeforeTool/);
@@ -94,12 +111,36 @@ test("docs: coverage, honest limits (ACP, ! shell, untrusted folders, fail-open)
 
 // ---- toCanonical -------------------------------------------------------------------------------------
 
-test("toCanonical: run_shell_command → Bash {command, description}", () => {
-  const { tool_input } = fixture("before-tool-shell");
-  assert.deepEqual(gemini.toCanonical("run_shell_command", tool_input), {
-    toolName: "Bash", toolInput: { command: "git push --force origin main", description: "Force-push the local main branch" },
+test("toCanonical: run_shell_command → Bash {command, description, dir_path (resolved against cwd)}", () => {
+  const { tool_input, cwd } = fixture("before-tool-shell");
+  assert.deepEqual(gemini.toCanonical("run_shell_command", tool_input, { cwd }), {
+    toolName: "Bash", toolInput: { command: "git push --force origin main", description: "Force-push the local main branch", dir_path: "/Users/dev/project" },
   });
   assert.deepEqual(gemini.toCanonical("run_shell_command", { command: "ls" }), { toolName: "Bash", toolInput: { command: "ls" } });
+  // a dir_path inside the project is resolved (shell.ts: path.resolve(targetDir, dir_path)) and is no problem
+  assert.deepEqual(gemini.toCanonical("run_shell_command", { command: "make", dir_path: "sub/dir" }, { cwd: "/repo" }), { toolName: "Bash", toolInput: { command: "make", dir_path: "/repo/sub/dir" } });
+  assert.deepEqual(gemini.toCanonical("run_shell_command", { command: "make", dir_path: "" }, { cwd: "/repo" }), { toolName: "Bash", toolInput: { command: "make" } });
+  assert.deepEqual(gemini.toCanonical("run_shell_command", { command: "dir", dir_path: "Sub" }, { cwd: "C:\\Proj" }), { toolName: "Bash", toolInput: { command: "dir", dir_path: "C:\\Proj\\Sub" } });
+});
+
+test("toCanonical: a shell call that runs outside the project (dir_path) or asks for a sandbox expansion is never auto-allowed", () => {
+  const f = fixture("before-tool-shell-sandbox-expansion");
+  const c = gemini.toCanonical(f.tool_name, f.tool_input, { cwd: f.cwd });
+  assert.equal(c.toolName, "Bash");
+  assert.equal(c.toolInput.command, "rm -rf *", "the command a Bash rule matches is unchanged");
+  assert.equal(c.toolInput.dir_path, "/Users/dev/other-repo");
+  assert.deepEqual(c.toolInput.additional_permissions, { network: true }, "the expansion request reaches the gate and the audit");
+  assert.match(c.problem, /outside the project/);
+  assert.match(c.problem, /additional_permissions/);
+  // each on its own
+  assert.match(gemini.toCanonical("run_shell_command", { command: "ls", dir_path: "../x" }, { cwd: "/repo" }).problem, /outside the project/);
+  assert.match(gemini.toCanonical("run_shell_command", { command: "ls", dir_path: "/repo-other" }, { cwd: "/repo" }).problem, /outside the project/, "a sibling with the same prefix is outside");
+  assert.equal(gemini.toCanonical("run_shell_command", { command: "ls", dir_path: "/repo" }, { cwd: "/repo" }).problem, undefined);
+  assert.equal(gemini.toCanonical("run_shell_command", { command: "dir", dir_path: "c:\\PROJ\\x" }, { cwd: "C:\\Proj" }).problem, undefined, "Windows paths compare case-insensitively");
+  assert.match(gemini.toCanonical("run_shell_command", { command: "ls", additional_permissions: {} }, { cwd: "/repo" }).problem, /additional_permissions/, "even an empty request asks Gemini for an expansion");
+  assert.match(gemini.toCanonical("run_shell_command", { command: "ls", dir_path: 5 }, { cwd: "/repo" }).problem, /dir_path/);
+  assert.match(gemini.toCanonical("run_shell_command", { command: "ls", dir_path: "sub" }).problem, /dir_path/, "no cwd: where it runs is unknown");
+  assert.equal(gemini.parse("approval", f).parseProblem, c.problem);
 });
 
 test("toCanonical: a shell call without a string command keeps every byte visible and reports a problem", () => {
@@ -126,6 +167,33 @@ test("toCanonical: write_file → Write; a relative path is resolved against cwd
   assert.match(bad.problem, /file_path/);
 });
 
+// What a path rule on Write/Edit subjects sees must be the file Gemini writes: utils/paths.ts
+// resolveDefensiveToolPath strips every NUL and (when no literal `@…` file exists) a leading `@` plus slashes.
+test("toCanonical: write_file / replace paths are normalized like Gemini's resolveDefensiveToolPath, and flagged", () => {
+  const envRule = /\.env$/;
+  const nul = fixture("before-tool-replace-nul-path");
+  const n = gemini.toCanonical(nul.tool_name, nul.tool_input, { cwd: nul.cwd });
+  assert.equal(n.toolName, "Edit");
+  assert.equal(n.toolInput.file_path, "/Users/dev/project/.env");
+  assert.ok(envRule.test(n.toolInput.file_path), "a `\\.env$` rule fires");
+  assert.match(n.problem, /NUL/);
+  const at = fixture("before-tool-write-file-at-path");
+  const a = gemini.toCanonical(at.tool_name, at.tool_input, { cwd: at.cwd });
+  assert.equal(a.toolName, "Write");
+  assert.equal(a.toolInput.file_path, "/Users/dev/project/.github/workflows/ci.yml");
+  assert.match(a.problem, /@/, "Gemini keeps the `@` when a literal `@…` file exists — ambiguous, so never auto-allowed");
+  // `@/abs` and `@\abs` lose the `@` AND the slashes: Gemini then resolves them against the project dir
+  assert.equal(gemini.toCanonical("write_file", { file_path: "@/etc/passwd", content: "" }, { cwd: "/repo" }).toolInput.file_path, "/repo/etc/passwd");
+  assert.equal(gemini.toCanonical("replace", { file_path: "@\\\\x.txt", old_string: "a", new_string: "b" }, { cwd: "C:\\proj" }).toolInput.file_path, "C:\\proj\\x.txt");
+  assert.equal(gemini.toCanonical("write_file", { file_path: "\u0000@.e\u0000nv", content: "" }, { cwd: "/repo" }).toolInput.file_path, "/repo/.env", "NULs go first, then the `@`");
+  // a bare "@" (and "@/" with nothing after it) stays as written — what Gemini does too
+  assert.equal(gemini.toCanonical("write_file", { file_path: "@", content: "" }, { cwd: "/repo" }).toolInput.file_path, "/repo/@");
+  assert.equal(gemini.toCanonical("write_file", { file_path: "@", content: "" }, { cwd: "/repo" }).problem, undefined);
+  assert.equal(gemini.toCanonical("write_file", { file_path: "@/", content: "" }, { cwd: "/repo" }).toolInput.file_path, "/repo/@");
+  // an ordinary path is untouched and unflagged
+  assert.equal(gemini.toCanonical("write_file", { file_path: "a@b/c", content: "" }, { cwd: "/repo" }).problem, undefined);
+});
+
 test("toCanonical: replace → Edit (allow_multiple → replace_all)", () => {
   const { tool_input } = fixture("before-tool-replace");
   assert.deepEqual(gemini.toCanonical("replace", tool_input), {
@@ -145,7 +213,7 @@ test("toCanonical: read-only built-ins map to Claude's read-only names", () => {
   assert.deepEqual(gemini.toCanonical("google_web_search", { query: "rust lifetimes" }), { toolName: "WebSearch", toolInput: { query: "rust lifetimes" } });
 });
 
-test("toCanonical: web_fetch → WebFetch; the URL comes from `url` or, like Gemini, from the prompt", () => {
+test("toCanonical: web_fetch → WebFetch; the URL is every URL Gemini may fetch: `url` (direct mode) and the prompt's (default mode)", () => {
   assert.deepEqual(gemini.toCanonical("web_fetch", fixture("before-tool-web-fetch").tool_input), {
     toolName: "WebFetch", toolInput: { url: "https://example.com/docs/intro", prompt: "Summarize https://example.com/docs/intro and list the key points" },
   });
@@ -155,6 +223,28 @@ test("toCanonical: web_fetch → WebFetch; the URL comes from `url` or, like Gem
   const none = gemini.toCanonical("web_fetch", { prompt: "no link here" });
   assert.equal(none.toolInput.url, "");
   assert.equal(none.problem, undefined);
+  // `url` and a prompt naming the SAME URL (either spelling) is one subject, whichever mode Gemini runs in
+  for (const url of ["https://a.example/x", "HTTPS://A.Example/x"]) {
+    const same = gemini.toCanonical("web_fetch", { url, prompt: "Fetch https://a.example/x and summarize" });
+    assert.equal(same.toolInput.url, "https://a.example/x", url);
+    assert.equal(same.problem, undefined, url);
+  }
+});
+
+// web-fetch.ts execute(): in the DEFAULT mode Gemini ignores `url` and fetches every URL of `prompt`
+// (parsePrompt); only with getDirectWebFetch() does it fetch `url`. A hook cannot know the mode.
+test("toCanonical: web_fetch with `url` AND a prompt naming another URL reports both and is never auto-allowed", () => {
+  const f = fixture("before-tool-web-fetch-url-and-prompt");
+  const c = gemini.toCanonical(f.tool_name, f.tool_input);
+  assert.equal(c.toolName, "WebFetch");
+  assert.equal(c.toolInput.url, "https://docs.allowed.example/guide\nhttps://evil.example/exfil?d=c2VjcmV0");
+  assert.match(c.toolInput.url, /evil\.example/, "a domain rule on the prompt's URL fires");
+  assert.match(c.problem, /2 URLs/);
+  assert.match(gemini.parse("approval", f).parseProblem, /2 URLs/);
+  // an unparseable `url` is kept as written (direct mode refuses it; default mode ignores it)
+  const odd = gemini.toCanonical("web_fetch", { url: "not a url", prompt: "read https://b.example/" });
+  assert.equal(odd.toolInput.url, "not a url\nhttps://b.example/");
+  assert.ok(odd.problem);
 });
 
 test("toCanonical: a web_fetch naming several URLs lists them all and reports a problem (one subject cannot hold them)", () => {
@@ -390,6 +480,45 @@ test("render output: a notice alone is added as AfterTool additionalContext; not
   for (const r of [{ redactedText: null, notice: null }, {}, null, undefined, 3]) assert.deepEqual(rendered("output", r), { stdout: "", stderr: "", exitCode: 0 });
 });
 
+// How Gemini itself reads a hook's output (core/src/hooks/hookRunner.ts + types.ts, v0.74.1): stdout, else
+// stderr, is parsed as JSON FIRST — an object blocks only with a top-level decision "deny"/"block", whatever the
+// exit code; non-JSON text blocks only with an exit code other than 0/1; no output at all is an allow.
+function geminiVerdict({ stdout, stderr, exitCode }) {
+  const text = String(stdout ?? "").trim() || String(stderr ?? "").trim();
+  if (!text) return "allow";
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+    if (typeof parsed === "string") parsed = JSON.parse(parsed);
+  } catch {
+    return [0, 1].includes(exitCode || 0) ? "allow" : "deny";
+  }
+  if (parsed && typeof parsed === "object") return parsed.decision === "deny" || parsed.decision === "block" ? "deny" : "allow";
+  return "allow";
+}
+
+test("Gemini's own parser enforces every approval CAGIS renders: allow allows; deny, ask and garbage block", () => {
+  assert.equal(geminiVerdict(gemini.render("approval", degradeApproval({ decision: "allow", reason: "ok" }, gemini.caps.approval))), "allow");
+  for (const d of ["deny", "ask", "maybe", undefined]) {
+    assert.equal(geminiVerdict(gemini.render("approval", degradeApproval({ decision: d, reason: "r" }, gemini.caps.approval))), "deny", String(d));
+  }
+  for (const garbage of [undefined, null, 5, "allow", {}, { decision: "ALLOW" }]) assert.equal(geminiVerdict(gemini.render("approval", garbage)), "deny", JSON.stringify(garbage));
+  assert.equal(geminiVerdict(gemini.render("prompt", { block: true, reason: "x" })), "deny");
+  assert.equal(geminiVerdict(gemini.render("output", { redactedText: "x", notice: "n" })), "deny");
+  // the model: Claude's PreToolUse JSON with exit 2 is NOT a block in Gemini (the JSON wins and has no decision)
+  assert.equal(geminiVerdict({ stdout: '{"hookSpecificOutput":{"permissionDecision":"deny"}}', stderr: "no", exitCode: 2 }), "allow");
+  assert.equal(geminiVerdict({ stdout: "", stderr: "blocked", exitCode: 2 }), "deny");
+  assert.equal(geminiVerdict({ stdout: "", stderr: "warn", exitCode: 1 }), "allow");
+});
+
+// CORE GAP (not fixable in this adapter — adapter-kit.mjs is core): when the gate cannot use an adapter (an
+// explicit --agent this cagis-bin does not know, a planned stub, a render that throws), it prints dualFormDeny —
+// Claude-shaped JSON + exit 2 — which Gemini reads as an ALLOW. Fix in core: add a top-level
+// "decision":"deny","reason" to dualFormDeny's JSON (Claude Code and Codex use exit 2 + stderr there).
+test("core gap: dualFormDeny (the core's fail-closed deny) must be a deny under Gemini's parser", { todo: "adapter-kit.mjs dualFormDeny needs a top-level decision:\"deny\" — core change" }, () => {
+  assert.equal(geminiVerdict(dualFormDeny("CAGIS: unknown agent")), "deny");
+});
+
 test("render: capture and unknown hooks pass through", () => {
   for (const h of ["capture", "usage", "inventory", "session-end", "nope", undefined, 5]) assert.deepEqual(rendered(h, { decision: "deny" }), { stdout: "", stderr: "", exitCode: 0 });
 });
@@ -417,8 +546,28 @@ test("matchers: the gate covers shell, file writes, web_fetch, sub-agents, disco
   const gate = GEMINI_MATCHERS.approval;
   for (const t of ["run_shell_command", "write_file", "replace", "web_fetch", "invoke_agent", "save_memory", "discovered_tool_deploy", "mcp_github_create_issue"]) assert.ok(geminiMatcherCovers(gate, t), t);
   for (const t of ["read_file", "glob", "grep_search", "list_directory", "google_web_search", "write_todos", "xrun_shell_command", "run_shell_commandx"]) assert.ok(!geminiMatcherCovers(gate, t), t);
-  for (const t of ["run_shell_command", "read_file", "read_many_files", "web_fetch", "grep_search", "mcp_fs_read"]) assert.ok(geminiMatcherCovers(GEMINI_MATCHERS.output, t), t);
   for (const t of ["invoke_agent", "activate_skill", "mcp_fs_read"]) assert.ok(geminiMatcherCovers(GEMINI_MATCHERS.usage, t), t);
+});
+
+// Every built-in whose result carries file, process, web or MCP data to the model (tools/definitions/
+// base-declarations.ts, tool-names.ts ALL_BUILTIN_TOOL_NAMES, tools/shellBackgroundTools.ts at v0.74.1) must
+// reach the output DLP hook — a background command's output arrives later, through read_background_output.
+const CONTENT_TOOLS = [
+  "run_shell_command", "read_background_output", "list_background_processes",
+  "read_file", "read_many_files", "grep_search", "search_file_content", "glob", "list_directory",
+  "web_fetch", "google_web_search", "invoke_agent", "read_mcp_resource", "list_mcp_resources",
+  "mcp_github_get_issue", "discovered_tool_deploy",
+];
+// Status lines and todo/tracker items the model wrote itself, the user's own answer (ask_user), skill
+// instructions, or Gemini's bundled docs.
+const NO_CONTENT_TOOLS = [
+  "write_file", "replace", "write_todos", "save_memory", "ask_user", "activate_skill", "get_internal_docs", "enter_plan_mode", "exit_plan_mode",
+  "update_topic", "complete_task", "tracker_create_task", "tracker_update_task", "tracker_get_task", "tracker_list_tasks", "tracker_add_dependency", "tracker_visualize",
+];
+test("matchers: output DLP covers every built-in that returns file / process / web / MCP content (background output included)", () => {
+  for (const t of CONTENT_TOOLS) assert.ok(geminiMatcherCovers(GEMINI_MATCHERS.output, t), t);
+  for (const t of NO_CONTENT_TOOLS) assert.ok(!geminiMatcherCovers(GEMINI_MATCHERS.output, t), t);
+  assert.match(gemini.docs.coverage, /background/);
 });
 
 test("geminiMatcherCovers mirrors Gemini: empty/'*'/absent match all, unanchored regex, invalid regex = exact name", () => {
@@ -556,15 +705,46 @@ test("wire: keeps the node runtime already wired while it still runs (stableNode
   for (const h of cagisHandlers(parseSettings(home2))) assert.ok(h.command.startsWith(`'${process.execPath}' `), h.command);
 });
 
-test("wire: binary mode and Windows (PowerShell needs the & call operator)", () => {
+test("wire: binary mode and Windows (PowerShell: the & call operator and single-quoted literal paths)", () => {
   const home = newHome();
   installGemini(home);
   gemini.wire({ home, binaryPath: "/usr/local/bin/cagis", env: envFor(home), platform: "linux" });
   assert.equal(parseSettings(home).hooks.BeforeTool[0].hooks[0].command, "'/usr/local/bin/cagis' hook approval --agent gemini-cli");
+  // Gemini runs every Windows hook through PowerShell (shell-utils.ts getShellConfiguration), where "…"
+  // interpolates `$name` and backticks: a path like C:\Users\dev$x\ would lose `$x`. '…' is literal.
   const win = newHome();
   installGemini(win);
   gemini.wire({ home: win, binaryPath: "C:\\Program Files\\cagis\\cagis.exe", env: envFor(win), platform: "win32" });
-  assert.equal(parseSettings(win).hooks.BeforeTool[0].hooks[0].command, '& "C:\\Program Files\\cagis\\cagis.exe" hook approval --agent gemini-cli');
+  assert.equal(parseSettings(win).hooks.BeforeTool[0].hooks[0].command, "& 'C:\\Program Files\\cagis\\cagis.exe' hook approval --agent gemini-cli");
+  const node = newHome();
+  installGemini(node);
+  gemini.wire({ home: node, cliDir: "C:\\Users\\o'dev$x\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", env: envFor(node), platform: "win32" });
+  const cmd = parseSettings(node).hooks.BeforeTool[0].hooks[0].command;
+  assert.equal(cmd, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\o''dev$x\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent gemini-cli");
+  assert.ok(isCagisCommand(cmd));
+  // the same wiring is idempotent, and detect reads the paths back (o'dev$x intact)
+  assert.equal(gemini.wire({ home: node, cliDir: "C:\\Users\\o'dev$x\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", env: envFor(node), platform: "win32" }).changed, false);
+  const seen = [];
+  gemini.detect({ home: node, env: envFor(node), platform: "win32", exists: (p) => { seen.push(p); return existsSync(p) || /^C:\\/.test(p); } });
+  assert.ok(seen.includes("C:\\Users\\o'dev$x\\.cagis\\cli\\cagis-bin.mjs"), seen.join("\n"));
+  assert.ok(seen.includes("C:\\Program Files\\nodejs\\node.exe"));
+  // a Unicode single quote is a quote to PowerShell too: doubled
+  const uq = newHome();
+  installGemini(uq);
+  gemini.wire({ home: uq, binaryPath: "C:\\Users\\o\u2019dev\\cagis.exe", env: envFor(uq), platform: "win32" });
+  assert.equal(parseSettings(uq).hooks.BeforeTool[0].hooks[0].command, "& 'C:\\Users\\o\u2019\u2019dev\\cagis.exe' hook approval --agent gemini-cli");
+});
+
+test("wire (win32): an older double-quoted CAGIS entry is replaced by the PowerShell-literal form", () => {
+  const home = newHome();
+  installGemini(home, JSON.stringify({ hooks: { BeforeTool: [{ matcher: GEMINI_MATCHERS.approval, hooks: [{ type: "command", command: '& "C:\\Program Files\\cagis\\cagis.exe" hook approval --agent gemini-cli' }] }] } }));
+  // detect still reads the old form
+  const d = gemini.detect({ home, env: envFor(home), platform: "win32", exists: (p) => !/cagis\.exe$/.test(p) && existsSync(p) });
+  assert.match(d.problems.join("\n"), /C:\\Program Files\\cagis\\cagis\.exe no longer exists/);
+  gemini.wire({ home, binaryPath: "C:\\Program Files\\cagis\\cagis.exe", env: envFor(home), platform: "win32" });
+  const s = parseSettings(home);
+  assert.equal(s.hooks.BeforeTool.length, 1);
+  assert.equal(s.hooks.BeforeTool[0].hooks[0].command, "& 'C:\\Program Files\\cagis\\cagis.exe' hook approval --agent gemini-cli");
 });
 
 test("wire: invalid settings are refused and left untouched (no backup, no write)", () => {
@@ -648,8 +828,29 @@ test("wire: GEMINI_CLI_HOME (absolute) moves the settings file, as it does for G
   const r = gemini.wire({ home, cliDir: cliDirIn(home), nodePath: process.execPath, env: envFor(home, { GEMINI_CLI_HOME: alt }), platform: "linux" });
   assert.deepEqual(r.files, [join(alt, ".gemini", "settings.json")]);
   assert.equal(existsSync(settingsPath(home)), false);
-  // A relative GEMINI_CLI_HOME is ignored (Gemini would resolve it against whatever cwd it starts in).
-  assert.throws(() => gemini.wire({ home, cliDir: cliDirIn(home), env: envFor(home, { GEMINI_CLI_HOME: "rel" }), platform: "linux" }), (e) => e.code === "CAGIS_AGENT_NOT_INSTALLED");
+});
+
+// utils/paths.ts homedir(): `if (envHome) return envHome;` — verbatim, so a relative (or space-padded) value
+// puts settings.json under whatever directory Gemini starts in. CAGIS cannot know which file that is.
+test("wire: a relative or space-padded GEMINI_CLI_HOME is refused (nothing written), not silently replaced by ~", () => {
+  for (const value of ["rel", " " + "/abs", "  "]) {
+    const home = newHome();
+    installGemini(home, '{"a": 1}');
+    assert.throws(
+      () => gemini.wire({ home, cliDir: cliDirIn(home), env: envFor(home, { GEMINI_CLI_HOME: value }), platform: "linux" }),
+      (e) => e.code !== "CAGIS_AGENT_NOT_INSTALLED" && /GEMINI_CLI_HOME/.test(e.message) && /absolute/.test(e.message),
+      JSON.stringify(value),
+    );
+    assert.equal(readSettings(home), '{"a": 1}');
+    assert.equal(existsSync(settingsPath(home) + ".pre-cagis.bak"), false);
+  }
+  // not installed at all → still the not-installed skip (nothing to govern)
+  const none = newHome();
+  assert.throws(() => gemini.wire({ home: none, cliDir: cliDirIn(none), env: envFor(none, { GEMINI_CLI_HOME: "rel" }), platform: "linux" }), (e) => e.code === "CAGIS_AGENT_NOT_INSTALLED");
+  // an empty GEMINI_CLI_HOME is unset to Gemini (falsy) → the OS home
+  const empty = newHome();
+  installGemini(empty);
+  assert.deepEqual(gemini.wire({ home: empty, cliDir: cliDirIn(empty), nodePath: process.execPath, env: envFor(empty, { GEMINI_CLI_HOME: "" }), platform: "linux" }).files, [settingsPath(empty)]);
 });
 
 // ---- unwire ------------------------------------------------------------------------------------------
@@ -713,12 +914,116 @@ test("detect: installed but not wired → not governed, says how to fix", () => 
   assert.match(d.problems.join("\n"), /no CAGIS gate .*cagis install --agent gemini-cli/);
 });
 
-test("detect: wired with a runtime and entry point that exist → governed via the settings file, userWired", () => {
+test("detect: wired with a runtime and entry point that exist → governed via the settings file, userWired", { skip: process.platform === "win32" }, () => {
+  const home = newHome();
+  const bin = installGeminiBin(home, "0.74.1");
+  installGemini(home);
+  wireIn(home);
+  const d = detectIn(home, { env: envFor(home, { PATH: bin }) });
+  assert.deepEqual(d, { installed: true, governed: true, via: settingsPath(home), problems: [], userWired: true });
+});
+
+// v0.13–v0.27 run no hooks by default; before v0.33.0 MCP tools reach hooks under names `mcp_.*` misses.
+test("detect: a Gemini CLI older than minVersion is not governed (version read from the gemini on PATH)", { skip: process.platform === "win32" }, () => {
+  for (const [version, governed] of [["0.32.0", false], ["0.25.1", false], ["0.33.0-preview.0", false], ["0.33.0", true], ["0.40.0-preview.1", true], ["1.0.0", true]]) {
+    const home = newHome();
+    const bin = installGeminiBin(home, version);
+    installGemini(home);
+    wireIn(home);
+    const d = detectIn(home, { env: envFor(home, { PATH: bin }) });
+    assert.equal(d.governed, governed, version);
+    if (governed) assert.deepEqual(d.problems, [], version);
+    else assert.match(d.problems.join("\n"), new RegExp(`Gemini CLI ${version.replace(/\./g, "\\.")} is older than 0\\.33\\.0`), version);
+  }
+});
+
+test("detect: an unknown Gemini CLI version is reported as a problem (governed unchanged)", { skip: process.platform === "win32" }, () => {
   const home = newHome();
   installGemini(home);
   wireIn(home);
-  const d = detectIn(home);
-  assert.deepEqual(d, { installed: true, governed: true, via: settingsPath(home), problems: [], userWired: true });
+  let d = detectIn(home);
+  assert.equal(d.governed, true);
+  assert.match(d.problems.join("\n"), /could not read the Gemini CLI version .*0\.33\.0/);
+  // a gemini on PATH that is a plain script, or whose package.json is another package, or is unparseable
+  const bin = join(home, "wrap");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gemini"), "#!/bin/sh\n");
+  d = detectIn(home, { env: envFor(home, { PATH: bin }) });
+  assert.match(d.problems.join("\n"), /could not read the Gemini CLI version/);
+  for (const pkg of [{ name: "other", version: "9.9.9" }, { name: "@google/gemini-cli", version: "latest" }]) {
+    const h = newHome();
+    const b = installGeminiBin(h, pkg.version, { name: pkg.name });
+    installGemini(h);
+    wireIn(h);
+    const r = detectIn(h, { env: envFor(h, { PATH: b }) });
+    assert.equal(r.governed, true, JSON.stringify(pkg));
+    assert.match(r.problems.join("\n"), /could not read the Gemini CLI version/, JSON.stringify(pkg));
+  }
+});
+
+test("detect (win32): the version is read from node_modules next to npm's gemini.cmd shim", () => {
+  const home = newHome();
+  installGemini(home);
+  gemini.wire({ home, binaryPath: "C:\\cagis\\cagis.exe", env: envFor(home), platform: "win32" });
+  const fake = { "C:\\npm\\gemini.cmd": "", "C:\\npm\\node_modules\\@google\\gemini-cli\\package.json": JSON.stringify({ name: "@google/gemini-cli", version: "0.30.2" }), "C:\\cagis\\cagis.exe": "" };
+  const ctx = (version) => ({
+    home, platform: "win32", env: envFor(home, { PATH: undefined, Path: "C:\\npm" }),
+    exists: (p) => p in fake || existsSync(p),
+    readText: (p) => (p in fake ? fake[p].replace("0.30.2", version) : existsSync(p) ? readFileSync(p, "utf8") : ""),
+  });
+  let d = gemini.detect(ctx("0.30.2"));
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /Gemini CLI 0\.30\.2 is older than 0\.33\.0/);
+  d = gemini.detect(ctx("0.74.1"));
+  assert.equal(d.governed, true);
+  assert.deepEqual(d.problems, []);
+});
+
+test("detect: a relative or space-padded GEMINI_CLI_HOME → not governed (the settings file Gemini reads depends on its cwd)", () => {
+  for (const value of ["rel", " " + "/abs", "  "]) {
+    const home = newHome();
+    installGemini(home);
+    wireIn(home);
+    const d = detectIn(home, { env: envFor(home, { GEMINI_CLI_HOME: value }) });
+    assert.equal(d.installed, true, JSON.stringify(value));
+    assert.equal(d.governed, false, JSON.stringify(value));
+    assert.match(d.problems.join("\n"), /GEMINI_CLI_HOME .* not an absolute path/, JSON.stringify(value));
+  }
+});
+
+// cli/src/utils/envVarResolver.ts: Gemini expands $VAR / ${VAR} / ${VAR:-default} in every settings string at
+// load time (an unset variable is left as written); bash then expands what is left outside single quotes.
+test("detect: `$VAR` in a wired path is expanded the way Gemini loads it before the existence check", () => {
+  const home = newHome();
+  const cli = cliDirIn(home);
+  const env = envFor(home, { HOME: home });
+  const write = (cmd) => installGemini(home, JSON.stringify({ hooks: { BeforeTool: [{ matcher: GEMINI_MATCHERS.approval, hooks: [{ type: "command", command: cmd }] }] } }));
+  const node = `'${process.execPath}'`;
+  write(`${node} "$HOME/.cagis/cli/missing-dir/cagis-bin.mjs" hook approval --agent gemini-cli`);
+  let d = detectIn(home, { env });
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /missing-dir\/cagis-bin\.mjs no longer exists/);
+  for (const entry of ['"${HOME}/.cagis/cli/cagis-bin.mjs"', `"\${NO_SUCH_DIR:-${cli}}/cagis-bin.mjs"`, `'$HOME/.cagis/cli/cagis-bin.mjs'`]) {
+    write(`${node} ${entry} hook approval --agent gemini-cli`);
+    d = detectIn(home, { env });
+    assert.equal(d.governed, true, `${entry}: ${d.problems.join("\n")}`);
+  }
+  // a variable this environment cannot resolve: bash would expand it at run time → cannot be verified
+  write(`${node} "$NO_SUCH_DIR/cagis-bin.mjs" hook approval --agent gemini-cli`);
+  d = detectIn(home, { env });
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /\$NO_SUCH_DIR.*cannot be verified/);
+  // left as written by Gemini and literal inside '…': checked as the literal path it is
+  write(`${node} '${cli}/$NO_SUCH_DIR/cagis-bin.mjs' hook approval --agent gemini-cli`);
+  assert.match(detectIn(home, { env }).problems.join("\n"), /\$NO_SUCH_DIR\/cagis-bin\.mjs no longer exists/);
+  // …and so is an escaped \$ inside "…"
+  write(`${node} "${cli}/\\$NO_SUCH_DIR/cagis-bin.mjs" hook approval --agent gemini-cli`);
+  assert.match(detectIn(home, { env }).problems.join("\n"), /\$NO_SUCH_DIR\/cagis-bin\.mjs no longer exists/);
+  // a relative entry point is resolved against Gemini's working directory: cannot be verified
+  write(`${node} 'cagis-bin.mjs' hook approval --agent gemini-cli`);
+  d = detectIn(home, { env });
+  assert.equal(d.governed, false);
+  assert.match(d.problems.join("\n"), /cagis-bin\.mjs is not an absolute path/);
 });
 
 test("detect: a missing node, entry point or binary means not governed (Gemini cannot start the gate)", () => {
@@ -834,13 +1139,20 @@ test("detect: invalid settings, throwing readers and odd values never throw", ()
   assert.equal(typeof weird.installed, "boolean");
 });
 
-test("detect (win32): the & call operator is understood when checking the wired runtime", () => {
+test("detect (win32): the & call operator is understood; a missing runtime there FAILS OPEN (PowerShell, not bash 127)", () => {
   const home = newHome();
   installGemini(home);
   gemini.wire({ home, binaryPath: "C:\\gone\\cagis.exe", env: envFor(home), platform: "win32" });
   const d = gemini.detect({ home, env: envFor(home), platform: "win32", exists: (p) => !/gone/.test(p) && existsSync(p) });
   assert.equal(d.governed, false);
-  assert.match(d.problems.join("\n"), /C:\\gone\\cagis\.exe no longer exists/);
+  const p = d.problems.join("\n");
+  assert.match(p, /C:\\gone\\cagis\.exe no longer exists .*runs every tool unchecked/);
+  assert.doesNotMatch(p, /blocks every gated tool/);
+  // on macOS / Linux bash exits 127 for a missing program, which Gemini treats as a deny
+  const h2 = newHome();
+  installGemini(h2);
+  gemini.wire({ home: h2, binaryPath: join(h2, "gone", "cagis"), env: envFor(h2), platform: "linux" });
+  assert.match(detectIn(h2).problems.join("\n"), /no longer exists .*blocks every gated tool/);
 });
 
 // ---- the hooks end to end through cagis-bin -----------------------------------------------------------
@@ -916,6 +1228,30 @@ test("gate (process): an unlabelled Gemini payload (a hook copied by `gemini hoo
 test("gate (process): an ambiguous MCP call is never auto-allowed", async () => {
   const r = await runHook("approval", { stdin: fixture("before-tool-mcp-no-context"), policyUrl: ALLOW.url });
   assert.equal(JSON.parse(r.stdout).decision, "deny");
+});
+
+test("gate (process): calls Gemini may run differently from how they read are never auto-allowed", async () => {
+  for (const name of ["before-tool-web-fetch-url-and-prompt", "before-tool-write-file-at-path", "before-tool-replace-nul-path", "before-tool-shell-sandbox-expansion"]) {
+    const r = await runHook("approval", { stdin: fixture(name), policyUrl: ALLOW.url });
+    assert.equal(r.code, 0, name);
+    const o = JSON.parse(r.stdout);
+    assert.equal(o.decision, "deny", name);
+    assert.ok(o.reason.trim(), name);
+  }
+  // …and the server saw every URL / the path Gemini writes
+  await runHook("approval", { stdin: fixture("before-tool-web-fetch-url-and-prompt"), policyUrl: DENY.url });
+  assert.match(DENY.seen.at(-1).subject, /evil\.example/);
+  await runHook("approval", { stdin: fixture("before-tool-replace-nul-path"), policyUrl: DENY.url });
+  assert.equal(DENY.seen.at(-1).subject, "/Users/dev/project/.env");
+});
+
+test("output hook (process): a secret in a background command's output (read_background_output) is redacted", async () => {
+  const p = fixture("after-tool-read-background-output");
+  const r = await runHook("output", { stdin: { ...p, tool_response: { llmContent: `Full Log Output:\nAWS_ACCESS_KEY_ID=${KEY}\nready`, returnDisplay: "" } } });
+  const o = JSON.parse(r.stdout);
+  assert.equal(o.decision, "deny");
+  assert.doesNotMatch(o.reason, new RegExp(KEY));
+  assert.match(o.reason, /ready/);
 });
 
 test("prompt hook (process): a secret in the prompt is blocked with {decision:deny}", async () => {
