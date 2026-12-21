@@ -1,0 +1,31 @@
+{
+  "conversation_id": "668320d2-2fd8-4888-b33c-2a466fec86e7",
+  "generation_id": "490b90b7-a2ce-4c2c-bb76-cb77b125df2f",
+  "model": "claude-opus-4-7-thinking-max",
+  "model_id": "claude-opus-4-7",
+  "model_params": [
+    {
+      "id": "thinking",
+      "value": "max"
+    },
+    {
+      "id": "effort",
+      "value": "high"
+    }
+  ],
+  "cursor_version": "3.35.1",
+  "workspace_roots": [
+    "/Users/dev/acme-app"
+  ],
+  "user_email": "dev@example.com",
+  "transcript_path": "/Users/dev/.cursor/projects/acme-app/agent-transcripts/668320d2-2fd8-4888-b33c-2a466fec86e7.jsonl",
+  "hook_event_name": "postToolUse",
+  "tool_name": "Shell",
+  "tool_input": {
+    "command": "npm test"
+  },
+  "tool_output": "{\"exitCode\":0,\"stdout\":\"12 passing\\n\"}",
+  "tool_use_id": "s2",
+  "cwd": "/Users/dev/acme-app",
+  "duration": 5432
+}
