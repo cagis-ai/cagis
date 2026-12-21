@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PreToolUse",
+  "hook_type": "PreToolUse",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-0x-legacy-5d2c",
+  "workspace_roots": ["/Users/dev/project"],
+  "tool_name": "save-file",
+  "tool_input": {
+    "instructions_reminder": "LIMIT THE FILE CONTENT TO AT MOST 300 LINES.",
+    "path": "notes/todo.md",
+    "file_content": "- ship the release\n",
+    "add_last_line_newline": true
+  },
+  "is_mcp_tool": false
+}

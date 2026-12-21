@@ -1,0 +1,22 @@
+{
+  "hook_event_name": "PreToolUse",
+  "hook_type": "PreToolUse",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-0x-legacy-5d2c",
+  "workspace_roots": ["/Users/dev/project"],
+  "tool_name": "str-replace-editor",
+  "tool_input": {
+    "command": "str_replace",
+    "path": "src/server.ts",
+    "instruction_reminder": "ALWAYS BREAK DOWN EDITS INTO SMALLER CHUNKS OF AT MOST 150 LINES EACH.",
+    "old_str_1": "app.listen(3000)",
+    "new_str_1": "app.listen(process.env.PORT)",
+    "old_str_start_line_number_1": 41,
+    "old_str_end_line_number_1": 41,
+    "old_str_2": "cors({ origin: '*' })",
+    "new_str_2": "cors({ origin: allowed })",
+    "old_str_start_line_number_2": 12,
+    "old_str_end_line_number_2": 12
+  },
+  "is_mcp_tool": false
+}

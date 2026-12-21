@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "hook_type": "PreToolUse",
+  "cwd": "/Users/dév/プロジェクト",
+  "conversation_id": "conv-ünïcödé-日本語",
+  "workspace_roots": ["/Users/dév/プロジェクト"],
+  "tool_name": "bash",
+  "tool_input": { "command": "echo \"héllo ✓ — 日本語\" > 'résumé ✓.txt'" },
+  "is_mcp_tool": false
+}

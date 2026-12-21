@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "PromptSubmit",
+  "hook_type": "PromptSubmit",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"],
+  "user_prompt": "Refactor the auth module and add tests"
+}

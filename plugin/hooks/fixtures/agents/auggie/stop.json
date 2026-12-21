@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "Stop",
+  "hook_type": "Stop",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"],
+  "agent_stop_cause": "end_turn"
+}

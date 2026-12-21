@@ -1,0 +1,13 @@
+{
+  "hook_event_name": "PostToolUse",
+  "hook_type": "PostToolUse",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"],
+  "tool_name": "edit",
+  "tool_input": { "path": "src/auth.ts", "edits": [{ "oldText": "const ttl = 60;", "newText": "const ttl = 3600;" }] },
+  "tool_output": "File edited successfully",
+  "tool_is_error": false,
+  "is_mcp_tool": false,
+  "file_changes": [{ "path": "src/auth.ts", "changeType": "edit", "content": "const ttl = 3600;\n", "oldContent": "const ttl = 60;\n" }]
+}
