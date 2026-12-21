@@ -24,7 +24,7 @@
   "tool_input": {
     "command": "npm test"
   },
-  "tool_output": "{\"output\": \"12 passing\\n\", \"exitCode\": 0}",
+  "tool_output": "{\"exitCode\":0,\"stdout\":\"12 passing\\n\"}",
   "tool_use_id": "s2",
   "cwd": "/Users/dev/acme-app",
   "duration": 5432
