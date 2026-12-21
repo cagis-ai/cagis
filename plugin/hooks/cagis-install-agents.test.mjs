@@ -1,13 +1,15 @@
 // `cagis install` / `cagis unwire` across agents (DESIGN §2.5), driven exactly as shipped: through cagis-bin's
 // dispatch in a child process with a throwaway HOME (never the real ~/.claude, ~/.codex or ~/.cagis), no
 // CODEX_HOME from the developer's shell and an empty PATH (so no real `codex` binary is found).
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ADAPTERS, AGENT_IDS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HOOKS_DIR, "cagis-bin.mjs");
@@ -144,7 +146,7 @@ test("install: a requested wiring that FAILS exits 1 with the reason (was: a war
   assert.deepEqual(readJson(configPath(home)).agents, ["codex"], "remembered, so the next install retries it");
 }));
 
-test("install: an unknown, empty or planned --agent fails loudly (exit 1) and names the known ids; Claude is still wired", () => withHome((home) => {
+test("install: an unknown or empty --agent fails loudly (exit 1) and names the known ids; Claude is still wired", () => withHome((home) => {
   const unknown = cli(["install", "--agent", "bogus", "--no-config"], home);
   assert.equal(unknown.code, 1);
   assert.match(unknown.stderr, /unknown agent 'bogus' \(known: claude-code, codex, /);
@@ -154,11 +156,19 @@ test("install: an unknown, empty or planned --agent fails loudly (exit 1) and na
   assert.match(empty.stderr, /--agent needs an agent id/);
   const emptyEq = cli(["install", "--agent=", "--no-config"], home);
   assert.equal(emptyEq.code, 1);
-  mkdirSync(join(home, ".cursor"), { recursive: true });
-  const planned = cli(["install", "--agent", "cursor", "--no-config"], home);
-  assert.equal(planned.code, 1);
-  assert.match(planned.stderr, /Cursor \(cursor\) is not supported by this CAGIS version yet/);
   assert.equal(existsSync(configPath(home)), false);
+}));
+
+// Was part of the test above (cursor was a planned stub, so `--agent cursor` exited 1). Cursor is a beta
+// adapter now and is wired like any supported agent; the planned refusal is pinned in-process below.
+test("install --agent cursor: a BETA agent that is installed is wired into its own hooks.json and remembered", () => withHome((home) => {
+  mkdirSync(join(home, ".cursor"), { recursive: true });
+  const r = cli(["install", "--agent", "cursor", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /Wired Cursor governance → .*\.cursor[\\/]hooks\.json/);
+  assert.doesNotMatch(r.stdout + r.stderr, /not supported/);
+  assert.match(readFileSync(join(home, ".cursor", "hooks.json"), "utf8"), /hook approval --agent cursor/);
+  assert.deepEqual(readJson(configPath(home)).agents, ["cursor"]);
 }));
 
 test("install --agent claude-code is accepted (Claude Code is always wired) and not remembered as an extra agent", () => withHome((home) => {
@@ -168,29 +178,33 @@ test("install --agent claude-code is accepted (Claude Code is always wired) and 
   assert.equal(existsSync(configPath(home)), false);
 }));
 
-test("install --all-agents: wires every supported agent that is installed, never a planned one", () => withHome((home) => {
-  mkdirSync(join(home, ".cursor"), { recursive: true }); // a planned agent that is installed
-  const none = cli(["install", "--all-agents", "--no-config"], home);
-  assert.equal(none.code, 0, none.stderr);
-  assert.doesNotMatch(none.stdout, /Codex|Cursor/);
-  assert.match(none.stdout, /--all-agents: no other supported agent is installed/);
+// Was: a bare ~/.cursor stood for "a planned agent that is installed" and --all-agents had to skip it. Cursor
+// is beta now, so it IS wired. Which other agents count as installed also depends on machine-wide markers this
+// test cannot isolate (e.g. /Applications/Kiro.app), so the exact list — and "never a planned one", "nothing
+// installed" — are pinned in-process below with an injected adapter table.
+test("install --all-agents: wires every supported (stable or beta) agent that is installed", () => withHome((home) => {
+  mkdirSync(join(home, ".cursor"), { recursive: true }); // a beta agent that is installed
   installCodex(home);
   const r = cli(["install", "--all-agents", "--no-config"], home);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Wired Codex governance/);
-  assert.doesNotMatch(r.stdout + r.stderr, /Cursor/);
-  assert.deepEqual(readJson(configPath(home)).agents, ["codex"]);
+  assert.match(r.stdout, /Wired Cursor governance/);
+  const agents = readJson(configPath(home)).agents;
+  assert.ok(agents.includes("codex") && agents.includes("cursor"), JSON.stringify(agents));
+  assert.deepEqual(agents, AGENT_IDS.filter((id) => agents.includes(id)), "remembered in registry order");
+  assert.ok(agents.every((id) => id !== "claude-code" && ADAPTERS[id].status !== "planned"), JSON.stringify(agents));
 }));
 
-test("install: a hand-edited config.json `agents` is read defensively (junk ignored, planned skipped with a note)", () => withHome((home) => {
+test("install: a hand-edited config.json `agents` is read defensively (junk ignored, every known agent re-wired)", () => withHome((home) => {
   installCodex(home);
+  mkdirSync(join(home, ".cursor"), { recursive: true });
   mkdirSync(join(home, ".cagis"), { recursive: true });
   writeFileSync(configPath(home), JSON.stringify({ agents: [5, "bogus", "cursor", "codex", null] }));
   const r = cli(["install", "--no-config"], home);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /Wired Codex governance/);
+  assert.match(r.stdout, /Wired Cursor governance/);
   assert.match(r.stdout, /ignoring unknown agent 'bogus'/);
-  assert.match(r.stdout, /Cursor is not supported by this CAGIS version yet — skipped/);
   assert.deepEqual(readJson(configPath(home)).agents, ["codex", "cursor"], "known ids kept in registry order, junk dropped");
   writeFileSync(configPath(home), JSON.stringify({ agents: "codex" }));
   rmSync(hooksJson(home)); // no CAGIS hooks left in Codex, so only `agents` could ask for a re-wire
@@ -227,16 +241,16 @@ test("unwire claude-code strips the CAGIS hooks from settings.json and says a la
   assert.deepEqual(readJson(settingsPath(home)).hooks, {});
 }));
 
-test("unwire: usage errors, unknown ids and failures exit 1; a planned agent has nothing to remove", () => withHome((home) => {
+test("unwire: usage errors, unknown ids and failures exit 1; an agent with nothing wired has nothing to remove", () => withHome((home) => {
   const none = cli(["unwire"], home);
   assert.equal(none.code, 1);
   assert.match(none.stderr, /usage: cagis unwire <agent>/);
   const bogus = cli(["unwire", "bogus"], home);
   assert.equal(bogus.code, 1);
   assert.match(bogus.stderr, /unknown agent 'bogus'/);
-  const planned = cli(["uninstall-agent", "cursor"], home);
-  assert.equal(planned.code, 0, planned.stderr);
-  assert.match(planned.stdout, /Cursor: no CAGIS hooks to remove/);
+  const nothing = cli(["uninstall-agent", "cursor"], home);
+  assert.equal(nothing.code, 0, nothing.stderr);
+  assert.match(nothing.stdout, /Cursor: no CAGIS hooks to remove/);
   installCodex(home);
   writeFileSync(hooksJson(home), "{ broken");
   const broken = cli(["unwire", "codex"], home);
@@ -261,3 +275,84 @@ test("install never overwrites a corrupt ~/.cagis/config.json to remember agents
   assert.match(r.stderr, /config\.json is not valid JSON — not updated/);
   assert.equal(readFileSync(configPath(home), "utf8"), '{ "token": "cagis_t", oops');
 }));
+
+// ---- planned adapters, in-process -----------------------------------------------------------------------
+// The real registry ships no planned adapter today, but the install paths for one stay (future agents): a
+// synthetic plannedAdapter is injected into wireAgents / agentsWiredOnMachine (cagis.mjs), never a real id.
+// HOME is a throwaway dir set BEFORE cagis.mjs (which freezes it at import) is loaded.
+
+const IN_PROCESS_HOME = mkdtempSync(join(tmpdir(), "cagis-install-planned-"));
+process.env.HOME = IN_PROCESS_HOME;
+process.env.USERPROFILE = IN_PROCESS_HOME;
+after(() => rmSync(IN_PROCESS_HOME, { recursive: true, force: true }));
+const { wireAgents, agentsWiredOnMachine } = await import("./cagis.mjs");
+const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent", paths: [".zz-planned"] });
+mkdirSync(join(IN_PROCESS_HOME, ".zz-planned")); // the planned agent IS installed: it must still never be wired
+
+// Run fn with console.log / console.error captured and process.exitCode restored afterwards.
+function captured(fn) {
+  const saved = { log: console.log, error: console.error, exitCode: process.exitCode };
+  const out = [];
+  const err = [];
+  console.log = (...a) => out.push(a.join(" "));
+  console.error = (...a) => err.push(a.join(" "));
+  process.exitCode = undefined;
+  try {
+    const result = fn();
+    return { result, out: out.join("\n"), err: err.join("\n"), exitCode: process.exitCode };
+  } finally {
+    console.log = saved.log;
+    console.error = saved.error;
+    process.exitCode = saved.exitCode;
+  }
+}
+// A supported adapter that records its wiring, so a planned one beside it is provably never wired.
+const fakeSupported = (calls) => ({
+  id: "zz-fake", label: "Fake Agent", status: "beta",
+  detect: () => ({ installed: true, governed: false, userWired: true, problems: [] }),
+  wire: (ctx) => { calls.push(ctx); return { files: ["/fake/hooks.json"], changed: true }; },
+});
+
+test("wireAgents: a requested PLANNED agent fails loudly (exit 1), is not wired and not reported as wired", () => {
+  const adapters = { "claude-code": ADAPTERS["claude-code"], "zz-planned": PLANNED };
+  const r = captured(() => wireAgents({ requested: ["zz-planned"], adapters, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.deepEqual(r.result, []);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.err, /cagis install: Planned Test Agent \(zz-planned\) is not supported by this CAGIS version yet \(adapter planned\) — not wired\. See `cagis agents`\./);
+  assert.doesNotMatch(r.out, /Wired/);
+});
+
+test("wireAgents: a remembered PLANNED agent is skipped with a note (no failure)", () => {
+  const adapters = { "claude-code": ADAPTERS["claude-code"], "zz-planned": PLANNED };
+  const r = captured(() => wireAgents({ persisted: ["zz-planned"], adapters, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.deepEqual(r.result, []);
+  assert.equal(r.exitCode, undefined);
+  assert.match(r.out, /Note: Planned Test Agent is not supported by this CAGIS version yet — skipped\./);
+  assert.equal(r.err, "");
+});
+
+test("wireAgents --all-agents: never wires an installed PLANNED agent; with nothing else installed it says so", () => {
+  assert.equal(PLANNED.detect({ home: IN_PROCESS_HOME }).installed, true);
+  const onlyPlanned = { "claude-code": ADAPTERS["claude-code"], "zz-planned": PLANNED };
+  const none = captured(() => wireAgents({ all: true, adapters: onlyPlanned, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.deepEqual(none.result, []);
+  assert.equal(none.exitCode, undefined);
+  assert.match(none.out, /--all-agents: no other supported agent is installed on this machine\./);
+  assert.doesNotMatch(none.out + none.err, /Planned Test Agent/);
+  // PLANNED.wire throws if called (that would be a loud wiring failure, exit 1): only the supported one is wired.
+  const calls = [];
+  const mixed = { ...onlyPlanned, "zz-fake": fakeSupported(calls) };
+  const r = captured(() => wireAgents({ all: true, adapters: mixed, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.deepEqual(r.result, ["zz-fake"]);
+  assert.equal(r.exitCode, undefined, r.err);
+  assert.match(r.out, /Wired Fake Agent governance → \/fake\/hooks\.json/);
+  assert.deepEqual(calls.map((c) => [c.home, c.cliDir]), [[IN_PROCESS_HOME, "/c"]]);
+});
+
+test("agentsWiredOnMachine: a PLANNED adapter is never consulted; a supported one wired on the machine is", () => {
+  let consulted = 0;
+  const planned = { ...PLANNED, detect: () => { consulted++; return { installed: true, userWired: true }; } };
+  const adapters = { "claude-code": ADAPTERS["claude-code"], "zz-planned": planned, "zz-fake": fakeSupported([]) };
+  assert.deepEqual(agentsWiredOnMachine({ adapters, home: IN_PROCESS_HOME }), ["zz-fake"]);
+  assert.equal(consulted, 0);
+});

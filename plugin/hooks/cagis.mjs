@@ -206,7 +206,8 @@ async function install(args = []) {
 
 // ---- other agents --------------------------------------------------------------------------------------
 
-const knownIds = () => AGENT_IDS.join(", ");
+const knownIds = (adapters = ADAPTERS) => Object.keys(adapters).join(", "); // the registry's keys are AGENT_IDS, in order
+const adapterIn = (adapters, id) => (Object.prototype.hasOwnProperty.call(adapters, id) ? adapters[id] : null);
 // An id from argv/config, as printed in a message: trimmed, lower-case, printable, bounded.
 const normAgentId = (v) => String(v ?? "").trim().toLowerCase().replace(/[^\x20-\x7e]/g, "").slice(0, 64);
 
@@ -246,29 +247,31 @@ export function persistedAgents(cfg) {
 // wired before config.json had `agents` (main's `CAGIS_SOURCE=codex` gate). Treated like remembered agents,
 // so the self-update re-wire migrates that wiring and rememberAgents then records it. `cagis unwire` removes
 // the handlers, so an unwired agent is not picked up again. Best-effort: a detect failure skips that agent.
-function agentsWiredOnMachine() {
+// `adapters` / `home` are test seams (default: the registry and the real home); install never passes them.
+export function agentsWiredOnMachine({ adapters = ADAPTERS, home = HOME } = {}) {
   const ids = [];
-  for (const a of Object.values(ADAPTERS)) {
+  for (const a of Object.values(adapters)) {
     if (a.id === "claude-code" || a.status === "planned") continue;
-    try { if (a.detect({ home: HOME }).userWired === true) ids.push(a.id); } catch { /* not wired, as far as we can tell */ }
+    try { if (a.detect({ home }).userWired === true) ids.push(a.id); } catch { /* not wired, as far as we can tell */ }
   }
   return ids;
 }
 
 // Wire each agent and print what happened. Returns the ids that are installed and were wired (or attempted —
 // a failed wiring is remembered so the next install retries it). Claude Code is wired by writeSettingsHooks.
-function wireAgents({ requested = [], all = false, persisted = [], cliDir, binaryPath = null }) {
+// `adapters` / `home`: test seams, as for agentsWiredOnMachine.
+export function wireAgents({ requested = [], all = false, persisted = [], cliDir, binaryPath = null, adapters = ADAPTERS, home = HOME }) {
   const plan = new Map(); // id → "requested" | "persisted" | "all" (strongest reason wins: first added)
   for (const id of requested) if (!plan.has(id)) plan.set(id, "requested");
   for (const id of persisted) if (!plan.has(id)) plan.set(id, "persisted");
-  if (all) for (const a of Object.values(ADAPTERS)) if (a.status !== "planned" && !plan.has(a.id)) plan.set(a.id, "all");
+  if (all) for (const a of Object.values(adapters)) if (a.status !== "planned" && !plan.has(a.id)) plan.set(a.id, "all");
   const attempted = [];
   for (const [id, why] of plan) {
     if (id === "claude-code") continue; // always wired above
-    const a = getAdapter(id);
+    const a = adapterIn(adapters, id);
     if (!a) {
-      if (why === "requested") installError(`unknown agent '${id}' (known: ${knownIds()})`);
-      else console.log(`\nNote: ignoring unknown agent '${id}' in ~/.cagis/config.json (known: ${knownIds()}).`);
+      if (why === "requested") installError(`unknown agent '${id}' (known: ${knownIds(adapters)})`);
+      else console.log(`\nNote: ignoring unknown agent '${id}' in ~/.cagis/config.json (known: ${knownIds(adapters)}).`);
       continue;
     }
     if (a.status === "planned") {
@@ -277,11 +280,11 @@ function wireAgents({ requested = [], all = false, persisted = [], cliDir, binar
       continue;
     }
     let installed = false;
-    try { installed = a.detect({ home: HOME }).installed === true; } catch { installed = false; } // detect never throws; belt and braces
+    try { installed = a.detect({ home }).installed === true; } catch { installed = false; } // detect never throws; belt and braces
     const skip = () => { if (why !== "all") console.log(`\n${a.label} was not found on this machine — skipped (install it, then re-run \`cagis install --agent ${id}\`).`); };
     if (!installed) { skip(); continue; }
     try {
-      const r = a.wire({ home: HOME, cliDir, binaryPath });
+      const r = a.wire({ home, cliDir, binaryPath });
       attempted.push(id);
       console.log(`\nWired ${a.label} governance → ${(r.files || []).join(", ")}${r.changed ? "" : " (already up to date)"}`);
       if (r.summary) console.log(`  ${r.summary}`);
