@@ -1,0 +1,9 @@
+{
+  "hookName": "PreToolUse",
+  "taskId": {},
+  "workspaceRoots": "nope",
+  "preToolUse": {
+    "toolName": 42,
+    "parameters": "x"
+  }
+}

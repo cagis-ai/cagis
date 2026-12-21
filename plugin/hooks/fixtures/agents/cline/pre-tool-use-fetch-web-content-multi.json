@@ -1,0 +1,47 @@
+{
+  "clineVersion": "",
+  "hookName": "tool_call",
+  "timestamp": "2026-12-21T10:15:00.000Z",
+  "taskId": "conv_7d1e9b",
+  "sessionContext": {
+    "rootSessionId": "sess_4c2f80"
+  },
+  "workspaceRoots": [
+    "/home/dev/acme-app"
+  ],
+  "userId": "dev",
+  "agent_id": "agent_main",
+  "parent_agent_id": null,
+  "iteration": 3,
+  "tool_call": {
+    "id": "call_01",
+    "name": "fetch_web_content",
+    "input": {
+      "requests": [
+        {
+          "url": "https://a.example.com",
+          "prompt": "p1"
+        },
+        {
+          "url": "https://b.example.net/x",
+          "prompt": "p2"
+        }
+      ]
+    }
+  },
+  "preToolUse": {
+    "toolName": "fetch_web_content",
+    "parameters": {
+      "requests": [
+        {
+          "url": "https://a.example.com",
+          "prompt": "p1"
+        },
+        {
+          "url": "https://b.example.net/x",
+          "prompt": "p2"
+        }
+      ]
+    }
+  }
+}
