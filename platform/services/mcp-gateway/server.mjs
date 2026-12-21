@@ -78,12 +78,20 @@ const DEMO_TOOL = {
 };
 
 // ---------- CAGIS calls ----------
-function authHeaders(token) { return { "content-type": "application/json", authorization: `Bearer ${token}`, "x-cagis-token": token }; }
-async function cagis(path, token, body, timeoutMs = 8000) {
+// The agent id this gateway reports. "mcp-gateway" is a server-side label: the API keeps it only for a call
+// ATTESTED with the gateway service secret (x-cagis-service) and files any other client claiming it under
+// "other". Attribution only: the decision is still the user's own (their token), never the gateway's.
+const AGENT_ID = "mcp-gateway";
+function authHeaders(token, attest = false) {
+  const h = { "content-type": "application/json", authorization: `Bearer ${token}`, "x-cagis-token": token };
+  if (attest && GW_SECRET) h["x-cagis-service"] = GW_SECRET; // only on the calls that carry the label
+  return h;
+}
+async function cagis(path, token, body, timeoutMs = 8000, attest = false) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(CAGIS_BASE + path, { method: "POST", headers: authHeaders(token), body: JSON.stringify(body), signal: ctrl.signal });
+    const res = await fetch(CAGIS_BASE + path, { method: "POST", headers: authHeaders(token, attest), body: JSON.stringify(body), signal: ctrl.signal });
     return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
   } catch (e) { return { ok: false, status: 0, data: { error: String(e?.message || e) } }; } finally { clearTimeout(t); }
 }
@@ -92,7 +100,7 @@ async function cagis(path, token, body, timeoutMs = 8000) {
 // the model when NOT proceeding. Used by both the demo tool and the upstream proxy.
 async function gate(token, toolName, subject, risk, dlp) {
   if (!token) return { proceed: false, text: "CAGIS: no credential — connect the connector with your agent token." };
-  const ev = await cagis("/v1/policy/evaluate", token, { toolName, subject, risk: risk || undefined, dlp: dlp && dlp.length ? dlp : undefined });
+  const ev = await cagis("/v1/policy/evaluate", token, { source: AGENT_ID, toolName, subject, risk: risk || undefined, dlp: dlp && dlp.length ? dlp : undefined }, 8000, true);
   if (ev.status === 401) return { proceed: false, text: "CAGIS: your token was rejected (401). Regenerate it in the dashboard." };
   const d = ev.ok ? ev.data?.decision : null;
   if (d === "allow") return { proceed: true, text: "" };
@@ -184,7 +192,7 @@ function applySanitize(result, insp) {
 // Report injection findings to CAGIS (security trail + the CISO dashboard). Fire-and-forget, metadata only.
 function reportInjection(token, surface, hits) {
   if (!token || !hits?.length) return;
-  cagis("/v1/security/injection", token, { surface, findings: hits.map((h) => ({ id: h.id, severity: h.severity, count: 1 })) }, 5000).catch(() => {});
+  cagis("/v1/security/injection", token, { surface, agent: AGENT_ID, findings: hits.map((h) => ({ id: h.id, severity: h.severity, count: 1 })) }, 5000, true).catch(() => {});
 }
 // Inspect + report + sanitize an upstream/inline result in one step (used on the OUTBOUND path).
 function sanitizeResult(token, toolName, result) {
@@ -446,5 +454,5 @@ if (isMain) {
   server.listen(PORT, () => console.log(`[cagis-mcp-gateway] :${PORT} → CAGIS ${CAGIS_BASE}  mode=${GATE_MODE} window=${GATE_WINDOW_SEC}s  auth=${REQUIRE_AUTH ? "oauth" : "OFF"}  public=${PUBLIC_URL}  upstream=${UPSTREAM_CMD || "(none — demo tool)"}`));
 }
 
-export { seal, unseal, allowedRedirect, argsText, resultText, inspectContent, applySanitize }; // exported for unit tests
+export { seal, unseal, allowedRedirect, argsText, resultText, inspectContent, applySanitize, gate, reportInjection }; // exported for unit tests
 if (upstream) upstream.listTools().catch((e) => console.warn(`[gateway] upstream warm-up failed (will retry on first call): ${e?.message}`));

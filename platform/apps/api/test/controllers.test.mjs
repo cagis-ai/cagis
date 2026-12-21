@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const { PolicyController } = require("../dist/policy/policy.controller.js");
 const { UsersController } = require("../dist/users/users.controller.js");
 const { HealthController } = require("../dist/health.controller.js");
-const { assertGatewayService } = require("../dist/common/gateway-secret.js");
+const { assertGatewayService, isGatewayService } = require("../dist/common/gateway-secret.js");
 const { JwtGuard } = require("../dist/auth/jwt.guard.js");
 
 const admin = { role: "tenant_admin", orgId: "org1", sub: "u1", username: "admin" };
@@ -22,6 +22,23 @@ test("assertGatewayService: throws without/with-wrong secret, passes when it mat
   assert.throws(() => assertGatewayService({ headers: {} }));
   assert.throws(() => assertGatewayService({ headers: { "x-cagis-service": "wrong-length" } }));
   assert.doesNotThrow(() => assertGatewayService({ headers: { "x-cagis-service": "svc-secret-123" } }));
+});
+
+test("isGatewayService: the same timing-safe check as a boolean (never throws); fails closed with no secret configured", () => {
+  const saved = process.env.CAGIS_GATEWAY_SECRET;
+  try {
+    process.env.CAGIS_GATEWAY_SECRET = "svc-secret-123";
+    assert.equal(isGatewayService({ headers: { "x-cagis-service": "svc-secret-123" } }), true);
+    assert.equal(isGatewayService({ headers: { "x-cagis-service": "svc-secret-124" } }), false);
+    assert.equal(isGatewayService({ headers: { "x-cagis-service": "short" } }), false);
+    assert.equal(isGatewayService({ headers: {} }), false);
+    assert.equal(isGatewayService({}), false, "a request object with no headers");
+    assert.equal(isGatewayService(undefined), false);
+    delete process.env.CAGIS_GATEWAY_SECRET;
+    assert.equal(isGatewayService({ headers: { "x-cagis-service": "" } }), false, "an unset secret never matches an empty header");
+  } finally {
+    if (saved === undefined) delete process.env.CAGIS_GATEWAY_SECRET; else process.env.CAGIS_GATEWAY_SECRET = saved;
+  }
 });
 
 test("PolicyController: non-admin is forbidden from admin mutations", async () => {

@@ -452,3 +452,161 @@ test("get: delegates to findByPk with the id", async () => {
   assert.equal(asked, "ap_abc");
   assert.equal(r.id, "ap_abc");
 });
+
+// =================== agent attribution (source) ===================
+// `source` is the self-reported agent id. logAuto must record the NORMALISED id (closed vocabulary) and
+// it must be part of the chained row hash (contentString binds it), so the label is tamper-evident.
+test("logAuto: records the normalised agent id and binds it into the row hash", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", toolName: "Bash", decision: "allow", source: "  Codex " });
+  const row = created[0];
+  assert.equal(row.source, "codex");
+  assert.equal(row.rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, row), "hash computed over the normalised id");
+  // Relabelling the agent after the fact breaks the hash → caught by verify.
+  assert.notEqual(computeRowHash(CHAIN_ALG, GENESIS, 1, { ...row, source: "claude-code" }), row.rowHash);
+});
+
+test("logAuto: missing source → claude-code (old plugins); alias → canonical; garbage → other", async () => {
+  const cases = [[undefined, "claude-code"], ["", "claude-code"], ["gemini", "gemini-cli"], ["grok-build", "cursor"], ["opencode", "other"], [{ evil: 1 }, "other"], ["x".repeat(5000), "other"]];
+  for (const [input, want] of cases) {
+    const { svc, created } = logAutoMocks({ head: null });
+    await svc.logAuto({ orgId: "o1", userId: "u1", decision: "deny", source: input });
+    assert.equal(created[0].source, want, `source ${JSON.stringify(input)?.slice(0, 30)}`);
+  }
+});
+
+test("logAuto: an unchained fallback row still carries the normalised agent id", async () => {
+  const { svc, created } = logAutoMocks({ throwInTxn: true });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow", source: "cursor" });
+  assert.equal(created[0].source, "cursor");
+});
+
+test("logAuto: toolName is bounded and coerced to a string at the boundary", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "ask", toolName: "T".repeat(1000) });
+  assert.equal(created[0].toolName.length, 200);
+  const m2 = logAutoMocks({ head: null });
+  await m2.svc.logAuto({ orgId: "o1", userId: "u1", decision: "ask", toolName: 12345 });
+  assert.equal(m2.created[0].toolName, "12345");
+});
+
+// What Postgres hands back for a row logAuto wrote: text columns hold strings (a number is stored as its
+// digits), a lone UTF-16 surrogate arrives as U+FFFD, and Sequelize escapes NUL to a backslash + "0".
+// verifyChain recomputes each row hash over THIS, so every hashed value must already be a fixed point.
+const TEXT_COLS = ["source", "toolName", "subject", "risk", "status", "decidedBy", "reason", "matchedRuleId", "policyHash", "cwd", "sessionId"];
+const pgText = (s) =>
+  s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD").replace(/\u0000/g, "\\0");
+const readBack = (row) => {
+  const out = { ...row };
+  for (const k of TEXT_COLS) if (out[k] != null) out[k] = pgText(String(out[k]));
+  return out;
+};
+
+test("logAuto: every chained text value reads back from Postgres exactly as hashed (emoji cut at 200, lone surrogates, NUL, numeric risk)", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({
+    orgId: "o1", userId: "u1", decision: "ask", source: "codex",
+    toolName: "A".repeat(199) + "\u{1F600}x",   // the 200-unit cut lands inside the emoji
+    subject: "echo \u0000 then \uD83D",          // NUL + a lone high surrogate, as a JSON body can carry
+    risk: 5,                                    // stored as "5" — hashed as the number 5 it would never verify
+    reason: "DLP: aws\u0000key → review",        // detector names from the client reach the reason
+    matchedRuleId: "rule\uDE00", policyHash: "ph1",
+    cwd: "/w\u0000", sessionId: "s\uD83D",
+  });
+  const row = created[0];
+  assert.equal(row.rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, row));
+  assert.equal(computeRowHash(CHAIN_ALG, GENESIS, 1, readBack(row)), row.rowHash, "verify recomputes the same hash over the stored row");
+  assert.equal(row.toolName, "A".repeat(199), "the half emoji is dropped, not stored as a lone surrogate");
+  assert.equal(row.subject, "echo \uFFFD then \uFFFD");
+  assert.equal(row.risk, "5");
+  assert.equal(row.reason, "DLP: aws\uFFFDkey → review");
+  assert.equal(row.matchedRuleId, "rule\uFFFD");
+  for (const k of TEXT_COLS) if (row[k] != null) assert.equal(readBack(row)[k], row[k], `${k} is stored unchanged`);
+});
+
+test("logAuto: a non-scalar risk is dropped (not stringified, not a failed insert that loses the decision)", async () => {
+  const { svc, created } = logAutoMocks({ head: null });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "deny", toolName: "Bash", risk: { level: "high" } });
+  assert.equal(created[0].risk, null);
+  assert.equal(created[0].rowHash, computeRowHash(CHAIN_ALG, GENESIS, 1, readBack(created[0])));
+});
+
+test("logAuto: the unchained fallback row is made storable the same way", async () => {
+  const { svc, created } = logAutoMocks({ throwInTxn: true });
+  await svc.logAuto({ orgId: "o1", userId: "u1", decision: "allow", toolName: "T\u0000", subject: "s\uDE00" });
+  assert.equal(created[0].toolName, "T\uFFFD");
+  assert.equal(created[0].subject, "s\uFFFD");
+});
+
+test("verifyChain: a chain of MIXED-agent rows verifies (the agent id is ordinary chained content)", async () => {
+  const sources = ["claude-code", "codex", "cursor", "other", "gemini-cli"];
+  const rows = [];
+  let prev = GENESIS;
+  sources.forEach((source, i) => { const r = makeRow(i + 1, prev, { source }); rows.push(r); prev = r.rowHash; });
+  const svc = verifyMocks(rows, { anchor: anchorFor(rows) });
+  const r = await svc.verifyChain("o1");
+  assert.equal(r.ok, true);
+  assert.equal(r.chained, 5);
+  // and a relabelled agent on an interior row is caught
+  const tampered = rows.map((x) => ({ ...x }));
+  tampered[2].source = "claude-code";
+  const bad = await verifyMocks(tampered, { anchor: anchorFor(rows) }).verifyChain("o1");
+  assert.equal(bad.ok, false);
+  assert.equal(bad.brokenAtSeq, 3);
+});
+
+test("list: a source filter narrows BOTH the rows and the tab counts", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "cursor" });
+  assert.equal(calls.where.source, "cursor");
+  assert.equal(calls.counts.length, 4);
+  for (const w of calls.counts) assert.equal(w.source, "cursor", "every count honours the agent filter");
+});
+
+test("list: claude-code also matches legacy rows with no recorded source (missing ≡ claude-code)", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "claude-code" });
+  const orSym = Object.getOwnPropertySymbols(calls.where.source).find((s) => s.toString().includes("or"));
+  assert.ok(orSym, "an Op.or over the source column");
+  const alts = calls.where.source[orSym];
+  assert.ok(alts.includes("claude-code"));
+  assert.ok(alts.includes(null), "NULL (unattributed legacy) rows count as claude-code");
+});
+
+test("list: source=other is the 'anything unrecognised' bucket: every non-NULL source that is not another known id", async () => {
+  // Legacy rows from the removed /v1/approvals endpoint stored the client's raw source ("opencode", …).
+  // No exact-match filter could reach them; `other` must, so the per-agent buckets partition the log.
+  const { Op } = require("sequelize");
+  const { AGENT_IDS } = require("../dist/common/agent-source.js");
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "other" });
+  const w = calls.where.source;
+  assert.deepEqual(w[Op.notIn], AGENT_IDS.filter((id) => id !== "other"), "the literal 'other' and free text both match");
+  assert.ok(Op.not in w);
+  assert.equal(w[Op.not], null, "NULL rows are filed under claude-code, never other");
+  assert.equal(calls.counts.length, 4);
+  for (const c of calls.counts) assert.equal(c.source, w, "the tab counts honour it too");
+});
+
+test("list: a source value outside the vocabulary matches NOTHING (defence in depth — never widens)", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1", source: "bogus" });
+  const inVals = Object.getOwnPropertySymbols(calls.where.source).map((s) => calls.where.source[s]);
+  assert.deepEqual(inVals[0], []);
+  for (const w of calls.counts) assert.deepEqual(Object.getOwnPropertySymbols(w.source).map((s) => w.source[s])[0], []);
+});
+
+test("list: no source filter leaves the source column unconstrained", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ orgId: "o1" });
+  assert.equal(calls.where.source, undefined);
+  await svc.list({ orgId: "o1", source: null });
+  assert.equal(calls.where.source, undefined);
+});
+
+test("list: a member's source filter stays pinned to their own rows", async () => {
+  const { svc, calls } = listMocks();
+  await svc.list({ userId: "u2", source: "codex" });
+  assert.equal(calls.where.userId, "u2");
+  assert.equal(calls.where.source, "codex");
+});

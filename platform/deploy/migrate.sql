@@ -182,6 +182,10 @@ CREATE INDEX IF NOT EXISTS detections_org_ts ON detections(org_id, ts);
 -- PII masked) so an operator can confirm on row-click the system caught a real value. NEVER raw; null on
 -- the metadata-only hook path (the matched value never reaches the server there).
 ALTER TABLE detections ADD COLUMN IF NOT EXISTS sample text;
+-- The reporting agent (claude-code | codex | cursor | … | other — the API's AGENT_IDS), attribution only.
+-- Separate from `source`/`channel`, which on this table mean the SURFACE (prompt / output / tool name).
+-- Null where no agent reported the detection (OTLP / transcript surfaces, legacy rows).
+ALTER TABLE detections ADD COLUMN IF NOT EXISTS agent text;
 
 -- Tenant PACKAGES — named tiers (super-admin managed) that set a baseline for BOTH functionality
 -- (capabilities) and UI (menu_config). One row may be is_default=true → it applies to any tenant with no
@@ -455,6 +459,9 @@ CREATE TABLE IF NOT EXISTS security_findings (
 );
 CREATE INDEX IF NOT EXISTS security_findings_org_ts ON security_findings(org_id, ts DESC);
 CREATE INDEX IF NOT EXISTS security_findings_org_kind ON security_findings(org_id, kind);
+-- The reporting agent (the API's AGENT_IDS), attribution only; `surface` stays the surface. Null for
+-- findings the server derives itself (MCP threats / content integrity from inventory ingest).
+ALTER TABLE security_findings ADD COLUMN IF NOT EXISTS agent text;
 
 -- Emergency stop (kill switch): { armed, reason, by, at }. When armed, the gate denies ALL actions
 -- for the org and the permission sync locks new sessions.

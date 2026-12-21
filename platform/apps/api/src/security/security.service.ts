@@ -33,7 +33,9 @@ export class SecurityService {
 
   // Persist one row per finding + emit ONE webhook summarizing them. Never throws (callers are on a
   // fire-and-forget path); a failed webhook can't lose the persisted rows and vice-versa.
-  async record(orgId: string, kind: string, surface: string, userEmail: string | null, findings: Finding[], subject: string | null = null): Promise<number> {
+  // `agent` is the reporting agent id, already normalised by the caller (common/agent-source) — attribution
+  // only. Null for findings the server derives itself (MCP threats / integrity drift on inventory ingest).
+  async record(orgId: string, kind: string, surface: string, userEmail: string | null, findings: Finding[], subject: string | null = null, agent: string | null = null): Promise<number> {
     if (!orgId || !Array.isArray(findings) || !findings.length) return 0;
     const now = new Date();
     const rows = findings.map((f) => ({
@@ -41,7 +43,7 @@ export class SecurityService {
       ruleId: String(f.id || "").slice(0, 120), category: String(f.category || kind).slice(0, 40),
       severity: ["low", "medium", "high", "critical"].includes(f.severity) ? f.severity : "medium",
       count: Number(f.count) || 1, userEmail: userEmail || null,
-      subject: subject ? String(subject).slice(0, 200) : null, meta: f.meta ?? null,
+      subject: subject ? String(subject).slice(0, 200) : null, meta: f.meta ?? null, agent: agent || null,
     }));
     try { await this.findings.bulkCreate(rows as any); } catch { /* best-effort */ }
     const event = EVENT_BY_KIND[kind];
@@ -49,7 +51,7 @@ export class SecurityService {
       this.webhooks.deliver(orgId, event, {
         surface, kind, severity: this.worst(findings),
         findings: findings.map((f) => ({ rule: f.id, severity: f.severity, count: Number(f.count) || 1 })),
-        subject: subject || null, user: userEmail || null,
+        subject: subject || null, user: userEmail || null, ...(agent ? { agent } : {}),
       }).catch(() => {});
     }
     return rows.length;

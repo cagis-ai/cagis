@@ -65,8 +65,8 @@ server instead of starting fresh? Follow *§1 Move an existing database* below b
 
 The API has `synchronize:false` in production — it never creates or alters tables. **The schema comes
 from `deploy/migrate.sql`** (idempotent `CREATE … IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`), which
-`db-init.sh`, `start.sh` and `deploy.sh` apply on the way up; `DB_SYNC=1` is a fresh-database convenience
-for Compose only.
+`db-init.sh`, `start.sh`, `deploy.sh`, the k8s migrate initContainer and the Compose api service (before
+every boot) apply on the way up; `DB_SYNC=1` is a fresh-database convenience for Compose only.
 
 > **Prefer containers?** `docker compose -f docker-compose.stack.yml up --build` runs this whole stack
 > (all four services + nginx + Postgres) from one image — see the README's "Run the whole platform with

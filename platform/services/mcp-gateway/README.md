@@ -85,7 +85,10 @@ The connector URL employees add in claude.ai/Cowork is then `https://<host>/mcp`
 Because a remote MCP tool call is time-boxed, the gateway must return its policy decision within
 that window — it can't hold the call open for a long out-of-band flow. Current behavior: `allow`
 proceeds, `deny` is refused, and `ask` is deferred (refused with a message telling the user to
-handle it out-of-band). Every call is recorded for audit/DLP either way.
+handle it out-of-band). Every call is recorded for audit/DLP either way, attributed to the agent
+`mcp-gateway` (the Audit page's Agent filter). The gateway attests that label with
+`CAGIS_GATEWAY_SECRET` (sent as `x-cagis-service`, which must match the API's value); the API records
+any other client that claims `mcp-gateway` as `other`, and an unattested gateway call lands there too.
 
 > The old blocking "fast-approve" and non-blocking "pre-approve/retry" modes (and their remote
 > approval channels) were removed in the scope refocus. They remain **design notes** for a possible

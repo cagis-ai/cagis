@@ -9,7 +9,8 @@
 # them inline on the `up` command: a new SESSION_SECRET on the next run makes stored secrets
 # undecryptable and a new chain key fails audit verification. See README → Docker Compose for the
 # one-line command that creates the file.
-# A fresh DB is bootstrapped by the API (DB_SYNC=1) but starts with NO org/user — create the first
+# Every boot of the api applies platform/deploy/migrate.sql (so an existing DB is upgraded in place), and a
+# fresh DB is also bootstrapped by the API (DB_SYNC=1). It starts with NO org/user — create the first
 # tenant + admin before signing in (see README → "Run the whole platform with Docker Compose").
 
 x-secrets: &secrets
@@ -41,12 +42,18 @@ services:
     build: { context: ., dockerfile: Dockerfile }
     image: cagis:stack
     restart: unless-stopped
+    # Apply the idempotent platform/deploy/migrate.sql on EVERY boot, then start the API (as the k8s migrate
+    # initContainer does). DB_SYNC's sync() creates missing tables but never adds a column to an existing
+    # one, so without this an install upgraded in place (the cagis_stack_pg volume persists) would run new
+    # models against old tables. A failed migration stops the boot (`&&`); `exec` makes the API the
+    # container's main process, so `docker compose stop` reaches it.
+    command: ["sh", "-c", "node platform/apps/api/dist/migrate.js && exec node platform/apps/api/dist/main.js"]
     environment:
       <<: *secrets
       DATABASE_URL: postgres://cagis:cagis@db:5432/cagis
       API_PORT: "8091"
       API_HOST: 0.0.0.0        # containers reach the API by service DNS, not loopback
-      DB_SYNC: "1"             # bootstrap the schema on a fresh DB (prod uses migrate.sql instead)
+      DB_SYNC: "1"             # also sync() from the models after the migration above (fresh-DB convenience)
       # Signed self-update artifacts dir (opt-in): set CAGIS_UPDATE_DIR in a root .env and bind-mount a
       # host dir holding the release-signed manifest.json + bundle.json; empty ⇒ no update offered (safe).
       CAGIS_UPDATE_DIR: ${CAGIS_UPDATE_DIR:-}
