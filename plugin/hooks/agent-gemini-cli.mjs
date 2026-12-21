@@ -582,9 +582,12 @@ function missingRuntime(cmd, platform, exists) {
   if (!found) return null;
   const abs = platform === "win32" ? win32.isAbsolute : posix.isAbsolute;
   const gone = (p) => abs(p) && !/[$%]/.test(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();
-  if (found.entry === null) return gone(found.runtime) ? `the cagis binary ${found.runtime} no longer exists` : null;
-  if (gone(found.runtime)) return `its node runtime ${found.runtime} no longer exists`;
-  if (gone(found.entry)) return `its entry point ${found.entry} no longer exists`;
+  // What Gemini then does (hookRunner.ts): a missing program is bash exit 127 → deny; a missing script makes
+  // node exit 1 → allow with a warning.
+  const blocks = "Gemini blocks every gated tool until it is fixed";
+  if (found.entry === null) return gone(found.runtime) ? `the cagis binary ${found.runtime} no longer exists — ${blocks}` : null;
+  if (gone(found.runtime)) return `its node runtime ${found.runtime} no longer exists — ${blocks}`;
+  if (gone(found.entry)) return `its entry point ${found.entry} no longer exists — node exits 1 and Gemini runs every tool unchecked`;
   return null;
 }
 
@@ -600,7 +603,7 @@ function gateIn(hooks, label, ctx) {
     if (x.h.type !== "command") { problems.push(`${label}: a CAGIS gate without "type": "command" — Gemini discards it; re-run ${INSTALL_HINT}`); continue; }
     if (ctx.disabled.has(str(x.h.name) || x.h.command)) { problems.push(`${label}: the CAGIS gate is listed in hooksConfig.disabled — Gemini skips it; remove it from that list`); continue; }
     const gone = missingRuntime(x.h.command, ctx.platform, ctx.exists);
-    if (gone) { problems.push(`${label}: wired, but ${gone} — Gemini cannot start the CAGIS gate (every gated tool is then blocked); re-run ${INSTALL_HINT}`); continue; }
+    if (gone) { problems.push(`${label}: wired, but ${gone}; re-run ${INSTALL_HINT}`); continue; }
     runnable.push(x);
   }
   const gate = runnable.find((x) => geminiMatcherCovers(x.matcher, "run_shell_command")) || null;
@@ -708,7 +711,7 @@ export default Object.freeze({
       "`!` shell mode and `@path` file inclusion run directly from the prompt, without hooks",
       "untrusted folders run no settings hooks (GEMINI_RESTRICTED_MODE=true or GEMINI_CLI_TRUST_WORKSPACE=false force that everywhere)",
       "a trusted project's .gemini/settings.json can turn hooks off (hooksConfig.enabled) or disable the CAGIS hook by its command (hooksConfig.disabled is a union of all scopes)",
-      "Gemini fails open when the gate times out, exits 1, or prints nothing; a missing node or cagis-bin.mjs (exit 127) blocks every gated tool on macOS/Linux",
+      "Gemini fails open when the gate times out, exits 1, or prints nothing — so a missing cagis-bin.mjs (node exit 1) fails open; a missing node or cagis binary (bash exit 127) blocks every gated tool on macOS/Linux (`cagis agents` reports both)",
       "tool-output DLP replaces the whole result: Gemini marks the call failed and shows \"Tool result blocked: …\" to the user",
       "a web_fetch naming several URLs is one WebFetch whose url lists each on its own line; CAGIS never auto-allows it",
       "an MCP call without mcp_context (rare) is never auto-allowed: its server/tool split is ambiguous",

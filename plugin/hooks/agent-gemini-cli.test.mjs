@@ -82,6 +82,9 @@ test("docs: coverage, honest limits (ACP, ! shell, untrusted folders, fail-open)
   assert.match(d.coverage, /run_shell_command/);
   const limits = d.limits.join("\n");
   for (const re of [/ACP/, /`!`/, /untrusted/i, /ask is enforced as deny/i, /time[sd] out|timeout/i, /hooksConfig\.disabled/]) assert.match(limits, re);
+  // node exits 1 for a missing script (Gemini: allow + warning); bash exits 127 for a missing program (deny).
+  assert.match(limits, /missing cagis-bin\.mjs .*exit 1.* fails open/);
+  assert.match(limits, /missing node or cagis binary .*exit 127.* blocks/);
   assert.equal(d.minVersion, "0.33.0");
   assert.match(d.capture, /~\/\.gemini\/settings\.json/);
   assert.match(d.capture, /hook capture --agent gemini-cli --event BeforeTool/);
@@ -725,7 +728,7 @@ test("detect: a missing node, entry point or binary means not governed (Gemini c
   const d = detectIn(home);
   assert.equal(d.governed, false);
   assert.equal(d.userWired, true);
-  assert.match(d.problems.join("\n"), /entry point .*cagis-bin\.mjs no longer exists/);
+  assert.match(d.problems.join("\n"), /entry point .*cagis-bin\.mjs no longer exists .*runs every tool unchecked/);
   const h2 = newHome();
   installGemini(h2);
   gemini.wire({ home: h2, binaryPath: join(h2, "gone", "cagis"), env: envFor(h2), platform: "linux" });
