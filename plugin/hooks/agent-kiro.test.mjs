@@ -87,7 +87,7 @@ const MAPPED = [
   ["pre-tool-use-str-replace", "Edit", { file_path: `${CWD}/src/app.ts`, old_string: "debug: true", new_string: "debug: false" }],
   ["pre-tool-use-fs-append", "Edit", { file_path: `${CWD}/CHANGELOG.md`, old_string: "", new_string: "- fix: retry on 503\n" }],
   ["pre-tool-use-read-file", "Read", { file_path: `${CWD}/package.json` }],
-  ["pre-tool-use-fs-read-operations", "Read", { file_path: `${CWD}/docs/hooks.md` }],
+  ["pre-tool-use-fs-read-operations", "Read", { file_path: `${CWD}/docs/hooks.md\n${CWD}/src` }],
   ["pre-tool-use-mcp", "mcp__postgres__query", { sql: "SELECT * FROM orders LIMIT 10;" }],
   ["pre-tool-use-mcp-tool-tags", "mcp__github__create_issue", { owner: "acme", repo: "api", title: "Flaky test" }],
   ["pre-tool-use-mcp-display-name", "mcp__postgres__query", { sql: "SELECT * FROM orders LIMIT 10;" }],
@@ -230,12 +230,16 @@ test("canonical: delete_file is gated as the shell command it amounts to — Bas
   assert.ok(kiro.docs.limits.some((l) => /delete_file/.test(l) && /rm -f --/.test(l)), "the synthesized rm is documented");
 });
 
-test("canonical: Read keeps every path visible (reads of several files) and never comes from a write tool", () => {
-  const r = kiro.toCanonical("readMultipleFiles", { paths: ["a.txt", "/abs/b.txt"] }, { cwd: "/w" });
-  assert.equal(r.toolName, "Read");
-  assert.equal(r.toolInput.file_path, "/w/a.txt");
-  assert.deepEqual(r.toolInput.paths, ["a.txt", "/abs/b.txt"]);
+test("canonical: Read is exactly {file_path} — every path it reads, resolved, one per line — and never comes from a write tool", () => {
+  // Claude Code's Read shape, with no native duplicate (a `path` next to `file_path` read as two subjects).
+  assert.deepEqual(parseFx("pre-tool-use-read-file").toolInput, { file_path: `${CWD}/package.json` });
+  assert.deepEqual(parseFx("pre-tool-use-fs-read-operations").toolInput, { file_path: `${CWD}/docs/hooks.md\n${CWD}/src` }, "fs_read operations: every path");
+  assert.deepEqual(kiro.toCanonical("readMultipleFiles", { paths: ["a.txt", "/abs/b.txt"] }, { cwd: "/w" }), { toolName: "Read", toolInput: { file_path: "/w/a.txt\n/abs/b.txt" } });
+  assert.deepEqual(kiro.toCanonical("read_file", { path: "a", file_path: "/w/a", paths: ["b", "a"] }, { cwd: "/w" }).toolInput, { file_path: "/w/a\n/w/b" }, "every path key, deduplicated after resolution");
+  assert.deepEqual(kiro.toCanonical("read_file", { path: "../x" }, { cwd: "/w/r" }).toolInput, { file_path: "/w/x" }, "'..' normalised");
+  assert.deepEqual(kiro.toCanonical("read_file", "/w/s.txt").toolInput, { file_path: "/w/s.txt" }, "a bare string is the path");
   assert.deepEqual(kiro.toCanonical("read_file", {}).toolInput, { file_path: "" });
+  assert.deepEqual(kiro.toCanonical("read_file", { path: 5, paths: [1, null] }).toolInput, { file_path: "" }, "no text path: an empty subject (reads are not gated; nothing to name)");
   for (const n of ["fs_write", "fs_append", "str_replace", "delete_file", "write", "fsWrite", "fsAppend", "strReplace", "deleteFile"]) {
     assert.notEqual(kiro.toCanonical(n, { path: "/x", content: "y" }).toolName, "Read", n);
   }

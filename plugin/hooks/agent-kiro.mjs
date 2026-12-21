@@ -11,8 +11,9 @@
 //   toCanonical  execute_bash / execute_pwsh (+ aliases) → Bash {command}; fs_write → Write {file_path, content}
 //                (2.x `command: str_replace|insert|append` → Edit); str_replace / fs_append → Edit; `code` rewrite /
 //                format / rename / unknown operations → Edit (read-only operations keep the raw name); read_file /
-//                fs_read → Read; web_fetch → WebFetch; use_subagent / invoke_sub_agent / delegate / subagent/<agent>
-//                → Task; delete_file → Bash `rm -f -- <path>`; mcp_<server>_<tool> → mcp__<server>__<tool> (an "_" in the server or tool is split with the
+//                fs_read → Read {file_path} (every path read, one per line); web_fetch → WebFetch; use_subagent /
+//                invoke_sub_agent / delegate / subagent/<agent> → Task; delete_file → Bash `rm -f -- <path>`;
+//                mcp_<server>_<tool> → mcp__<server>__<tool> (an "_" in the server or tool is split with the
 //                server names in Kiro's MCP config; still ambiguous → a `problem`); anything else keeps its raw name.
 //                V3 tool input schemas are undocumented, so path / content keys are read defensively: every
 //                candidate key is read, two that disagree (a decoy) carry a `problem` and every value is checked,
@@ -240,15 +241,15 @@ function codeCall(name, input, cwd) {
   return why.length ? { toolName: "Edit", toolInput, problem: problemOf(name, why.join("; ")) } : { toolName: "Edit", toolInput };
 }
 
-// Read keeps the native input (several paths stay visible to the gate's JSON subject) plus the first path.
+// Read is Claude Code's shape, exactly {file_path}: every path the call reads (each path key, paths[], fs_read
+// operations[].path), resolved and deduplicated, one per line — so the read is tagged by every file it touches
+// and no native duplicate (a `path` next to `file_path`) reaches the gate's subject.
 function readCall(input, cwd) {
-  const i = isPlainObject(input) ? input : {};
-  const paths = [];
-  const one = firstString(i, PATH_KEYS);
-  if (one) paths.push(one);
-  if (Array.isArray(i.paths)) paths.push(...i.paths.filter((p) => typeof p === "string"));
-  if (Array.isArray(i.operations)) for (const op of i.operations) if (isPlainObject(op) && typeof op.path === "string") paths.push(op.path);
-  return { toolName: "Read", toolInput: { ...i, file_path: paths.length ? resolvePath(paths[0], cwd) : "" } };
+  const i = typeof input === "string" ? { path: input } : isPlainObject(input) ? input : {};
+  const raw = [...pathPick(i, cwd).values];
+  if (Array.isArray(i.paths)) raw.push(...i.paths.filter((p) => typeof p === "string").map((p) => resolvePath(p, cwd)));
+  if (Array.isArray(i.operations)) for (const op of i.operations) if (isPlainObject(op) && typeof op.path === "string") raw.push(resolvePath(op.path, cwd));
+  return { toolName: "Read", toolInput: { file_path: [...new Set(raw.filter(Boolean))].join("\n") } };
 }
 
 function fetchCall(name, input) {
