@@ -35,7 +35,7 @@ Common camelCase fields on every event: `sessionId` (string), `timestamp` (numbe
 | `pre-tool-use-create.json` | preToolUse | `create` [REF] tool table; **`path`, `file_text` assumed** (not documented) | create → `Write {file_path, content}` |
 | `pre-tool-use-edit.json` | preToolUse | `edit` [REF]; `path` from the SDK example in [CFG]; **`old_str`, `new_str` assumed** | edit → `Edit` |
 | `pre-tool-use-str-replace-editor.json` | preToolUse | `str_replace_editor` tool name (CLI tool list, research); **argument names assumed** (Anthropic editor-tool convention) | `command: str_replace` → `Edit` |
-| `pre-tool-use-apply-patch.json` | preToolUse | `apply_patch` tool name (research); **`{input: <patch>}` assumed**; patch grammar = Codex's | → `MultiEdit`, every path resolved against `cwd` |
+| `pre-tool-use-apply-patch.json` | preToolUse | `apply_patch` tool name (research); **`{input: <patch>}` assumed**; patch grammar = the freeform `*** Begin Patch` grammar (Copilot's parser is unpublished, so the adapter reads a superset: a header on any line, `*** Move to:` adds a path) | → `MultiEdit`, every path resolved against `cwd`; an unreadable patch is denied |
 | `pre-tool-use-view.json` | preToolUse | `view` [REF]; `path` assumed | view → `Read` (not gated by the wired matcher) |
 | `pre-tool-use-web-fetch.json` | preToolUse | `web_fetch` [REF]; `url` assumed, `max_length` illustrative | → `WebFetch {url}` |
 | `pre-tool-use-task.json` | preToolUse | `task` [REF]; **`description`, `prompt`, `agent_type` assumed** | → `Task` |
@@ -44,12 +44,14 @@ Common camelCase fields on every event: `sessionId` (string), `timestamp` (numbe
 | `pre-tool-use-mcp-slash.json` | preToolUse | `server/tool` form [#5655] (permissionRequest naming, accepted defensively) | one "/" → `mcp__<server>__<tool>` |
 | `pre-tool-use-mcp-ambiguous.json` | preToolUse | a server and tool that both contain "-" [CLI] (invalid characters become "-") | raw name + `problem` (never auto-allowed) |
 | `pre-tool-use-unicode.json` | preToolUse | edge case | non-ASCII command and cwd survive |
-| `pre-tool-use-garbage-args.json` | preToolUse | edge case: truncated JSON string in `toolArgs` | denied (toolArgs unreadable) |
+| `pre-tool-use-garbage-args.json` | preToolUse | edge case: truncated JSON string in `toolArgs` | denied whatever the policy decides (toolArgs unreadable) |
 | `pre-tool-use-missing-fields.json` | preToolUse | edge case: no `sessionId`, `cwd`, `timestamp`, `toolArgs` | stable anon session id; `problem` |
-| `pre-tool-use-odd-types.json` | preToolUse | edge case: wrong types everywhere | never throws; denied |
-| `pre-tool-use-pascal.json` | PreToolUse (VS Code-compatible) | `hook_event_name`, `session_id`, ISO `timestamp`, `tool_name` (Claude names), `tool_input` [REF], [CFG] | snake_case read too; NOT sniffed as Copilot |
+| `pre-tool-use-odd-types.json` | preToolUse | edge case: wrong types everywhere | never throws; denied whatever the policy decides |
+| `pre-tool-use-pascal.json` | PreToolUse (VS Code-compatible) | `hook_event_name`, `session_id`, ISO `timestamp`, `tool_name` (Claude names), `tool_input` [REF], [CFG] | snake_case read too; sniffed as Copilot (ISO `timestamp`, no `transcript_path` / `permission_mode`) |
 | `post-tool-use-bash.json` | postToolUse | `toolResult {resultType: "success", textResultForLlm}` [REF] | the response text DLP scans |
 | `post-tool-use-mcp.json` | postToolUse | MCP name + string `toolArgs` | canonical MCP name on the output hook |
+| `post-tool-use-str-replace-editor.json` | postToolUse | `str_replace_editor` `command: view` result (research); argument names assumed | in the output matcher; the file text DLP scans |
+| `post-tool-use-pascal.json` | PostToolUse (VS Code-compatible) | `tool_result {result_type, text_result_for_llm}`, ISO `timestamp` [REF] | sniffed as Copilot; snake_case result read |
 | `user-prompt-transformed.json` | userPromptTransformed | `prompt`, `transformedPrompt` (string) [REF] | DLP scans `transformedPrompt` |
 | `user-prompt-submitted.json` | userPromptSubmitted | `prompt` [REF] | parsed; NOT wired (its command-hook output is dropped) |
 | `session-start.json` | sessionStart | `source` (`startup`/`resume`/`new`) [REF] | inventory |
@@ -62,12 +64,15 @@ Common camelCase fields on every event: `sessionId` (string), `timestamp` (numbe
 | User hooks: `~/.copilot/hooks/*.json` (`%USERPROFILE%\.copilot\hooks`), or `$COPILOT_HOME/hooks/` | [REF], [HOWTO] |
 | File format `{"version": 1, "hooks": {"<event>": [{"type": "command", "bash", "powershell", "timeoutSec", "matcher"}]}}`; `command` is a fallback for both shells; `exec` + `args` shell-free form | [REF] |
 | Invalid JSON, a bad `version` or a non-array event list rejects the whole file; a malformed item is dropped, its siblings load | [REF] |
+| What an unknown event name does is not documented; `userPromptTransformed` has no version note in [REF] and no [CHANGELOG] entry through 1.0.129 → the gate is wired alone in `hooks/cagis-gate.json`, the best-effort hooks in `hooks/cagis.json` | [REF], [CHANGELOG] (read 2026-12-21) |
+| A hook entry may carry `env` ("Environment variables to set"); the first version that honours it is not documented, so CAGIS does not write it | [REF] |
 | Inline `hooks` in `~/.copilot/settings.json`: one bad item rejects the whole field; `~/.copilot/config.json` is no longer read for hooks | [REF] |
 | `matcher` is compiled as `^(?:PATTERN)$` against `toolName`; an invalid regex skips the entry | [REF] |
 | `timeoutSec` default 30; a timeout is fail-open for every event, preToolUse and policy hooks included | [REF], [#5615] |
 | preToolUse output: one JSON object; `permissionDecision` `allow`/`deny`/`ask` + `permissionDecisionReason` (required with deny); exit 2 denies whatever stdout says; other non-zero exits / crashes deny; exit 0 with empty or malformed output = no decision | [REF], [TUT], [#5615] |
 | An explicit `allow` overrides the user's own `--deny-tool` rules → CAGIS renders allow as `{}` | [#5614] |
 | `ask` is interactive only (deny under autopilot / the cloud agent); `modifiedArgs` is ignored with `ask` | [REF], [CHANGELOG] 1.0.97 |
+| preToolUse `modifiedArgs` replaces the tool's arguments (honoured since 1.0.24) — CAGIS does not use it: allow renders `{}`, and it would need Copilot's undocumented native argument names | research ([CHANGELOG]) |
 | A preToolUse deny is enforced from 1.0.86 → `docs.minVersion` | [#3874], [CHANGELOG] |
 | postToolUse fires on success only; `modifiedResult {resultType, textResultForLlm}` replaces what the model sees; `additionalContext` ≤ 10 KB | [REF] |
 | userPromptTransformed: `modifiedTransformedPrompt` (string, not empty) replaces the model-facing and persisted prompt; userPromptSubmitted command-hook output is dropped | [REF] |
@@ -75,6 +80,8 @@ Common camelCase fields on every event: `sessionId` (string), `timestamp` (numbe
 | `disableAllHooks: true` in a hooks file skips that file; in a repository `.github/copilot/settings.json` it skips every non-policy hook, user hooks included | [REF], [#5756] |
 | Policy hooks: `/etc/github-copilot/policy.d/*.json` (Linux/macOS, root-owned, not group/world-writable), `C:\ProgramData\GitHub\Copilot\policy.d\*.json` (Windows); unaffected by `disableAllHooks` | [REF] |
 | Managed settings: `/Library/Application Support/GitHubCopilot/managed-settings.json` (macOS), `/etc/github-copilot/managed-settings.json` (Linux), `%ProgramFiles%\GitHubCopilot\managed-settings.json` (Windows); `allowManagedHooksOnly`, `strictPluginOnlyCustomization` | [REF] (research) |
+| MDM-managed settings: macOS preference domain `com.github.copilot` (values are strings; forced prefs under `/Library/Managed Preferences/[<user>/]com.github.copilot.plist`), Windows `HKLM\SOFTWARE\Policies\GitHubCopilot`; server-managed settings: `copilot/managed-settings.json` in the enterprise's `.github-private` repo; precedence MDM > server > file > user. detect reads the macOS plist (XML; a binary plist with a hook key is unverified), not the registry or the server | research (managed settings docs) |
+| PascalCase (VS Code-compatible) events: Claude field names (`hook_event_name`, `session_id`, `tool_name`, `tool_input`, `tool_result`) with an ISO `timestamp`; their matchers use Claude semantics against Claude tool names (`Bash`, `Write`, `Edit`; `*` / empty = every tool). The deprecated VS Code "Local" harness payload also carries `transcript_path` (not sniffed) | [REF], [CFG] |
 | Built-in tool names: `ask_user`, `bash`, `create`, `edit`, `glob`, `grep`, `powershell`, `run_program`, `task`, `view`, `web_fetch` | [REF] tool table |
 | More tool names seen in the CLI: `str_replace_editor`, `apply_patch`, `rg`, `web_search`, `update_todo`, `skill`, `read_bash` / `write_bash` / `list_bash` / `stop_bash` (+ PowerShell), `list_agents` / `read_agent` / `write_agent` | research (CLI tool list, [CHANGELOG]) |
 | MCP tool names: `serverName-toolName` in preToolUse (invalid characters → "-", ≤ 64 chars, numeric suffix on collision); `server/tool` in permissionRequest; built-in GitHub server `github-mcp-server-<tool>` | [CLI], [#5655] |
