@@ -113,6 +113,17 @@ test("--agent claude-code (and no --agent) keeps the Claude Code output", async 
 
 // The hook parses through the adapter, so a fake adapter keeps the real Codex parse (without one the hook
 // would stop at "cannot parse" and never reach the render under test).
+test("render's third argument is the NormalizedEvent the adapter parsed from this payload", async () => {
+  const seen = [];
+  const render = (hook, result, ev) => { seen.push([hook, ev]); return { stdout: "", stderr: "", exitCode: 0 }; };
+  const adapters = { codex: { ...codexAdapter, render } };
+  const payload = bash(`k=${KEY}`);
+  await run(["--agent", "codex"], payload, { adapters });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0][0], "output");
+  assert.deepEqual(seen[0][1], codexAdapter.parse("output", payload));
+});
+
 test("a render that throws, or returns garbage, is swallowed: best-effort, exit 0, nothing written", async () => {
   for (const render of [() => { throw new Error("boom"); }, () => ({ nope: true })]) {
     const adapters = { codex: { id: "codex", status: "stable", caps: { approval: { ask: false, updatedInput: false }, output: { rewrite: true } }, parse: codexAdapter.parse, render } };

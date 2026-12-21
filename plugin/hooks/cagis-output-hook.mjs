@@ -219,7 +219,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   if (!claude) {
     const notice = [dlp.changed ? agentDlpNote(dlp.hits) : null, injNote].filter(Boolean).join(" ") || null;
     let out = null;
-    try { out = adapter.render("output", { redactedText: dlp.changed ? agentText(dlp.value) : null, notice }); } catch { out = null; }
+    try { out = adapter.render("output", { redactedText: dlp.changed ? agentText(dlp.value) : null, notice }, ev); } catch { out = null; }
     const ok = out && typeof out.stdout === "string" && typeof out.stderr === "string" && Number.isInteger(out.exitCode);
     if (!ok || (!out.stdout && !out.stderr)) return process.exit(0);
     return writeAndExit(out, io);

@@ -70,6 +70,14 @@ test("the adapter receives exactly {block, reason}; a clean prompt is {block:fal
   assert.deepEqual(seen[1], ["prompt", { block: false, reason: "" }]);
 });
 
+test("render's third argument is the NormalizedEvent the adapter parsed from this payload", async () => {
+  const seen = [];
+  const render = (hook, result, ev) => { seen.push(ev); return { stdout: "", stderr: "", exitCode: 0 }; };
+  await run(["--agent", "codex"], secretPrompt, { adapters: withRender(render) });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], ADAPTERS.codex.parse("prompt", secretPrompt));
+});
+
 test("a render that throws or returns garbage → exit 0, nothing printed (fail open: the prompt goes through)", async () => {
   for (const render of [() => { throw new Error("boom"); }, () => ({ nope: true }), () => null, () => ({ stdout: 1, stderr: "", exitCode: 0 }), () => ({ stdout: "", stderr: "", exitCode: "2" })]) {
     const r = await run(["--agent", "codex"], secretPrompt, { adapters: withRender(render) });

@@ -397,14 +397,12 @@ test("render(approval): ask is Copilot's interactive ask (exit 0); deny-only deg
   assert.ok(JSON.parse(copilot.render("approval", { decision: "ask" }).stdout).permissionDecisionReason.trim());
 });
 
-// One gate run = parse("approval") then render("approval") in one process. Whether the call was readable is
-// carried from the parse to the render — never inferred from the reason text, which the server or the core wrote.
-test("parse → render: toolArgs / an apply_patch CAGIS cannot read are DENIED whatever the decision (allow, ask)", () => {
+// Whether the call was readable travels from parse to render ON THE EVENT: the core passes the NormalizedEvent it
+// parsed as render's third argument — never inferred from the reason text (which the server or the core wrote),
+// and never carried in module state from one call to the next.
+test("parse → render(…, ev): toolArgs / an apply_patch CAGIS cannot read are DENIED whatever the decision (allow, ask)", () => {
   const caps = copilot.caps.approval;
-  const go = (payload, decision, reason = `server: ${decision}`) => {
-    copilot.parse("approval", payload);
-    return copilot.render("approval", degradeApproval({ decision, reason }, caps));
-  };
+  const go = (payload, decision, reason = `server: ${decision}`) => copilot.render("approval", degradeApproval({ decision, reason }, caps), copilot.parse("approval", payload));
   const verdict = (r) => JSON.parse(r.stdout).permissionDecision;
   for (const decision of ["ask", "allow"]) {
     const r = go(fixture("pre-tool-use-garbage-args"), decision);
@@ -424,20 +422,22 @@ test("parse → render: toolArgs / an apply_patch CAGIS cannot read are DENIED w
   // A call CAGIS reads but cannot fully interpret stays a (never auto-allowed) ask: an ambiguous MCP name, no command.
   for (const n of ["pre-tool-use-mcp-ambiguous", "pre-tool-use-missing-fields"]) assert.equal(verdict(go(fixture(n), "ask")), "ask", n);
   assert.equal(verdict(go(fixture("pre-tool-use-apply-patch"), "ask")), "ask", "a readable patch");
-  // The render consumes it; every approval parse sets it afresh; other hooks never touch it.
-  copilot.parse("approval", fixture("pre-tool-use-garbage-args"));
-  copilot.render("approval", { decision: "deny", reason: "x" });
-  assert.equal(verdict(copilot.render("approval", degradeApproval({ decision: "ask", reason: "r" }, caps))), "ask", "consumed by the render");
-  copilot.parse("approval", fixture("pre-tool-use-garbage-args"));
-  copilot.parse("approval", fixture("pre-tool-use-bash"));
-  assert.equal(verdict(copilot.render("approval", degradeApproval({ decision: "ask", reason: "r" }, caps))), "ask", "reset by the next approval parse");
-  copilot.parse("approval", fixture("pre-tool-use-garbage-args"));
-  copilot.parse("output", fixture("post-tool-use-bash"));
-  copilot.render("output", { redactedText: null, notice: null });
-  assert.equal(verdict(copilot.render("approval", degradeApproval({ decision: "ask", reason: "r" }, caps))), "deny", "the output hook does not clear it");
-  // No text inference: an ask that merely SAYS the arguments were unreadable (no such parse) stays an ask.
+  // The event decides, not the order of calls: an unreadable parse does not leak into another call's render.
+  const garbage = copilot.parse("approval", fixture("pre-tool-use-garbage-args"));
+  const clean = copilot.parse("approval", fixture("pre-tool-use-bash"));
+  const ask = degradeApproval({ decision: "ask", reason: "r" }, caps);
+  assert.equal(verdict(copilot.render("approval", ask, clean)), "ask", "a readable call after an unreadable parse");
+  assert.equal(verdict(copilot.render("approval", ask)), "ask", "no event: the decision as given");
+  assert.equal(verdict(copilot.render("approval", ask, garbage)), "deny", "its own event, rendered later");
+  assert.equal(verdict(copilot.render("approval", ask, garbage)), "deny", "and again — nothing is consumed");
+  assert.equal(verdict(copilot.render("approval", ask, { ...garbage })), "deny", "a copy of the event (the core may spread it) keeps it");
+  const blank = copilot.render("approval", ask, { ...garbage, parseProblem: "" });
+  assert.equal(verdict(blank), "deny", "an unreadable call whose problem text was lost is still a deny");
+  assert.match(JSON.parse(blank.stdout).permissionDecisionReason, /could not read this call's arguments/);
+  assert.equal(verdict(copilot.render("approval", ask, { ...clean, parseProblem: garbage.parseProblem })), "ask", "a parseProblem alone (e.g. the core's) is an ask, not this deny");
+  // No text inference: an ask that merely SAYS the arguments were unreadable stays an ask.
   const said = `CAGIS: ${copilot.toCanonical("bash", "{oops").problem} — approve only if you expect it.`;
-  assert.equal(verdict(copilot.render("approval", degradeApproval({ decision: "ask", reason: said }, caps))), "ask");
+  assert.equal(verdict(copilot.render("approval", degradeApproval({ decision: "ask", reason: said }, caps), clean)), "ask");
 });
 
 test("render(approval): Copilot's users are never told to confirm in Claude Code (the core's default ask wording)", () => {

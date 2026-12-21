@@ -354,21 +354,12 @@ function parseEvent(hook, p, payload) {
   };
 }
 
-// Cursor can replace an MCP tool's result only (updated_mcp_tool_output). render("output") is handed just
-// {redactedText, notice}, not the event, so parse — which the output hook always runs first, in the same process —
-// notes whether the result it read is an MCP tool's; render consumes the note. Unset (render without a parse) means
-// MCP: the native wiring sends MCP results only. Core gap: the output render should receive the event.
-let outputIsMcp = null;
-
 function parse(hook, payload) {
   const p = isPlainObject(payload) ? payload : {};
-  outputIsMcp = null;
   try {
-    const ev = parseEvent(hook, p, payload);
-    if (hook === "output") outputIsMcp = ev.toolName.startsWith("mcp__");
-    return ev;
+    return parseEvent(hook, p, payload);
   } catch {
-    if (hook === "output") outputIsMcp = false; // unreadable: never claim a rewrite Cursor may not apply
+    // toolName "unknown": render("output") never claims a rewrite Cursor may not apply for an unreadable event
     return {
       agent: ID, hook, sessionId: stableSessionId({}), cwd: null, toolName: "unknown", toolInput: {}, rawToolName: null, rawToolInput: null,
       prompt: null, toolResponse: null, toolResponseText: null, isError: false, transcriptPath: null, raw: payload,
@@ -419,7 +410,10 @@ function renderApproval(result) {
   return { stdout: JSON.stringify({ permission: "deny", user_message: reason, agent_message: reason }), stderr: reason + "\n", exitCode: 2 };
 }
 
-function render(hook, result) {
+// Cursor can replace an MCP tool's result only (updated_mcp_tool_output): the event the core parsed (render's third
+// argument) says whether this result is an MCP tool's. No event (never the case in the output hook) means MCP —
+// the native wiring sends MCP results only.
+function render(hook, result, ev) {
   const r = isPlainObject(result) ? result : {};
   if (hook === "approval") return renderApproval(result);
   if (hook === "prompt") {
@@ -428,8 +422,7 @@ function render(hook, result) {
     return { stdout: JSON.stringify({ continue: false, user_message: reason }), stderr: reason + "\n", exitCode: 2 };
   }
   if (hook === "output") {
-    const mcp = outputIsMcp !== false;
-    outputIsMcp = null; // one parse, one render
+    const mcp = isPlainObject(ev) ? String(ev.toolName).startsWith("mcp__") : true;
     const changed = typeof r.redactedText === "string";
     let notice = typeof r.notice === "string" && r.notice.trim() ? r.notice : null;
     const out = {};

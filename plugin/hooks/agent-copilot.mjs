@@ -309,11 +309,11 @@ function isErrorOf(p) {
   return (typeof p.error === "string" && p.error.trim() !== "") || isPlainObject(p.error);
 }
 
-// One gate run is ONE parse("approval") then ONE render("approval") in one process (cagis-bin runs one hook per
-// process). The core hands render() only {decision, reason} — it raises an unreadable call to ask at most — so
-// "this call's arguments could not be read" travels from parse to render here: set by every approval parse,
-// consumed by the next approval render. Null = nothing to force.
-let unreadableCall = null;
+// "This call's arguments could not be read at all" travels from parse to render ON THE EVENT: the core raises
+// an unreadable call to ask at most, and passes the NormalizedEvent it parsed as render's third argument. A
+// module-private symbol marks it — spread copies keep it, JSON never shows it, and nothing outside this adapter
+// (a server reason, the core's own parseProblem) can set it. No module state is carried between calls.
+const UNREADABLE = Symbol("cagis.copilot.unreadable");
 
 // NormalizedEvent from Copilot's camelCase payloads (sessionId, cwd, toolName, toolArgs, toolResult, prompt,
 // transformedPrompt) — and the snake_case VS Code-compatible ones (session_id, tool_name, tool_input). Total.
@@ -333,8 +333,9 @@ function parse(hook, payload) {
   };
   let canon = null;
   const ev = claudeShapedEvent(ID, hook, shaped, (n, i) => (canon = toCanonical(n, i, cwd)));
-  if (hook === "approval") unreadableCall = canon && DENIED.has(canon) ? canon.problem : null;
-  return { ...ev, raw: payload };
+  const out = { ...ev, raw: payload };
+  if (hook === "approval" && canon && DENIED.has(canon)) out[UNREADABLE] = true;
+  return out;
 }
 
 // A Copilot camelCase event: sessionId + numeric (epoch-ms) timestamp + cwd + a tool or prompt field, and none
@@ -377,11 +378,10 @@ function deny(reason) {
   return { stdout: JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: r }), stderr: r + "\n", exitCode: 2 };
 }
 
-function render(hook, res) {
+function render(hook, res, ev) {
   const r = isPlainObject(res) ? res : {};
   if (hook === "approval") {
-    const why = unreadableCall;
-    unreadableCall = null; // consumed: one parse, one render per gate run
+    const why = isPlainObject(ev) && ev[UNREADABLE] === true ? str(ev.parseProblem).trim() || "could not read this call's arguments" : "";
     // Arguments Copilot sent but CAGIS cannot read: a deny, whatever allow / ask the policy reached on a guess.
     if (why && r.decision !== "deny") return deny(`CAGIS: ${why} — blocked: CAGIS cannot check a tool call it cannot read.`);
     if (r.decision === "allow") return { stdout: "{}", stderr: "", exitCode: 0 };

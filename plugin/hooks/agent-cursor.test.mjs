@@ -580,7 +580,7 @@ test("Write / Edit / MCP rules and DLP see the canonical input (path, content, M
 
 // ---- render --------------------------------------------------------------------------------------------
 
-const R = (hook, result) => cursor.render(hook, result);
+const R = (hook, result, ev) => cursor.render(hook, result, ev);
 const caps = cursor.caps.approval;
 
 test("render approval: allow → {\"permission\":\"allow\"}, exit 0 (Cursor's allow is only 'no objection')", () => {
@@ -626,8 +626,8 @@ test("render prompt: block → {continue:false, user_message} + exit 2; otherwis
 });
 
 test("render output: redacted MCP text → updated_mcp_tool_output (MCP content shape) + additional_context", () => {
-  // The output hook parses the event, then renders; each render consumes that parse's MCP / built-in note.
-  const mcpRender = (result) => { cursor.parse("output", fixture("post-tool-use-mcp")); return R("output", result); };
+  // The output hook parses the event and hands it to render (render(hook, result, ev)): the event says MCP or built-in.
+  const mcpRender = (result) => R("output", result, cursor.parse("output", fixture("post-tool-use-mcp")));
   const r = mcpRender({ redactedText: "token=CGS_x", notice: "CAGIS DLP removed…" });
   assert.equal(r.exitCode, 0);
   assert.deepEqual(JSON.parse(r.stdout), { updated_mcp_tool_output: { content: [{ type: "text", text: "token=CGS_x" }] }, additional_context: "CAGIS DLP removed…" });
@@ -635,12 +635,13 @@ test("render output: redacted MCP text → updated_mcp_tool_output (MCP content 
   assert.deepEqual(JSON.parse(mcpRender({ redactedText: null, notice: "injection!" }).stdout), { additional_context: "injection!" });
   assert.deepEqual(mcpRender({ redactedText: null, notice: null }), { stdout: "", stderr: "", exitCode: 0 });
   assert.deepEqual(mcpRender(null), { stdout: "", stderr: "", exitCode: 0 });
-  // A render with no parse before it (never the case in the hook) keeps the native wiring's MCP-only behaviour.
-  cursor.parse("approval", fixture("before-shell-execution"));
+  // A render with no event (never the case in the hook) keeps the native wiring's MCP-only behaviour — and nothing
+  // from an earlier parse leaks into it (no module state).
+  cursor.parse("output", fixture("post-tool-use-shell"));
   assert.ok("updated_mcp_tool_output" in JSON.parse(R("output", { redactedText: "x", notice: null }).stdout));
   // An output payload CAGIS cannot read never claims a rewrite.
-  cursor.parse("output", Object.defineProperty({}, "hook_event_name", { enumerable: true, get() { throw new Error("boom"); } }));
-  assert.deepEqual(Object.keys(JSON.parse(R("output", { redactedText: "x", notice: null }).stdout)), ["additional_context"]);
+  const unreadable = cursor.parse("output", Object.defineProperty({}, "hook_event_name", { enumerable: true, get() { throw new Error("boom"); } }));
+  assert.deepEqual(Object.keys(JSON.parse(R("output", { redactedText: "x", notice: null }, unreadable).stdout)), ["additional_context"]);
 });
 
 // The core composes the output notice as `<its DLP note> <its injection note>`; the DLP note says the value was removed.
@@ -648,8 +649,8 @@ const CORE_DLP_NOTE = "CAGIS DLP removed sensitive content from this tool output
 
 test("render output for a built-in tool's result: no updated_mcp_tool_output (Cursor rewrites MCP results only) and no claim that anything was removed", () => {
   for (const name of ["post-tool-use-shell", "post-tool-use-failure"]) {
-    cursor.parse("output", fixture(name)); // the output hook always parses the event before it renders
-    const r = R("output", { redactedText: "12 passing [redacted]", notice: `${CORE_DLP_NOTE} CAGIS: injected instructions!` });
+    const ev = cursor.parse("output", fixture(name)); // the output hook parses the event and passes it to render
+    const r = R("output", { redactedText: "12 passing [redacted]", notice: `${CORE_DLP_NOTE} CAGIS: injected instructions!` }, ev);
     assert.equal(r.exitCode, 0);
     const o = JSON.parse(r.stdout);
     assert.deepEqual(Object.keys(o), ["additional_context"], name);
@@ -658,18 +659,17 @@ test("render output for a built-in tool's result: no updated_mcp_tool_output (Cu
     assert.match(o.additional_context, /CAGIS: injected instructions!/, "the injection warning is kept");
   }
   // an injection warning alone passes through; nothing to say → nothing printed
-  cursor.parse("output", fixture("post-tool-use-shell"));
-  assert.deepEqual(JSON.parse(R("output", { redactedText: null, notice: "CAGIS: injected!" }).stdout), { additional_context: "CAGIS: injected!" });
-  cursor.parse("output", fixture("post-tool-use-shell"));
-  assert.deepEqual(R("output", { redactedText: null, notice: null }), { stdout: "", stderr: "", exitCode: 0 });
+  const shell = cursor.parse("output", fixture("post-tool-use-shell"));
+  assert.deepEqual(JSON.parse(R("output", { redactedText: null, notice: "CAGIS: injected!" }, shell).stdout), { additional_context: "CAGIS: injected!" });
+  assert.deepEqual(R("output", { redactedText: null, notice: null }, shell), { stdout: "", stderr: "", exitCode: 0 });
   // a notice CAGIS cannot split is not repeated (it may claim a removal that did not happen)
-  cursor.parse("output", fixture("post-tool-use-shell"));
-  assert.doesNotMatch(R("output", { redactedText: "x", notice: "CAGIS DLP removed it all" }).stdout, /removed/);
+  assert.doesNotMatch(R("output", { redactedText: "x", notice: "CAGIS DLP removed it all" }, shell).stdout, /removed/);
   // an MCP result is still rewritten
+  assert.deepEqual(JSON.parse(R("output", { redactedText: "r", notice: CORE_DLP_NOTE }, cursor.parse("output", fixture("post-tool-use-mcp"))).stdout), { updated_mcp_tool_output: { content: [{ type: "text", text: "r" }] }, additional_context: CORE_DLP_NOTE });
+  assert.ok("updated_mcp_tool_output" in JSON.parse(R("output", { redactedText: "r", notice: null }, cursor.parse("output", fixture("after-mcp-execution"))).stdout));
+  // the event decides, whatever was parsed last
   cursor.parse("output", fixture("post-tool-use-mcp"));
-  assert.deepEqual(JSON.parse(R("output", { redactedText: "r", notice: CORE_DLP_NOTE }).stdout), { updated_mcp_tool_output: { content: [{ type: "text", text: "r" }] }, additional_context: CORE_DLP_NOTE });
-  cursor.parse("output", fixture("after-mcp-execution"));
-  assert.ok("updated_mcp_tool_output" in JSON.parse(R("output", { redactedText: "r", notice: null }).stdout));
+  assert.deepEqual(Object.keys(JSON.parse(R("output", { redactedText: "x", notice: null }, shell).stdout)), ["additional_context"]);
 });
 
 test("render capture: a 'no objection' both permission and prompt events accept; fire-and-forget hooks print nothing", () => {

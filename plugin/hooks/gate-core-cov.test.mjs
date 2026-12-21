@@ -86,6 +86,24 @@ for (const a of ACTIVE) {
   });
 }
 
+// render(hook, result, ev): the core hands the adapter the NormalizedEvent it parsed, so a render can depend on the
+// call (Copilot: arguments it could not read are a deny) without module state carried from parse to render.
+test("render receives the parsed NormalizedEvent as its third argument (the deny retry too); none when stdin is unparseable", async () => {
+  const payload = { session_id: "s-ev", cwd: "/w", tool_name: "Bash", tool_input: { command: "echo hi" } };
+  const calls = [];
+  const adapters = { fake: fake({ render: (hook, r, ev) => { calls.push({ hook, r, ev }); return calls.length === 1 ? undefined : claudeStyleApproval(r); } }) };
+  await gate({ args: ["--agent", "fake"], adapters, payload });
+  assert.equal(calls.length, 2);
+  const want = adapters.fake.parse("approval", payload);
+  for (const c of calls) {
+    assert.equal(c.hook, "approval");
+    assert.deepEqual(c.ev, want);
+  }
+  calls.length = 0;
+  await gate({ args: ["--agent", "fake"], adapters, raw: "{not json" });
+  assert.equal(calls[0].ev, undefined, "no payload, no event");
+});
+
 test("Antigravity: a failed render still answers exit 0 + ONE JSON deny (a non-zero exit is a fail-open hook there)", async () => {
   const ag = ADAPTERS.antigravity;
   let n = 0;

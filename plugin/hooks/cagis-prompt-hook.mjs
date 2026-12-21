@@ -116,7 +116,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
   // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt.
   let out = null;
-  try { out = adapter.render("prompt", result); } catch { out = null; }
+  try { out = adapter.render("prompt", result, ev); } catch { out = null; }
   if (!isRendered(out)) return process.exit(0);
   return writeAndExit(out, io); // exits only after stdout/stderr have flushed
 }

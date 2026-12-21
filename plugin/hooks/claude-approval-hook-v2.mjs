@@ -210,7 +210,7 @@ const strictest = (effects) => effects.reduce((a, b) => ((DECISION_RANK[b] || 0)
 // action that needs EXPLICIT approval runs with the token (fails safe — no secret leak — but the tool
 // sees `CGS_…`, not the value). Auto-allowed actions resolve normally.
 function newState() {
-  return { ctx: { tool: "unknown", risk: "medium", dlp: 0, offline: false }, resolved: null };
+  return { ctx: { tool: "unknown", risk: "medium", dlp: 0, offline: false }, resolved: null, ev: undefined };
 }
 
 // The decision for one canonical tool call: { decision: allow|deny|ask, reason }. Returns early instead
@@ -351,10 +351,11 @@ function unresolved(agent, st) {
 
 const isRender = (r) => isPlainObject(r) && typeof r.stdout === "string" && typeof r.stderr === "string" && Number.isInteger(r.exitCode);
 
-// One adapter render, never throwing: the render, or null (logged) when it threw or returned garbage.
-function tryRender(agent, result) {
+// One adapter render, never throwing: the render, or null (logged) when it threw or returned garbage. The
+// adapter also gets the NormalizedEvent it parsed (undefined when stdin was unparseable) — render(hook, result, ev).
+function tryRender(agent, result, ev) {
   let out;
-  try { out = agent.adapter.render("approval", result); } catch (e) {
+  try { out = agent.adapter.render("approval", result, ev); } catch (e) {
     log("error", "gate.render_failed", { source: agent.id, decision: result.decision, error: String(e?.message || e) });
     return null;
   }
@@ -380,10 +381,10 @@ function finish(agent, st, decision, reason) {
   // updatedInput (detokenization put-back) is only rendered on allow for agents that support it; surface
   // a skipped put-back in the log rather than silently.
   if (st.resolved && result.decision !== "allow") log("info", "gate.detokenize_skipped", { tool: c.tool, decision: result.decision });
-  const out = tryRender(agent, result);
+  const out = tryRender(agent, result, st.ev);
   if (out) return out;
   const blocked = `CAGIS: could not render the decision for the '${agent.id}' agent — blocked (fail closed).`;
-  return tryRender(agent, { decision: "deny", reason: blocked }) || dualFormDeny(blocked);
+  return tryRender(agent, { decision: "deny", reason: blocked }, st.ev) || dualFormDeny(blocked);
 }
 
 // Any unexpected error inside the gate: decide by CAGIS_FAIL_MODE (default deny; an invalid value is deny),
@@ -416,6 +417,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     else if (!parsed) out = finish(agent, st, "ask", PARSE_FAIL_REASON); // ask → deny on deny-only agents
     else {
       const ev = agent.adapter.parse("approval", payload);
+      st.ev = ev; // handed to render as its third argument
       const { decision, reason } = await decide(ev, agent.source || agent.id, st); // source = the attribution label
       out = finish(agent, st, decision, reason);
     }

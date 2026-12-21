@@ -123,8 +123,11 @@ export async function main(args = [], deps = {}) {
       note = `cagis capture: capture not written (${e?.code || "error"}) — the tool call proceeds.\n`; // best-effort
     }
   }
+  // render(hook, result, ev) like every hook; capture only records, so a parse that throws just means no event.
+  let ev;
+  try { ev = adapter.parse("capture", payload); } catch { ev = undefined; }
   let out;
-  try { out = adapter.render("capture", {}); } catch { out = passThrough(); }
+  try { out = adapter.render("capture", {}, ev); } catch { out = passThrough(); }
   return writeAndExit({ stdout: out?.stdout || "", stderr: (out?.stderr || "") + note, exitCode: 0 }, io);
 }
 

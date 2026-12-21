@@ -140,6 +140,19 @@ test("hook capture: no --agent resolves like any hook (default Claude Code) and 
   assert.ok(existsSync(join(capDir(home), "claude-code-UserPromptSubmit-1.json")));
 }));
 
+test("hook capture: render's third argument is the NormalizedEvent the adapter parsed (a throwing parse → none; still pass-through)", () => withHome(async (home) => {
+  const seen = [];
+  const payload = { session_id: "cap-1", cwd: "/w", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
+  const spy = { ...ADAPTERS.codex, render: (hook, r, ev) => { seen.push([hook, ev]); return ADAPTERS.codex.render(hook, r, ev); } };
+  const io = await capture(home, ["--agent", "codex"], JSON.stringify(payload), { adapters: { ...ADAPTERS, codex: spy } });
+  assert.equal(io.code, 0);
+  assert.deepEqual(seen, [["capture", ADAPTERS.codex.parse("capture", payload)]]);
+  const broken = { ...spy, parse: () => { throw new Error("parse bug"); } };
+  const io2 = await capture(home, ["--agent", "codex"], JSON.stringify(payload), { adapters: { ...ADAPTERS, codex: broken } });
+  assert.deepEqual([io2.code, io2.out], [0, ""]);
+  assert.deepEqual(seen[1], ["capture", undefined]);
+}));
+
 test("hook capture: an unknown --agent writes nothing, says why on stderr, and still never blocks (exit 0)", () => withHome(async (home) => {
   const io = await capture(home, ["--agent", "bogus"], "{}");
   assert.equal(io.code, 0);
