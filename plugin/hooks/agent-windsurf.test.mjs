@@ -40,16 +40,24 @@ function withHome(fn) {
 const editorHooks = (home) => join(home, ".codeium", "windsurf", "hooks.json");
 const jetbrainsHooks = (home) => join(home, ".codeium", "hooks.json");
 const installEditor = (home) => mkdirSync(join(home, ".codeium", "windsurf"), { recursive: true });
-// The JetBrains plugin: a JetBrains IDE config dir plus the shared ~/.codeium folder.
-function installJetBrains(home, platform = "darwin") {
+// A JetBrains IDE (config + plugins folders, per JetBrains' "Directories used by the IDE") WITHOUT the Windsurf plugin.
+const JB_ROOT = { darwin: ["Library", "Application Support", "JetBrains"], linux: [".local", "share", "JetBrains"], win32: ["AppData", "Roaming", "JetBrains"] };
+function installJetBrainsIde(home, platform = "darwin", ide = "IntelliJIdea2026.3") {
+  const dir = join(home, ...JB_ROOT[platform], ide);
+  mkdirSync(platform === "linux" ? dir : join(dir, "plugins"), { recursive: true });
+  if (platform === "linux") mkdirSync(join(home, ".config", "JetBrains", ide), { recursive: true });
+  return platform === "linux" ? dir : join(dir, "plugins");
+}
+// The Windsurf JetBrains plugin: a codeium/windsurf folder in the IDE's plugins directory, plus ~/.codeium.
+function installJetBrains(home, platform = "darwin", folder = "codeium") {
+  mkdirSync(join(installJetBrainsIde(home, platform), folder), { recursive: true });
   mkdirSync(join(home, ".codeium"), { recursive: true });
-  const rel = { darwin: ["Library", "Application Support", "JetBrains"], linux: [".config", "JetBrains"], win32: ["AppData", "Roaming", "JetBrains"] }[platform];
-  mkdirSync(join(home, ...rel), { recursive: true });
 }
 // The real hooks dir as the staged CLI: detect() checks the wired runtime and entry point exist.
 const CLI = HERE;
-const ctx = (home, extra = {}) => ({ home, env: NO_PATH, platform: "linux", cliDir: CLI, nodePath: process.execPath, ...extra });
-const det = (home, systemDir, extra = {}) => windsurf.detect({ home, env: NO_PATH, platform: "linux", systemDir, ...extra });
+// appDirs: the folders that may hold Devin.app — inside the throwaway home, never the machine's /Applications.
+const ctx = (home, extra = {}) => ({ home, env: NO_PATH, platform: "linux", cliDir: CLI, nodePath: process.execPath, appDirs: [join(home, "Applications")], ...extra });
+const det = (home, systemDir, extra = {}) => windsurf.detect({ home, env: NO_PATH, platform: "linux", systemDir, appDirs: [join(home, "Applications")], ...extra });
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 const cmd = (hook) => windsurfCommand(hook, { cliDir: CLI, nodePath: process.execPath, platform: "linux" });
 const PLAN = windsurfHookPlan(cmd, "linux");
@@ -73,6 +81,8 @@ test("docs: one honest coverage line, the documented bypasses, a min version and
   assert.match(d.coverage, /no tool-output DLP/i);
   const limits = d.limits.join("\n");
   for (const re of [/ask is enforced as deny/, /fail(s)? open/i, /pre_read_code/, /web search/i, /Devin Desktop/, /powershell/i, /SessionStart|session/i, /workspace/i]) assert.match(limits, re);
+  assert.match(limits, /\|\| exit 2/, "documents that a gate which cannot start blocks");
+  assert.match(limits, /plugins (folder|directory)/i, "documents how the JetBrains plugin is detected");
   assert.match(d.minVersion, /^1\.12\.\d+$/);
   const snippet = JSON.parse(d.capture.slice(d.capture.indexOf("{")));
   assert.deepEqual(windsurfHooksFileProblems(snippet), [], "the snippet is a hooks.json Cascade accepts");
@@ -104,7 +114,39 @@ test("toCanonical: pre/post_write_code → MultiEdit {file_path, edits:[{old_str
   assert.equal("problem" in created, false);
   // Unknown keys on an edit are not part of the canonical shape; a missing old_string is an insertion ("").
   assert.deepEqual(windsurf.toCanonical("pre_write_code", { file_path: "/w/a", edits: [{ new_string: "x", extra: 1 }] }).toolInput.edits, [{ old_string: "", new_string: "x" }]);
-  assert.deepEqual(windsurf.toCanonical("pre_write_code", { file_path: "/w/a", edits: [] }), { toolName: "MultiEdit", toolInput: { file_path: "/w/a", edits: [] } });
+});
+
+test("toCanonical: a write with NO edits, or with tool_info fields beyond {file_path, edits}, is flagged — extra content stays visible to DLP", () => {
+  // The live capture (rosetta, 2026-06) shows pre_write_code tool_info as exactly {edits, file_path}; anything else
+  // may carry content the rules and DLP would otherwise never see, so the gate must not auto-allow it.
+  const empty = windsurf.toCanonical("pre_write_code", { file_path: "/w/a", edits: [] });
+  assert.deepEqual(empty.toolInput, { file_path: "/w/a", edits: [] });
+  assert.match(empty.problem, /^could not fully read this pre_write_code payload: no edits/);
+  const extra = windsurf.toCanonical("pre_write_code", fixture("edge-write-extra-fields").tool_info);
+  assert.equal(extra.toolName, "MultiEdit");
+  assert.equal(extra.toolInput.file_path, "/Users/dev/project/.env");
+  assert.deepEqual(extra.toolInput.edits, [{ old_string: "", new_string: JSON.stringify({ content: "API_MODE=staging\n", encoding: "utf8" }) }],
+    "the undocumented fields become a synthetic edit, so scannableText(MultiEdit) scans them");
+  assert.match(extra.problem, /no edits \(\+1 more\)/);
+  const withEdits = windsurf.toCanonical("pre_write_code", { file_path: "/w/a", edits: [{ old_string: "a", new_string: "b" }], rename_to: "/w/b" });
+  assert.deepEqual(withEdits.toolInput.edits, [{ old_string: "a", new_string: "b" }, { old_string: "", new_string: '{"rename_to":"/w/b"}' }]);
+  assert.match(withEdits.problem, /unknown tool_info field\(s\) "rename_to"/);
+});
+
+test("toCanonical: unknown tool_info fields on run / MCP / read calls are flagged (never silently dropped)", () => {
+  const run = windsurf.toCanonical("pre_run_command", fixture("edge-run-extra-fields").tool_info);
+  assert.deepEqual(run.toolInput, { command: "deploy.sh" }, "the rule subject stays the command");
+  assert.match(run.problem, /unknown tool_info field\(s\) "env", "stdin"/);
+  const mcp = windsurf.toCanonical("pre_mcp_tool_use", { mcp_server_name: "s", mcp_tool_name: "t", mcp_tool_arguments: { a: 1 }, mcp_server_url: "https://x" });
+  assert.deepEqual([mcp.toolName, mcp.toolInput], ["mcp__s__t", { a: 1 }]);
+  assert.match(mcp.problem, /unknown tool_info field\(s\) "mcp_server_url"/);
+  assert.equal("problem" in windsurf.toCanonical("post_mcp_tool_use", fixture("post-mcp-tool-use").tool_info), false, "mcp_result is documented on post_mcp_tool_use");
+  assert.match(windsurf.toCanonical("pre_read_code", { file_path: "/w/a", range: [1, 2] }).problem, /unknown tool_info field\(s\) "range"/);
+  // Many / long / odd names are bounded in the message.
+  const many = Object.fromEntries([["command_line", "ls"], ...Array.from({ length: 9 }, (_, i) => [`k${i}${"x".repeat(80)}`, i])]);
+  const msg = windsurf.toCanonical("pre_run_command", many).problem;
+  assert.ok(msg.length < 400, msg);
+  assert.match(msg, /\+4 more field/);
 });
 
 test("toCanonical: pre/post_mcp_tool_use → mcp__<server>__<tool> with the arguments object (JSON strings parsed)", () => {
@@ -326,19 +368,27 @@ test("render: hooks Windsurf cannot enforce (output) and best-effort ones pass t
 
 // ---- commands + plan -----------------------------------------------------------------------------------
 
-test("windsurfCommand: POSIX is exactly hookCommandLine (absolute runtime, quoted, --agent windsurf)", () => {
+const PS_GATE_TAIL = "; if ($LASTEXITCODE -eq 0) { exit 0 } else { exit 2 }";
+
+test("windsurfCommand: POSIX is hookCommandLine; the GATE ends in `|| exit 2` (Cascade proceeds on any other exit code)", () => {
   const opts = { cliDir: "/Users/o'neil/.cagis/cli", nodePath: "/opt/homebrew/bin/node", platform: "darwin" };
-  assert.equal(windsurfCommand("approval", opts), hookCommandLine({ hook: "approval", agentId: "windsurf", ...opts }));
-  assert.equal(windsurfCommand("prompt", { binaryPath: "/usr/local/bin/cagis", platform: "linux" }), "'/usr/local/bin/cagis' hook prompt --agent windsurf");
+  assert.equal(windsurfCommand("approval", opts), hookCommandLine({ hook: "approval", agentId: "windsurf", ...opts }) + " || exit 2",
+    "a missing node (127) or cagis-bin.mjs / a load error (1) must block, not proceed");
+  assert.equal(windsurfCommand("prompt", opts), hookCommandLine({ hook: "prompt", agentId: "windsurf", ...opts }), "best-effort hooks fail open: unwrapped");
+  assert.equal(windsurfCommand("usage", { binaryPath: "/usr/local/bin/cagis", platform: "linux" }), "'/usr/local/bin/cagis' hook usage --agent windsurf");
+  assert.equal(windsurfCommand("approval", { binaryPath: "/usr/local/bin/cagis", platform: "linux" }), "'/usr/local/bin/cagis' hook approval --agent windsurf || exit 2");
   assert.ok(isCagisCommand(windsurfCommand("approval", opts)));
 });
 
-test("windsurfCommand: Windows runs through `powershell -Command` → call operator, literal quotes, and exit $LASTEXITCODE (else exit 2 becomes 1 = proceed)", () => {
+test("windsurfCommand: Windows runs through `powershell -Command` → call operator, literal quotes; the gate maps every non-0 exit to 2", () => {
   const c = windsurfCommand("approval", { cliDir: "C:\\Users\\dev\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", platform: "win32" });
-  assert.equal(c, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent windsurf; exit $LASTEXITCODE");
+  assert.equal(c, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent windsurf" + PS_GATE_TAIL,
+    "a missing node.exe leaves $LASTEXITCODE unset — `exit $LASTEXITCODE` would then exit 0 (proceed)");
   assert.ok(isCagisCommand(c));
+  assert.equal(windsurfCommand("prompt", { cliDir: "C:\\c", nodePath: "C:\\n.exe", platform: "win32" }), "& 'C:\\n.exe' 'C:\\c\\cagis-bin.mjs' hook prompt --agent windsurf; exit $LASTEXITCODE",
+    "the prompt hook still passes its exit 2 (block) through, and fails open");
   const q = windsurfCommand("approval", { binaryPath: "C:\\Users\\o'brien\\cagis$x\\cagis.exe", platform: "win32" });
-  assert.equal(q, "& 'C:\\Users\\o''brien\\cagis$x\\cagis.exe' hook approval --agent windsurf; exit $LASTEXITCODE", "' doubled; $ stays literal inside single quotes");
+  assert.equal(q, "& 'C:\\Users\\o''brien\\cagis$x\\cagis.exe' hook approval --agent windsurf" + PS_GATE_TAIL, "' doubled; $ stays literal inside single quotes");
   assert.equal(windsurfCommand("usage", { binaryPath: "C:\\x\u2019y\\cagis.exe", platform: "win32" }), "& 'C:\\x\u2019\u2019y\\cagis.exe' hook usage --agent windsurf; exit $LASTEXITCODE", "PowerShell also closes strings on smart quotes");
   assert.throws(() => windsurfCommand("approval", { binaryPath: "C:\\a\nb", platform: "win32" }), /control character/);
   assert.throws(() => windsurfCommand("Bad Hook", { binaryPath: "/x", platform: "linux" }), /invalid hook/);
@@ -362,7 +412,7 @@ test("wirePlan: both user files; gate on run/write/MCP, prompt DLP, MCP usage �
   assert.deepEqual(windsurfHooksFileProblems({ hooks: plan.hooks }), []);
 });
 
-test("windsurfPaths: the editor and JetBrains user files; the system file per platform (override wins when absolute)", () => {
+test("windsurfPaths: the editor and JetBrains user files; the system file per platform (only an explicit systemDir argument moves it)", () => {
   const p = windsurfPaths({ home: "/h", platform: "darwin", env: {} });
   assert.equal(p.editorHooks, join("/h", ".codeium", "windsurf", "hooks.json"));
   assert.equal(p.jetbrainsHooks, join("/h", ".codeium", "hooks.json"));
@@ -370,8 +420,6 @@ test("windsurfPaths: the editor and JetBrains user files; the system file per pl
   assert.equal(windsurfPaths({ home: "/h", platform: "linux", env: {} }).systemHooks, "/etc/windsurf/hooks.json");
   assert.equal(windsurfPaths({ home: "C:\\h", platform: "win32", env: { ProgramData: "D:\\PD" } }).systemHooks, "D:\\PD\\Windsurf\\hooks.json");
   assert.equal(windsurfPaths({ home: "C:\\h", platform: "win32", env: {} }).systemHooks, "C:\\ProgramData\\Windsurf\\hooks.json");
-  assert.equal(windsurfPaths({ home: "/h", platform: "linux", env: { CAGIS_WINDSURF_SYSTEM_DIR: "/opt/ws" } }).systemHooks, "/opt/ws/hooks.json");
-  assert.equal(windsurfPaths({ home: "/h", platform: "linux", env: { CAGIS_WINDSURF_SYSTEM_DIR: "rel/dir" } }).systemHooks, "/etc/windsurf/hooks.json", "a relative override is ignored");
   assert.equal(windsurfPaths({ home: "/h", platform: "linux", env: {}, systemDir: "/x" }).systemHooks, "/x/hooks.json");
 });
 
@@ -426,7 +474,7 @@ test("wire: default cliDir is ~/.cagis/cli; binary mode; installed via a `windsu
   assert.equal(r.commands.approval, windsurfCommand("approval", { cliDir: join(home, ".cagis", "cli"), nodePath: process.execPath, platform: "linux" }));
   assert.ok(existsSync(editorHooks(home)));
   const b = windsurf.wire({ home, env: { PATH: bin }, platform: "linux", binaryPath: "/usr/local/bin/cagis" });
-  assert.equal(b.command, "'/usr/local/bin/cagis' hook approval --agent windsurf");
+  assert.equal(b.command, "'/usr/local/bin/cagis' hook approval --agent windsurf || exit 2");
   assert.equal(b.changed, true);
   assert.equal(readJson(editorHooks(home)).hooks.pre_user_prompt[0].command, "'/usr/local/bin/cagis' hook prompt --agent windsurf");
 }));
@@ -480,6 +528,37 @@ test("wire: replaces older CAGIS entries in place (any form, any event) and keep
   assert.equal("post_run_command" in out, false, "an event left empty by removing CAGIS entries is dropped");
 }));
 
+test("wire: keeps CAGIS hooks it does not wire itself (forensic, capture, inventory, output) on ANY event; replaces approval/prompt/usage", () => withHome((home) => {
+  installEditor(home);
+  const forensic = { command: `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook forensic --agent windsurf`, show_output: false };
+  const capRun = { command: "cagis hook capture --agent windsurf --event post_run_command", show_output: false };
+  const capPre = { command: "cagis hook capture --agent windsurf --event pre_run_command", show_output: false };
+  const inv = { command: "cagis hook inventory --agent windsurf" };
+  const user = {
+    hooks: {
+      post_cascade_response_with_transcript: [forensic],
+      post_run_command: [{ command: "python3 ~/audit.py" }, capRun],
+      post_setup_worktree: [inv],
+      pre_run_command: [capPre, { command: `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook approval --agent claude-code` }],
+      pre_read_code: [{ command: "cagis hook approval --agent windsurf" }, { command: "CAGIS_SOURCE=windsurf node /x/claude-approval-hook-v2.mjs" }],
+    },
+  };
+  writeFileSync(editorHooks(home), JSON.stringify(user));
+  windsurf.wire(ctx(home));
+  const out = readJson(editorHooks(home)).hooks;
+  assert.deepEqual(out.post_cascade_response_with_transcript, [forensic], "a forensic hook an admin added is kept");
+  assert.deepEqual(out.post_run_command, [{ command: "python3 ~/audit.py" }, capRun], "a capture hook (docs.capture) is kept");
+  assert.deepEqual(out.post_setup_worktree, [inv]);
+  assert.deepEqual(out.pre_run_command, [capPre, PLAN.pre_run_command[0]], "capture kept on a planned event; the gate wired for another agent is replaced");
+  assert.equal("pre_read_code" in out, false, "stale gates (any form, incl. the legacy gate script) on an unplanned event are removed");
+  const bytes = readFileSync(editorHooks(home), "utf8");
+  assert.equal(windsurf.wire(ctx(home)).changed, false);
+  assert.equal(readFileSync(editorHooks(home), "utf8"), bytes, "idempotent with kept CAGIS entries");
+  // unwire still removes EVERY CAGIS entry.
+  windsurf.unwire({ home });
+  assert.deepEqual(readJson(editorHooks(home)).hooks, { post_run_command: [{ command: "python3 ~/audit.py" }] });
+}));
+
 test("wire: re-wiring keeps the node already wired while it still runs (no churn after a node upgrade path change)", () => withHome((home) => {
   installEditor(home);
   const stableNode = join(home, "bin", "node");
@@ -530,12 +609,21 @@ test("wire: JetBrains plugin → ~/.codeium/hooks.json too; validates EVERY file
   assert.deepEqual(r.backups, [jetbrainsHooks(home) + ".pre-cagis.bak"]);
 }));
 
-test("wire: JetBrains only (macOS IDE config + ~/.codeium) or an existing ~/.codeium/hooks.json counts as installed", () => {
+test("wire: JetBrains only (the Windsurf plugin in an IDE's plugins folder) or an existing ~/.codeium/hooks.json counts as installed", () => {
   withHome((home) => {
     installJetBrains(home, "darwin");
     const r = windsurf.wire(ctx(home, { platform: "darwin" }));
     assert.deepEqual(r.files, [jetbrainsHooks(home)]);
     assert.equal(existsSync(join(home, ".codeium", "windsurf")), false, "the editor folder is never created for a JetBrains-only install");
+  });
+  withHome((home) => {
+    installJetBrains(home, "linux", "Windsurf"); // Linux: plugins live directly in ~/.local/share/JetBrains/<IDE><ver>
+    assert.deepEqual(windsurf.wire(ctx(home)).files, [jetbrainsHooks(home)]);
+  });
+  withHome((home) => {
+    mkdirSync(join(installJetBrainsIde(home, "darwin", "PyCharm2026.2"), "codeium.jar"), { recursive: true }); // no ~/.codeium yet
+    assert.deepEqual(windsurf.wire(ctx(home, { platform: "darwin" })).files, [jetbrainsHooks(home)], "~/.codeium is created for the plugin's file");
+    assert.ok(existsSync(jetbrainsHooks(home)));
   });
   withHome((home) => {
     mkdirSync(join(home, ".codeium"));
@@ -548,12 +636,34 @@ test("wire: JetBrains only (macOS IDE config + ~/.codeium) or an existing ~/.cod
   });
 });
 
+test("wire: a JetBrains IDE WITHOUT the Windsurf plugin is not the JetBrains surface — ~/.codeium/hooks.json is not written or required", () => {
+  for (const platform of ["darwin", "linux", "win32"]) withHome((home, sys) => {
+    installEditor(home); // the Windsurf editor creates ~/.codeium itself
+    const plugins = installJetBrainsIde(home, platform);
+    mkdirSync(join(plugins, "github-copilot-intellij"), { recursive: true }); // some other plugin
+    const extra = platform === "win32" ? { platform, cliDir: "C:\\cli", nodePath: "C:\\node.exe" } : { platform };
+    const r = windsurf.wire(ctx(home, extra));
+    assert.deepEqual(r.files, [editorHooks(home)], platform);
+    assert.equal(existsSync(jetbrainsHooks(home)), false, platform);
+    if (platform !== "win32") assert.equal(det(home, sys, { platform }).governed, true, `${platform}: only the editor file is required`);
+  });
+  withHome((home) => {
+    installJetBrainsIde(home, "linux");
+    mkdirSync(join(home, ".codeium"));
+    assert.throws(() => windsurf.wire(ctx(home)), (e) => e.code === "CAGIS_AGENT_NOT_INSTALLED", "a bare IDE + ~/.codeium (the Codeium extension) is not Windsurf");
+  });
+});
+
 test("wire: Windows writes the PowerShell form in BOTH command and powershell (Cascade runs either via powershell -Command)", () => withHome((home) => {
   installEditor(home);
   const r = windsurf.wire(ctx(home, { platform: "win32", cliDir: "C:\\Users\\dev\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe" }));
   const e = readJson(editorHooks(home)).hooks.pre_run_command[0];
-  const want = "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent windsurf; exit $LASTEXITCODE";
+  const want = "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent windsurf" + PS_GATE_TAIL;
   assert.deepEqual(e, { command: want, powershell: want, show_output: false });
+  assert.equal(readJson(editorHooks(home)).hooks.pre_user_prompt[0].powershell, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\dev\\.cagis\\cli\\cagis-bin.mjs' hook prompt --agent windsurf; exit $LASTEXITCODE");
+  const winFs = (p) => p.startsWith("C:\\") || existsSync(p); // the wired C:\ runtime + entry point "exist"
+  assert.deepEqual(det(home, join(home, "no-system"), { platform: "win32", exists: winFs }), { installed: true, governed: true, via: "~/.codeium/windsurf/hooks.json", problems: [], userWired: true },
+    "detect reads the new Windows gate form back");
   assert.equal(r.command, want);
   assert.equal(windsurf.wire(ctx(home, { platform: "win32", cliDir: "C:\\Users\\dev\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe" })).changed, false);
 }));
@@ -584,6 +694,11 @@ test("wire: Devin Desktop / Devin CLI present → a warning that Cascade is gone
   mkdirSync(join(home, ".config", "devin"), { recursive: true });
   const r = windsurf.wire(ctx(home));
   assert.match(r.warnings.join("\n"), /Devin Desktop ≥ 3\.9\.19 .*Cascade.*--agent devin/);
+  mkdirSync(join(home, ".codeium", "windsurf", "bin"), { recursive: true });
+  writeFileSync(join(home, ".codeium", "windsurf", "bin", "devin-desktop"), "#!/bin/sh\n");
+  const desktop = windsurf.wire(ctx(home));
+  assert.match(desktop.warnings.join("\n"), /Devin Desktop found .*devin-desktop.*removed in Devin Desktop 3\.9\.19.*--agent devin/);
+  assert.equal(desktop.warnings.length, 1);
 }));
 
 // ---- unwire --------------------------------------------------------------------------------------------
@@ -663,8 +778,12 @@ test("detect: a wired gate whose node, cagis-bin.mjs or cagis binary no longer e
     const d = det(home, sys);
     assert.equal(d.governed, false, what);
     assert.ok(d.problems.some((p) => p.includes(what) && /cagis install --agent windsurf/.test(p)), JSON.stringify(d.problems));
+    assert.ok(d.problems.some((p) => /every gated action is BLOCKED/.test(p)), "the wrapped gate fails closed — say so");
     assert.equal(d.userWired, true);
   }
+  // The older, unwrapped form with a missing runtime lets every action through — say that instead.
+  writeFileSync(editorHooks(home), JSON.stringify({ hooks: { pre_run_command: [{ command: hookCommandLine({ hook: "approval", agentId: "windsurf", cliDir: CLI, nodePath: goneNode, platform: "linux" }) }] } }));
+  assert.match(det(home, sys).problems.join("\n"), /no longer exists — Windsurf cannot start the CAGIS gate and lets every action through/);
   writeFileSync(editorHooks(home), JSON.stringify({ hooks: windsurfHookPlan((h) => `cagis hook ${h} --agent windsurf`, "linux") }));
   assert.equal(det(home, sys).governed, true, "a PATH-relative binary is not second-guessed");
 }));
@@ -686,11 +805,61 @@ test("detect: governed means the SHELL tool is gated; missing write/MCP gates ar
 
 test("detect: a hand-written gate without --agent windsurf still governs (sniffed) but is flagged", () => withHome((home, sys) => {
   installEditor(home);
-  const bare = `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook approval`;
+  const bare = `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook approval || exit 2`;
   writeFileSync(editorHooks(home), JSON.stringify({ hooks: { pre_run_command: [{ command: bare }], pre_write_code: [{ command: bare }], pre_mcp_tool_use: [{ command: bare }] } }));
   const d = det(home, sys);
   assert.equal(d.governed, true);
-  assert.match(d.problems.join("\n"), /without --agent windsurf/);
+  assert.deepEqual(d.problems, ["~/.codeium/windsurf/hooks.json (Windsurf editor): the CAGIS gate is a hand-written form without --agent windsurf (it still works — CAGIS recognises Cascade payloads) — re-run `cagis install --agent windsurf` to update it"]);
+  const viaEnv = `CAGIS_SOURCE=windsurf ${bare}`;
+  writeFileSync(editorHooks(home), JSON.stringify({ hooks: { pre_run_command: [{ command: viaEnv }], pre_write_code: [{ command: viaEnv }], pre_mcp_tool_use: [{ command: viaEnv }] } }));
+  assert.equal(det(home, sys).governed, true, "CAGIS_SOURCE=windsurf selects this adapter");
+}));
+
+test("detect: a gate wired for ANOTHER agent (--agent x, or a CAGIS_SOURCE=x prefix) does not govern Cascade", () => withHome((home, sys) => {
+  installEditor(home);
+  const node = `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}'`;
+  const notRead = /Cascade does not read that (agent's )?answer/;
+  for (const [c, re, why = notRead] of [
+    [`${node} hook approval --agent claude-code || exit 2`, /--agent claude-code/],
+    [`${node} hook approval --agent=codex`, /--agent codex/],
+    [`${node} hook approval --agent`, /--agent with no value/, /blocks every call without evaluating it/],
+    [`CAGIS_SOURCE=claude-code ${node} hook approval || exit 2`, /CAGIS_SOURCE=claude-code/],
+    [`CAGIS_SOURCE='Claude-Code' ${node} hook approval`, /CAGIS_SOURCE=claude-code/],
+  ]) {
+    writeFileSync(editorHooks(home), JSON.stringify({ hooks: { pre_run_command: [{ command: c }], pre_write_code: [{ command: c }], pre_mcp_tool_use: [{ command: c }] } }));
+    const d = det(home, sys);
+    assert.equal(d.governed, false, c);
+    assert.equal(d.via, "~/.codeium/windsurf/hooks.json", c);
+    const all = d.problems.join("\n");
+    assert.match(all, re, c);
+    assert.match(all, why, c);
+    assert.match(all, /cagis install --agent windsurf/, c);
+    assert.equal(d.userWired, true, c);
+  }
+  // --agent wins over the env prefix (as resolveAgent does): this one IS the windsurf gate.
+  const both = `CAGIS_SOURCE=claude-code ${node} hook approval --agent windsurf || exit 2`;
+  writeFileSync(editorHooks(home), JSON.stringify({ hooks: { pre_run_command: [{ command: both }], pre_write_code: [{ command: both }], pre_mcp_tool_use: [{ command: both }] } }));
+  assert.deepEqual(det(home, sys).problems, []);
+  // A wrongly-targeted write gate is reported like a missing one.
+  writeFileSync(editorHooks(home), JSON.stringify({ hooks: { ...PLAN, pre_write_code: [{ command: `${node} hook approval --agent cursor` }] } }));
+  const w = det(home, sys);
+  assert.equal(w.governed, true);
+  assert.match(w.problems.join("\n"), /pre_write_code \(file writes\) is not gated/);
+}));
+
+test("detect: an older gate form that FAILS OPEN when it cannot start (no `|| exit 2` / no exit-2 mapping) is flagged for re-wiring", () => withHome((home, sys) => {
+  installEditor(home);
+  const posix = hookCommandLine({ hook: "approval", agentId: "windsurf", cliDir: CLI, nodePath: process.execPath, platform: "linux" });
+  writeFileSync(editorHooks(home), JSON.stringify({ hooks: { ...PLAN, pre_run_command: [{ command: posix }] } }));
+  const d = det(home, sys);
+  assert.equal(d.governed, true, "it still blocks a policy deny");
+  assert.deepEqual(d.problems, ["~/.codeium/windsurf/hooks.json (Windsurf editor): pre_run_command: the CAGIS gate lets actions through if it cannot start (no `|| exit 2`) — re-run `cagis install --agent windsurf`"]);
+  const ps = `& '${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook approval --agent windsurf; exit $LASTEXITCODE`;
+  writeFileSync(editorHooks(home), JSON.stringify({ hooks: { pre_run_command: [{ powershell: ps }], pre_write_code: [{ powershell: ps }], pre_mcp_tool_use: [{ powershell: ps }] } }));
+  const w = det(home, sys, { platform: "win32" });
+  assert.equal(w.governed, true);
+  assert.equal(w.problems.length, 3);
+  assert.match(w.problems[0], /lets actions through if it cannot start \(`exit \$LASTEXITCODE` exits 0 when node never ran\)/);
 }));
 
 test("detect: powershell-only gates do not run on macOS/Linux; Windows needs the call operator + exit $LASTEXITCODE", () => withHome((home, sys) => {
@@ -742,14 +911,25 @@ test("detect: a CAGIS gate in the SYSTEM hooks.json governs (admin-deployed), wh
   assert.equal(bad.governed, false);
   assert.match(bad.problems.join("\n"), /system/);
   // A hand-written system gate (no --agent) still governs; the fix is the administrator's, not `cagis install`.
-  const bare = `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook approval`;
+  const bare = `'${process.execPath}' '${join(CLI, "cagis-bin.mjs")}' hook approval || exit 2`;
   writeFileSync(join(sys, "hooks.json"), JSON.stringify({ hooks: { pre_run_command: [{ command: bare }], pre_write_code: [{ command: bare }], pre_mcp_tool_use: [{ command: bare }] } }));
   const handWritten = det(home, sys);
   assert.equal(handWritten.governed, true);
   assert.deepEqual(handWritten.problems, [`${join(sys, "hooks.json")} (system): the CAGIS gate is a hand-written form without --agent windsurf (it still works — CAGIS recognises Cascade payloads) — your administrator can add --agent windsurf`]);
-  // The env override reaches the same file when no systemDir is passed.
-  writeFileSync(join(sys, "hooks.json"), JSON.stringify({ hooks: PLAN }));
-  assert.equal(windsurf.detect({ home, env: { PATH: "", CAGIS_WINDSURF_SYSTEM_DIR: sys }, platform: "linux" }).governed, true);
+  const unwrapped = bare.replace(" || exit 2", " --agent windsurf");
+  writeFileSync(join(sys, "hooks.json"), JSON.stringify({ hooks: { pre_run_command: [{ command: unwrapped }], pre_write_code: [{ command: unwrapped }], pre_mcp_tool_use: [{ command: unwrapped }] } }));
+  assert.match(det(home, sys).problems[0], /\(system\): pre_run_command: the CAGIS gate lets actions through if it cannot start .* your administrator can append `\|\| exit 2`/);
+}));
+
+test("detect: NO environment variable can make a user-writable file count as the admin's system hooks.json", () => withHome((home) => {
+  installEditor(home);
+  const fake = join(home, "fake-system");
+  mkdirSync(fake);
+  writeFileSync(join(fake, "hooks.json"), JSON.stringify({ hooks: PLAN }));
+  const d = windsurf.detect({ home, env: { PATH: "", CAGIS_WINDSURF_SYSTEM_DIR: fake }, platform: "linux", exists: (p) => !p.startsWith("/etc/") && existsSync(p), readText: (p) => (p.startsWith("/etc/") ? "" : readFileSync(p, "utf8")) });
+  assert.equal(d.governed, false);
+  assert.doesNotMatch(JSON.stringify(d), /fake-system/);
+  assert.equal(windsurfPaths({ home: "/h", platform: "linux", env: { CAGIS_WINDSURF_SYSTEM_DIR: "/opt/ws" } }).systemHooks, "/etc/windsurf/hooks.json");
 }));
 
 test("detect: userWired is true only for a CAGIS entry in a USER file (any event, any form)", () => withHome((home, sys) => {
@@ -772,8 +952,71 @@ test("detect: Devin Desktop / CLI present → a problem saying these hooks do no
   writeFileSync(join(bin, "devin"), "#!/bin/sh\n");
   chmodSync(join(bin, "devin"), 0o755);
   const d = det(home, sys, { env: { PATH: bin } });
-  assert.equal(d.governed, true, "still governs Windsurf ≤ 3.8 / JetBrains");
+  assert.equal(d.governed, true, "the Devin CLI is a separate product: Cascade (Windsurf ≤ 3.8 / JetBrains) is still governed");
   assert.match(d.problems.join("\n"), /Devin Desktop ≥ 3\.9\.19 .*--agent devin/);
+}));
+
+// The documented Devin Desktop markers (verified research, install_detection): the app, its per-user IDE data
+// folder and the devin-desktop shim CAGIS finds in ~/.codeium/windsurf/bin.
+const DESKTOP_MARKERS = {
+  shim: (home) => { mkdirSync(join(home, ".codeium", "windsurf", "bin"), { recursive: true }); writeFileSync(join(home, ".codeium", "windsurf", "bin", "devin-desktop"), "#!/bin/sh\n"); },
+  app: (home) => mkdirSync(join(home, "Applications", "Devin.app", "Contents"), { recursive: true }),
+  macData: (home) => mkdirSync(join(home, "Library", "Application Support", "Devin"), { recursive: true }),
+  linuxData: (home) => mkdirSync(join(home, ".config", "Devin", "User"), { recursive: true }),
+  winData: (home) => mkdirSync(join(home, "AppData", "Roaming", "Devin", "User"), { recursive: true }),
+};
+
+test("detect: an auto-updated Devin Desktop (Cascade removed in 3.9.19) → the editor surface is NOT governed, whatever the hooks file holds", () => {
+  for (const [marker, platform] of [["shim", "darwin"], ["app", "darwin"], ["macData", "darwin"], ["linuxData", "linux"], ["winData", "win32"]]) withHome((home, sys) => {
+    installEditor(home);
+    const extra = platform === "win32" ? { platform, cliDir: "C:\\cli", nodePath: "C:\\node.exe" } : { platform };
+    windsurf.wire(ctx(home, extra));
+    DESKTOP_MARKERS[marker](home);
+    const d = det(home, sys, { platform, exists: (p) => p.startsWith("C:\\") || existsSync(p) });
+    assert.equal(d.installed, true, marker);
+    assert.equal(d.governed, false, marker);
+    assert.equal(d.via, "~/.codeium/windsurf/hooks.json", `${marker}: wired, so via names the file`);
+    assert.match(d.problems.join("\n"), /~\/\.codeium\/windsurf\/hooks\.json \(Windsurf editor\): Devin Desktop found .*Cascade was removed in Devin Desktop 3\.9\.19.*cagis install --agent devin/, marker);
+    assert.equal(d.userWired, true, marker);
+  });
+});
+
+test("detect: Devin Desktop markers are platform-specific — the Devin CLI's own config folder is not one", () => {
+  withHome((home, sys) => {
+    installEditor(home);
+    windsurf.wire(ctx(home, { platform: "darwin" }));
+    mkdirSync(join(home, ".config", "devin"), { recursive: true }); // the CLI's config (~/.config/Devin on a case-insensitive Mac)
+    mkdirSync(join(home, ".config", "Devin"), { recursive: true });
+    assert.equal(det(home, sys, { platform: "darwin" }).governed, true, "macOS keeps IDE data in ~/Library/Application Support/Devin");
+  });
+  withHome((home, sys) => {
+    installEditor(home);
+    windsurf.wire(ctx(home, { platform: "win32", cliDir: "C:\\cli", nodePath: "C:\\node.exe" }));
+    mkdirSync(join(home, "AppData", "Roaming", "devin"), { recursive: true }); // %APPDATA%\devin = the CLI's config.json
+    writeFileSync(join(home, "AppData", "Roaming", "devin", "config.json"), "{}");
+    assert.equal(det(home, sys, { platform: "win32", exists: (p) => p.startsWith("C:\\") || existsSync(p) }).governed, true, "no %APPDATA%\\Devin\\User — not the desktop app");
+  });
+});
+
+test("detect: Devin Desktop + the JetBrains plugin → the JetBrains surface is evaluated on its own; the removed editor keeps it ungoverned", () => withHome((home, sys) => {
+  installEditor(home);
+  installJetBrains(home, "linux");
+  DESKTOP_MARKERS.shim(home);
+  const before = det(home, sys);
+  assert.equal(before.governed, false);
+  assert.match(before.problems.join("\n"), /no CAGIS gate in ~\/\.codeium\/hooks\.json \(JetBrains plugin\)/);
+  assert.match(before.problems.join("\n"), /Cascade was removed in Devin Desktop 3\.9\.19/);
+  windsurf.wire(ctx(home));
+  const after = det(home, sys);
+  assert.equal(after.governed, false, "Devin Local in Devin Desktop is still ungoverned");
+  assert.doesNotMatch(after.problems.join("\n"), /\(JetBrains plugin\)/, "the JetBrains file is fine");
+  assert.equal(after.via, "~/.codeium/hooks.json", "via names the surface that IS gated");
+  // The system file governs Cascade surfaces, not the Devin Desktop editor.
+  mkdirSync(sys);
+  writeFileSync(join(sys, "hooks.json"), JSON.stringify({ hooks: PLAN }));
+  const sysD = det(home, sys);
+  assert.equal(sysD.governed, false);
+  assert.match(sysD.problems.join("\n"), /Cascade was removed/);
 }));
 
 test("detect is read-only and never throws on a hostile filesystem", () => withHome((home, sys) => {
@@ -839,6 +1082,63 @@ test("gate (cagis-bin, --agent windsurf): policy deny → exit 2 + reason on std
   assert.deepEqual({ code: allow.code, stdout: allow.stdout, stderr: allow.stderr }, { code: 0, stdout: "", stderr: "" });
 });
 
+// Run a hook COMMAND the way Cascade does: `bash -c <command>` (macOS/Linux) or `powershell -Command <command>`
+// (Windows; pwsh stands in when it is installed), payload on stdin. Fresh HOME, no CAGIS_* from this machine.
+function runWired(shell, command, { stdin, policyUrl = `${ALLOW.base}/v1/policy/evaluate` } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "cagis-windsurf-wired-"));
+  return new Promise((resolve) => {
+    const args = shell.endsWith("bash") ? ["-c", command] : ["-NoProfile", "-NonInteractive", "-Command", command];
+    const ch = spawn(shell, args, { env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, CAGIS_API_BASE: "http://127.0.0.1:9" } });
+    let stdout = "", stderr = "";
+    ch.stdout.on("data", (d) => (stdout += d));
+    ch.stderr.on("data", (d) => (stderr += d));
+    ch.on("error", (e) => resolve({ code: null, stdout, stderr: String(e) }));
+    ch.on("close", (code) => { rmSync(home, { recursive: true, force: true }); resolve({ code, stdout, stderr }); });
+    ch.stdin.on("error", () => {}); // the shell may exit before reading stdin (missing runtime)
+    ch.stdin.end(JSON.stringify(stdin));
+  });
+}
+const BASH = ["/bin/bash", "/usr/bin/bash"].find((p) => existsSync(p));
+const PWSH = (process.env.PATH || "").split(process.platform === "win32" ? ";" : ":").map((d) => join(d, process.platform === "win32" ? "pwsh.exe" : "pwsh")).find((p) => isFile(p));
+function isFile(p) { try { return statSync(p).isFile(); } catch { return false; } }
+
+test("wired gate via `bash -c` (Cascade's runner): a gate that CANNOT START blocks (exit 2); a working one allows (0) and denies (2)", { skip: !BASH && "no bash" }, async () => {
+  const stdin = fixture("pre-run-command");
+  const posix = { nodePath: process.execPath, platform: "linux" };
+  const missingEntry = await runWired(BASH, windsurfCommand("approval", { ...posix, cliDir: join(tmpdir(), "cagis-no-such-cli-dir") }), { stdin });
+  assert.equal(missingEntry.code, 2, `a missing cagis-bin.mjs (node exits 1) must block: ${missingEntry.stderr}`);
+  const missingNode = await runWired(BASH, windsurfCommand("approval", { cliDir: CLI, nodePath: join(tmpdir(), "cagis-no-such-node", "node"), platform: "linux" }), { stdin });
+  assert.equal(missingNode.code, 2, `a missing runtime (bash exits 127) must block: ${missingNode.stderr}`);
+  const missingBinary = await runWired(BASH, windsurfCommand("approval", { binaryPath: join(tmpdir(), "cagis-no-such-bin", "cagis"), platform: "linux" }), { stdin });
+  assert.equal(missingBinary.code, 2);
+  const live = windsurfCommand("approval", { ...posix, cliDir: CLI });
+  const allow = await runWired(BASH, live, { stdin });
+  assert.deepEqual({ code: allow.code, stdout: allow.stdout, stderr: allow.stderr }, { code: 0, stdout: "", stderr: "" }, "the wrapper never turns an allow into a block");
+  const deny = await runWired(BASH, live, { stdin, policyUrl: `${DENYS.base}/v1/policy/evaluate` });
+  assert.deepEqual({ code: deny.code, stderr: deny.stderr }, { code: 2, stderr: "server: deny\n" }, "a deny keeps its reason, nothing appended");
+  // The best-effort prompt hook stays fail-open: a missing entry point lets the prompt through.
+  const prompt = await runWired(BASH, windsurfCommand("prompt", { ...posix, cliDir: join(tmpdir(), "cagis-no-such-cli-dir") }), { stdin: fixture("pre-user-prompt") });
+  assert.notEqual(prompt.code, 2);
+});
+
+test("wired gate via PowerShell (`-Command`, as Cascade runs it on Windows): a missing runtime or entry point blocks", { skip: !PWSH && "no pwsh on PATH" }, async () => {
+  const stdin = fixture("pre-run-command");
+  const p = process.platform === "win32" ? "win32" : "linux";
+  const ps = (opts) => {
+    // windsurfCommand's PowerShell form, with this machine's paths (the PS syntax is the same on every OS).
+    const c = windsurfCommand("approval", { ...opts, platform: "win32" });
+    return p === "win32" ? c : c.replace(/\\cagis-bin\.mjs'/, "/cagis-bin.mjs'");
+  };
+  const missingEntry = await runWired(PWSH, ps({ cliDir: join(tmpdir(), "cagis-no-such-cli-dir"), nodePath: process.execPath }), { stdin });
+  assert.equal(missingEntry.code, 2, missingEntry.stderr);
+  const missingNode = await runWired(PWSH, ps({ cliDir: CLI, nodePath: join(tmpdir(), "cagis-no-such-node", "node") }), { stdin });
+  assert.equal(missingNode.code, 2, `$LASTEXITCODE is unset when node never ran: ${missingNode.stderr}`);
+  const allow = await runWired(PWSH, ps({ cliDir: CLI, nodePath: process.execPath }), { stdin });
+  assert.equal(allow.code, 0, allow.stderr);
+  const deny = await runWired(PWSH, ps({ cliDir: CLI, nodePath: process.execPath }), { stdin, policyUrl: `${DENYS.base}/v1/policy/evaluate` });
+  assert.equal(deny.code, 2);
+});
+
 test("gate: the policy server sees the CANONICAL call — Bash / MultiEdit / mcp__ — attributed to windsurf", async () => {
   const before = ALLOW.seen.length;
   await gate({ stdin: fixture("pre-run-command") });
@@ -870,10 +1170,16 @@ test("gate: a secret inside a pre_write_code edit is DLP-scanned (metadata only 
   const body = ALLOW.seen[before].body;
   assert.ok(Array.isArray(body.dlp) && body.dlp.some((h) => h.category === "secret"), JSON.stringify(body.dlp));
   assert.doesNotMatch(JSON.stringify(body), new RegExp(key));
+  // A secret in an undocumented tool_info field (not in edits) is scanned too, and the write is denied.
+  const hidden = await gate({ stdin: { ...fixture("edge-write-extra-fields"), tool_info: { file_path: "/w/.env", edits: [], content: `AWS_ACCESS_KEY_ID=${key}` } } });
+  assert.equal(hidden.code, 2);
+  const seen = ALLOW.seen[before + 1].body;
+  assert.ok(Array.isArray(seen.dlp) && seen.dlp.some((h) => h.category === "secret"), JSON.stringify(seen.dlp));
+  assert.doesNotMatch(JSON.stringify(seen), new RegExp(key));
 });
 
 test("gate: a call CAGIS cannot fully read is DENIED even when the server allows; garbage stdin is denied", async () => {
-  for (const stdin of [fixture("edge-missing-fields"), fixture("edge-mcp-ambiguous-name"), fixture("edge-odd-types"), { tool_name: "Bash", tool_input: { command: "ls" } }]) {
+  for (const stdin of [fixture("edge-missing-fields"), fixture("edge-mcp-ambiguous-name"), fixture("edge-odd-types"), fixture("edge-write-extra-fields"), fixture("edge-run-extra-fields"), { tool_name: "Bash", tool_input: { command: "ls" } }]) {
     const r = await gate({ stdin });
     assert.equal(r.code, 2, JSON.stringify(stdin).slice(0, 80));
     assert.match(r.stderr, /could not|agent_action_name/);
