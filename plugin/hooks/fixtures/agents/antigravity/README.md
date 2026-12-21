@@ -16,6 +16,8 @@ Sources (fetched Dec 2026):
 - **[C]** https://antigravity.google/docs/changelog.md — the agy CLI and App changelog: version floors, fixed fail-open bugs and renamed tools.
 - **[M]** https://antigravity.google/docs/mcp — MCP servers: lazy `call_mcp_tool` versus eager per-tool names.
 - **[R]** The CAGIS research notes for this adapter (`antigravity.verify.json` / `antigravity.digest.txt` in the adapter research set). Each claim there was checked against [H] / [C].
+- **[E]** https://github.com/entireio/cli/pull/1287 — a third-party Antigravity integration built from captured `agy` payloads (PreInvocation `invocationNum` / `initialNumSteps`, resumed conversations).
+- **[G]** https://pkg.go.dev/encoding/json — Go's JSON decoding: `Unmarshal` matches object keys to fields "preferring an exact match but also accepting a case-insensitive match". Which of two duplicate keys wins is not documented.
 
 ## Common fields (every event) — [H] "Common input fields"
 
@@ -50,6 +52,10 @@ Sources (fetched Dec 2026):
 | `pre-tool-use-mcp-eager-ambiguous.json` | `mcp_github_create_issue`: the server/tool split is ambiguous | [M] + [R] |
 | `pre-tool-use-legacy-write-to-file.json` | retired name `write_to_file` with `TargetFile`, `CodeContent`, `EmptyFile` | [C] (renamed to `write_file`) — **legacy arg keys unverified** |
 | `pre-tool-use-search-web.json` | `search_web` args `query`, `domain` (an unmapped tool: keeps its raw name) | [H] tool list — arg keys illustrative |
+| `pre-tool-use-run-command-daemon-unsandboxed.json` | `run_command` with `IsDaemon: true`, `BypassSandbox: true` (a background shell outside the sandbox) | [H] tool reference — `BypassSandbox` is listed as optional; its effect is not described |
+| `pre-tool-use-manage-task-send-input.json` | `manage_task` args `Action: "send_input"`, `TaskId`, `Input` (typing into a background task) | [H] tool reference: `Action` ('list', 'kill', 'status', 'send_input'), `TaskId`, `Input` |
+| `pre-tool-use-invoke-subagent.json` | `invoke_subagent` args `Subagents[]` of `{Prompt, Role, TypeName, Workspace}` | [H] tool reference |
+| `pre-tool-use-schedule.json` | `schedule` args `CronExpression`, `MaxIterations`, `Prompt` | [H] tool reference: `DurationSeconds`, `CronExpression`, `MaxIterations`, `TimerCondition`, `Prompt`, `IsDaemon`, `ExactTiming` |
 | `pre-tool-use-unicode.json` | `run_command` with non-ASCII text and paths | edge case |
 | `pre-tool-use-subagent.json` | a subagent call: `conversationId` ≠ `rootConversationId` | [H], [C] |
 | `pre-tool-use-missing-fields.json` | only `hookEventName` | edge case |
@@ -58,12 +64,14 @@ Sources (fetched Dec 2026):
 | `post-tool-use-error.json` | `result` empty, `error` set | [H] PostToolUse |
 | `pre-invocation-first.json` | `invocationNum: 0`, `initialNumSteps` | [H] PreInvocation |
 | `pre-invocation-later.json` | `invocationNum: 3` (a later model call in the same turn) | [H] PreInvocation |
+| `pre-invocation-resumed.json` | `invocationNum: 7` with a NEW `lastUserInput` (a resumed conversation's first call) | [E] — resumes (`agy --conversation`) are handled there by a TurnStart at `invocationNum > 0` |
 | `session-start.json` | common fields only | [H] SessionStart |
 | `stop.json` | `executionNum`, `terminationReason`, `error`, `fullyIdle`, `continuationActive` | [H] Stop ([C] spells the last one `continuation_active`) |
 
 ## Responses the adapter emits — [H] "Hook output"
 
 - **PreToolUse.** Exit 0 and one JSON object: `{"decision":"allow"}`, `{"decision":"deny","reason":"…"}` or `{"decision":"force_ask","reason":"…"}`.
+  - The wired gate ends in a fallback that prints the deny if the gate cannot run. Hook commands run under `sh` on macOS/Linux and `cmd.exe` on Windows [H]. Under `sh` the fallback is `|| printf '%s\n' '<deny JSON>'`. cmd.exe does not treat single quotes as quoting, so a single-quoted payload prints as invalid JSON and fails open; on Windows the fallback is `|| echo <deny JSON>` with the JSON unquoted [R] (research correction on failure semantics). The deny JSON contains no `'` and none of cmd.exe's `% ! ^ & | < > ( )` (tested).
   - A non-zero exit (2 included), a timeout, invalid JSON or an unknown decision is an execution failure. For user hooks it **fails open** [H].
   - An omitted decision means allow from CLI 1.5.30 / App 2.41.1, and deny before that [C]. That is why allow is always explicit.
 - **PostToolUse.** `{}` leaves the output unchanged. `{"overwriteResult":"…"}` replaces it [H].
@@ -78,7 +86,13 @@ Sources (fetched Dec 2026):
 - **Atomic multi-edit argument shape.** [C] says `edit_file` gained atomic multi-edits in CLI 1.5.22, but the argument shape is not documented. The adapter accepts `Edits` / `edits` / `ReplacementChunks` / `Chunks` / `Replacements` lists of `{Target|TargetContent, Replacement|ReplacementContent}`. Anything else is flagged (`parseProblem`, never auto-allowed) and its raw JSON is scanned.
 - **`read_url_content` argument key.** It is assumed to be `Url`; `url` / `URL` are also accepted. The tool, like the browser tools, is not in the documented hook tool list, so it may not fire PreToolUse at all.
 - **Legacy argument keys** for the retired `write_to_file` / `replace_file_content` / `view_file` (`TargetFile`, `CodeContent`, `TargetContent`, `ReplacementContent`, `AbsolutePath`). These are taken from memory of older builds, not from current docs.
-- **`invocationNum` per turn.** It is assumed to restart at 0 for each user turn; [H] only says it is 0-based. If it never restarts, prompt DLP scans only the first turn of a conversation.
+- **`invocationNum` per turn.** [H] only says it is "the 0-indexed sequence number of the current model invocation", and [E] handles resumed conversations (`agy --conversation`) whose first call is above 0. So the adapter does NOT use it to pick out the first call of a turn: it scans `lastUserInput` on every PreInvocation. A blocked prompt stops the turn at its first call; a non-blocking finding is reported once per model call (deduplicating needs per-session state, which a pure `parse` cannot keep).
+- **Case-insensitive argument keys.** Antigravity's backend is assumed to decode tool arguments with Go's `encoding/json` (its changelog reports Go panics), which accepts any letter case for a key [G]. So the adapter matches argument keys case-insensitively, and flags two spellings of one argument with different values: which one the tool uses is not documented.
+- **Paths with `~` or environment variables.** [H] does not say whether a tool expands `~`, `$VAR` or `%VAR%` in `Path`. The adapter keeps such a path as sent and flags it, instead of joining it onto `cwd`.
+- **`manage_task send_input`.** [H] lists the action but not what the task is. The adapter assumes the worst case — a shell started with `run_command IsDaemon` — and gates the `Input` as a Bash command.
+- **`BypassSandbox`.** [H] lists the argument without describing it. The adapter reads it as "run outside the sandbox" and never auto-allows such a call.
+- **Windows fallback.** The cmd.exe `|| echo <deny JSON>` fallback follows [R] but has not been run under a real Antigravity on Windows. `detect` reports it as not live-tested.
+- **Same-named groups across files.** How a workspace `.agents/hooks.json` group with the same name as the global `cagis-governance` group is merged is not documented ([R], precedence_and_merge). It may shadow the global group once the workspace is trusted.
 - **Eager MCP naming.** It is assumed to be `mcp_<server>_<tool>` with single underscores, as in the [M] examples. A server or tool name containing `_` makes the split ambiguous, and the adapter flags it.
 - **Matcher anchoring.** It is not documented whether a matcher must match the whole tool name. CAGIS wires `*` and treats a partial match as not covering a tool in `detect` (the stricter reading).
 - **Empty stdout.** It is not documented how an empty stdout from a best-effort hook (usage, inventory, a prompt/output hook with nothing to do) is treated. It is assumed to be a no-op or, at worst, a logged non-blocking failure.
