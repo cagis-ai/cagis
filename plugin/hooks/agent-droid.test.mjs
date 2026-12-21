@@ -311,7 +311,7 @@ test("render approval: deny → exit 2 + reason on stderr + the JSON deny on std
   const r = decided("deny", "server: deny");
   assert.equal(r.exitCode, 2);
   assert.equal(r.stderr, "server: deny\n");
-  assert.deepEqual(JSON.parse(r.stdout), { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "server: deny" } });
+  assert.deepEqual(JSON.parse(r.stdout), { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "server: deny" }, decision: "block", reason: "server: deny" });
 });
 
 test("render approval: ask is a deny (Droid's ask does not force a prompt); never an ask on stdout, never updatedInput", () => {

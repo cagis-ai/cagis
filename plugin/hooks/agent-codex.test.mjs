@@ -232,7 +232,7 @@ test("parse: UserPromptSubmit, PostToolUse (string and MCP result) and SessionSt
 
 // ---- render ----------------------------------------------------------------------------------------
 
-const denyJson = (r) => `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":${JSON.stringify(r)}}}`;
+const denyJson = (r) => `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":${JSON.stringify(r)}},"decision":"block","reason":${JSON.stringify(r)}}`;
 
 test("render(approval): allow → empty stdout, exit 0 (a bare JSON allow would mark the Codex hook run Failed)", () => {
   assert.deepEqual(codex.render("approval", degradeApproval({ decision: "allow", reason: "ok", updatedInput: { command: "real" } }, codex.caps.approval)), { stdout: "", stderr: "", exitCode: 0 });

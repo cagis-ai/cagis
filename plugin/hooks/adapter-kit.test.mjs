@@ -93,6 +93,20 @@ test("dualFormDeny: valid for BOTH Claude-style JSON agents and exit-2 agents", 
   assert.match(dualFormDeny(undefined).stderr, /\S/);
 });
 
+// JSON-first agents read stdout before (or instead of) the exit code — Gemini CLI parses the JSON whatever the
+// exit code and blocks only on a top-level decision of deny/block, so a Claude-only JSON deny was an ALLOW there.
+// The top-level pair is Claude Code's own (deprecated) PreToolUse spelling of a deny ("block" → deny), and every
+// exit-code agent (Claude Code, Codex, Cursor, Copilot, Devin, Droid, Junie, Auggie, Kiro, Windsurf) blocks on
+// exit 2 + stderr whatever stdout says.
+test("dualFormDeny: the JSON also carries a top-level decision:block + reason (read by JSON-first agents)", () => {
+  const r = dualFormDeny("CAGIS: unknown agent");
+  assert.equal(r.stdout, '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"CAGIS: unknown agent"},"decision":"block","reason":"CAGIS: unknown agent"}');
+  const fallback = JSON.parse(dualFormDeny("  ").stdout);
+  assert.equal(fallback.decision, "block");
+  assert.equal(fallback.reason, fallback.hookSpecificOutput.permissionDecisionReason);
+  assert.match(fallback.reason, /^CAGIS: \S/);
+});
+
 test("passThrough: the 'no objection' result, a fresh object each time", () => {
   const a = passThrough();
   assert.deepEqual(a, { stdout: "", stderr: "", exitCode: 0 });

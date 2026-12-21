@@ -115,8 +115,9 @@ test("a canonical MultiEdit is DLP-scanned across all its edits; only detector m
 // ---- Codex: deny-only ------------------------------------------------------------------------------
 
 // Codex (rust-v0.179.0): a bare JSON allow marks the hook run Failed, so allow is EMPTY stdout; a deny is
-// exit 2 + the reason on stderr (Codex ignores stdout on exit 2), with the JSON deny still on stdout.
-const codexDeny = (reason) => ({ code: 2, stdout: json("deny", reason), stderr: reason + "\n" });
+// exit 2 + the reason on stderr (Codex ignores stdout on exit 2), with the core's dual-form JSON deny still on
+// stdout (Claude's hookSpecificOutput + a top-level decision:block / reason, for JSON-first readers).
+const codexDeny = (reason) => ({ code: 2, stdout: `${json("deny", reason).slice(0, -1)},"decision":"block","reason":${JSON.stringify(reason)}}`, stderr: reason + "\n" });
 // A Codex deny is ENFORCED only as exit 2 with a non-empty reason on stderr (Codex ignores stdout for PreToolUse;
 // an exit-0 JSON deny is a "Failed" hook run, i.e. fail-OPEN). Asserting the JSON alone would miss exactly that.
 function assertCodexDeny(r, reasonRe) {

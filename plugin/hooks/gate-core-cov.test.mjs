@@ -50,19 +50,49 @@ test("default: the real registry is used when no adapters are injected (Claude C
   assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "ask");
 });
 
-test("a render that THROWS is replaced by the dual-form deny (never a silent, allow-equivalent exit)", async () => {
-  const adapters = { fake: fake({ render: () => { throw new Error("render bug"); } }) };
+test("a render that ALWAYS throws (the deny retry too) ends in the dual-form deny (never a silent, allow-equivalent exit)", async () => {
+  let calls = 0;
+  const adapters = { fake: fake({ render: () => { calls++; throw new Error("render bug"); } }) };
   const o = await gate({ args: ["--agent", "fake"], adapters });
   assert.ok(isDualDeny(o), JSON.stringify(o));
   assert.match(o.stderr, /could not render the decision for the 'fake' agent/);
+  assert.equal(calls, 2, "the decision, then ONE deny retry — no more");
 });
 
-test("a render that returns garbage (undefined / wrong types) is replaced by the dual-form deny", async () => {
+test("a render that always returns garbage (undefined / wrong types) ends in the dual-form deny", async () => {
   for (const bad of [undefined, null, "allow", { stdout: 1, stderr: "", exitCode: 0 }, { stdout: "", stderr: "", exitCode: "0" }]) {
     const adapters = { fake: fake({ render: () => bad }) };
     const o = await gate({ args: ["--agent", "fake"], adapters });
     assert.ok(isDualDeny(o), `render → ${JSON.stringify(bad)}`);
   }
+});
+
+// A KNOWN agent whose render fails for the decision is retried ONCE with a plain deny through the same adapter: the
+// dual-form deny is not enforced by every agent (Antigravity treats any non-zero exit as a failed hook and runs the
+// tool; Cline reads only {cancel}), so it is kept for a caller the gate truly cannot identify.
+const RENDER_FAILED = (id) => `CAGIS: could not render the decision for the '${id}' agent — blocked (fail closed).`;
+const ACTIVE = Object.values(ADAPTERS).filter((a) => a.status !== "planned");
+for (const a of ACTIVE) {
+  test(`[${a.id}] a render that fails for the decision is retried once as a deny in the agent's OWN format`, async () => {
+    for (const failure of [() => { throw new Error("render bug"); }, () => undefined, () => ({ stdout: 1, stderr: "", exitCode: 0 })]) {
+      const seen = [];
+      const flaky = { ...a, render: (hook, r, ev) => { seen.push(r); return seen.length === 1 ? failure() : a.render(hook, r, ev); } };
+      const o = await gate({ args: ["--agent", a.id], adapters: { ...ADAPTERS, [a.id]: flaky } });
+      assert.equal(seen.length, 2, "the decision, then one deny retry");
+      assert.deepEqual(seen[1], { decision: "deny", reason: RENDER_FAILED(a.id) });
+      const own = a.render("approval", { decision: "deny", reason: RENDER_FAILED(a.id) });
+      assert.deepEqual({ stdout: o.stdout, stderr: o.stderr, exit: o.exit }, { stdout: own.stdout, stderr: own.stderr, exit: own.exitCode });
+    }
+  });
+}
+
+test("Antigravity: a failed render still answers exit 0 + ONE JSON deny (a non-zero exit is a fail-open hook there)", async () => {
+  const ag = ADAPTERS.antigravity;
+  let n = 0;
+  const flaky = { ...ag, render: (hook, r, ev) => (++n === 1 ? (() => { throw new Error("x"); })() : ag.render(hook, r, ev)) };
+  const o = await gate({ args: ["--agent", "antigravity"], adapters: { ...ADAPTERS, antigravity: flaky } });
+  assert.equal(o.exit, 0);
+  assert.equal(JSON.parse(o.stdout).decision, "deny");
 });
 
 test("a parse that throws fails closed (CAGIS_FAIL_MODE default deny), rendered through the adapter", async () => {

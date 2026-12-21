@@ -13,8 +13,10 @@
 //
 // Agents (agent-registry.mjs): `hook approval [--agent <id>]` → resolveAgent → adapter.parse (native
 // payload → CANONICAL Claude-Code tool names, DESIGN §1) → the decision logic below → degrade to what
-// the agent can enforce (adapter.caps.approval) → adapter.render → writeAndExit. An unknown or not-yet-
-// supported explicit agent is DENIED in a form every agent enforces (JSON deny + stderr + exit 2).
+// the agent can enforce (adapter.caps.approval) → adapter.render → writeAndExit. Every fail-closed path of a
+// KNOWN agent (internal error, failed render, watchdog) answers through that agent's adapter; only a caller the
+// gate cannot identify (unknown or not-yet-supported explicit agent) gets the dual-form deny (Claude JSON + a
+// top-level decision:block + stderr + exit 2), which the exit-code and JSON-first agents enforce.
 //
 // Auth = per-employee AGENT TOKEN (Bearer), from env or ~/.cagis/config.json.
 // Zero dependencies (Node built-ins only). Fast by design: one policy call (6s cap), then emit.
@@ -349,9 +351,23 @@ function unresolved(agent, st) {
 
 const isRender = (r) => isPlainObject(r) && typeof r.stdout === "string" && typeof r.stderr === "string" && Number.isInteger(r.exitCode);
 
+// One adapter render, never throwing: the render, or null (logged) when it threw or returned garbage.
+function tryRender(agent, result) {
+  let out;
+  try { out = agent.adapter.render("approval", result); } catch (e) {
+    log("error", "gate.render_failed", { source: agent.id, decision: result.decision, error: String(e?.message || e) });
+    return null;
+  }
+  if (isRender(out)) return out;
+  log("error", "gate.render_failed", { source: agent.id, decision: result.decision, error: "adapter returned an invalid render" });
+  return null;
+}
+
 // Degrade the decision to what the agent can enforce, audit it (metadata only), render it for the agent.
-// A render that throws or returns garbage would print nothing — which most agents treat as ALLOW — so
-// it is replaced by the dual-form deny.
+// A render that throws or returns garbage would print nothing — which most agents treat as ALLOW — so the
+// SAME adapter is asked ONCE more, for a plain deny: the caller is known, and its own format is the only deny
+// every agent enforces (Antigravity fails open on any non-zero exit; Cline reads only {cancel}). Only when that
+// fails too does the gate fall back to the dual-form deny it uses for a caller it cannot identify.
 function finish(agent, st, decision, reason) {
   const adapter = agent.adapter;
   if (!adapter || !isPlainObject(adapter.caps?.approval)) return unresolved(agent, st);
@@ -364,11 +380,10 @@ function finish(agent, st, decision, reason) {
   // updatedInput (detokenization put-back) is only rendered on allow for agents that support it; surface
   // a skipped put-back in the log rather than silently.
   if (st.resolved && result.decision !== "allow") log("info", "gate.detokenize_skipped", { tool: c.tool, decision: result.decision });
-  let out;
-  try { out = adapter.render("approval", result); } catch (e) { out = null; log("error", "gate.render_failed", { source: agent.id, error: String(e?.message || e) }); }
-  if (isRender(out)) return out;
-  if (out !== null) log("error", "gate.render_failed", { source: agent.id, error: "adapter returned an invalid render" });
-  return dualFormDeny(`CAGIS: could not render the decision for the '${agent.id}' agent — blocked (fail closed).`);
+  const out = tryRender(agent, result);
+  if (out) return out;
+  const blocked = `CAGIS: could not render the decision for the '${agent.id}' agent — blocked (fail closed).`;
+  return tryRender(agent, { decision: "deny", reason: blocked }) || dualFormDeny(blocked);
 }
 
 // Any unexpected error inside the gate: decide by CAGIS_FAIL_MODE (default deny; an invalid value is deny),

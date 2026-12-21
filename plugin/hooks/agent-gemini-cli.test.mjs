@@ -511,12 +511,12 @@ test("Gemini's own parser enforces every approval CAGIS renders: allow allows; d
   assert.equal(geminiVerdict({ stdout: "", stderr: "warn", exitCode: 1 }), "allow");
 });
 
-// CORE GAP (not fixable in this adapter — adapter-kit.mjs is core): when the gate cannot use an adapter (an
-// explicit --agent this cagis-bin does not know, a planned stub, a render that throws), it prints dualFormDeny —
-// Claude-shaped JSON + exit 2 — which Gemini reads as an ALLOW. Fix in core: add a top-level
-// "decision":"deny","reason" to dualFormDeny's JSON (Claude Code and Codex use exit 2 + stderr there).
-test("core gap: dualFormDeny (the core's fail-closed deny) must be a deny under Gemini's parser", { todo: "adapter-kit.mjs dualFormDeny needs a top-level decision:\"deny\" — core change" }, () => {
+// When the gate cannot identify its caller (an explicit --agent this cagis-bin does not know, a planned stub, or an
+// adapter whose render fails even for a deny) it prints dualFormDeny. Its JSON carries a top-level
+// decision:"block" + reason next to Claude's hookSpecificOutput, so Gemini (the JSON wins over exit 2) blocks too.
+test("dualFormDeny (the core's fail-closed deny for an unidentified caller) is a deny under Gemini's parser", () => {
   assert.equal(geminiVerdict(dualFormDeny("CAGIS: unknown agent")), "deny");
+  assert.equal(geminiVerdict(dualFormDeny("")), "deny");
 });
 
 test("render: capture and unknown hooks pass through", () => {

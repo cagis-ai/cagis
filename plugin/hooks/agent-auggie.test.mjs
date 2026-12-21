@@ -476,7 +476,7 @@ test("registry: an Auggie payload with no --agent resolves to auggie; Claude and
 
 // ---- render ----------------------------------------------------------------------------------------
 
-const DENY_JSON = (r) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: r } });
+const DENY_JSON = (r) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: r }, decision: "block", reason: r });
 
 test("render approval: allow → empty stdout, exit 0 (Auggie has no working 'allow'; never overrides its own rules)", () => {
   assert.deepEqual(auggie.render("approval", { decision: "allow", reason: "ok" }), { stdout: "", stderr: "", exitCode: 0 });

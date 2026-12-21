@@ -333,7 +333,7 @@ test("parse never throws, for every fixture under every hook and for garbage", (
 
 // ---- render --------------------------------------------------------------------------------------------
 
-const DENY = (reason) => ({ stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }), stderr: reason + "\n", exitCode: 2 });
+const DENY = (reason) => ({ stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }, decision: "block", reason }), stderr: reason + "\n", exitCode: 2 });
 
 test("render(approval): allow → exit 0 with nothing (Cascade proceeds); updatedInput is never printed", () => {
   const allow = degradeApproval({ decision: "allow", reason: "ok", updatedInput: { command: "real-value" } }, windsurf.caps.approval);

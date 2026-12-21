@@ -2,7 +2,7 @@
 //
 //   degradeApproval(result, caps)   turn a decision into one the agent can ENFORCE (ask→deny, drop updatedInput)
 //   claudeStyleApproval(result)     the PreToolUse JSON the gate has always printed (Claude Code, Codex today)
-//   dualFormDeny(reason)            a deny valid for BOTH JSON-reading and exit-2 agents (no adapter resolved)
+//   dualFormDeny(reason)            a deny for JSON-reading AND exit-2 agents (only when no adapter is usable)
 //   passThrough()                   the "no objection" result
 //   stableSessionId(fields, cwd?)   the agent's session id, else a stable hash — never the shared "default"
 //   isAnonSessionId(id)             true when stableSessionId had to synthesize the id (the agent sent none)
@@ -78,12 +78,17 @@ export function claudeStyleApproval({ decision, reason, updatedInput } = {}) {
   return { stdout: JSON.stringify({ hookSpecificOutput: out }), stderr: "", exitCode: 0 };
 }
 
-// When no adapter could be resolved we don't know the caller's protocol, so deny in a form every supported
-// agent enforces: Claude-style JSON deny on stdout (agents that read JSON) AND exit 2 with the reason on
-// stderr (agents that read the exit code; Claude Code also blocks on exit 2).
+// When no adapter could be resolved we don't know the caller's protocol, so deny in a form as many agents as
+// possible enforce: exit 2 with the reason on stderr (every exit-code agent blocks on it whatever stdout says —
+// Claude Code, Codex, Cursor, Copilot, Devin, Droid, Junie, Auggie, Kiro, Windsurf) AND, on stdout, Claude's
+// hookSpecificOutput deny plus a top-level decision:"block" + reason. The top-level pair is what JSON-first agents
+// read (Gemini CLI takes the JSON over the exit code and blocks only on a top-level deny/block); Claude Code reads
+// it as its deprecated PreToolUse deny ("block" → deny), and ignores stdout on exit 2 anyway. No form fits every
+// agent: Antigravity treats any non-zero exit as a failed (fail-open) hook, and Cline reads only {cancel} — the
+// gate therefore renders through the resolved adapter whenever it has one, and uses this only when it has none.
 export function dualFormDeny(reason) {
   const r = str(reason).trim() || "CAGIS: blocked (fail closed) — the calling agent could not be identified.";
-  const json = claudeStyleApproval({ decision: "deny", reason: r }).stdout;
+  const json = JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: r }, decision: "block", reason: r });
   return { stdout: json, stderr: r + "\n", exitCode: 2 };
 }
 
