@@ -1,0 +1,19 @@
+{
+  "session_id": 42,
+  "transcript_path": {
+    "p": 1
+  },
+  "cwd": [
+    "/x"
+  ],
+  "permission_mode": null,
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Execute",
+  "tool_input": {
+    "command": [
+      "rm",
+      "-rf",
+      "/"
+    ]
+  }
+}
