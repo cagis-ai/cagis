@@ -5,8 +5,9 @@ Windsurf. They were written by hand from the archived Windsurf "Cascade Hooks" d
 live test (sources below), so event names, field names and value types follow those sources. Paths, ids, the
 model name and content are made up. When a capture is available, replace the file and keep its name. To capture:
 add the `docs.capture` snippet from `agent-windsurf.mjs` to `~/.codeium/windsurf/hooks.json` (JetBrains plugin:
-`~/.codeium/hooks.json`), then restart Windsurf. Cascade payloads carry no `hook_event_name`, so the snippet
-passes `--event`.
+`~/.codeium/hooks.json`), then restart Windsurf. Cascade payloads carry no `hook_event_name`; the snippet passes
+`--event`, and a capture wired without it is named from the payload's `agent_action_name` (the adapter's
+`eventName`).
 
 Every payload has the common fields `agent_action_name`, `trajectory_id`, `execution_id`, `timestamp` (ISO 8601
 with an offset) and `model_name`, plus a `tool_info` object whose shape depends on the event.

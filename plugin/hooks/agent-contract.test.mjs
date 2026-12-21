@@ -165,6 +165,7 @@ for (const a of all) {
     for (const k of ["approval", "prompt", "output"]) assert.ok(k in a.caps, `caps.${k} declared (object or null)`);
     for (const fn of ["toCanonical", "parse", "render", "wirePlan", "wire", "unwire", "detect"]) assert.equal(typeof a[fn], "function", fn);
     if ("sniff" in a) assert.equal(typeof a.sniff, "function");
+    if ("eventName" in a) assert.equal(typeof a.eventName, "function", "optional eventName(payload) names an unflagged capture");
     assert.equal(typeof a.docs?.coverage, "string");
     assert.ok(a.docs.coverage.trim());
     assert.ok(Array.isArray(a.docs.limits));
@@ -395,4 +396,13 @@ test("render(<best-effort hook>, {}) is every adapter's no-objection answer: exi
   }
   assert.deepEqual(ADAPTERS["claude-code"].render("prompt", {}), { stdout: "", stderr: "", exitCode: 0 }, "Claude Code's no-op prints nothing");
   assert.equal(ADAPTERS.antigravity.render("usage", {}).stdout, "{}");
+});
+
+test("eventName (optional) never throws on odd input and returns a string or undefined", () => {
+  const named = all.filter((a) => "eventName" in a);
+  assert.ok(named.some((a) => a.id === "windsurf"), "Windsurf names its captures from agent_action_name");
+  for (const a of named) for (const payload of ODD_PAYLOADS) {
+    const n = a.eventName(payload);
+    assert.ok(n === undefined || typeof n === "string", `${a.id}: ${JSON.stringify(n)}`);
+  }
 });

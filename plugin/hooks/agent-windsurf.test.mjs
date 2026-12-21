@@ -1238,3 +1238,13 @@ test("capture hook: records the payload (redacted) and lets Cascade proceed (exi
   const files = readdirSync(join(r.home, ".cagis", "captures"));
   assert.deepEqual(files, ["windsurf-pre_run_command-1.json"]);
 });
+
+// cagis-capture names a capture from --event, else hook_event_name, else adapter.eventName(payload). Cascade payloads
+// carry their event as agent_action_name, so an unflagged capture is still named after it.
+test("eventName: the payload's agent_action_name (a non-empty string), else undefined; never throws", () => {
+  assert.equal(windsurf.eventName(fixture("pre-run-command")), "pre_run_command");
+  assert.equal(windsurf.eventName({ agent_action_name: "post_setup_worktree" }), "post_setup_worktree");
+  for (const p of [undefined, null, "x", 5, [], {}, { agent_action_name: "" }, { agent_action_name: 7 }, { agent_action_name: { a: 1 } }, { hook_event_name: "PreToolUse" }]) {
+    assert.equal(windsurf.eventName(p), undefined, JSON.stringify(p));
+  }
+});

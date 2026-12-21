@@ -99,6 +99,18 @@ test("captureEvent: --event, else the payload's hook_event_name, else 'event'; s
   assert.equal(captureEvent("a".repeat(100), {}).length, 64);
 });
 
+test("captureEvent: after --event and the payload's own event name, the adapter's optional eventName(payload); sanitised the same way", () => {
+  const ws = { eventName: (p) => p.agent_action_name };
+  assert.equal(captureEvent(undefined, { agent_action_name: "pre_run_command" }, ws), "pre_run_command");
+  assert.equal(captureEvent("PreX", { agent_action_name: "pre_run_command" }, ws), "PreX", "--event wins");
+  assert.equal(captureEvent(undefined, { hook_event_name: "Stop", agent_action_name: "pre_run_command" }, ws), "Stop", "the payload's hook_event_name wins");
+  assert.equal(captureEvent(undefined, { agent_action_name: "../pre run" }, ws), "prerun");
+  // best-effort: no eventName, one that throws or returns a non-string, or nothing usable → "event"
+  for (const a of [undefined, null, {}, { eventName: 5 }, { eventName: () => { throw new Error("x"); } }, { eventName: () => ({}) }, { eventName: () => 42 }, { eventName: () => "" }]) {
+    assert.equal(captureEvent(undefined, { agent_action_name: "pre_run_command" }, a), "event");
+  }
+});
+
 // ---- the hook ---------------------------------------------------------------------------------------
 
 test("hook capture: writes ~/.cagis/captures/<id>-<event>-<n>.json (0700/0600), then answers pass-through, exit 0", () => withHome(async (home) => {
@@ -279,4 +291,11 @@ test("CLI: `cagis hook capture` + `cagis captures` + `--clear` through cagis-bin
   assert.match(clear.stdout, /Removed 1 capture/);
   const help = spawnSync(process.execPath, [bin, "help"], { env, encoding: "utf8" });
   assert.match(help.stdout, /cagis captures \[--clear\]/);
+}));
+
+test("hook capture: a Windsurf payload without --event is named from its agent_action_name", () => withHome(async (home) => {
+  const payload = { agent_action_name: "pre_user_prompt", trajectory_id: "t-1", execution_id: "e-1", timestamp: "2026-01-01T00:00:00Z", tool_info: { user_prompt: "hi" } };
+  const io = await capture(home, ["--agent", "windsurf"], JSON.stringify(payload));
+  assert.equal(io.code, 0);
+  assert.ok(existsSync(join(capDir(home), "windsurf-pre_user_prompt-1.json")));
 }));

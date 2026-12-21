@@ -200,6 +200,13 @@ function toCanonical(rawName, rawInput) {
   return { toolName: r.toolName, toolInput: r.toolInput, problem: `could not fully read this ${name} payload: ${r.problems[0]}${more}` };
 }
 
+// The event a Cascade payload is about (cagis-capture names an unflagged capture after it): its agent_action_name,
+// when that is a non-empty string. Cascade payloads carry no hook_event_name. Never throws.
+function eventName(payload) {
+  const name = isPlainObject(payload) ? payload.agent_action_name : undefined;
+  return typeof name === "string" && name !== "" ? name : undefined;
+}
+
 // A Cascade hook payload: a documented agent_action_name with a tool_info object. No Claude Code or Codex payload
 // has agent_action_name; this catches a hand-written CAGIS command (no --agent) in a Cascade hooks file, which
 // would otherwise answer in Claude Code's format — exit 0, which Cascade runs as "proceed".
@@ -832,6 +839,7 @@ export default Object.freeze({
     output: null, // post hooks are observational: Cascade cannot be told to redact a result
   }),
   sniff,
+  eventName,
   toCanonical,
   parse,
   render,

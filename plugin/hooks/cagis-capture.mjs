@@ -2,7 +2,9 @@
 // tested) from real fixtures instead of guessed docs (DESIGN §2.5).
 //
 //   cagis hook capture --agent <id> [--event <name>]   stdin → ~/.cagis/captures/<id>-<event>-<n>.json, then
-//                                                      the agent's pass-through ("no objection") answer, exit 0
+//                                                      the agent's pass-through ("no objection") answer, exit 0.
+//                                                      <event>: --event, else the payload's hook_event_name,
+//                                                      else the adapter's optional eventName(payload)
 //   cagis captures [--clear]                           list / delete those files
 //
 // Redaction is local and total: every string — values AND keys — goes through the DLP scanner with every
@@ -63,10 +65,21 @@ export function redactForCapture(value, { customDetectors = [] } = {}) {
   return walk(value, 0);
 }
 
-// The event part of the file name: --event, else the payload's own event name, else "event".
-export function captureEvent(flag, payload) {
+// The event part of the file name: --event, else the payload's own event name (hook_event_name / hookEventName),
+// else the adapter's optional eventName(payload) — for agents whose payloads name their event another way
+// (Windsurf: agent_action_name) — else "event". Best-effort: an eventName that throws or returns a non-string
+// counts as none.
+function adapterEventName(adapter, payload) {
+  try {
+    const name = typeof adapter?.eventName === "function" ? adapter.eventName(payload) : undefined;
+    return typeof name === "string" ? name : "";
+  } catch {
+    return ""; // deliberate: naming a capture never fails it
+  }
+}
+export function captureEvent(flag, payload, adapter) {
   const p = payload !== null && typeof payload === "object" ? payload : {};
-  const raw = flag || p.hook_event_name || p.hookEventName || "";
+  const raw = flag || p.hook_event_name || p.hookEventName || adapterEventName(adapter, payload);
   const clean = String(raw).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
   return clean || "event";
 }
@@ -118,7 +131,7 @@ export async function main(args = [], deps = {}) {
     try {
       const customDetectors = deps.customDetectors ?? readCustomDetectors();
       const body = payload === undefined ? { parseError: true, raw: text } : payload;
-      writeCapture(home, id, captureEvent(parsed.event, payload), redactForCapture(body, { customDetectors }), deps.fs);
+      writeCapture(home, id, captureEvent(parsed.event, payload, adapter), redactForCapture(body, { customDetectors }), deps.fs);
     } catch (e) {
       note = `cagis capture: capture not written (${e?.code || "error"}) — the tool call proceeds.\n`; // best-effort
     }
