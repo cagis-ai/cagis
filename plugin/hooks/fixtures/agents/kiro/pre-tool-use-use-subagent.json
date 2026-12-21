@@ -1,0 +1,18 @@
+{
+  "hook_event_name": "PreToolUse",
+  "cwd": "/Users/dev/project",
+  "session_id": "3f6c1a7e-58b2-4d0e-9c1f-2a4b6d8e0f13",
+  "tool_name": "use_subagent",
+  "tool_input": {
+    "command": "InvokeSubagents",
+    "content": {
+      "subagents": [
+        {
+          "agent_name": "reviewer",
+          "query": "Review the diff in src/app.ts",
+          "relevant_context": "PR #42"
+        }
+      ]
+    }
+  }
+}

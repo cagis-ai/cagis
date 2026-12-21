@@ -1,0 +1,17 @@
+{
+  "hook_event_name": "preToolUse",
+  "cwd": "/Users/dev/project",
+  "tool_name": "fs_read",
+  "tool_input": {
+    "operations": [
+      {
+        "mode": "Line",
+        "path": "/Users/dev/project/docs/hooks.md"
+      },
+      {
+        "mode": "Directory",
+        "path": "/Users/dev/project/src"
+      }
+    ]
+  }
+}

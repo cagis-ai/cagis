@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "preToolUse",
+  "cwd": "/Users/dev/project",
+  "tool_name": "@postgres/query",
+  "tool_input": {
+    "sql": "SELECT * FROM orders LIMIT 10;"
+  }
+}

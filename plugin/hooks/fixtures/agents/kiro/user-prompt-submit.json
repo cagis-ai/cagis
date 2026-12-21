@@ -1,0 +1,6 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "cwd": "/Users/dev/project",
+  "session_id": "3f6c1a7e-58b2-4d0e-9c1f-2a4b6d8e0f13",
+  "prompt": "Refactor the retry logic in src/app.ts"
+}
