@@ -417,34 +417,63 @@ function safeResolve(args, payload, adapters) {
   catch (e) { return { adapter: null, id: "unresolved", via: `error: ${e?.message || e}` }; }
 }
 
+// Watchdog. An agent kills a hook that outlives its timeout, and for several that is fail-OPEN (Copilot, Gemini CLI,
+// Antigravity, Auggie; Claude Code runs the tool after a non-blocking error) — so the gate answers first. Its
+// deadline is the wired agent's hook timeout (adapter caps.approval.timeoutMs; 30 s when there is none) minus a
+// safety margin for process start-up and writing the answer (20%, at least 2 s), never under 1 s.
+// CAGIS_GATE_DEADLINE_MS can only shorten it (tests, a slow box) — never past the agent's own deadline.
+const DEFAULT_GATE_TIMEOUT_MS = 30000;
+function gateDeadlineMs(timeoutMs, env = process.env) {
+  const t = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GATE_TIMEOUT_MS;
+  const deadline = Math.max(1000, t - Math.max(2000, Math.round(t * 0.2)));
+  const want = Number(env.CAGIS_GATE_DEADLINE_MS);
+  return Number.isFinite(want) && want > 0 ? Math.min(Math.ceil(want), deadline) : deadline;
+}
+
 // `args` = what follows `hook approval` (cagis-bin passes them). Always ends in exactly one rendered
-// decision (writeAndExit flushes stdout + stderr, then exits with the render's code). The second
-// parameter is a test seam only (stdin stream, output/exit sink, adapter table); cagis-bin never passes it.
+// decision (writeAndExit flushes stdout + stderr, then exits with the render's code) — the decision, or, when
+// the watchdog fires first, the CAGIS_FAIL_MODE decision rendered for the agent known at that moment. The
+// second parameter is a test seam only (stdin stream, output/exit sink, adapter table); cagis-bin never passes it.
 async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   const st = newState();
   let agent = safeResolve(args, undefined, adapters); // before stdin: --agent / CAGIS_SOURCE / default (no sniff yet)
-  let out;
-  try {
-    const raw = await readStdin(stdin);
-    let payload = null;
-    try { payload = JSON.parse(raw || "{}"); } catch { payload = null; } // handled just below
-    const parsed = isPlainObject(payload);
-    if (parsed) agent = safeResolve(args, payload, adapters); // now a sniff can recognise the payload shape
-    if (!agent.adapter || !isPlainObject(agent.adapter.caps?.approval)) out = unresolved(agent, st);
-    else if (!parsed) out = finish(agent, st, "ask", PARSE_FAIL_REASON); // ask → deny on deny-only agents
-    else {
-      let ev = agent.adapter.parse("approval", payload);
-      const spoof = ev.parseProblem ? null : mcpNameProblem(ev.toolName); // an adapter's own problem wins
-      if (spoof) ev = { ...ev, parseProblem: spoof };
-      st.ev = ev; // handed to render as its third argument
-      const label = String(agent.adapter.label ?? "").trim() || agent.id; // who the user confirms in
-      const { decision, reason } = await decide(ev, agent.source || agent.id, st, label); // source = the attribution label
-      out = finish(agent, st, decision, reason);
+  // The wired agent's timeout bounds this run (a sniffed agent still runs under the wiring that started it).
+  const deadline = gateDeadlineMs(agent.adapter?.caps?.approval?.timeoutMs);
+  let timer;
+  const expired = new Promise((resolve) => { timer = setTimeout(resolve, deadline, null); });
+  const decided = (async () => {
+    let out;
+    try {
+      const raw = await readStdin(stdin);
+      let payload = null;
+      try { payload = JSON.parse(raw || "{}"); } catch { payload = null; } // handled just below
+      const parsed = isPlainObject(payload);
+      if (parsed) agent = safeResolve(args, payload, adapters); // now a sniff can recognise the payload shape
+      if (!agent.adapter || !isPlainObject(agent.adapter.caps?.approval)) out = unresolved(agent, st);
+      else if (!parsed) out = finish(agent, st, "ask", PARSE_FAIL_REASON); // ask → deny on deny-only agents
+      else {
+        let ev = agent.adapter.parse("approval", payload);
+        const spoof = ev.parseProblem ? null : mcpNameProblem(ev.toolName); // an adapter's own problem wins
+        if (spoof) ev = { ...ev, parseProblem: spoof };
+        st.ev = ev; // handed to render as its third argument
+        const label = String(agent.adapter.label ?? "").trim() || agent.id; // who the user confirms in
+        const { decision, reason } = await decide(ev, agent.source || agent.id, st, label); // source = the attribution label
+        if (st.expired) return null; // the watchdog already answered: no second decision, no second audit line
+        out = finish(agent, st, decision, reason);
+      }
+    } catch (e) {
+      // Any unexpected error must fail SAFE (render a decision), never crash — Claude Code and most other
+      // agents treat a crashed/non-emitting pre-tool hook as allow.
+      out = failClosed(agent, st, `hook error (${e?.message || e})`);
     }
-  } catch (e) {
-    // Any unexpected error must fail SAFE (render a decision), never crash — Claude Code and most other
-    // agents treat a crashed/non-emitting pre-tool hook as allow.
-    out = failClosed(agent, st, `hook error (${e?.message || e})`);
+    return out;
+  })();
+  let out = await Promise.race([decided, expired]);
+  clearTimeout(timer); // the normal path: same bytes, same timing — the timer just never fires
+  if (!out) {
+    st.expired = true;
+    log("warn", "gate.deadline", { source: agent.id, deadlineMs: deadline, tool: st.ctx.tool });
+    out = failClosed(agent, st, `the gate did not decide within ${deadline} ms (stdin or the policy call stalled)`);
   }
   return writeAndExit(out, io);
 }
@@ -455,4 +484,4 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
 // so the gate never returns without a decision (a crashed/silent pre-tool hook is treated as ALLOW by
 // Claude Code). Importing for unit tests consumes no stdin and contacts no server. The rest are
 // exported for unit tests (cagis-scan.mjs also imports describe/scannableText).
-export { main, bashRisk, matchesAny, detokenize, scannableText, describe, adjustForDenyOnly, threatPolicy, threatEffect };
+export { main, gateDeadlineMs, bashRisk, matchesAny, detokenize, scannableText, describe, adjustForDenyOnly, threatPolicy, threatEffect };

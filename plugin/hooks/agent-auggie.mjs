@@ -760,7 +760,7 @@ export default Object.freeze({
     limits: Object.freeze([
       "ask is enforced as deny (Auggie hooks honour only \"deny\")",
       "detokenized input is never re-injected (no updatedInput)",
-      "fail-open host: if the gate times out (CAGIS wires 30 s) or crashes, or exits with any code but 0 or 2, Auggie runs the tool — only exit 2 or a JSON deny blocks",
+      "fail-open host: if the gate times out (CAGIS wires 30 s) or crashes, or exits with any code but 0 or 2, Auggie runs the tool — only exit 2 or a JSON deny blocks. The gate's own watchdog answers first: at the agent's timeout minus a safety margin it renders the CAGIS_FAIL_MODE decision (deny by default) — only a gate stuck in synchronous work, or one that never got to start, still reaches the agent's timeout (24 s here)",
       "no prompt DLP and no tool-output DLP: PromptSubmit runs in the background and PostToolUse cannot change the tool result",
       "user-level hooks (~/.augment/settings.json) can be edited away by the user; for enforcement deploy the same hooks to the managed /etc/augment/settings.json (Windows: C:\\ProgramData\\Augment\\settings.json), which users cannot override",
       "repo hooks (<workspace>/.augment/settings.json and settings.local.json) also run; their order relative to the user file is unspecified, so a repo hook's updatedInput could rewrite a call after CAGIS checked it (CAGIS is placed last within ~/.augment/settings.json)",

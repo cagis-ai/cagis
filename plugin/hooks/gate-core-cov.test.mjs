@@ -16,18 +16,18 @@ process.env.USERPROFILE = process.env.HOME;
 process.env.CAGIS_POLICY_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // offline
 process.env.CAGIS_EVAL_TIMEOUT_MS = "800";
 for (const k of ["CAGIS_SOURCE", "CAGIS_DENY_ONLY", "CAGIS_FAIL_MODE", "CAGIS_TOKEN", "CAGIS_POLICY_FILE"]) delete process.env[k];
-const { main } = await import("./claude-approval-hook-v2.mjs");
+const { main, gateDeadlineMs } = await import("./claude-approval-hook-v2.mjs");
 const { ADAPTERS } = await import("./agent-registry.mjs");
 const { claudeStyleApproval, plannedAdapter } = await import("./adapter-kit.mjs");
 const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
 const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 // Run the gate in-process; capture what it would print and the exit code it would use.
-async function gate({ args = [], payload = { session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } }, adapters, raw } = {}) {
-  const out = { stdout: "", stderr: "", exit: null };
-  const sink = (k) => ({ write: (c, cb) => { out[k] += c; cb(); return true; } });
+async function gate({ args = [], payload = { session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } }, adapters, raw, stdin } = {}) {
+  const out = { stdout: "", stderr: "", exit: null, writes: 0 };
+  const sink = (k) => ({ write: (c, cb) => { out[k] += c; out.writes++; cb(); return true; } });
   await main(args, {
-    stdin: Readable.from([raw ?? JSON.stringify(payload)]),
+    stdin: stdin ?? Readable.from([raw ?? JSON.stringify(payload)]),
     io: { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => { out.exit = c; } },
     adapters,
   });
@@ -227,4 +227,88 @@ test("a PLANNED CAGIS_SOURCE falls through to Claude Code's format; the raw valu
   } finally {
     delete process.env.CAGIS_SOURCE;
   }
+});
+
+// ---- watchdog -------------------------------------------------------------------------------------------
+// An agent's hook timeout fails OPEN for several agents (Copilot, Gemini CLI, Antigravity, Auggie; Claude Code runs
+// the tool after a non-blocking error), so the gate answers before it: at the adapter's caps.approval.timeoutMs
+// minus a safety margin it renders the CAGIS_FAIL_MODE decision (default deny) through the adapter and exits.
+
+test("gateDeadlineMs: the agent's hook timeout minus 20% (at least 2 s), never under 1 s; env can only shorten it", () => {
+  assert.equal(gateDeadlineMs(30000, {}), 24000);
+  assert.equal(gateDeadlineMs(60000, {}), 48000);
+  assert.equal(gateDeadlineMs(5000, {}), 3000, "a 2 s floor on the margin");
+  assert.equal(gateDeadlineMs(1500, {}), 1000, "never under 1 s");
+  for (const none of [undefined, null, 0, -5, 2.5, "30000"]) assert.equal(gateDeadlineMs(none, {}), 24000, `no usable timeout (${none}) → the 30 s default`);
+  assert.equal(gateDeadlineMs(30000, { CAGIS_GATE_DEADLINE_MS: "150" }), 150);
+  assert.equal(gateDeadlineMs(30000, { CAGIS_GATE_DEADLINE_MS: "0.4" }), 1, "rounded up, never 0");
+  assert.equal(gateDeadlineMs(30000, { CAGIS_GATE_DEADLINE_MS: "999999" }), 24000, "never past the agent's own deadline");
+  for (const bad of ["", "abc", "0", "-1", "Infinity"]) assert.equal(gateDeadlineMs(30000, { CAGIS_GATE_DEADLINE_MS: bad }), 24000, JSON.stringify(bad));
+});
+
+async function withDeadline(ms, fn) {
+  process.env.CAGIS_GATE_DEADLINE_MS = String(ms);
+  try { return await fn(); } finally { delete process.env.CAGIS_GATE_DEADLINE_MS; }
+}
+const stalledStdin = () => new Readable({ read() {} }); // the agent never closes stdin
+async function withHangingPolicy(fn) {
+  const saved = globalThis.fetch;
+  globalThis.fetch = () => new Promise(() => {}); // a policy server that never answers (and ignores the abort)
+  try { return await fn(); } finally { globalThis.fetch = saved; }
+}
+
+test("watchdog: stdin that never ends → the FAIL_MODE deny (default), rendered for the wired agent, before its hook timeout", async () => {
+  await withDeadline(120, async () => {
+    const t0 = Date.now();
+    const o = await gate({ stdin: stalledStdin() });
+    assert.ok(Date.now() - t0 < 2000, "answered at the deadline, not the agent's timeout");
+    assert.equal(o.exit, 0);
+    const d = JSON.parse(o.stdout).hookSpecificOutput;
+    assert.equal(d.permissionDecision, "deny");
+    assert.match(d.permissionDecisionReason, /^CAGIS: the gate did not decide within 120 ms \(stdin or the policy call stalled\)\. Falling back to 'deny'\.$/);
+    const ag = await gate({ args: ["--agent", "antigravity"], stdin: stalledStdin() });
+    assert.equal(ag.exit, 0, "Antigravity: exit 0 (a non-zero exit fails open there)");
+    assert.equal(JSON.parse(ag.stdout).decision, "deny");
+  });
+});
+
+test("watchdog: a policy call that never returns → deny through the agent the PAYLOAD resolved to (sniffed)", async () => {
+  const adapters = { "claude-code": ADAPTERS["claude-code"], fake: fake({ sniff: (p) => p.hook_event_name === "fakeEvent" }) };
+  await withDeadline(120, () => withHangingPolicy(async () => {
+    const o = await gate({ adapters, payload: { hook_event_name: "fakeEvent", session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } } });
+    const d = JSON.parse(o.stdout).hookSpecificOutput;
+    assert.equal(d.permissionDecision, "deny");
+    assert.match(d.permissionDecisionReason, /did not decide within 120 ms/);
+  }));
+});
+
+test("watchdog: a policy answer that arrives AFTER the deadline is dropped — one answer, the fail-mode deny", async () => {
+  const saved = globalThis.fetch;
+  let answered = false;
+  globalThis.fetch = () => new Promise((r) => setTimeout(() => { answered = true; r({ ok: true, status: 200, json: async () => ({ decision: "allow", reason: "late allow" }) }); }, 250));
+  try {
+    await withDeadline(100, async () => {
+      const o = await gate();
+      await new Promise((r) => setTimeout(r, 400));
+      assert.ok(answered, "the late answer did arrive");
+      assert.equal(o.writes, 1, "and was never written");
+      assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "deny");
+    });
+  } finally { globalThis.fetch = saved; }
+});
+
+test("watchdog: an unknown explicit agent that stalls still gets the dual-form deny", async () => {
+  await withDeadline(120, async () => {
+    const o = await gate({ args: ["--agent", "bogus"], stdin: stalledStdin() });
+    assert.ok(isDualDeny(o), JSON.stringify(o));
+  });
+});
+
+test("watchdog: a normal decision is written exactly once; the cleared timer never writes a second answer", async () => {
+  await withDeadline(60, async () => {
+    const o = await gate();
+    await new Promise((r) => setTimeout(r, 150)); // well past the deadline
+    assert.equal(o.writes, 1);
+    assert.equal(JSON.parse(o.stdout).hookSpecificOutput.permissionDecision, "ask", "the real (offline) decision");
+  });
 });
