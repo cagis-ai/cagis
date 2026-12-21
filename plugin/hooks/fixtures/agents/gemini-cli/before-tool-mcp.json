@@ -1,0 +1,24 @@
+{
+  "session_id": "5f0c1e2a-7b3d-4c8e-9a10-2b3c4d5e6f70",
+  "transcript_path": "/Users/dev/.gemini/tmp/project/chats/session-2026-12-20T10-15-5f0c1e2a.jsonl",
+  "cwd": "/Users/dev/project",
+  "hook_event_name": "BeforeTool",
+  "timestamp": "2026-12-20T10:15:00.000Z",
+  "tool_name": "mcp_github_create_issue",
+  "tool_input": {
+    "owner": "acme",
+    "repo": "widgets",
+    "title": "Flaky test",
+    "body": "The login test fails on CI."
+  },
+  "mcp_context": {
+    "server_name": "github",
+    "tool_name": "create_issue",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-github"
+    ],
+    "cwd": "/Users/dev/project"
+  }
+}
