@@ -1213,6 +1213,15 @@ test("prompt (--agent kiro): a secret in USER_PROMPT blocks even when stdin carr
   }
 });
 
+// The documented gap (docs.limits): when stdin is not JSON the core prompt hook answers its no-op (allow) without
+// scanning the prompt — USER_PROMPT included. If the core ever scans it, this test fails: update the limit with it.
+test("prompt (--agent kiro): a stdin that is not JSON is allowed without scanning USER_PROMPT — as docs.limits says", async () => {
+  const r = await run(["hook", "prompt", "--agent", "kiro"], { stdin: "not json {", env: { USER_PROMPT: `use ${KEY} now` } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /CAGIS DLP blocked this prompt/);
+  assert.ok(kiro.docs.limits.some((l) => /stdin that is not JSON makes the core prompt hook allow without scanning USER_PROMPT/.test(l)));
+});
+
 test("toCanonical: a delete_file or use_subagent input JSON cannot encode is kept as its text (delete flagged), never thrown on", () => {
   assert.deepEqual(kiro.toCanonical("delete_file", 10n, "/r"), { toolName: "Bash", toolInput: { command: "rm -f -- 10" }, problem: "could not fully read this Kiro delete_file call: no file path in its input" });
   assert.equal(kiro.toCanonical("use_subagent", 10n, "/r").toolInput.prompt, "10");

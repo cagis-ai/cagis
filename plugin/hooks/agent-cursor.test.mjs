@@ -87,8 +87,12 @@ test("docs: one honest coverage line, the research's bypasses as limits, a min v
   assert.match(d.coverage, /deny-only/);
   assert.match(d.coverage, /MCP/);
   const limits = d.limits.join("\n");
-  for (const re of [/ask/, /allow is not authoritative/i, /failClosed/, /system hooks\.json|\/etc\/cursor\/hooks\.json/, /Third-Party Imports/, /Delete/, /PowerShell/, /not gated/i, /Block until hooks are ready/, /BOM/])
+  for (const re of [/ask/, /allow is not authoritative/i, /failClosed/, /system hooks\.json|\/etc\/cursor\/hooks\.json/, /Third-Party Imports/, /Delete/, /PowerShell/, /not gated/i, /Block until hooks are ready/])
     assert.match(limits, re);
+  // hook-io readStdin drops the UTF-8 BOM Windows PowerShell may put before stdin, so a BOM-prefixed call is
+  // evaluated (the gate tests below pin it): the limits say so, and no longer that the core leaves it in place.
+  assert.match(limits, /UTF-8 BOM[^.]*dropped before/);
+  assert.doesNotMatch(limits, /does not strip/);
   // Self-hosted workers run ~/.cursor/hooks.json, but for URL MCP servers on the vendor backend only
   // preToolUse/postToolUse fire — and the gate's preToolUse entry does not cover MCP:<tool>.
   assert.match(limits, /[Ss]elf-hosted workers.*URL MCP servers.*only preToolUse and postToolUse/);

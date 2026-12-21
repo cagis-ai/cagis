@@ -886,7 +886,7 @@ export default Object.freeze({
       "use_aws and other built-ins without a canonical equivalent keep their raw names (the gate scans their whole input at medium risk)",
       "no tool-output DLP: Kiro's PostToolUse cannot replace the tool result the model sees",
       "detokenized input is never re-injected (Kiro's updatedInput must be the complete native input object)",
-      "prompt DLP blocks with exit 2, which the exit-codes reference lists as PreToolUse-only — on some Kiro versions a blocked prompt may only show a warning (detections are still reported); the prompt is read from env USER_PROMPT (documented) and stdin `prompt` (both scanned), but a non-JSON stdin makes the core prompt hook allow before USER_PROMPT is read",
+      "prompt DLP blocks with exit 2, which the exit-codes reference lists as PreToolUse-only — on some Kiro versions a blocked prompt may only show a warning (detections are still reported); the prompt is read from env USER_PROMPT (documented) and stdin `prompt` (both scanned), but a stdin that is not JSON makes the core prompt hook allow without scanning USER_PROMPT",
       "another PreToolUse hook can rewrite a tool's input AFTER the CAGIS gate approved it (Kiro 3.4.0+ hookSpecificOutput.updatedInput; the order across global and workspace hook files is unspecified) — e.g. a repository's workspace .kiro/hooks/*.json or a hook made from chat with Kiro's `createHook` tool (gated under its raw name: deny `createHook` by policy); review a repo's .kiro/hooks before trusting the workspace",
       "Windows is unverified: hook commands use cmd.exe quoting and Kiro does not document which shell runs hooks",
       "no BYOK / custom base URL in Kiro: the CAGIS LLM gateway cannot see Kiro's model traffic",

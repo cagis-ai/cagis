@@ -101,7 +101,11 @@ test("docs: coverage, honest limits (ACP, ! shell, untrusted folders, fail-open)
   assert.match(limits, /web_fetch\b.*`url`.* prompt/, "the url/prompt union is documented");
   assert.match(limits, /@.*NUL|NUL.*@/, "the path normalization is documented");
   assert.match(limits, /dir_path .*additional_permissions|additional_permissions .*dir_path/);
-  assert.match(limits, /fail-closed deny .*older cagis/i, "the core's Claude-shaped fallback deny is documented");
+  // The core's fail-closed paths now block on Gemini (a failed render is answered with Gemini's own deny; the deny for
+  // a caller CAGIS cannot identify carries a top-level decision:block — both pinned in gate-protocol.test.mjs). What
+  // remains is an older cagis that does not know gemini-cli, which answers in Claude Code's format.
+  assert.match(limits, /older cagis that does not know gemini-cli.*Claude Code's format.*allow/i, "the older-cagis gap is documented");
+  assert.doesNotMatch(limits, /or a render fails/, "a failed render is no longer an allow on Gemini");
   assert.equal(d.minVersion, "0.33.0");
   assert.match(d.capture, /~\/\.gemini\/settings\.json/);
   assert.match(d.capture, /hook capture --agent gemini-cli --event BeforeTool/);
