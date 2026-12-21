@@ -19,6 +19,11 @@ process.env.CAGIS_BEACON_URL = "http://127.0.0.1:9/v1/session/beacon";
 after(() => rmSync(HOME, { recursive: true, force: true }));
 
 const { main } = await import("./cagis-session-end.mjs");
+const { ADAPTERS } = await import("./agent-registry.mjs");
+const { plannedAdapter } = await import("./adapter-kit.mjs");
+// The real registry ships no planned adapter today; the planned path is exercised with a synthetic stub.
+const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 const vaultFile = (sid) => join(HOME, ".cagis", "vault", `${sid}.json`);
 const trailFile = (sid) => join(HOME, ".cagis", "trails", `${sid}.json`);
@@ -30,14 +35,14 @@ function seed(sid) {
 }
 
 // Run main with a stubbed fetch and process.exit; resolves with the exit code, the fetch calls and whether it ended.
-async function run(stdin, fetchImpl, args = []) {
+async function run(stdin, fetchImpl, args = [], adapters = undefined) {
   const calls = [];
   const saved = { fetch: globalThis.fetch, exit: process.exit };
   let code = null;
   globalThis.fetch = (url, opts) => { calls.push({ url: String(url), body: JSON.parse(opts.body), signal: opts.signal }); return fetchImpl(url, opts); };
   process.exit = (c) => { code = c ?? 0; };
   try {
-    await main(args, { stdin: Readable.from([Buffer.from(stdin)]) });
+    await main(args, { stdin: Readable.from([Buffer.from(stdin)]), adapters });
   } finally {
     globalThis.fetch = saved.fetch;
     process.exit = saved.exit;
@@ -97,8 +102,8 @@ test("unreadable stdin: nothing is sent (no session the agent named), exit 0", a
 
 test("an unknown or planned agent: nothing cleared, nothing sent, exit 0", async () => {
   seed("se-other");
-  for (const args of [["--agent", "bogus"], ["--agent", "cursor"]]) {
-    const r = await run(JSON.stringify({ session_id: "se-other" }), ok, args);
+  for (const args of [["--agent", "bogus"], ["--agent", "zz-planned"]]) {
+    const r = await run(JSON.stringify({ session_id: "se-other" }), ok, args, WITH_PLANNED);
     assert.equal(r.code, 0);
     assert.deepEqual(r.calls, []);
   }

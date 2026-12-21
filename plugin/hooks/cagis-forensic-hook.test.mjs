@@ -3,7 +3,10 @@
 // each keyed by its transcript uuid (for server-side dedup).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractTurn, captureTurn } from "./cagis-forensic-hook.mjs";
+import { Readable } from "node:stream";
+import { extractTurn, captureTurn, main } from "./cagis-forensic-hook.mjs";
+import { ADAPTERS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 const L = (o) => JSON.stringify(o);
 const jsonl = (...lines) => lines.join("\n");
@@ -103,4 +106,27 @@ test("captureTurn: a failing fetch never throws (best-effort)", async () => {
   const { d } = deps({ fetchFn: async () => { throw new Error("network down"); } });
   const r = await captureTurn(PAYLOAD, d); // must not reject
   assert.deepEqual(r, { posted: 2 });
+});
+
+// main(): an agent CAGIS has no forensic support for — unknown, or planned (the real registry ships no planned
+// adapter today, so a synthetic stub is injected) — exits 0 at once and never reads a transcript or POSTs.
+test("main: an unknown or planned agent exits 0 at once and sends nothing", async () => {
+  const planned = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+  const adapters = { ...ADAPTERS, [planned.id]: planned };
+  const EXIT = Symbol("exit");
+  const saved = { exit: process.exit, fetch: globalThis.fetch };
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched++; return { ok: true }; };
+  try {
+    for (const args of [["--agent", "bogus"], ["--agent", "zz-planned"]]) {
+      let code = null;
+      process.exit = (c) => { code = c ?? 0; throw EXIT; };
+      await main(args, { stdin: Readable.from([Buffer.from(JSON.stringify(PAYLOAD))]), adapters }).catch((e) => { if (e !== EXIT) throw e; });
+      assert.equal(code, 0, JSON.stringify(args));
+    }
+    assert.equal(fetched, 0);
+  } finally {
+    process.exit = saved.exit;
+    globalThis.fetch = saved.fetch;
+  }
 });

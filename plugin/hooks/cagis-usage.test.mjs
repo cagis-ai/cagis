@@ -5,6 +5,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetOf, beacon, main } from "./cagis-usage.mjs";
+import { ADAPTERS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 // Swap globals/env for a test, always restoring them (each test file is its own process, but keep the
 // suite hermetic so ordering never matters). `fetch` is captured so we assert the beacon WITHOUT a network.
@@ -186,6 +188,14 @@ test("main: a HANGING usage POST is aborted by its 4 s timer — the hook never 
     mock.timers.reset();
     s.restore();
   }
+});
+
+// The real registry ships no planned adapter today; the planned path is exercised with a synthetic stub.
+test("main: a planned agent (injected stub) sends nothing", async () => {
+  const planned = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+  const adapters = { ...ADAPTERS, [planned.id]: planned };
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  try { await main(["--agent", "zz-planned"], { adapters }); assert.equal(s.calls.length, 0); } finally { s.restore(); }
 });
 
 test("main: garbage stdin and an unknown agent send nothing", async () => {

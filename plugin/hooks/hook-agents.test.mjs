@@ -5,7 +5,9 @@
 //     /v1/dlp/event and /v1/security/injection a NEW `agent` field (their `source` / `surface` stay the surface);
 //   • Codex renders: a prompt block is {"decision":"block","reason"}; an output redaction is decision:block with
 //     the redacted text as the reason;
-//   • an unknown, empty or planned --agent → exit 0, no output, nothing sent, nothing cleared;
+//   • an unknown or empty --agent → exit 0, no output, nothing sent, nothing cleared (a planned one too —
+//     pinned in-process in the hooks' own suites, since the real registry ships no planned adapter);
+//   • a beta adapter (Cursor) speaks for its agent in every best-effort hook: its own format, every POST its id;
 //   • forensic is Claude Code only (Codex → silent exit 0);
 //   • the vault / chain trail are keyed on the adapter's session id in every hook, so session-end clears what
 //     the output hook wrote even when the agent sent no session_id;
@@ -247,13 +249,54 @@ const PAYLOADS = {
   forensic: { session_id: "x1", transcript_path: "/nonexistent.jsonl" },
 };
 
-test("an unknown, empty or planned --agent: every best-effort hook exits 0 with no output and sends nothing", async () => {
-  for (const args of [["--agent", "bogus"], ["--agent"], ["--agent", "cursor"]]) {
+test("an unknown or empty --agent: every best-effort hook exits 0 with no output and sends nothing", async () => {
+  for (const args of [["--agent", "bogus"], ["--agent"]]) {
     for (const [hook, stdin] of Object.entries(PAYLOADS)) {
       const r = await runHook(hook, { args, stdin });
       assert.deepEqual([r.code, r.stdout, r.stderr, r.posts], [0, "", "", []], `${hook} ${JSON.stringify(args)}`);
     }
   }
+});
+
+// Was part of the test above: `--agent cursor` stood for a PLANNED agent (silent, nothing sent). Cursor is a
+// beta adapter now, so each hook speaks for it — Cursor's own format, never Claude Code's, and every POST
+// names cursor. (The planned path is pinned in-process in the prompt / output / session-end / usage / forensic
+// suites with a synthetic stub.)
+test("--agent cursor (a beta adapter): every best-effort hook answers in Cursor's format and attributes its POSTs to cursor", async () => {
+  const args = ["--agent", "cursor"];
+  const prompt = await runHook("prompt", { args, stdin: PAYLOADS.prompt });
+  assert.equal(prompt.code, 2, "Cursor blocks a prompt with exit 2");
+  const blocked = JSON.parse(prompt.stdout);
+  assert.equal(blocked.continue, false);
+  assert.match(blocked.user_message, /CAGIS DLP blocked this prompt — it contains aws_key/);
+  assert.equal(prompt.stderr, blocked.user_message + "\n");
+  assert.deepEqual(one(prompt, "/v1/session/beacon"), { sessionId: "x1", cwd: "/w", source: "cursor" });
+  assert.equal(one(prompt, "/v1/dlp/event").agent, "cursor");
+  assert.equal(one(prompt, "/v1/security/injection").agent, "cursor");
+
+  // A built-in (non-MCP) tool result: Cursor cannot replace it, so the hook says so instead of claiming removal.
+  const output = await runHook("output", { args, stdin: PAYLOADS.output });
+  assert.deepEqual([output.code, output.stderr], [0, ""]);
+  const note = JSON.parse(output.stdout);
+  assert.deepEqual(Object.keys(note), ["additional_context"]);
+  assert.match(note.additional_context, /cannot remove it here/);
+  assert.match(note.additional_context, /INJECTED INSTRUCTIONS/);
+  assert.doesNotMatch(output.stdout, /hookSpecificOutput|updatedToolOutput/, "never Claude Code's format");
+  assert.deepEqual(one(output, "/v1/tool-outcome"), { toolName: "Bash", outcome: "error", sessionId: "x1", cwd: "/w", source: "cursor" });
+  assert.equal(one(output, "/v1/dlp/event").agent, "cursor");
+  assert.equal(one(output, "/v1/security/injection").agent, "cursor");
+
+  const usage = await runHook("usage", { args, stdin: PAYLOADS.usage });
+  assert.deepEqual([usage.code, usage.stdout, usage.stderr], [0, "", ""]);
+  assert.deepEqual(one(usage, "/v1/asset-usage"), { kind: "skill", name: "pptx", toolName: "Skill", sessionId: "x1", cwd: "/w", source: "cursor" });
+
+  const end = await runHook("session-end", { args, stdin: PAYLOADS["session-end"] });
+  assert.deepEqual([end.code, end.stdout, end.stderr], [0, "", ""]);
+  assert.deepEqual(one(end, "/v1/session/beacon"), { sessionId: "x1", cwd: "/w", ended: true, source: "cursor" });
+
+  const forensic = await runHook("forensic", { args, stdin: PAYLOADS.forensic });
+  assert.deepEqual([forensic.code, forensic.stdout, forensic.stderr, forensic.posts], [0, "", "", []], "forensic is Claude Code only");
+  for (const r of [prompt, output, usage, end]) assert.doesNotMatch(JSON.stringify(r.posts), new RegExp(KEY), "metadata only");
 });
 
 test("session-end for an unknown agent leaves the vault alone (it never wrote one)", async () => {

@@ -20,6 +20,10 @@ after(() => rmSync(HOME, { recursive: true, force: true }));
 
 const { main } = await import("./cagis-prompt-hook.mjs");
 const { ADAPTERS } = await import("./agent-registry.mjs");
+const { plannedAdapter } = await import("./adapter-kit.mjs");
+// The real registry ships no planned adapter today; the planned path is exercised with a synthetic stub.
+const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
 
@@ -75,7 +79,7 @@ test("a render that throws or returns garbage → exit 0, nothing printed (fail 
 
 test("an adapter without a prompt hook, an unknown or a planned agent → exit 0, nothing printed, nothing sent", async () => {
   const noPrompt = withRender(() => { throw new Error("must not be called"); }, { ...ADAPTERS.codex.caps, prompt: null });
-  for (const [args, adapters] of [[["--agent", "codex"], noPrompt], [["--agent", "bogus"]], [["--agent", "cursor"]], [["--agent"]]]) {
+  for (const [args, adapters] of [[["--agent", "codex"], noPrompt], [["--agent", "bogus"]], [["--agent", "zz-planned"], WITH_PLANNED], [["--agent"]]]) {
     const r = await run(args, secretPrompt, { adapters });
     assert.deepEqual([r.stdout, r.code, r.posts], ["", 0, []], JSON.stringify(args));
   }
