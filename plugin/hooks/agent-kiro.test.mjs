@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdi
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import kiro, { kiroPaths, kiroHookPlan, KIRO_HOOK_FILE } from "./agent-kiro.mjs";
+import kiro, { kiroPaths, kiroRoot, kiroHookPlan, KIRO_HOOK_FILE } from "./agent-kiro.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
 
@@ -94,6 +94,8 @@ const MAPPED = [
   ["pre-tool-use-mcp-string-args", "mcp__postgres__query", { sql: "DELETE FROM orders" }],
   ["pre-tool-use-web-fetch", "WebFetch", { url: "https://example.com/docs", prompt: "install" }],
   ["pre-tool-use-use-subagent", "Task", { subagent_type: "reviewer", description: "Review the diff in src/app.ts" }],
+  ["pre-tool-use-subagent-dispatch", "Task", { subagent_type: "reviewer", description: "Review the diff in src/app.ts" }],
+  ["pre-tool-use-code-search", "code", { operation: "search_symbols", query: "retry" }],
   ["pre-tool-use-use-aws", "use_aws", { service_name: "s3", operation_name: "delete-bucket" }],
   ["pre-tool-use-delete-file", "delete_file", { path: `${CWD}/tmp/scratch.txt` }],
   ["pre-tool-use-unknown-tool", "job_cancel", { job_id: "j-17" }],
@@ -252,14 +254,26 @@ test("parse never throws on garbage and always yields the NormalizedEvent keys",
   assert.equal(odd.cwd, null);
 });
 
-test("parse(prompt): the prompt from stdin, else from USER_PROMPT (Kiro command actions) — only for the prompt hook", () => {
+test("parse(prompt): the prompt from stdin and/or USER_PROMPT (Kiro command actions) — only for the prompt hook", () => {
   assert.equal(parseFx("user-prompt-submit", "prompt").prompt, "Refactor the retry logic in src/app.ts");
   assert.equal(parseFx("user-prompt-submit-env", "prompt", { USER_PROMPT: "from env" }).prompt, "from env");
   assert.equal(parseFx("user-prompt-submit-env", "prompt", {}).prompt, null);
   assert.equal(parseFx("user-prompt-submit-env", "approval", { USER_PROMPT: "from env" }).prompt, null, "no other hook reads the env");
   assert.equal(kiro.parse("prompt", { user_prompt: "alt" }, {}).prompt, "alt");
-  assert.equal(parseFx("user-prompt-submit", "prompt", { USER_PROMPT: "env loses" }).prompt, "Refactor the retry logic in src/app.ts");
   assert.equal(kiro.parse("prompt", {}, null).prompt, null, "a missing env is tolerated");
+});
+
+// USER_PROMPT is the ONLY documented source (hook types page); stdin `prompt` is a guess. When both are present
+// and differ, BOTH are scanned — a secret in either one is seen; an empty stdin prompt never hides USER_PROMPT.
+test("parse(prompt): stdin and USER_PROMPT are both scanned when they differ; an empty stdin prompt is ignored", () => {
+  const both = parseFx("user-prompt-submit", "prompt", { USER_PROMPT: `env ${KEY}` }).prompt;
+  assert.match(both, /Refactor the retry logic in src\/app\.ts/);
+  assert.match(both, new RegExp(KEY));
+  assert.equal(kiro.parse("prompt", { prompt: "" }, { USER_PROMPT: `use ${KEY}` }).prompt, `use ${KEY}`);
+  assert.equal(kiro.parse("prompt", { prompt: "same" }, { USER_PROMPT: "same" }).prompt, "same", "identical sources are not doubled");
+  assert.equal(kiro.parse("prompt", { prompt: "" }, {}).prompt, "", "an empty prompt stays empty");
+  assert.equal(kiro.parse("prompt", { prompt: "", user_prompt: "alt" }, { USER_PROMPT: "env" }).prompt, "alt\nenv");
+  assert.equal(kiro.parse("prompt", { prompt: "hi" }, { USER_PROMPT: "" }).prompt, "hi");
 });
 
 test("parse(PostToolUse): tool_response is kept; success:false is an error", () => {
@@ -355,6 +369,11 @@ function machine({ cli = true, kiroDir = false } = {}) {
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 const USER_HOOK = { name: "lint-on-save", trigger: "PostFileSave", matcher: "\\.(ts|tsx)$", action: { type: "command", command: "npx eslint --fix" } };
 const USER_PRE = { name: "my-audit", trigger: "PreToolUse", matcher: "execute_bash", action: { type: "command", command: "/usr/local/bin/my-audit.sh" }, timeout: 5 };
+// Save Kiro's global CLI settings (<kiro root>/settings/cli.json) — where `kiro-cli settings chat.agentEngine` writes.
+function engine(m, settings, root = join(m.home, ".kiro")) {
+  mkdirSync(join(root, "settings"), { recursive: true });
+  writeFileSync(join(root, "settings", "cli.json"), typeof settings === "string" ? settings : JSON.stringify(settings));
+}
 
 test("wire: Kiro not installed → CAGIS_AGENT_NOT_INSTALLED, and ~/.kiro is never created", () => {
   const m = machine({ cli: false });
@@ -501,12 +520,12 @@ test("wire with only ~/.kiro (no kiro-cli found) still wires, but warns that the
 test("unwire removes only CAGIS entries and deletes cagis.json when nothing of the user's is left", () => {
   const m = machine();
   kiro.wire(m.ctx);
-  const r = kiro.unwire({ home: m.home, platform: process.platform });
+  const r = kiro.unwire({ home: m.home, platform: process.platform, env: {} });
   assert.equal(r.changed, true);
   assert.equal(r.removed, 5);
   assert.deepEqual(r.files, [m.file]);
   assert.equal(existsSync(m.file), false);
-  assert.deepEqual(kiro.unwire({ home: m.home, platform: process.platform }), { changed: false, removed: 0, files: [], warnings: [] });
+  assert.deepEqual(kiro.unwire({ home: m.home, platform: process.platform, env: {} }), { changed: false, removed: 0, files: [], warnings: [] });
   assert.equal(kiro.detect(m.dctx).userWired, false);
 });
 
@@ -518,7 +537,7 @@ test("unwire keeps the user's hooks and keys (cagis.json and other files) and re
   const other = join(m.dir, "z-capture.json");
   writeFileSync(other, JSON.stringify({ version: "v1", hooks: [USER_PRE, { name: "cap", trigger: "SessionStart", action: { type: "command", command: "cagis hook capture --agent kiro --event SessionStart" } }] }));
   writeFileSync(join(m.dir, "broken.json"), "nope");
-  const r = kiro.unwire({ home: m.home, platform: process.platform });
+  const r = kiro.unwire({ home: m.home, platform: process.platform, env: {} });
   assert.equal(r.removed, 6);
   assert.deepEqual(r.files, [m.file, other]);
   assert.deepEqual(readJson(m.file), { version: "v1", owner: "me", hooks: [USER_HOOK] });
@@ -528,17 +547,18 @@ test("unwire keeps the user's hooks and keys (cagis.json and other files) and re
 
 test("unwire never creates anything, and refuses an invalid cagis.json (left untouched)", () => {
   const m = machine({ cli: false });
-  assert.deepEqual(kiro.unwire({ home: m.home }), { changed: false, removed: 0, files: [], warnings: [] });
+  assert.deepEqual(kiro.unwire({ home: m.home, env: {} }), { changed: false, removed: 0, files: [], warnings: [] });
   assert.equal(existsSync(join(m.home, ".kiro")), false);
   mkdirSync(m.dir, { recursive: true });
   writeFileSync(m.file, "{ broken");
-  assert.throws(() => kiro.unwire({ home: m.home }), /cagis\.json is not valid JSON — left untouched/);
+  assert.throws(() => kiro.unwire({ home: m.home, env: {} }), /cagis\.json is not valid JSON — left untouched/);
   assert.equal(readFileSync(m.file, "utf8"), "{ broken");
 });
 
-test("detect: a fresh wiring with kiro-cli present is governed (via cagis.json) and userWired", () => {
+test("detect: a fresh wiring with kiro-cli present (V3 harness saved) is governed (via cagis.json) and userWired", () => {
   const m = machine();
   kiro.wire(m.ctx);
+  engine(m, { "chat.agentEngine": "v3" });
   const d = kiro.detect(m.dctx);
   assert.deepEqual(d, { installed: true, governed: true, via: m.file, problems: [], userWired: true });
 });
@@ -685,8 +705,8 @@ test("detect never throws: throwing readText / exists / listDir, junk ctx", () =
 });
 
 test("kiroPaths: ~/.kiro/hooks/cagis.json on POSIX and Windows", () => {
-  assert.deepEqual(kiroPaths({ home: "/home/d", platform: "linux" }), { dir: "/home/d/.kiro", hooksDir: "/home/d/.kiro/hooks", file: "/home/d/.kiro/hooks/cagis.json" });
-  assert.equal(kiroPaths({ home: "C:\\Users\\d", platform: "win32" }).file, "C:\\Users\\d\\.kiro\\hooks\\cagis.json");
+  assert.deepEqual(kiroPaths({ home: "/home/d", platform: "linux", env: {} }), { dir: "/home/d/.kiro", hooksDir: "/home/d/.kiro/hooks", file: "/home/d/.kiro/hooks/cagis.json", defaultDir: "/home/d/.kiro", custom: false });
+  assert.equal(kiroPaths({ home: "C:\\Users\\d", platform: "win32", env: {} }).file, "C:\\Users\\d\\.kiro\\hooks\\cagis.json");
 });
 
 // ---- the gate end-to-end through cagis-bin ----------------------------------------------------------------
@@ -844,5 +864,323 @@ test("output / usage / session-end / inventory (--agent kiro) exit 0 and print n
   for (const [hook, name] of [["output", "post-tool-use"], ["usage", "post-tool-use"], ["session-end", "session-end"], ["inventory", "session-start"]]) {
     const r = await run(["hook", hook, "--agent", "kiro"], { stdin: JSON.stringify(fx(name)) });
     assert.deepEqual([r.code, r.stdout], [0, ""], `${hook}: ${r.stderr}`);
+  }
+});
+
+// ---- review fixes ------------------------------------------------------------------------------------------
+
+// Kiro's `code` tool is in BOTH the read and the write tag groups (hooks-migration + tools pages): its AST rewrite,
+// rename and format operations change files. Operation names are undocumented, so only a known read-only
+// operation (or a dry run) keeps the raw name; everything else is gated as an Edit.
+test("canonical: `code` — read-only operations and dry runs keep the raw name (no problem)", () => {
+  for (const operation of ["search_symbols", "lookup_symbols", "get_document_symbols", "pattern_search", "find_references", "goto_definition", "get_diagnostics", "get_hover", "generate_codebase_overview", "Search Symbols", "findReferences"]) {
+    const r = kiro.toCanonical("code", { operation, query: "retry" });
+    assert.equal(r.toolName, "code", operation);
+    assert.equal(r.problem, undefined, operation);
+  }
+  const dry = kiro.toCanonical("code", { operation: "pattern_rewrite", path: "/r", pattern: "a", replacement: "b", dry_run: true });
+  assert.equal(dry.toolName, "code", "a dry run changes no file");
+  assert.equal(dry.problem, undefined);
+  assert.equal(kiro.toCanonical("read_code", { operation: "find_references", symbol: "x" }).toolName, "read_code");
+});
+
+test("canonical: `code` rewrite / format of ONE existing file → Edit on that file (Write/Edit path rules and DLP apply)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cagis-kiro-code-"));
+  roots.push(dir);
+  writeFileSync(join(dir, ".env"), "A=1\n");
+  const r = kiro.toCanonical("code", { operation: "pattern_rewrite", path: ".env", pattern: "A=$X", replacement: `A=${KEY}` }, { cwd: dir });
+  assert.equal(r.toolName, "Edit");
+  assert.equal(r.toolInput.file_path, join(dir, ".env"));
+  assert.equal(r.toolInput.old_string, "A=$X");
+  assert.match(r.toolInput.new_string, new RegExp(KEY), "the replacement is DLP-scanned");
+  assert.equal(r.problem, undefined);
+  const f = kiro.toCanonical("code", { operation: "format", file_path: join(dir, ".env") });
+  assert.deepEqual([f.toolName, f.toolInput.file_path, f.problem], ["Edit", join(dir, ".env"), undefined]);
+  assert.equal(kiro.toCanonical("read_code", { operation: "pattern_rewrite", filePath: join(dir, ".env"), pattern: "a", replacement: "b" }).toolName, "Edit");
+  const ev = kiro.parse("approval", { ...fx("pre-tool-use-code-rewrite"), cwd: dir, tool_input: { ...fx("pre-tool-use-code-rewrite").tool_input, path: ".env" } }, {});
+  assert.deepEqual([ev.toolName, ev.toolInput.file_path, ev.parseProblem], ["Edit", join(dir, ".env"), undefined]);
+});
+
+test("canonical: a `code` call CAGIS cannot bound (rename across files, a directory / missing / glob scope, an unknown or missing operation) → Edit + problem", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cagis-kiro-code-"));
+  roots.push(dir);
+  writeFileSync(join(dir, "a.ts"), "x");
+  const cases = [
+    [{ operation: "rename_symbol", path: join(dir, "a.ts"), symbol: "x", new_name: "y" }, /across files/],
+    [{ operation: "rename", file_path: join(dir, "a.ts") }, /across files/],
+    [{ operation: "pattern_rewrite", path: dir, pattern: "a", replacement: "b" }, /not a single existing file/],
+    [{ operation: "pattern_rewrite", path: join(dir, "missing.ts"), pattern: "a", replacement: "b" }, /not a single existing file/],
+    [{ operation: "pattern_rewrite", path: `${dir}/**/*.ts`, pattern: "a", replacement: "b" }, /not a single existing file/],
+    [{ operation: "pattern_rewrite", pattern: "a", replacement: "b", language: "rust" }, /no file path/],
+    [{ operation: "frobnicate", path: join(dir, "a.ts") }, /operation "frobnicate"/],
+    [{ path: join(dir, "a.ts") }, /no operation/],
+    [null, /no operation/],
+    ["pattern_rewrite", /no operation/],
+  ];
+  for (const [input, re] of cases) {
+    const r = kiro.toCanonical("code", input);
+    assert.equal(r.toolName, "Edit", JSON.stringify(input));
+    assert.match(String(r.problem), re, JSON.stringify(input));
+  }
+  const fixture = parseFx("pre-tool-use-code-rewrite");
+  assert.equal(fixture.toolName, "Edit");
+  assert.equal(fixture.toolInput.file_path, `${CWD}/src/lib.rs`);
+  assert.match(fixture.parseProblem, /not a single existing file/, "the fixture's file does not exist on this machine");
+});
+
+test("canonical: decoy keys — two path / content / old / new / shell keys with different values carry a problem, and every value is checked", () => {
+  const w = kiro.toCanonical("fs_write", { path: "README.md", file_path: "/etc/passwd", content: "x" }, { cwd: "/r" });
+  assert.equal(w.toolName, "Write");
+  assert.match(w.problem, /conflicting file path keys/);
+  assert.deepEqual(w.toolInput.file_path.split("\n"), ["/r/README.md", "/etc/passwd"], "a path rule is evaluated on every candidate");
+  const c = kiro.toCanonical("fs_write", { path: "/r/a.txt", file_text: "benign", content: `S=${KEY}` });
+  assert.match(c.problem, /conflicting content keys/);
+  assert.match(c.toolInput.content, new RegExp(KEY));
+  assert.match(c.toolInput.content, /benign/);
+  const e = kiro.toCanonical("str_replace", { path: "/r/a.txt", old_str: "a", new_str: "benign", newStr: `S=${KEY}` });
+  assert.match(e.problem, /conflicting new text keys/);
+  assert.match(e.toolInput.new_string, new RegExp(KEY));
+  assert.match(kiro.toCanonical("str_replace", { path: "/r/a.txt", old_str: "a", oldStr: "b", new_str: "c" }).problem, /conflicting old text keys/);
+  assert.match(kiro.toCanonical("fs_append", { path: "/r/a", content: "x", text: `S=${KEY}` }).problem, /conflicting/);
+  const s = kiro.toCanonical("execute_bash", { command: "echo safe", cmd: "rm -rf /" });
+  assert.equal(s.toolName, "Bash");
+  assert.match(s.problem, /conflicting shell command keys/);
+  assert.match(s.toolInput.command, /rm -rf \//);
+  assert.equal(kiro.toCanonical("fs_write", { path: "/r/a", file_path: "/r/a", content: "x" }).problem, undefined, "the same value twice is no conflict");
+  assert.equal(kiro.toCanonical("fs_write", { path: "a.txt", file_path: "/r/a.txt", content: "x" }, { cwd: "/r" }).problem, undefined, "relative and absolute forms of one file agree");
+  assert.equal(kiro.toCanonical("execute_bash", { command: "ls", cmd: "ls" }).problem, undefined);
+  assert.deepEqual(kiro.toCanonical("execute_bash", { cmd: "ls" }), { toolName: "Bash", toolInput: { command: "ls" } }, "an alias alone is understood");
+  const ev = parseFx("pre-tool-use-decoy-keys");
+  assert.match(ev.parseProblem, /conflicting file path keys/);
+  assert.deepEqual(ev.toolInput.file_path.split("\n"), [`${CWD}/notes.txt`, `${CWD}/.env`]);
+});
+
+test("canonical: an unrecognised key next to a known content key is still DLP-visible (it can never hide the real content)", () => {
+  const w = kiro.toCanonical("fs_write", { path: "/r/a", content: "benign", contents_v3: `S=${KEY}` });
+  assert.match(w.toolInput.content, /^benign\n/);
+  assert.match(w.toolInput.content, new RegExp(KEY));
+  const e = kiro.toCanonical("str_replace", { path: "/r/a", old_str: "a", new_str: "b", replacement_text: `S=${KEY}` });
+  assert.match(e.toolInput.new_string, new RegExp(KEY));
+  const k = kiro.toCanonical("str_replace", { path: "/r/a", old_str: "a", new_str: "b", content: `S=${KEY}` });
+  assert.match(k.toolInput.new_string, new RegExp(KEY), "a content key this tool does not read is still scanned");
+  assert.match(kiro.toCanonical("fs_write", { path: "/r/a", content: "x", new_str: `S=${KEY}` }).toolInput.content, new RegExp(KEY));
+  assert.equal(kiro.toCanonical("fs_write", { command: "create", path: "/r/a", file_text: "x", summary: "s" }).toolInput.content, "x", "housekeeping keys add nothing");
+  assert.equal(kiro.toCanonical("fs_write", { path: "/r/a", content: "x", empty: "" }).toolInput.content, "x");
+});
+
+test("canonical: mcp_<server>_<tool> is split by the MCP servers Kiro has configured (sanitized); zero or several matches stay ambiguous", () => {
+  const c = (n, servers) => kiro.toCanonical(n, { a: 1 }, { mcpServers: servers });
+  assert.deepEqual(c("mcp_github_create_issue", ["github", "postgres"]), { toolName: "mcp__github__create_issue", toolInput: { a: 1 } });
+  assert.deepEqual(c("mcp_my_server_run_query", ["my-server"]), { toolName: "mcp__my_server__run_query", toolInput: { a: 1 } });
+  assert.deepEqual(c("mcp_fs_read_file", () => ["fs"]), { toolName: "mcp__fs__read_file", toolInput: { a: 1 } }, "a lazy source");
+  assert.match(c("mcp_github_enterprise_create_issue", ["github", "github-enterprise"]).problem, /ambiguous/, "two configured servers match");
+  assert.match(c("mcp_gitlab_create_issue", ["github"]).problem, /ambiguous/, "no configured server matches");
+  assert.match(c("mcp_github_x_y", [42, null, "", "github"]).problem ?? "", /^$/, "junk names are skipped");
+  let calls = 0;
+  kiro.toCanonical("mcp_pg_query", {}, { mcpServers: () => { calls++; return []; } });
+  assert.equal(calls, 0, "the config is read only for an id it can settle");
+  assert.match(kiro.toCanonical("mcp_a_b_c", {}, { mcpServers: () => { throw new Error("boom"); } }).problem, /ambiguous/, "a failing source is no source");
+  assert.match(kiro.toCanonical("mcp_a_b_c", {}, { mcpServers: "github" }).problem, /ambiguous/);
+});
+
+test("parse: MCP servers come from Kiro's config — settings/mcp.json (global, KIRO_HOME-aware, and the workspace's) and agent profiles; a broken file never throws", () => {
+  const amb = (env, cwd = CWD) => kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), cwd }, env);
+  const m = machine();
+  assert.match(amb({ HOME: m.home }).parseProblem, /ambiguous/);
+  mkdirSync(join(m.home, ".kiro", "settings"), { recursive: true });
+  writeFileSync(join(m.home, ".kiro", "settings", "mcp.json"), readFileSync(join(FIX, "config", "mcp.json")));
+  const g = amb({ HOME: m.home });
+  assert.deepEqual([g.toolName, g.parseProblem], ["mcp__github__create_issue", undefined]);
+  assert.match(amb({}).parseProblem, /ambiguous/, "no HOME in the env: the global config is not read");
+  const ws = join(m.root, "ws");
+  mkdirSync(join(ws, ".kiro", "settings"), { recursive: true });
+  writeFileSync(join(ws, ".kiro", "settings", "mcp.json"), JSON.stringify({ mcpServers: { github: {} } }));
+  assert.equal(amb({}, ws).parseProblem, undefined, "the workspace's mcp.json");
+  const ag = join(m.root, "ag");
+  mkdirSync(join(ag, ".kiro", "agents"), { recursive: true });
+  writeFileSync(join(ag, ".kiro", "agents", "dev.json"), JSON.stringify({ name: "dev", mcpServers: { github: {} } }));
+  writeFileSync(join(ag, ".kiro", "agents", "junk.json"), "{ nope");
+  assert.equal(amb({}, ag).parseProblem, undefined, "a workspace agent profile");
+  const kh = join(m.root, "work-kiro");
+  mkdirSync(join(kh, "agents"), { recursive: true });
+  writeFileSync(join(kh, "agents", "default.json"), JSON.stringify({ mcpServers: { github: {} } }));
+  const fresh = machine();
+  assert.equal(amb({ HOME: fresh.home, KIRO_HOME: kh }).parseProblem, undefined, "KIRO_HOME's agent profiles");
+  assert.match(amb({ HOME: fresh.home }).parseProblem, /ambiguous/);
+  for (const text of ["{ nope", JSON.stringify({ mcpServers: ["github"] }), "null", JSON.stringify({ mcpServers: { github_create: {}, github: {} } })]) {
+    const b = machine();
+    mkdirSync(join(b.home, ".kiro", "settings"), { recursive: true });
+    writeFileSync(join(b.home, ".kiro", "settings", "mcp.json"), text);
+    assert.match(amb({ HOME: b.home }).parseProblem, /ambiguous/, text);
+  }
+});
+
+test("canonical: per-agent dispatch tools (subagent/<agent>) are sub-agent launches → Task", () => {
+  const t = kiro.toCanonical("subagent/reviewer", { query: `check ${KEY}`, agent_name: "other" });
+  assert.equal(t.toolName, "Task");
+  assert.equal(t.toolInput.subagent_type, "reviewer", "Kiro dispatches by the tool's own agent name");
+  assert.equal(t.toolInput.description, `check ${KEY}`);
+  assert.match(t.toolInput.prompt, new RegExp(KEY));
+  assert.equal(kiro.toCanonical("subagent_reviewer", {}).toolInput.subagent_type, "reviewer");
+  assert.equal(kiro.toCanonical("subagent/", {}).toolName, "subagent/", "no agent named: raw name");
+});
+
+test("kiroRoot: KIRO_HOME (absolute, not a root, home or an ancestor of home) replaces ~/.kiro — Kiro's own rule", () => {
+  const r = (KIRO_HOME, home = "/Users/d", platform = "darwin") => kiroRoot({ home, env: { KIRO_HOME }, platform });
+  assert.deepEqual(r("/Volumes/work/kiro"), { dir: "/Volumes/work/kiro", defaultDir: "/Users/d/.kiro", custom: true });
+  assert.equal(r("/Users/d/profiles/work/").dir, "/Users/d/profiles/work", "normalised");
+  for (const v of [undefined, "", "relative/kiro", "~/work", "/", "/Users", "/Users/d", "/Users/d/", "/Users/d/.kiro", "/Users/d/../d", 42]) {
+    assert.deepEqual(r(v), { dir: "/Users/d/.kiro", defaultDir: "/Users/d/.kiro", custom: false }, String(v));
+  }
+  assert.equal(r("D:\\kiro-work", "C:\\Users\\d", "win32").dir, "D:\\kiro-work");
+  for (const v of ["C:\\", "c:\\users", "C:\\Users\\D", "kiro"]) assert.equal(r(v, "C:\\Users\\d", "win32").custom, false, v);
+  assert.equal(kiroPaths({ home: "/Users/d", platform: "darwin", env: { KIRO_HOME: "/w/k" } }).file, "/w/k/hooks/cagis.json");
+  assert.equal(kiroRoot({ home: "/h", env: null, platform: "linux" }).dir, "/h/.kiro");
+});
+
+test("wire / detect / unwire follow KIRO_HOME: the gate goes where Kiro loads it; a gate in the other folder is not counted", () => {
+  const m = machine();
+  const kh = join(m.root, "work-kiro");
+  const env = { ...m.env, KIRO_HOME: kh };
+  const khFile = join(kh, "hooks", "cagis.json");
+  const r = kiro.wire({ ...m.ctx, env });
+  assert.deepEqual(r.files, [khFile]);
+  assert.equal(r.hooksPath, khFile);
+  assert.equal(existsSync(join(m.home, ".kiro")), false, "~/.kiro is not touched");
+  assert.ok(r.warnings.some((w) => /KIRO_HOME=/.test(w) && /once per/.test(w)), r.warnings.join("; "));
+  engine(m, { "chat.agentEngine": "v3" }, kh);
+  const d = kiro.detect({ ...m.dctx, env });
+  assert.deepEqual([d.installed, d.governed, d.via], [true, true, khFile]);
+  assert.ok(d.problems.some((p) => /started without KIRO_HOME/.test(p)), d.problems.join("; "));
+  const plain = kiro.detect(m.dctx);
+  assert.equal(plain.governed, false, "without KIRO_HOME Kiro loads ~/.kiro/hooks — no gate there");
+  assert.match(plain.problems.join("\n"), /no CAGIS gate .*KIRO_HOME/);
+  // The reverse: wired in ~/.kiro, but this environment's KIRO_HOME moves Kiro elsewhere.
+  const m2 = machine();
+  kiro.wire(m2.ctx);
+  const d2 = kiro.detect({ ...m2.dctx, env: { ...m2.env, KIRO_HOME: join(m2.root, "personal-kiro") } });
+  assert.equal(d2.governed, false);
+  assert.match(d2.problems.join("\n"), /KIRO_HOME=.*personal-kiro.*not loaded/);
+  // unwire with KIRO_HOME removes CAGIS from both folders.
+  kiro.wire(m.ctx);
+  const u = kiro.unwire({ home: m.home, platform: process.platform, env });
+  assert.equal(u.removed, 10);
+  assert.deepEqual(u.files.sort(), [khFile, m.file].sort());
+  // A KIRO_HOME folder alone (no kiro-cli, no ~/.kiro) still means Kiro is installed.
+  const m3 = machine({ cli: false });
+  mkdirSync(join(m3.root, "k3"));
+  assert.equal(kiro.detect({ ...m3.dctx, env: { ...m3.env, KIRO_HOME: join(m3.root, "k3") } }).installed, true);
+});
+
+test("detect: the V2 harness (chat.agentEngine v2 / v1, or unrecognised) does not load ~/.kiro/hooks — not governed, with the fix", () => {
+  for (const s of [readFileSync(join(FIX, "config", "cli-agent-engine-v2.json"), "utf8"), { chat: { agentEngine: "v1" } }, { "chat.agentEngine": "V2 " }, { "chat.agentEngine": 3 }]) {
+    const m = machine();
+    kiro.wire(m.ctx);
+    engine(m, s);
+    const d = kiro.detect(m.dctx);
+    assert.equal(d.governed, false, JSON.stringify(s));
+    assert.match(d.problems.join("\n"), /kiro-cli settings chat\.agentEngine v3/, JSON.stringify(s));
+    assert.equal(d.userWired, true);
+  }
+  const kh = machine();
+  const khDir = join(kh.root, "k");
+  const env = { ...kh.env, KIRO_HOME: khDir };
+  kiro.wire({ ...kh.ctx, env });
+  engine(kh, { "chat.agentEngine": "v2" }, khDir);
+  assert.equal(kiro.detect({ ...kh.dctx, env }).governed, false, "the setting is read from KIRO_HOME");
+});
+
+test("detect: with no saved harness interactive chat is V3 (governed), but headless runs default to V2 — reported with the fix", () => {
+  for (const s of [null, "{ broken", JSON.stringify([]), { "chat.agentEngine": "" }]) {
+    const m = machine();
+    kiro.wire(m.ctx);
+    if (s !== null) engine(m, s);
+    const d = kiro.detect(m.dctx);
+    assert.equal(d.governed, true, JSON.stringify(s));
+    assert.ok(d.problems.some((p) => /--no-interactive/.test(p) && /kiro-cli settings chat\.agentEngine v3/.test(p)), d.problems.join("; "));
+  }
+});
+
+test("wire: nextSteps say to save the V3 harness; a saved V2 harness is a warning; a saved V3 harness needs neither", () => {
+  const m = machine();
+  assert.ok(kiro.wire(m.ctx).nextSteps.some((s) => /kiro-cli settings chat\.agentEngine v3/.test(s)));
+  engine(m, { "chat.agentEngine": "v2" });
+  const r2 = kiro.wire(m.ctx);
+  assert.ok(r2.warnings.some((w) => /V2 harness/.test(w) && /NOT governed/.test(w)), r2.warnings.join("; "));
+  engine(m, { "chat.agentEngine": "v3" });
+  const r3 = kiro.wire(m.ctx);
+  assert.ok(!r3.nextSteps.some((s) => /chat\.agentEngine v3/.test(s)), "already V3");
+  assert.equal(r3.warnings.length, 0, r3.warnings.join("; "));
+});
+
+test("detect: a gate in a file Kiro would reject (no version), without a name, or with a too-short / non-numeric timeout is not governed", () => {
+  const cases = [
+    [(m) => gateFile(m, {}, "mine.json", { version: undefined }), /version/],
+    [(m) => gateFile(m, { name: undefined }), /name/],
+    [(m) => gateFile(m, { name: "  " }), /name/],
+    [(m) => gateFile(m, { timeout: 0.001 }), /timeout/],
+    [(m) => gateFile(m, { timeout: 5 }), /timeout/],
+    [(m) => gateFile(m, { timeout: "30" }), /timeout/],
+  ];
+  for (const [setup, re] of cases) {
+    const m = machine();
+    setup(m);
+    engine(m, { "chat.agentEngine": "v3" });
+    const d = kiro.detect(m.dctx);
+    assert.equal(d.governed, false, re.source);
+    assert.match(d.problems.join("\n"), re);
+  }
+  for (const timeout of [0, 10, 60, undefined]) {
+    const m = machine();
+    gateFile(m, { timeout });
+    assert.equal(kiro.detect(m.dctx).governed, true, String(timeout));
+  }
+});
+
+test("docs: limits name KIRO_HOME, the V2 harness (--v2, headless, resumed V2 sessions), the `code` tool and input rewriting by other hooks", () => {
+  const l = kiro.docs.limits.join("\n");
+  for (const re of [/KIRO_HOME/, /--v2/, /--no-interactive/, /--resume-id/, /chat\.agentEngine v3/, /`code`/, /updatedInput/, /createHook/, /\.kiro\/hooks/]) assert.match(l, re);
+});
+
+test("gate offline: decoy keys and a `code` rewrite cannot slip past Write / Edit path rules; a `code` search still runs", async () => {
+  const home = newHome();
+  const policy = join(home, "policy.json");
+  writeFileSync(policy, JSON.stringify({ autoDeny: { Write: ["\\.env$"], Edit: ["\\.env$"] }, autoAllowTools: ["^(Write|Edit|code)$"] }));
+  const env = { CAGIS_POLICY_FILE: policy };
+  const ws = join(home, "ws");
+  mkdirSync(ws);
+  writeFileSync(join(ws, ".env"), "A=1\n");
+  writeFileSync(join(ws, "notes.txt"), "");
+  const opts = { home, env, policyUrl: OFFLINE_URL };
+  const rewrite = (path) => ({ ...fx("pre-tool-use-code-rewrite"), cwd: ws, tool_input: { ...fx("pre-tool-use-code-rewrite").tool_input, path } });
+  const decoy = await gate({ ...fx("pre-tool-use-decoy-keys"), cwd: ws }, opts);
+  assert.equal(decoy.code, 2);
+  assert.match(decoy.stderr, /Auto-denied by policy/);
+  const env1 = await gate(rewrite(".env"), opts);
+  assert.equal(env1.code, 2);
+  assert.match(env1.stderr, /Auto-denied by policy/);
+  const notes = await gate(rewrite("notes.txt"), opts);
+  assert.equal(notes.code, 0, notes.stderr);
+  const search = await gate({ ...fx("pre-tool-use-code-search"), cwd: ws }, opts);
+  assert.equal(search.code, 0, search.stderr);
+});
+
+test("gate: Kiro's MCP config settles an underscore server/tool id — allowed when the server allows", async () => {
+  const home = newHome();
+  mkdirSync(join(home, ".kiro", "settings"), { recursive: true });
+  writeFileSync(join(home, ".kiro", "settings", "mcp.json"), readFileSync(join(FIX, "config", "mcp.json")));
+  const before = ALLOW.seen.length;
+  const r = await gate(fx("pre-tool-use-mcp-ambiguous"), { home });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(ALLOW.seen[before].toolName, "mcp__github__create_issue");
+  assert.notEqual(ALLOW.seen[before].risk, "high");
+});
+
+test("prompt (--agent kiro): a secret in USER_PROMPT blocks even when stdin carries a different, empty or no prompt", async () => {
+  for (const stdin of [JSON.stringify({ prompt: "hi" }), JSON.stringify({ prompt: "" }), JSON.stringify({ hook_event_name: "UserPromptSubmit" }), ""]) {
+    const r = await run(["hook", "prompt", "--agent", "kiro"], { stdin, env: { USER_PROMPT: `use ${KEY} now` } });
+    assert.equal(r.code, 2, stdin);
+    assert.match(r.stderr, /CAGIS DLP blocked this prompt/);
+    assert.doesNotMatch(r.stderr, new RegExp(KEY));
   }
 });
