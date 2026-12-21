@@ -1212,3 +1212,9 @@ test("prompt (--agent kiro): a secret in USER_PROMPT blocks even when stdin carr
     assert.doesNotMatch(r.stderr, new RegExp(KEY));
   }
 });
+
+test("toCanonical: a delete_file or use_subagent input JSON cannot encode is kept as its text (delete flagged), never thrown on", () => {
+  assert.deepEqual(kiro.toCanonical("delete_file", 10n, "/r"), { toolName: "Bash", toolInput: { command: "rm -f -- 10" }, problem: "could not fully read this Kiro delete_file call: no file path in its input" });
+  assert.equal(kiro.toCanonical("use_subagent", 10n, "/r").toolInput.prompt, "10");
+  assert.equal(kiro.toCanonical("use_subagent", Symbol.for("k"), "/r").toolInput.prompt, "Symbol(k)");
+});

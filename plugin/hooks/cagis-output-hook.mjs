@@ -63,9 +63,10 @@ async function postJson(url, body) {
   } catch { /* fail-open */ }
 }
 
-// `source` on /v1/dlp/event is the SURFACE ("output:<tool>"); the agent goes in its own `agent` field.
-const report = (agent, source, hits, action) => hits.length ? postJson(DLP_URL, { source, action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent }) : undefined;
-const reportInjection = (agent, findings, surface) => findings.length ? postJson(SECURITY_URL, { surface, findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent }) : undefined;
+// `source` on /v1/dlp/event is the SURFACE ("output:<tool>"); the agent goes in its own `agent` field. Callers send
+// only non-empty hit / finding lists.
+const report = (agent, source, hits, action) => postJson(DLP_URL, { source, action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent });
+const reportInjection = (agent, findings, surface) => postJson(SECURITY_URL, { surface, findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent });
 
 function outputText(out) {
   if (typeof out === "string") return out;

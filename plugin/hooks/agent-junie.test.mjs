@@ -1176,3 +1176,20 @@ test("session-end and inventory (cagis-bin, --agent junie) exit 0 silently and n
     assert.equal(existsSync(join(r.home, ".claude")), false, hook);
   }
 });
+
+test("toCanonical: apply_patch input that is neither text nor an object is scanned as its JSON text and flagged", () => {
+  for (const [input, text] of [[[1, 2], "[1,2]"], [10n, "10"], [Symbol.for("j"), "Symbol(j)"]]) {
+    const c = junie.toCanonical("apply_patch", input, "/r");
+    assert.equal(c.toolName, "MultiEdit");
+    assert.deepEqual(c.toolInput.edits, [{ old_string: "", new_string: text }]);
+    assert.match(c.problem, /could not fully read this apply_patch: no file header/);
+  }
+});
+
+test("parse: a hook process whose working directory was deleted (process.cwd throws) leaves relative paths as sent — never throws", () => {
+  const saved = process.cwd;
+  process.cwd = () => { throw Object.assign(new Error("ENOENT: uv_cwd"), { code: "ENOENT" }); };
+  let ev;
+  try { ev = junie.parse("approval", { hook_event_name: "PreToolUse", tool_name: "apply_patch", tool_input: { patch: "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch" } }); } finally { process.cwd = saved; }
+  assert.equal(ev.toolInput.file_path, "a.txt");
+});

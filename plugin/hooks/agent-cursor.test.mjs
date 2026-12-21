@@ -1391,3 +1391,16 @@ test("the commands wire() writes really run through /bin/sh and answer in Cursor
   const prompt = await run({ home, shell: hooks.beforeSubmitPrompt[0].command, stdin: fixture("before-submit-prompt") });
   assert.equal(prompt.stdout, '{"continue":true}');
 });
+
+test("toCanonical: Task / WebFetch given a bare string; a Windows path is normalised; replace_all survives a MultiEdit", () => {
+  assert.deepEqual(canon("Task", "summarise the repo"), { toolName: "Task", toolInput: { description: "", prompt: "summarise the repo", subagent_type: "" } });
+  assert.deepEqual(canon("WebFetch", "https://example.com/x"), { toolName: "WebFetch", toolInput: { url: "https://example.com/x" } });
+  assert.equal(canon("Write", { file_path: "C:\\repo\\..\\x\\a.txt", content: "x" }).toolInput.file_path, "C:\\x\\a.txt");
+  assert.deepEqual(canon("MultiEdit", { file_path: "/r/a", edits: [{ old_string: "a", new_string: "b", replace_all: true }] }).toolInput.edits, [{ old_string: "a", new_string: "b", replace_all: true }]);
+});
+
+test("toCanonical: a Delete whose input JSON cannot encode is still gated as rm, with an empty operand, and flagged", () => {
+  for (const input of [10n, Symbol.for("x")]) {
+    assert.deepEqual(canon("Delete", input, "/r"), { toolName: "Bash", toolInput: { command: "rm -f -- ''" }, problem: "CAGIS could not find the file path of this delete" });
+  }
+});

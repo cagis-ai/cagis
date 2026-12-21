@@ -1340,3 +1340,18 @@ test("capture hook (--agent copilot): records the payload and answers with no de
   assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "" });
   assert.deepEqual(readdirSync(join(home, ".cagis", "captures")), ["copilot-preToolUse-1.json"]);
 });
+
+test("toCanonical: apply_patch toolArgs carrying no patch text — absent, or an object without input/patch/command — is denied, its JSON kept visible", () => {
+  for (const args of [undefined, null]) {
+    const c = copilot.toCanonical("apply_patch", args, "/r");
+    assert.equal(c.toolName, "MultiEdit");
+    assert.match(c.problem, /names no file path/);
+  }
+  const odd = copilot.toCanonical("apply_patch", { files: ["a.txt"] }, "/r");
+  assert.match(odd.problem, /could not fully read this apply_patch: no file section/);
+  assert.deepEqual(odd.toolInput.edits, [{ old_string: "", new_string: '{"files":["a.txt"]}' }]);
+  const big = copilot.toCanonical("apply_patch", 10n, "/r");
+  assert.match(big.problem, /toolArgs is not an object/);
+  assert.equal(big.toolInput.edits[0].new_string, "10", "a value JSON cannot encode is kept as its text");
+  assert.equal(copilot.toCanonical("apply_patch", Symbol.for("p"), "/r").toolInput.edits[0].new_string, "Symbol(p)");
+});

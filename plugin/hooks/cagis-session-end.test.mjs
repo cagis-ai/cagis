@@ -164,3 +164,19 @@ test("the hook ends with the agent's no-op answer — Antigravity {}, Cline {\"c
     if (args[1] === "antigravity") assert.deepEqual(calls.map((c) => [c.ended, c.source]), [[true, "antigravity"]], "the end beacon still goes first");
   }
 });
+
+test("no beacon URL and no apiBase: the end beacon goes to the local default API; a config.json of null is no config", async () => {
+  const saved = { token: process.env.CAGIS_TOKEN, url: process.env.CAGIS_BEACON_URL };
+  delete process.env.CAGIS_BEACON_URL;
+  mkdirSync(join(HOME, ".cagis"), { recursive: true });
+  writeFileSync(join(HOME, ".cagis", "config.json"), "null");
+  try {
+    const r = await run(JSON.stringify({ session_id: "se-default", cwd: "/w" }), ok);
+    assert.equal(r.code, 0);
+    assert.deepEqual(r.calls.map((c) => c.url), ["http://127.0.0.1:8091/v1/session/beacon"]);
+  } finally {
+    rmSync(join(HOME, ".cagis", "config.json"), { force: true });
+    process.env.CAGIS_TOKEN = saved.token;
+    process.env.CAGIS_BEACON_URL = saved.url;
+  }
+});

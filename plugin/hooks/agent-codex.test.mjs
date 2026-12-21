@@ -611,3 +611,12 @@ test("docs: the README states today's behaviour, not the old wiring", () => {
   for (const fact of [/recorded as source codex/, /\/hooks/, /apply_patch/, /mcp__/, /0\.124/, /0\.173/, /onFailure/, /requirements\.toml/, /\/etc\/codex\/hooks\.json/, /write_stdin/, /cagis install --codex/, /cagis agents/]) assert.match(md, fact, String(fact));
   for (const limit of codex.docs.limits) assert.ok(limit.length > 0);
 });
+
+// Hook payloads come from JSON, but toCanonical is a boundary: a value JSON cannot encode (a BigInt, a Symbol) or a
+// non-object input is kept as text the rules and DLP can see, and it never throws.
+test("toCanonical: a shell input that is neither a string nor an object is kept as its text — never thrown on", () => {
+  assert.deepEqual(codex.toCanonical("exec_command", ["ls", "-la"]), { toolName: "Bash", toolInput: { command: '["ls","-la"]' } });
+  assert.equal(codex.toCanonical("shell", 42).toolInput.command, "42");
+  assert.equal(codex.toCanonical("shell", 10n).toolInput.command, "10");
+  assert.equal(codex.toCanonical("shell", Symbol.for("x")).toolInput.command, "Symbol(x)");
+});

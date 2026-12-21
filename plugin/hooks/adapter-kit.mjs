@@ -124,12 +124,15 @@ export function isCagisCommand(cmd) {
 
 // The agent's own session id; otherwise a stable hash of the transcript path, the cwd, or (last resort) the
 // hook process's cwd. Never the literal "default", which would merge chain trails / vaults across sessions.
-export function stableSessionId(fields, fallbackCwd = process.cwd()) {
+// The process cwd is read only when needed, and a deleted one (process.cwd() throws ENOENT) counts as none:
+// deriving a session key never throws.
+const processCwd = () => { try { return process.cwd(); } catch { return ""; } };
+export function stableSessionId(fields, fallbackCwd) {
   const f = isPlainObject(fields) ? fields : {};
   // Verbatim, not trimmed: vault/trail files are keyed on it, and every hook must derive the same key.
   const own = str(f.sessionId);
   if (own.trim()) return own;
-  const key = str(f.transcriptPath) || str(f.cwd) || str(fallbackCwd);
+  const key = str(f.transcriptPath) || str(f.cwd) || str(fallbackCwd === undefined ? processCwd() : fallbackCwd);
   return "anon-" + createHash("sha256").update(key).digest("hex").slice(0, 24);
 }
 

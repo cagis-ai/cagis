@@ -54,9 +54,10 @@ async function postJson(url, body) {
   } catch { /* fail-open */ }
 }
 
-// `source` on /v1/dlp/event is the SURFACE ("prompt"); the agent goes in its own `agent` field.
-const report = (agent, hits, action) => hits.length ? postJson(DLP_URL, { source: "prompt", action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent }) : undefined;
-const reportInjection = (agent, findings) => findings.length ? postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent }) : undefined;
+// `source` on /v1/dlp/event is the SURFACE ("prompt"); the agent goes in its own `agent` field. Callers send only
+// non-empty hit / finding lists.
+const report = (agent, hits, action) => postJson(DLP_URL, { source: "prompt", action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent });
+const reportInjection = (agent, findings) => postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent });
 
 // `args` = what follows `hook prompt` (cagis-bin passes them). The second parameter is a test seam only.
 async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {

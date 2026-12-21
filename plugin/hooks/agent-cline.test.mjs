@@ -1120,3 +1120,12 @@ test("fixtures: every payload file is exercised by this suite, and the README ma
   assert.match(readme, /synthetic-from-docs — replace with captured payloads/);
   for (const f of files) assert.ok(readme.includes(`\`${f}.json\``), `README lists ${f}.json`);
 });
+
+// A value JSON cannot encode (BigInt, Symbol) is shown as its text, never thrown on; a root that is not absolute
+// cannot anchor a relative path, which then stays as sent.
+test("toCanonical: a tool name JSON cannot encode is shown as its text; a relative workspace root leaves a path as sent", () => {
+  assert.deepEqual(cline.toCanonical(10n, {}), { toolName: "10", toolInput: {}, problem: "the tool name is not a string (10)" });
+  assert.equal(cline.toCanonical(Symbol.for("s"), {}).toolName, "Symbol(s)");
+  assert.deepEqual(cline.toCanonical("write_to_file", { path: "a.txt", content: "x" }, "rel/dir"), { toolName: "Write", toolInput: { file_path: "a.txt", content: "x" } });
+  assert.equal(cline.toCanonical("write_to_file", { path: "a.txt", content: "x" }, ["rel/dir", "/abs"]).toolInput.file_path, "a.txt\n/abs/a.txt", "every root, as each reads it");
+});

@@ -193,3 +193,15 @@ test("a render that fails on the result falls back to the agent's no-op answer",
   const r = await run(["--agent", "codex"], bash(`k=${KEY}`), { adapters });
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "{}", ""]);
 });
+
+// Binary payloads (base64 / blob fields, an image's stdout) are never rewritten: a false match would corrupt the
+// bytes, and they carry no text for the model. The text fields around them still are.
+test("claude-code: base64 / blob leaves are left byte-identical while a secret in the text next to them is replaced", async () => {
+  const resp = { stdout: `k=${KEY}`, stderr: "", interrupted: false, isImage: false, base64: KEY, attachment: { blob: KEY } };
+  const r = await run([], bash(resp));
+  assert.equal(r.code, 0);
+  const out = JSON.parse(r.stdout).hookSpecificOutput.updatedToolOutput;
+  assert.doesNotMatch(out.stdout, new RegExp(KEY));
+  assert.equal(out.base64, KEY);
+  assert.deepEqual(out.attachment, { blob: KEY });
+});

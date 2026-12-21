@@ -1196,3 +1196,16 @@ test("process: capture records a redacted Devin payload and answers with Devin's
   assert.equal(files.length, 1);
   assert.doesNotMatch(readFileSync(join(dir, files[0]), "utf8"), new RegExp(KEY));
 });
+
+test("toCanonical: an edits[] entry with no fields, or one JSON cannot encode, stays visible as its text", () => {
+  const m = canon("edit", { file_path: "/r/a", edits: [{}, 10n, Symbol.for("q")] });
+  assert.deepEqual(m.toolInput.edits, [{ old_string: "", new_string: "{}" }, { old_string: "", new_string: "10" }, { old_string: "", new_string: "Symbol(q)" }]);
+});
+
+test("parse: a hook process whose working directory was deleted (process.cwd throws) leaves relative paths as sent — never throws", () => {
+  const saved = process.cwd;
+  process.cwd = () => { throw Object.assign(new Error("ENOENT: uv_cwd"), { code: "ENOENT" }); };
+  let ev;
+  try { ev = devin.parse("approval", { hook_event_name: "PreToolUse", tool_name: "edit", tool_input: { file_path: "src/a.ts", old_string: "a", new_string: "b" } }, {}); } finally { process.cwd = saved; }
+  assert.equal(ev.toolInput.file_path, "src/a.ts");
+});

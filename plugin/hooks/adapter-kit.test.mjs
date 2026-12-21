@@ -116,6 +116,18 @@ test("passThrough: the 'no objection' result, a fresh object each time", () => {
 
 // ---- stableSessionId -------------------------------------------------------------------------------
 
+// A hook started in a directory that was since deleted: process.cwd() throws (ENOENT uv_cwd). Every parse derives
+// its session key here, so a throw would make every hook of that session fail (the gate deny, the rest go silent).
+test("stableSessionId: a deleted hook cwd (process.cwd throws) never throws — the agent's id still wins, else a stable anon id", () => {
+  const want = { own: stableSessionId({ sessionId: "abc" }), cwd: stableSessionId({ cwd: "/w1" }), none: stableSessionId({}, "") };
+  const saved = process.cwd;
+  process.cwd = () => { throw Object.assign(new Error("ENOENT: uv_cwd"), { code: "ENOENT" }); };
+  let got;
+  try { got = { own: stableSessionId({ sessionId: "abc" }), cwd: stableSessionId({ cwd: "/w1" }), none: stableSessionId({}) }; } finally { process.cwd = saved; }
+  assert.deepEqual(got, want);
+  assert.match(got.none, /^anon-[0-9a-f]{24}$/);
+});
+
 test("stableSessionId: the agent's own id wins; otherwise a stable hash of transcript path / cwd; NEVER 'default'", () => {
   assert.equal(stableSessionId({ sessionId: "abc" }), "abc");
   assert.equal(stableSessionId({ sessionId: 123 }), "123");
