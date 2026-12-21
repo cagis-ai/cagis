@@ -1,0 +1,13 @@
+{
+  "hook_event_name": "PostToolUse",
+  "hook_type": "PostToolUse",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"],
+  "tool_name": "bash",
+  "tool_input": { "command": "npm test" },
+  "tool_error": "Command exited with code 1",
+  "tool_result": { "exitCode": 1, "output": "1 failing" },
+  "tool_is_error": true,
+  "is_mcp_tool": false
+}

@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "Notification",
+  "hook_type": "Notification",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"],
+  "notification_type": "warning",
+  "notification_message": "Context window 80% full"
+}
