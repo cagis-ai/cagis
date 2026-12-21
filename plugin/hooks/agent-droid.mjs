@@ -197,13 +197,18 @@ function toCanonical(rawName, rawInput, cwd = null) {
 
 // A Droid payload: a Droid-only permission_mode (Claude Code's are default/plan/acceptEdits/bypassPermissions…),
 // or a Droid-only tool name. Catches CAGIS's Claude plugin installed into Droid (its hooks carry no --agent).
+// Droid's `server___tool` MCP name is NOT enough on its own (any agent's tool name may contain "___"): it counts only
+// next to another Droid signal — Droid's message_id, or a transcript under ~/.factory.
 const DROID_MODES = new Set(["off", "spec", "auto-low", "auto-medium", "auto-high"]);
 const DROID_ONLY_TOOLS = new Set(["Execute", "Create", "ApplyPatch", "FetchUrl"]);
+const FACTORY_TRANSCRIPT = /[\\/]\.factory[\\/]/;
+const droidContext = (p) => (typeof p.message_id === "string" && p.message_id !== "") || (typeof p.transcript_path === "string" && FACTORY_TRANSCRIPT.test(p.transcript_path));
 function sniff(payload) {
   if (!isPlainObject(payload)) return false;
   if (typeof payload.permission_mode === "string" && DROID_MODES.has(payload.permission_mode)) return true;
   const t = payload.tool_name;
-  return typeof t === "string" && (DROID_ONLY_TOOLS.has(t) || (!t.startsWith("mcp__") && DROID_MCP.test(t)));
+  if (typeof t !== "string") return false;
+  return DROID_ONLY_TOOLS.has(t) || (!t.startsWith("mcp__") && DROID_MCP.test(t) && droidContext(payload));
 }
 
 function parse(hook, payload) {

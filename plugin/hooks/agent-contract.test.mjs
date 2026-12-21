@@ -8,7 +8,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ADAPTERS, AGENT_IDS } from "./agent-registry.mjs";
+import { ADAPTERS, AGENT_IDS, resolveAgent } from "./agent-registry.mjs";
+import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
 import { degradeApproval, isPlainObject } from "./adapter-kit.mjs";
 import { CHANNELS, verdict, reasonOf } from "./fixtures/agent-oracle.mjs";
 
@@ -303,3 +304,79 @@ for (const a of all.filter((x) => x.status === "planned")) {
     for (const decision of ["allow", "ask", "deny"]) for (const ch of ["both", "exit"]) assert.equal(verdict(a.render("approval", { decision, reason: "r" }), ch), "deny");
   });
 }
+
+// ---- sniff isolation (permanent; ported from the integration review's cross-adapter probe) ----------------
+// A sniff identifies a CAGIS hook that reached an agent WITHOUT --agent. It must never claim another agent's payload
+// or a Claude Code one: the caller would then be answered in the wrong protocol (for some agents, a silent allow).
+// Corpus: every agent fixture (owned by its directory's adapter), every Claude Code payload of the claude-hooks
+// snapshot cases, genuine Claude Code payloads per the hooks reference, and Claude-shaped look-alikes built to hit
+// the loosest sniff signals (a "___" tool name, an ISO timestamp, a Droid-ish tool name).
+function sniffCorpus() {
+  const corpus = [];
+  const FIX = join(HERE, "fixtures", "agents");
+  for (const owner of readdirSync(FIX).filter((d) => !d.includes("."))) {
+    for (const f of readdirSync(join(FIX, owner)).filter((x) => x.endsWith(".json"))) {
+      corpus.push({ owner, src: `${owner}/${f}`, payload: JSON.parse(readFileSync(join(FIX, owner, f), "utf8")) });
+    }
+  }
+  for (const c of CLAUDE_CASES) if (isPlainObject(c.stdin)) corpus.push({ owner: "claude-code", src: `claude-hooks case ${c.name}`, payload: c.stdin });
+  const C = { session_id: "abc-123", transcript_path: "/Users/u/.claude/projects/p/abc-123.jsonl", cwd: "/Users/u/p", permission_mode: "default" };
+  const genuine = [
+    { ...C, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls", description: "list" }, tool_use_id: "toolu_01" },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: "/Users/u/p/a.txt", content: "x" }, tool_use_id: "toolu_02" },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: "/Users/u/p/a.txt", old_string: "a", new_string: "b" }, tool_use_id: "toolu_03" },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: "/Users/u/p/a.txt" }, tool_use_id: "toolu_04" },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "WebFetch", tool_input: { url: "https://x.example", prompt: "sum" }, tool_use_id: "toolu_05" },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "Task", tool_input: { description: "d", prompt: "p", subagent_type: "general-purpose" }, tool_use_id: "toolu_06" },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "mcp__github__create_issue", tool_input: { title: "t" }, tool_use_id: "toolu_07" },
+    { ...C, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: { stdout: "a", stderr: "", interrupted: false, isImage: false }, tool_use_id: "toolu_01" },
+    { ...C, hook_event_name: "UserPromptSubmit", prompt: "hello" },
+    { ...C, hook_event_name: "SessionStart", source: "startup", model: "claude-opus-4-7" },
+    { ...C, hook_event_name: "SessionEnd", reason: "exit" },
+    { ...C, hook_event_name: "Stop", stop_hook_active: false },
+    { ...C, hook_event_name: "SubagentStop", stop_hook_active: false },
+    { ...C, hook_event_name: "Notification", message: "m" },
+    { ...C, hook_event_name: "PreCompact", trigger: "auto", custom_instructions: "" },
+    { ...C, permission_mode: "acceptEdits", prompt_id: "p-1", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "toolu_08" },
+    { ...C, permission_mode: "plan", prompt_id: "p-1", hook_event_name: "UserPromptSubmit", prompt: "x" },
+    { ...C, permission_mode: "bypassPermissions", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } },
+    { tool_name: "Bash", tool_input: { command: "ls" } },
+    { session_id: "s", tool_name: "Write", tool_input: { file_path: "/w/a", content: "x" } },
+    // look-alikes: Claude Code payloads carrying the loosest signals other sniffs use
+    { ...C, hook_event_name: "PreToolUse", tool_name: "github___create_issue", tool_input: {}, tool_use_id: "toolu_09" },
+    { tool_name: "my___tool", tool_input: {} },
+    { ...C, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "toolu_10", timestamp: "2026-12-21T10:00:00.000Z" },
+    { session_id: "s", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "toolu_11", timestamp: "2026-12-21T10:00:00.000Z" },
+    { session_id: "s", hook_event_name: "UserPromptSubmit", prompt: "x", prompt_id: "p", timestamp: "2026-12-21T10:00:00.000Z", cwd: "/w" },
+  ];
+  genuine.forEach((p, i) => corpus.push({ owner: "claude-code", src: `claude genuine #${i} ${p.hook_event_name ?? ""} ${p.tool_name ?? ""}`.trim(), payload: p }));
+  return corpus;
+}
+const SNIFF_CORPUS = sniffCorpus();
+
+test("sniff isolation: every adapter's sniff is false (and never throws) on every OTHER agent's fixture and every Claude Code payload", () => {
+  const sniffers = all.filter((a) => typeof a.sniff === "function");
+  assert.ok(sniffers.length >= 8, "the sniffing adapters are covered");
+  assert.ok(SNIFF_CORPUS.length > 300, `the corpus is the full fixture set (${SNIFF_CORPUS.length})`);
+  const owners = new Set(SNIFF_CORPUS.map((c) => c.owner));
+  for (const id of owners) assert.ok(AGENT_IDS.includes(id), `fixture directory ${id} names a registered adapter`);
+  const foreign = [];
+  for (const a of sniffers) {
+    for (const c of SNIFF_CORPUS) {
+      if (c.owner === a.id) continue;
+      let hit;
+      try { hit = a.sniff(c.payload); } catch (e) { hit = `threw ${e?.message}`; }
+      if (hit !== false) foreign.push(`${a.id}.sniff → ${JSON.stringify(hit)} on ${c.src}`);
+    }
+  }
+  assert.deepEqual(foreign, []);
+});
+
+test("sniff isolation: with no --agent and no env, a payload resolves to its own agent or to Claude Code — never a third agent", () => {
+  const wrong = [];
+  for (const c of SNIFF_CORPUS) {
+    const r = resolveAgent({ args: [], env: {}, payload: c.payload });
+    if (c.owner === "claude-code" ? r.id !== "claude-code" : r.id !== c.owner && r.id !== "claude-code") wrong.push(`${c.src} → ${r.id} (via ${r.via})`);
+  }
+  assert.deepEqual(wrong, []);
+});

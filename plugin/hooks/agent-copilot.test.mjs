@@ -348,7 +348,17 @@ test("sniff: true for Copilot's PascalCase tool / prompt payloads; false the mom
     ["an event Copilot does not send", { ...pascal, hook_event_name: "BeforeTool" }],
     ["no tool or prompt", { hook_event_name: "SessionStart", session_id: "s", timestamp: pascal.timestamp, cwd: "/w" }],
     ["camelCase and snake_case mixed", { ...pascal, sessionId: "s" }],
+    // The PascalCase payload has no Copilot-only field, so the signal is Copilot's documented shape and NOTHING else:
+    // an ISO timestamp plus only the keys Copilot sends. Any other key is another agent's (or a newer Claude's).
+    ["tool_use_id (Claude Code; Copilot's PascalCase payload carries no tool-call id)", { ...pascal, tool_use_id: "toolu_1" }],
+    ["prompt_id (Claude Code)", { ...pascal, prompt_id: "p-1" }],
+    ["tool_response (Claude Code's result field; Copilot's is tool_result)", { ...fixture("post-tool-use-pascal"), tool_response: { stdout: "" } }],
+    ["any key Copilot does not document", { ...pascal, effort: "high" }],
+    ["an ISO-looking timestamp that is no date", { ...pascal, timestamp: "2026-99-99T99:99:00Z" }],
   ]) assert.equal(copilot.sniff(p), false, why);
+  // Every documented PascalCase field is fine (PostToolUseFailure's error, a subagent's ids).
+  assert.equal(copilot.sniff({ ...pascal, hook_event_name: "PostToolUseFailure", error: "boom" }), true);
+  assert.equal(copilot.sniff({ ...pascal, agent_id: "a1", agent_type: "explore", parent_agent_id: "a0" }), true);
 });
 
 test("sniff: false for EVERY Claude Code and other-agent fixture (it never steals another agent's hook)", () => {

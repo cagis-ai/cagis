@@ -40,6 +40,9 @@ and copy the redacted file from `~/.cagis/captures/droid-<event>-<n>.json` over 
 - **`permission_mode` values** `off | spec | auto-low | auto-medium | auto-high` (Droid-only values; the
   adapter's sniff relies on them): CAGIS research `long-tail.verify.json` → `events[Factory Droid: PreToolUse].stdin_fields`,
   citing the hooks reference above.
+- **Sniffing a `server___tool` MCP name** — the name alone is not Droid's (any agent's tool may contain `___`), so
+  it identifies Droid only next to `message_id` or a `~/.factory` transcript path (a Droid `permission_mode` or a
+  Droid-only tool name is enough by itself).
 - **`tool_name` always carries the Droid name** (`Execute`, not `Bash`; `Create`, not `Write`; `FetchUrl`, not
   `WebFetch`; `Task`, not `Agent`; `ApplyPatch` is not aliased to `Edit`): hooks reference, "Matchers" /
   "Claude Code tool names" — <https://docs.factory.com/reference/hooks-reference.md>

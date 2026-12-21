@@ -285,7 +285,11 @@ test("parse: missing fields, odd types and unicode never throw; no session id fa
 
 test("sniff: every Droid fixture with a Droid-only tool name or permission_mode is recognised", () => {
   for (const name of FIXTURES) assert.equal(droid.sniff(fixture(name)), true, name);
-  assert.equal(droid.sniff({ tool_name: "github___create_issue" }), true, "the Droid MCP name");
+  // A `server___tool` name alone is not enough (any agent's tool may contain "___"): it needs another Droid signal —
+  // Droid's message_id, or a transcript under ~/.factory.
+  assert.equal(droid.sniff({ tool_name: "github___create_issue", message_id: "msg_1" }), true, "the Droid MCP name + message_id");
+  assert.equal(droid.sniff({ tool_name: "github___create_issue", transcript_path: "/Users/dev/.factory/sessions/-Users-dev-p/s.jsonl" }), true, "+ a ~/.factory transcript");
+  assert.equal(droid.sniff({ tool_name: "github___create_issue", transcript_path: "C:\\Users\\dev\\.factory\\sessions\\s.jsonl" }), true, "+ a Windows ~/.factory transcript");
   for (const mode of ["off", "spec", "auto-low", "auto-medium", "auto-high"]) assert.equal(droid.sniff({ permission_mode: mode }), true, mode);
 });
 
@@ -296,7 +300,9 @@ test("sniff: no Claude Code or Codex payload is Droid, nor junk or look-alikes",
   const codexDir = join(HERE, "fixtures", "agents", "codex");
   for (const f of readdirSync(codexDir).filter((x) => x.endsWith(".json"))) assert.equal(droid.sniff(JSON.parse(readFileSync(join(codexDir, f), "utf8"))), false, f);
   for (const p of [{ tool_name: "Bash", permission_mode: "default" }, { tool_name: "Edit" }, { tool_name: "Task" }, { tool_name: "LS" }, { tool_name: "Read", permission_mode: "plan" },
-    { tool_name: "mcp__github__create_issue" }, { permission_mode: "bypassPermissions" }, { permission_mode: "acceptEdits" }, { tool_name: "a___" }]) {
+    { tool_name: "mcp__github__create_issue" }, { permission_mode: "bypassPermissions" }, { permission_mode: "acceptEdits" }, { tool_name: "a___" },
+    { tool_name: "github___create_issue" }, { tool_name: "my___tool", session_id: "s", transcript_path: "/Users/u/.claude/projects/p/s.jsonl", permission_mode: "default", hook_event_name: "PreToolUse" },
+    { tool_name: "x___y", message_id: "" }, { tool_name: "x___y", message_id: 5 }, { tool_name: "x___y", transcript_path: "/srv/not.factory.d/s.jsonl" }]) {
     assert.equal(droid.sniff(p), false, JSON.stringify(p));
   }
   for (const junk of [undefined, null, 7, "x", [], {}]) assert.equal(droid.sniff(junk), false, JSON.stringify(junk));

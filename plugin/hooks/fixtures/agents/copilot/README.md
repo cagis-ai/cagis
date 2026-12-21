@@ -47,7 +47,7 @@ Common camelCase fields on every event: `sessionId` (string), `timestamp` (numbe
 | `pre-tool-use-garbage-args.json` | preToolUse | edge case: truncated JSON string in `toolArgs` | denied whatever the policy decides (toolArgs unreadable) |
 | `pre-tool-use-missing-fields.json` | preToolUse | edge case: no `sessionId`, `cwd`, `timestamp`, `toolArgs` | stable anon session id; `problem` |
 | `pre-tool-use-odd-types.json` | preToolUse | edge case: wrong types everywhere | never throws; denied whatever the policy decides |
-| `pre-tool-use-pascal.json` | PreToolUse (VS Code-compatible) | `hook_event_name`, `session_id`, ISO `timestamp`, `tool_name` (Claude names), `tool_input` [REF], [CFG] | snake_case read too; sniffed as Copilot (ISO `timestamp`, no `transcript_path` / `permission_mode`) |
+| `pre-tool-use-pascal.json` | PreToolUse (VS Code-compatible) | `hook_event_name`, `session_id`, ISO `timestamp`, `tool_name` (Claude names), `tool_input` [REF], [CFG] | snake_case read too; sniffed as Copilot (ISO `timestamp` and ONLY the keys Copilot documents for PascalCase events — no `transcript_path` / `permission_mode` / `tool_use_id` / any other agent's key) |
 | `post-tool-use-bash.json` | postToolUse | `toolResult {resultType: "success", textResultForLlm}` [REF] | the response text DLP scans |
 | `post-tool-use-mcp.json` | postToolUse | MCP name + string `toolArgs` | canonical MCP name on the output hook |
 | `post-tool-use-str-replace-editor.json` | postToolUse | `str_replace_editor` `command: view` result (research); argument names assumed | in the output matcher; the file text DLP scans |

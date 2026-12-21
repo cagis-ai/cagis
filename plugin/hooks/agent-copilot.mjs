@@ -308,18 +308,20 @@ function sniffCamel(payload) {
 }
 
 // A Copilot PascalCase event — what Copilot sends the Claude-format hooks it loads from a repository's
-// .claude/settings.json: Claude's field names, but an ISO `timestamp` and no transcript_path / permission_mode
-// (Claude Code always sends transcript_path and never a timestamp; Gemini CLI sends transcript_path; Codex
-// turn_id + model). Without this a CAGIS Claude hook there would answer Copilot in Claude's nested format at
-// exit 0, whose handling Copilot does not define.
+// .claude/settings.json: Claude's field names and Claude tool names, so no single field is Copilot's own. The
+// Copilot signal is therefore its documented shape and NOTHING else: an ISO `timestamp` (Claude Code never sends
+// one) and only the keys Copilot sends on these events — Claude Code always adds transcript_path / permission_mode
+// (and tool_use_id on tool events; Copilot's PascalCase payload has no tool-call id), Gemini CLI transcript_path,
+// Codex turn_id + model, and any other agent its own ids. Without this a CAGIS Claude hook there would answer
+// Copilot in Claude's nested format at exit 0, whose handling Copilot does not define.
 const PASCAL_EVENTS = new Set(["PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"]);
-const PASCAL_FOREIGN = ["transcript_path", "permission_mode", "turn_id", "model", "conversation_id", "generation_id", "workspace_roots", "taskId", "hookName", "sessionId", "toolName", "toolArgs"];
+const PASCAL_KEYS = new Set(["hook_event_name", "session_id", "timestamp", "cwd", "tool_name", "tool_input", "tool_result", "error", "prompt", "agent_id", "agent_type", "parent_agent_id"]);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 function sniffPascal(payload) {
   if (!PASCAL_EVENTS.has(payload.hook_event_name)) return false;
-  if (PASCAL_FOREIGN.some((k) => own(payload, k))) return false;
+  if (Object.keys(payload).some((k) => !PASCAL_KEYS.has(k))) return false;
   if (typeof payload.session_id !== "string" || !payload.session_id) return false;
-  if (typeof payload.timestamp !== "string" || !ISO_TIME.test(payload.timestamp)) return false;
+  if (typeof payload.timestamp !== "string" || !ISO_TIME.test(payload.timestamp) || Number.isNaN(Date.parse(payload.timestamp))) return false;
   return typeof payload.tool_name === "string" || typeof payload.prompt === "string";
 }
 
