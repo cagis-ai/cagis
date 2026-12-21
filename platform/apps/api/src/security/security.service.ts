@@ -3,6 +3,7 @@ import { InjectModel } from "@nestjs/sequelize";
 import { Op } from "sequelize";
 import { SecurityFinding } from "../models";
 import { generateId } from "../common/crypto";
+import { tsRange } from "../common/ts-range";
 import { WebhooksService } from "../webhooks/webhooks.service";
 
 export type Finding = { id: string; category?: string; severity: string; count?: number; meta?: any };
@@ -66,10 +67,8 @@ export class SecurityService {
     if (opts.severity) where.severity = opts.severity;
     if (opts.surface) where.surface = opts.surface;
     if (opts.employee) where.userEmail = opts.employee;
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.ts = ts;
+    const ts = tsRange(opts.from, opts.to);
+    if (ts) where.ts = ts;
     const { rows, count } = await this.findings.findAndCountAll({ where, order: [["ts", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize });
     const distinct = async (attr: string) =>
       (await this.findings.findAll({ where: { orgId }, attributes: [attr], group: [attr], raw: true })).map((r: any) => r[attr]).filter((v) => v != null).sort();

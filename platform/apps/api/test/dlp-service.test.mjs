@@ -243,3 +243,59 @@ test("list: org-scoped detection page with category annotation, category/detecto
   await svc.list("o1");
   for (const q of calls.detQueries) assert.equal(q.where.orgId, "o1");
 });
+
+// ======================= from/to date range (regression) =======================
+// list / listBodies / listSessions built the range with Symbol keys (Op.gte / Op.lte) and then gated it on
+// Object.keys(ts).length — which skips Symbols — so `where.ts` was never set and the dashboard's date filters
+// were silently ignored. Each method must put the range on `where.ts`, keep its org scoping, and refuse an
+// unparseable bound with an actionable 400 before any query runs (never an Invalid Date sent to Postgres).
+const { Op } = require("sequelize");
+const FROM = "2026-12-01T00:00:00.000Z";
+const TO = "2026-12-07T23:59:59.999Z";
+// The [Op.gte] / [Op.lte] bounds of a where.ts, as ISO strings (undefined when that bound is absent).
+const bounds = (ts) => ({ gte: ts?.[Op.gte]?.toISOString(), lte: ts?.[Op.lte]?.toISOString() });
+const is400 = (field) => (e) => e?.getStatus?.() === 400 && new RegExp(`invalid ${field}`).test(e.message);
+
+test("list: from/to narrows detections on where.ts; one bound alone sets only that side; none sets no ts", async () => {
+  const { svc, calls } = full();
+  await svc.list("o1", { from: FROM, to: TO });
+  await svc.list("o1", { from: FROM });
+  await svc.list("o1", { to: TO });
+  await svc.list("o1", {});
+  const pages = calls.detQueries.filter((q) => q.op === "page");
+  assert.deepEqual(bounds(pages[0].where.ts), { gte: FROM, lte: TO });
+  assert.deepEqual(bounds(pages[1].where.ts), { gte: FROM, lte: undefined });
+  assert.deepEqual(bounds(pages[2].where.ts), { gte: undefined, lte: TO });
+  assert.equal("ts" in pages[3].where, false, "no from/to → no ts filter at all");
+  for (const q of calls.detQueries) assert.equal(q.where.orgId, "o1", "still org-scoped");
+});
+
+test("listBodies: from/to narrows retained bodies on where.ts, alongside the expiry + org scope", async () => {
+  const { svc, calls } = full();
+  await svc.listBodies("o1", { from: FROM, to: TO, employee: "e" });
+  const page = calls.queries.find((q) => q.op === "page");
+  assert.deepEqual(bounds(page.where.ts), { gte: FROM, lte: TO });
+  assert.equal(page.where.orgId, "o1");
+  assert.equal(page.where.userEmail, "e");
+  assert.ok(page.where.expiresAt?.[Op.gt] instanceof Date, "expired bodies stay excluded");
+});
+
+test("listSessions: from/to narrows both the grouped page and the total on where.ts", async () => {
+  const { svc, calls } = full();
+  await svc.listSessions("o1", { from: FROM, to: TO });
+  const grouped = calls.queries.find((q) => q.op === "all" && q.group?.[0] === "sessionId");
+  const total = calls.queries.find((q) => q.op === "count");
+  for (const q of [grouped, total]) {
+    assert.deepEqual(bounds(q.where.ts), { gte: FROM, lte: TO });
+    assert.equal(q.where.orgId, "o1");
+    assert.ok(q.where.sessionId?.[Op.ne] === null, "NULL-session rows stay excluded");
+  }
+});
+
+test("list / listBodies / listSessions: an unparseable from/to is a 400 naming the field, before any query", async () => {
+  const { svc, calls } = full();
+  await assert.rejects(() => svc.list("o1", { from: "last tuesday" }), is400("from"));
+  await assert.rejects(() => svc.listBodies("o1", { to: "2026-13-45" }), is400("to"));
+  await assert.rejects(() => svc.listSessions("o1", { from: FROM, to: "nope" }), is400("to"));
+  assert.equal(calls.detQueries.length + calls.queries.length, 0, "no Invalid Date ever reaches the database");
+});

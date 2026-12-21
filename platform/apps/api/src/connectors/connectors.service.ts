@@ -8,6 +8,7 @@ import { complianceWindow, resolveOrgMembers, fetchActivities, mapActivity, list
 import { ccWindow, syncClaudeCodeAnalytics } from "./cc-analytics.poller";
 import { engagementStart, syncEngagement, syncUserActivity, fetchUserCostMap, fetchAdoptionBreakdowns } from "./enterprise.poller";
 import { effectiveCaps } from "../users/users.service";
+import { tsRange } from "../common/ts-range";
 import { Op, fn, col } from "sequelize";
 
 // Provider connectors. Credentials encrypted at rest (configEncrypted).
@@ -189,10 +190,8 @@ export class ConnectorsService {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
     const where: any = { orgId };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.ts = ts;
+    const ts = tsRange(opts.from, opts.to);
+    if (ts) where.ts = ts;
     if (opts.employee) where.actorEmail = opts.employee;
     if (opts.action) where.action = opts.action;
     const { rows, count } = await this.compliance.findAndCountAll({
@@ -225,10 +224,8 @@ export class ConnectorsService {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
     const where: any = { orgId };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.date = ts;
+    const range = tsRange(opts.from, opts.to);
+    if (range) where.date = range;
     if (opts.employee) where.actorEmail = opts.employee;
     const { rows, count } = await this.ccDays.findAndCountAll({
       where, order: [["date", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize,
@@ -289,10 +286,8 @@ export class ConnectorsService {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 25));
     const where: any = { orgId };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.date = ts;
+    const range = tsRange(opts.from, opts.to);
+    if (range) where.date = range;
     if (opts.employee) where.actorEmail = opts.employee;
     const { rows, count } = await this.userActivity.findAndCountAll({
       where, order: [["date", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize, attributes: { exclude: ["meta"] },
@@ -314,10 +309,8 @@ export class ConnectorsService {
   // Engagement rows for the dashboard (most recent first) + the latest-day snapshot.
   async listEngagement(orgId: string, opts: { from?: string; to?: string; limit?: number } = {}) {
     const where: any = { orgId };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.date = ts;
+    const range = tsRange(opts.from, opts.to);
+    if (range) where.date = range;
     const rows = await this.engagement.findAll({ where, order: [["date", "DESC"]], limit: Math.min(400, Math.max(1, Number(opts.limit) || 90)) });
     return { rows, latest: rows[0] || null };
   }
