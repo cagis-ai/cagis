@@ -11,6 +11,8 @@
 //   plannedAdapter(spec)            a complete, inert adapter for an agent CAGIS does not support yet
 //   detectPresence(ctx, {paths, bins})  "is it installed?" from a config path under home or a binary on PATH
 //   isCagisCommand(cmd)             true for any hook command CAGIS has ever written (re-exported by the registry)
+//   shWord(word)                    POSIX single-quoting, only when the word needs it
+//   deleteAsBash(paths)             a file delete as the shell command it amounts to: Bash {command: "rm -f -- …"}
 //
 // Imports only Node built-ins, runs nothing at import time (a load-time error here would break the gate for
 // every agent — cagis-bin.mjs statically imports the whole adapter graph). Never imports agent-registry.mjs
@@ -93,6 +95,21 @@ export function dualFormDeny(reason) {
 }
 
 export const passThrough = () => ({ stdout: "", stderr: "", exitCode: 0 });
+
+// POSIX single-quoting, only when a word needs it: a plain path stays bare, so a rule written for
+// `rm -f -- /repo/.env` still matches; anything a shell could split or expand is quoted.
+const SH_PLAIN = /^[A-Za-z0-9_/.,:@%+=-]+$/;
+export const shWord = (w) => { const s = String(w); return SH_PLAIN.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`; };
+
+// A file delete is gated as the shell command it amounts to (DESIGN §1), so an org's Bash rm rules, the rm risk
+// heuristic and the shell threat scans apply to every agent's delete tool alike: Bash {command: "rm -f -- <p…>"},
+// one quoted operand per path (`--` keeps a path that starts with "-" an operand). The adapter documents it in its
+// docs.limits and flags (problem) a delete whose paths it could not read.
+export function deleteAsBash(paths) {
+  const list = Array.isArray(paths) ? paths : [paths];
+  const operands = list.length ? list.map(shWord).join(" ") : shWord("");
+  return { toolName: "Bash", toolInput: { command: `rm -f -- ${operands}` } };
+}
 
 // A CAGIS-authored hook entry (so wiring can replace ours and leave the user's own hooks alone). Covers the
 // staged node entry, the pre-cagis-bin gate script, the old `CAGIS_SOURCE=` Codex prefix, anything run from

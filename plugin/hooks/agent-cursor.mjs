@@ -26,7 +26,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, chmodSync, unlinkSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
-import { isPlainObject, readTextSafe, stableSessionId, isCagisCommand, detectPresence, passThrough, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
+import { isPlainObject, readTextSafe, stableSessionId, isCagisCommand, detectPresence, passThrough, DENY_ONLY_SUFFIX, shWord, deleteAsBash } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "cursor";
@@ -61,9 +61,6 @@ const DELETE = new Set(["Delete", "delete_file"]);
 const READ = new Set(["Read", "read_file"]);
 const PATH_KEYS = ["file_path", "target_file", "path", "filePath", "file"];
 const CONTENT_KEYS = ["content", "contents", "file_text", "text"];
-
-// POSIX single-quoting, only when the word needs it (a rule written for `rm -f -- /repo/.env` still matches).
-const shWord = (w) => (/^[A-Za-z0-9_/.,:@%+=-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
 
 const winAbs = (x) => /^[A-Za-z]:[\\/]/.test(x) || /^\\\\/.test(x);
 
@@ -172,12 +169,13 @@ function writeCanon(input, cwd) {
   return pathProblem ? { ...canon, problem: pathProblem } : canon; // no readable path is the bigger problem
 }
 
-// A Cursor Delete is gated as the shell command it amounts to, so the org's Bash rm rules (and the rm risk
-// heuristics) apply to it. Documented in docs.limits. Every path the input names becomes an rm operand.
+// A Cursor Delete is gated as the shell command it amounts to (adapter-kit deleteAsBash), so the org's Bash rm
+// rules (and the rm risk heuristics) apply to it. Documented in docs.limits. Every path the input names becomes an
+// rm operand; with none, the input's JSON does (every byte stays visible), with a problem.
 function deleteCanon(input, cwd) {
   const { path, problem } = targetPath(input, cwd, "delete");
-  const operands = problem && !path ? shWord(json(input)) : path.split("\n").map(shWord).join(" ");
-  return { toolName: "Bash", toolInput: { command: `rm -f -- ${operands}` }, ...(problem ? { problem } : {}) };
+  const canon = deleteAsBash(problem && !path ? [json(input)] : path.split("\n"));
+  return problem ? { ...canon, problem } : canon;
 }
 
 function taskCanon(input) {

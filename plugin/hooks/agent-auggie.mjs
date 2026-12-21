@@ -4,7 +4,7 @@
 //
 //   toCanonical  bash (legacy 0.x launch-process / shell) → Bash {command}; write (save-file) → Write {file_path,
 //                content}; edit (str-replace-editor) → Edit, or MultiEdit for several edits; read (view) → Read;
-//                web-fetch → WebFetch; an MCP tool (is_mcp_tool decides), named `{tool}_{server}` by Auggie →
+//                web-fetch → WebFetch; remove-files (0.x) → Bash `rm -f -- <paths>`; an MCP tool (is_mcp_tool decides), named `{tool}_{server}` by Auggie →
 //                mcp__<server>__<tool>, the server ALWAYS read from mcp_metadata (an ambiguous or possibly
 //                truncated name without it carries a `problem`, so the gate never auto-allows it); paths resolved
 //                as Auggie's pi harness does (cwd, ~/, file://); anything else (github-api, linear…) keeps its raw
@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, realp
 import { homedir } from "node:os";
 import { win32, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, stableSessionId, detectPresence } from "./adapter-kit.mjs";
+import { dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, stableSessionId, detectPresence, deleteAsBash } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "auggie";
@@ -51,6 +51,7 @@ const WRITE = new Set(["write", "save-file", "save_file"]);
 const EDIT = new Set(["edit", "str-replace-editor", "str_replace_editor"]);
 const READ = new Set(["read", "view"]);
 const FETCH = new Set(["web-fetch"]);
+const REMOVE = new Set(["remove-files"]);
 
 // Tool arguments as an object: the object itself, or a JSON-object string; else null.
 function objectInput(raw) {
@@ -170,6 +171,35 @@ function readCall(raw, cwd, home) {
   return r.problem ? { ...call, problem: `could not fully read this read call: ${r.problem}` } : call;
 }
 
+// remove-files (0.x; input {file_paths: [...]} from a community extraction, other spellings read defensively) →
+// the shell command it amounts to: Bash `rm -f -- <paths>` (adapter-kit deleteAsBash), so an org's Bash rm rules
+// and the rm risk apply (documented in docs.limits). Paths resolve as Auggie resolves them. Whatever CAGIS cannot
+// read stays an rm operand (its JSON), with a problem — never auto-allowed.
+const REMOVE_KEYS = ["file_paths", "paths", "path", "file_path"];
+function removeCall(raw, cwd, home) {
+  const o = objectInput(raw);
+  const why = [];
+  const paths = [];
+  const unread = [];
+  const keys = o ? REMOVE_KEYS.filter((k) => o[k] !== undefined && o[k] !== null) : [];
+  for (const k of keys) {
+    const v = o[k];
+    const list = typeof v === "string" ? [v] : Array.isArray(v) ? v : null;
+    if (!list) { why.push(`its ${k} is not a list of paths`); unread.push(v); continue; }
+    for (const p of list) {
+      if (typeof p !== "string" || !p) { why.push(`an entry of its ${k} is not a path`); unread.push(p); continue; }
+      const r = resolvePath(p, cwd, home);
+      if (r.problem) why.push(r.problem);
+      if (!paths.includes(r.path)) paths.push(r.path);
+    }
+  }
+  if (!o) why.push("its arguments are not an object");
+  else if (!paths.length && !unread.length) why.push("it names no file path");
+  const operands = [...paths, ...unread.map(safeJson)];
+  const canon = deleteAsBash(operands.length ? operands : [text(raw)]);
+  return why.length ? { ...canon, problem: `could not fully read this remove-files call: ${[...new Set(why)].join("; ")}` } : canon;
+}
+
 const NO_URL = "could not read this web-fetch call: it carries no url string";
 // web-fetch {url}. Without a usable url string every byte of the input becomes the url (URL rules and DLP still
 // see it) and the call is flagged, so the gate never allows it on an empty subject.
@@ -259,6 +289,7 @@ function toCanonical(rawName, rawInput, ctx = {}) {
   if (EDIT.has(key)) return editCall(rawInput, cwd, c.home);
   if (READ.has(key)) return readCall(rawInput, cwd, c.home);
   if (FETCH.has(key)) return fetchCall(rawInput);
+  if (REMOVE.has(key)) return removeCall(rawInput, cwd, c.home);
   if (rawName.startsWith("mcp__")) { // is_mcp_tool:false on an MCP-shaped name: inconsistent, never trusted
     return { toolName: rawName, toolInput: rawInput ?? {}, problem: `Auggie reports ${JSON.stringify(rawName)} as a built-in tool (is_mcp_tool: false), but it is named like an MCP tool` };
   }
@@ -771,6 +802,7 @@ export default Object.freeze({
       "is_mcp_tool decides MCP vs built-in (mcp_metadata can ride along on a built-in call); a payload without it is classified from mcp_metadata, never turning a known Auggie tool into an MCP call",
       "edit / write / read paths are resolved the way Auggie's pi harness resolves them: against the hook's cwd, ~ and ~/ to the hook user's home directory, file:// URLs to their path; ~user and other ~ forms are denied",
       "a web-fetch call without a url string is denied (its whole input is still scanned)",
+      "a 0.x remove-files call is gated as the shell command it amounts to — a synthesized Bash `rm -f -- <paths>` (each path resolved as Auggie resolves it), so the org's Bash rm rules apply; one whose paths CAGIS cannot read is denied",
       "Augment's VS Code / IntelliJ extensions are not documented to run hooks — only the Auggie CLI is governed (no auggie on PATH ⇒ not governed)",
       "Auggie 1.3+ asks before running hooks in a new workspace; whether that also holds back user-level hooks is unverified",
       "the toolPermissions script-policy (any non-zero exit denies) is a stronger fail-closed lever that CAGIS does not wire",

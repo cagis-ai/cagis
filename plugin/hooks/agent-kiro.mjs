@@ -12,7 +12,7 @@
 //                (2.x `command: str_replace|insert|append` → Edit); str_replace / fs_append → Edit; `code` rewrite /
 //                format / rename / unknown operations → Edit (read-only operations keep the raw name); read_file /
 //                fs_read → Read; web_fetch → WebFetch; use_subagent / invoke_sub_agent / delegate / subagent/<agent>
-//                → Task; mcp_<server>_<tool> → mcp__<server>__<tool> (an "_" in the server or tool is split with the
+//                → Task; delete_file → Bash `rm -f -- <path>`; mcp_<server>_<tool> → mcp__<server>__<tool> (an "_" in the server or tool is split with the
 //                server names in Kiro's MCP config; still ambiguous → a `problem`); anything else keeps its raw name.
 //                V3 tool input schemas are undocumented, so path / content keys are read defensively: every
 //                candidate key is read, two that disagree (a decoy) carry a `problem` and every value is checked,
@@ -36,7 +36,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, renameSync, copyFileSync, mkdirSync, rmSync, chmodSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32, posix } from "node:path";
-import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
+import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence, deleteAsBash } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "kiro";
@@ -105,6 +105,7 @@ const WRITE = new Set(["fs_write", "write", "fsWrite"]);
 const APPEND = new Set(["fs_append", "fsAppend"]);
 const REPLACE = new Set(["str_replace", "strReplace"]);
 const READ = new Set(["read_file", "fs_read", "read", "readFile", "readMultipleFiles", "read_multiple_files"]);
+const DELETE = new Set(["delete_file", "deleteFile"]);
 const FETCH = new Set(["web_fetch", "webFetch"]);
 const SUBAGENT = new Set(["use_subagent", "invoke_sub_agent", "invokeSubAgent", "subagent", "delegate"]);
 const SUBAGENT_DISPATCH = /^subagent[/_](.+)$/; // per-agent dispatch tools, displayed as subagent/<agent>
@@ -177,6 +178,20 @@ function writeCall(name, input, cwd) {
     why.push(`unrecognised fs_write command ${JSON.stringify(i.command)}`);
   }
   return why.length ? { ...out, problem: problemOf(name, why.join("; ")) } : out;
+}
+
+// delete_file → the shell command it amounts to: Bash `rm -f -- <path>` (adapter-kit deleteAsBash), so an org's Bash
+// rm rules and the rm risk apply (documented in docs.limits). Every candidate path key is an rm operand (a decoy
+// under another key cannot hide the file Kiro deletes); none → the input's JSON is the operand, with a problem.
+function deleteCall(name, input, cwd) {
+  const path = pathPick(typeof input === "string" ? { path: input } : input, cwd);
+  const paths = path.values.filter(Boolean);
+  const why = [];
+  if (!paths.length) why.push(path.odd.length ? `its file path (${path.odd.join(" / ")}) is not text` : "no file path in its input");
+  const pc = conflictOf("file path", path);
+  if (pc) why.push(pc);
+  const canon = deleteAsBash(paths.length ? paths : [input === undefined || input === null ? "" : safeJson(input)]);
+  return why.length ? { ...canon, problem: problemOf(name, why.join("; ")) } : canon;
 }
 
 // Kiro's `code` tool sits in BOTH the read and the write tag groups: AST pattern rewrite, rename (across files,
@@ -319,6 +334,7 @@ function toCanonical(rawName, rawInput, opts) {
   if (PROCESS.has(name) && isPlainObject(rawInput) && typeof rawInput.command === "string") return { toolName: "Bash", toolInput: { command: rawInput.command } };
   if (WRITE.has(name) || APPEND.has(name) || REPLACE.has(name)) return writeCall(name, rawInput, cwd);
   if (CODE.has(name)) return codeCall(name, rawInput, cwd);
+  if (DELETE.has(name)) return deleteCall(name, rawInput, cwd);
   if (READ.has(name)) return readCall(rawInput, cwd);
   if (FETCH.has(name)) return fetchCall(name, rawInput);
   if (SUBAGENT.has(name)) return taskCall(rawInput);
@@ -865,7 +881,8 @@ export default Object.freeze({
       "every tool call goes through the gate (matcher \"*\", the only multi-tool matcher Kiro documents for JSON hook files) — reads included: a native read (read_file / fs_read / read / readFile / readMultipleFiles → Read) is allowed WITHOUT a policy call, as Claude Code never gates reads; list_directory / grep_search / file_search keep their names and are evaluated, so an org whose default effect is ask must allow them, because ask is a deny here",
       "V3 built-in tool input schemas are undocumented: path / content / old_str / new_str / command (and camelCase forms) are read defensively; two candidate keys that disagree (e.g. path vs file_path — a decoy) are denied with every value checked, a write without a recognisable path or a shell call without a command string is denied, and unrecognised keys are DLP-scanned as JSON (a path under an unrecognised key is not path-checked until real payloads are captured)",
       "Kiro's `code` tool (AST pattern rewrite, rename, format) is gated as an Edit on its path: its operation names are undocumented, so only known read-only operations (symbol search, references, definition, diagnostics, hover, overview, pattern search) or a dry_run keep the raw name — a rename (changes files across the workspace), a rewrite / format whose scope is not one existing file, or an unknown operation is denied (fail closed)",
-      "delete_file, use_aws and other built-ins without a canonical equivalent keep their raw names (the gate scans their whole input at medium risk)",
+      "delete_file is gated as the shell command it amounts to — a synthesized Bash `rm -f -- <path>` (every path key it carries is an operand), so the org's Bash rm rules apply to it; a delete with no readable path is never auto-allowed",
+      "use_aws and other built-ins without a canonical equivalent keep their raw names (the gate scans their whole input at medium risk)",
       "no tool-output DLP: Kiro's PostToolUse cannot replace the tool result the model sees",
       "detokenized input is never re-injected (Kiro's updatedInput must be the complete native input object)",
       "prompt DLP blocks with exit 2, which the exit-codes reference lists as PreToolUse-only — on some Kiro versions a blocked prompt may only show a warning (detections are still reported); the prompt is read from env USER_PROMPT (documented) and stdin `prompt` (both scanned), but a non-JSON stdin makes the core prompt hook allow before USER_PROMPT is read",

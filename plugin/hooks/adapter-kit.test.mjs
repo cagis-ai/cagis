@@ -7,7 +7,7 @@ import { join } from "node:path";
 import {
   APPROVAL_DECISIONS, DENY_ONLY_SUFFIX, degradeApproval, claudeStyleApproval, dualFormDeny, passThrough,
   stableSessionId, claudeShapedEvent, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
-  isCagisCommand, isAnonSessionId, serverSessionId,
+  isCagisCommand, isAnonSessionId, serverSessionId, shWord, deleteAsBash,
 } from "./adapter-kit.mjs";
 import { isCagisCommand as registryIsCagisCommand } from "./agent-registry.mjs";
 
@@ -291,4 +291,23 @@ test("isCagisCommand lives in adapter-kit (adapters cannot import the registry) 
   assert.equal(isCagisCommand("'/usr/bin/node' '/c/cagis-bin.mjs' hook output --agent codex"), true);
   assert.equal(isCagisCommand("node /my/own-hook.mjs"), false);
   assert.equal(isCagisCommand(null), false);
+});
+
+// ---- file deletes (DESIGN §1: a delete is gated as the shell command it amounts to) ---------------------
+
+test("shWord: POSIX single-quoting, only when the word needs it", () => {
+  assert.equal(shWord("/repo/.env"), "/repo/.env", "a plain path stays bare, so a rule written for `rm -f -- /repo/.env` matches");
+  assert.equal(shWord("/repo/my file"), "'/repo/my file'");
+  assert.equal(shWord("/repo/it's"), "'/repo/it'\\''s'");
+  assert.equal(shWord("$(id)"), "'$(id)'", "nothing a shell would expand is left bare");
+  assert.equal(shWord("C:\\x\\y.txt"), "'C:\\x\\y.txt'");
+  assert.equal(shWord(""), "''", "an empty word is still one (quoted) operand");
+  assert.equal(shWord("-rf"), "-rf", "a leading dash is safe after `--`");
+});
+
+test("deleteAsBash: every path becomes an rm operand of a Bash call (so Bash rm rules and the rm risk apply)", () => {
+  assert.deepEqual(deleteAsBash(["/repo/.env"]), { toolName: "Bash", toolInput: { command: "rm -f -- /repo/.env" } });
+  assert.deepEqual(deleteAsBash(["/a", "/b c"]), { toolName: "Bash", toolInput: { command: "rm -f -- /a '/b c'" } });
+  assert.deepEqual(deleteAsBash("/one"), { toolName: "Bash", toolInput: { command: "rm -f -- /one" } }, "a single path may be passed bare");
+  assert.deepEqual(deleteAsBash([]), { toolName: "Bash", toolInput: { command: "rm -f -- ''" } }, "no path is still a well-formed command (callers flag it)");
 });

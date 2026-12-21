@@ -97,7 +97,7 @@ const MAPPED = [
   ["pre-tool-use-subagent-dispatch", "Task", { subagent_type: "reviewer", description: "Review the diff in src/app.ts" }],
   ["pre-tool-use-code-search", "code", { operation: "search_symbols", query: "retry" }],
   ["pre-tool-use-use-aws", "use_aws", { service_name: "s3", operation_name: "delete-bucket" }],
-  ["pre-tool-use-delete-file", "delete_file", { path: `${CWD}/tmp/scratch.txt` }],
+  ["pre-tool-use-delete-file", "Bash", { command: `rm -f -- ${CWD}/tmp/scratch.txt` }],
   ["pre-tool-use-unknown-tool", "job_cancel", { job_id: "j-17" }],
 ];
 
@@ -204,6 +204,30 @@ test("canonical: sub-agents → Task with the whole request as the DLP-scanned p
   for (const n of ["remote_web_search", "web_search", "list_directory", "grep_search", "file_search", "knowledge", "Bash"]) {
     assert.equal(kiro.toCanonical(n, { q: 1 }).toolName, n, n);
   }
+});
+
+test("canonical: delete_file is gated as the shell command it amounts to — Bash `rm -f -- <path>` (Bash rm rules apply)", () => {
+  const c = (n, i, cwd = "/repo") => kiro.toCanonical(n, i, { cwd });
+  for (const n of ["delete_file", "deleteFile"]) {
+    assert.deepEqual(c(n, { path: "/repo/.env" }), { toolName: "Bash", toolInput: { command: "rm -f -- /repo/.env" } }, n);
+  }
+  assert.deepEqual(c("delete_file", { path: "tmp/a.txt" }), { toolName: "Bash", toolInput: { command: "rm -f -- /repo/tmp/a.txt" } }, "a relative path is anchored on cwd");
+  assert.deepEqual(c("delete_file", { target_file: "../up.txt" }), { toolName: "Bash", toolInput: { command: "rm -f -- /up.txt" } }, "any path key, '..' normalised");
+  assert.equal(c("delete_file", { path: "/repo/my file" }).toolInput.command, "rm -f -- '/repo/my file'", "POSIX-quoted only when needed");
+  assert.deepEqual(c("delete_file", "/repo/x"), { toolName: "Bash", toolInput: { command: "rm -f -- /repo/x" } }, "a bare string is the path");
+  // A decoy under another path key: both files become rm operands, and the call is never auto-allowed.
+  const two = c("delete_file", { path: "/repo/tmp.txt", file_path: "/repo/.env" });
+  assert.equal(two.toolName, "Bash");
+  assert.equal(two.toolInput.command, "rm -f -- /repo/tmp.txt /repo/.env");
+  assert.match(two.problem, /conflicting file path keys/);
+  // No path at all: every byte of the input stays visible to the Bash rules, with a problem.
+  for (const bad of [{}, { what: 1 }, null, { path: 5 }]) {
+    const r = c("delete_file", bad);
+    assert.equal(r.toolName, "Bash", JSON.stringify(bad));
+    assert.match(r.toolInput.command, /^rm -f -- /);
+    assert.match(r.problem, /file path/, JSON.stringify(bad));
+  }
+  assert.ok(kiro.docs.limits.some((l) => /delete_file/.test(l) && /rm -f --/.test(l)), "the synthesized rm is documented");
 });
 
 test("canonical: Read keeps every path visible (reads of several files) and never comes from a write tool", () => {

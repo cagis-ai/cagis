@@ -121,7 +121,9 @@ max_wait_seconds, cwd}`, `str-replace-editor {command, path, old_str_N, new_str_
 old_str_end_line_number_N, insert_line_N}`, `save-file {path, file_content, add_last_line_newline}` and the 0.x
 `remove-files` tool come from a community extraction of Augment's tool schemas
 (<https://elifuzz.github.io/awesome-system-prompts/augment>). The adapter reads them defensively (several key
-spellings) and flags anything it cannot read.
+spellings) and flags anything it cannot read. A `remove-files {file_paths}` call is gated as the shell command it
+amounts to — a synthesized `Bash {command: "rm -f -- <paths>"}` (each path resolved as Auggie resolves it), so an
+org's Bash `rm` rules apply to it the same way they apply to every other agent's delete tool.
 
 Verified research digest used alongside: `research/long-tail.verify.json` (`.verified_report` + `.corrections`).
 

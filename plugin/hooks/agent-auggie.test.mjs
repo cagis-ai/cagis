@@ -223,6 +223,28 @@ test("toCanonical: read (legacy view) → Read; web-fetch → WebFetch; never a 
   }
 });
 
+test("toCanonical: remove-files (0.x) is gated as the shell command it amounts to — Bash `rm -f -- <paths>`", () => {
+  const ctx = { cwd: "/w", home: "/home/u" };
+  assert.deepEqual(auggie.toCanonical("remove-files", { file_paths: ["/w/a"] }, ctx), { toolName: "Bash", toolInput: { command: "rm -f -- /w/a" } });
+  assert.deepEqual(auggie.toCanonical("Remove-Files", { file_paths: ["a.txt", "~/.ssh/id_rsa", "file:///w/b c"] }, ctx), { toolName: "Bash", toolInput: { command: "rm -f -- /w/a.txt /home/u/.ssh/id_rsa '/w/b c'" } },
+    "every path resolved the way Auggie resolves it (cwd, ~/, file://), POSIX-quoted only when needed; names compare case-insensitively");
+  assert.deepEqual(auggie.toCanonical("remove-files", '{"file_paths":["/w/x"]}', ctx), { toolName: "Bash", toolInput: { command: "rm -f -- /w/x" } }, "a JSON-string input is read");
+  for (const k of ["paths", "path", "file_path"]) {
+    assert.equal(auggie.toCanonical("remove-files", { [k]: k === "paths" ? ["/w/k"] : "/w/k" }, ctx).toolInput.command, "rm -f -- /w/k", k);
+  }
+  assert.deepEqual(auggie.toCanonical("remove-files", { file_paths: "/w/one" }, ctx), { toolName: "Bash", toolInput: { command: "rm -f -- /w/one" } }, "a single path string is a list of one");
+  // Anything CAGIS cannot read is still an rm of every byte it was given, flagged so it is never auto-allowed.
+  for (const bad of [{}, { file_paths: [] }, { file_paths: { a: 1 } }, { file_paths: [5] }, { file_paths: ["/w/a", 7] }, null, 3]) {
+    const r = auggie.toCanonical("remove-files", bad, ctx);
+    assert.equal(r.toolName, "Bash", JSON.stringify(bad));
+    assert.match(r.toolInput.command, /^rm -f -- /, JSON.stringify(bad));
+    assert.match(String(r.problem), /remove-files/, JSON.stringify(bad));
+  }
+  assert.equal(auggie.toCanonical("remove-files", { file_paths: ["/w/a", 7] }, ctx).toolInput.command.startsWith("rm -f -- /w/a "), true, "the readable path stays an operand");
+  assert.match(auggie.toCanonical("remove-files", { file_paths: ["~bob/x"] }, ctx).problem, /~/, "a ~ form Auggie may not expand is flagged");
+  assert.ok(auggie.docs.limits.some((l) => /remove-files/.test(l) && /rm -f --/.test(l)), "the synthesized rm is documented");
+});
+
 // ---- toCanonical: MCP ------------------------------------------------------------------------------
 
 test("toCanonical: MCP {tool}_{server} → mcp__<server>__<tool>, server and tool from mcp_metadata", () => {
@@ -316,7 +338,6 @@ test("toCanonical: a 64-character MCP name without metadata may be truncated (it
 test("toCanonical: unknown and read-only tools keep their raw name and input; never throws on garbage", () => {
   assert.deepEqual(auggie.toCanonical("grep", { pattern: "TODO" }), { toolName: "grep", toolInput: { pattern: "TODO" } });
   assert.deepEqual(auggie.toCanonical("codebase-retrieval", { information_request: "auth" }), { toolName: "codebase-retrieval", toolInput: { information_request: "auth" } });
-  assert.deepEqual(auggie.toCanonical("remove-files", { file_paths: ["/w/a"] }), { toolName: "remove-files", toolInput: { file_paths: ["/w/a"] } }, "a destructive legacy tool is never disguised");
   assert.deepEqual(auggie.toCanonical("github-api", null), { toolName: "github-api", toolInput: {} });
   for (const [n, i] of [[undefined, undefined], [null, null], ["", {}], [7, "x"], [{}, []], [["bash"], { command: "x" }], [Symbol.for("x").description, 1]]) {
     const c = auggie.toCanonical(n, i, { cwd: 5, isMcp: "yes", mcpMetadata: "x" });
