@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ADAPTERS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 const HOME = mkdtempSync(join(tmpdir(), "cagis-inv-agents-"));
 const SAVED = {};
@@ -148,7 +150,16 @@ test("--agent codex: no pinned key → no self-update and no Claude-specific ver
   assert.deepEqual(notes, []);
 });
 
+// The real registry ships no planned adapter today (cursor, used here before, is beta): the planned case is
+// exercised with a synthetic stub injected through deps.adapters.
 test("a planned agent gets the same neutral sync (source = its id)", async () => {
+  const planned = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+  const calls = setup({ caps: { inventory: true, dlp: false } });
+  await main(["--agent", "zz-planned"], { adapters: { ...ADAPTERS, [planned.id]: planned } });
+  assert.equal(calls.find((c) => c.url.endsWith("/v1/inventory")).body.source, "zz-planned");
+});
+
+test("a beta agent (cursor) gets the neutral sync too (source = its id)", async () => {
   const calls = setup({ caps: { inventory: true, dlp: false } });
   await main(["--agent", "cursor"]);
   assert.equal(calls.find((c) => c.url.endsWith("/v1/inventory")).body.source, "cursor");

@@ -15,6 +15,8 @@ import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setEmailAllowlist } from "./detectors.mjs";
 import { CAPTURE_MAX_BYTES, redactForCapture, captureEvent, main, capturesCmd, writeCapture } from "./cagis-capture.mjs";
+import { ADAPTERS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const AWS = "AKIA" + "Q".repeat(16);
@@ -113,12 +115,16 @@ test("hook capture: writes ~/.cagis/captures/<id>-<event>-<n>.json (0700/0600), 
   assert.ok(existsSync(join(capDir(home), "codex-PreToolUse-2.json")), "never overwrites: n increments");
 }));
 
+// A planned agent is the main reason capture exists (`cagis agents` tells users to capture its payloads). The
+// real registry ships no planned adapter today (cursor, used here before, is beta), so a stub is injected.
 test("hook capture: numbering continues after the highest existing capture; a loose dir mode is tightened", () => withHome(async (home) => {
+  const planned = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
   mkdirSync(capDir(home), { recursive: true, mode: 0o755 });
-  writeFileSync(join(capDir(home), "cursor-Stop-7.json"), "{}");
-  writeFileSync(join(capDir(home), "cursor-Stop-x.json"), "{}");
-  await capture(home, ["--agent=cursor"], JSON.stringify({ hook_event_name: "Stop" }));
-  assert.ok(existsSync(join(capDir(home), "cursor-Stop-8.json")), "planned agents are captured — that is the point");
+  writeFileSync(join(capDir(home), "zz-planned-Stop-7.json"), "{}");
+  writeFileSync(join(capDir(home), "zz-planned-Stop-x.json"), "{}");
+  const io = await capture(home, ["--agent=zz-planned"], JSON.stringify({ hook_event_name: "Stop" }), { adapters: { ...ADAPTERS, [planned.id]: planned } });
+  assert.ok(existsSync(join(capDir(home), "zz-planned-Stop-8.json")), "planned agents are captured — that is the point");
+  assert.deepEqual([io.code, io.out], [0, ""], "and answered with the stub's pass-through");
   assert.equal(statSync(capDir(home)).mode & 0o777, 0o700);
 }));
 

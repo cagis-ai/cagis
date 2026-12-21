@@ -100,7 +100,8 @@ export function writeCapture(home, id, event, body, fs = realFs) {
   throw Object.assign(new Error("no free capture file name"), { code: "EEXIST" });
 }
 
-// `cagis hook capture`. deps (tests): home, readInput, io, env, customDetectors, fs.
+// `cagis hook capture`. deps (tests): home, readInput, io, env, customDetectors, fs, adapters (an adapter
+// table; undefined = the registry).
 export async function main(args = [], deps = {}) {
   const { home = homedir(), readInput = () => readStdin(), io, env = process.env } = deps;
   const parsed = parseArgs(args);
@@ -108,7 +109,7 @@ export async function main(args = [], deps = {}) {
   try { text = String(await readInput()); } catch { text = null; } // nothing to capture; still answer
   let payload;
   try { payload = text === null ? undefined : JSON.parse(text); } catch { payload = undefined; }
-  const { adapter, id } = resolveAgent({ args: parsed, env, payload });
+  const { adapter, id } = resolveAgent({ args: parsed, env, payload, adapters: deps.adapters });
   if (!adapter) {
     return writeAndExit({ ...passThrough(), stderr: `cagis capture: unknown agent '${id}' (known: ${AGENT_IDS.join(", ")}) — nothing captured.\n` }, io);
   }

@@ -308,14 +308,15 @@ function agentNeutralSync(ctx, adapter, deps) {
   return Promise.all([update, sync]).then(() => {});
 }
 
-// SessionStart flow. `args` are the words after `hook inventory`; deps (tests): selfUpdate, spawn, notify.
+// SessionStart flow. `args` are the words after `hook inventory`; deps (tests): selfUpdate, spawn, notify,
+// adapters (an adapter table; undefined = the registry).
 // Claude Code (the default, or `--agent claude-code`) gets the full flow; any other known agent the neutral
 // sync; an unknown `--agent` nothing at all (a best-effort hook never fails the session).
 function main(args = [], deps = {}) {
   const parsed = parseArgs(args);
   // Routed on an explicit `--agent` only (env: {}): an exported CAGIS_SOURCE must not divert Claude Code's
   // SessionStart (inventory never honoured it), and there is no payload to sniff — stdin is not read.
-  const { adapter, id } = resolveAgent({ args: parsed, env: {} });
+  const { adapter, id } = resolveAgent({ args: parsed, env: {}, adapters: deps.adapters });
   if (!adapter) return undefined;
   const ctx = loadConfig();
   if (id !== "claude-code") return agentNeutralSync(ctx, adapter, deps);
