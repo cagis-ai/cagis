@@ -205,7 +205,8 @@ grep -q '^SESSION_SECRET=' .env 2>/dev/null || printf 'SESSION_SECRET=%s\nCAGIS_
 docker compose -f docker-compose.stack.yml up --build
 ```
 One image runs all four services + nginx + Postgres, reachable at `http://localhost:8080` (dashboard `/`,
-API `/api`). A fresh DB is bootstrapped by the API (`DB_SYNC=1`) and starts with **no org/user**. The
+API `/api`). The api container applies `migrate.sql` on **every boot** (`migrate.js && exec main.js`), so an
+in-place upgrade gets new columns; a fresh DB is also bootstrapped by `DB_SYNC=1` and starts with **no org/user**. The
 compose Postgres publishes **no host port**, so seed from *inside* the api container (it has `scripts/`,
 `pg`, and `DATABASE_URL` set):
 ```
