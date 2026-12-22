@@ -43,7 +43,7 @@ import { homedir } from "node:os";
 import { win32, posix } from "node:path";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { stableSessionId, passThrough, readTextSafe, isPlainObject, isCagisCommand, detectPresence, parseJsonSafe } from "./adapter-kit.mjs";
+import { stableSessionId, passThrough, readTextSafe, isPlainObject, isCagisCommand, detectPresence, parseJsonSafe, toolNameProblem } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 
@@ -415,6 +415,7 @@ function parse(hook, payload, env = process.env, processCwd = undefined) {
   let problem = null;
   try { canon = toCanonical(rawToolName, rawToolInput, base); } catch { canon = null; problem = "the Devin adapter could not interpret this tool call"; }
   if (isPlainObject(canon) && typeof canon.problem === "string" && canon.problem.trim()) problem = canon.problem;
+  problem ||= toolNameProblem(hook, rawToolName);
   if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) {
     canon = { toolName: rawToolName ? String(rawToolName) : "unknown", toolInput: rawToolInput || {} };
   }

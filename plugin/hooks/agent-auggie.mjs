@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, realp
 import { homedir } from "node:os";
 import { win32, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, stableSessionId, detectPresence, deleteAsBash } from "./adapter-kit.mjs";
+import { dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, stableSessionId, detectPresence, deleteAsBash, toolNameProblem } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 
 const ID = "auggie";
@@ -330,6 +330,7 @@ function parse(hook, payload) {
     canon = toCanonical(rawToolName, rawToolInput, { cwd, isMcp: typeof isMcp === "boolean" ? isMcp : undefined, mcpMetadata: at("mcp_metadata") });
   } catch { problem = "the agent adapter could not interpret this tool call"; }
   if (isPlainObject(canon) && typeof canon.problem === "string" && canon.problem.trim()) problem = canon.problem;
+  problem ||= toolNameProblem(hook, rawToolName);
   if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) canon = { toolName: typeof rawToolName === "string" && rawToolName ? rawToolName : "unknown", toolInput: {} };
   const isError = at("tool_is_error") === true;
   const out = at("tool_output");

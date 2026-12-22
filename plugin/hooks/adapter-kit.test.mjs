@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import {
   APPROVAL_DECISIONS, DENY_ONLY_SUFFIX, degradeApproval, claudeStyleApproval, dualFormDeny, passThrough,
-  stableSessionId, claudeShapedEvent, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
+  stableSessionId, claudeShapedEvent, toolNameProblem, plannedAdapter, detectPresence, isPlainObject, parseJsonSafe,
   isCagisCommand, isAnonSessionId, serverSessionId, shWord, deleteAsBash,
 } from "./adapter-kit.mjs";
 import { isCagisCommand as registryIsCagisCommand } from "./agent-registry.mjs";
@@ -223,7 +223,26 @@ test("claudeShapedEvent: a canonical `problem` from the adapter becomes ev.parse
   assert.equal(claudeShapedEvent("codex", "approval", { tool_name: "apply_patch" }, flagging).parseProblem, "no file section");
   assert.equal("parseProblem" in claudeShapedEvent("codex", "approval", { tool_name: "Bash" }, identity), false);
   const blank = (n, i) => ({ toolName: "Bash", toolInput: {}, problem: "" });
-  assert.equal("parseProblem" in claudeShapedEvent("codex", "approval", {}, blank), false, "an empty problem is no problem");
+  // (a payload WITH a tool name: one without is a problem of its own — next test)
+  assert.equal("parseProblem" in claudeShapedEvent("codex", "approval", { tool_name: "Bash" }, blank), false, "an empty problem is no problem");
+});
+
+// Schema drift (a renamed / camel-cased field), an empty payload: the gate must not evaluate such a call as the
+// generic "unknown" tool, which no Bash/Write/MCP rule matches and a permissive org policy would auto-allow.
+test("claudeShapedEvent: an approval with no readable tool name is a parseProblem (never auto-allowed); other hooks are untouched", () => {
+  for (const raw of [{}, { toolname: "Bash", tool_input: { command: "rm -rf /x" } }, { tool_name: "" }, { tool_name: "   " }, { tool_name: 42 }, { tool_name: { n: "Bash" } }, { tool_name: null }, null]) {
+    const ev = claudeShapedEvent("codex", "approval", raw, identity);
+    assert.equal(ev.parseProblem, "the tool call has no tool name", JSON.stringify(raw));
+  }
+  const own = (n, i) => ({ toolName: "unknown", toolInput: {}, problem: "the adapter's own reason" });
+  assert.equal(claudeShapedEvent("codex", "approval", {}, own).parseProblem, "the adapter's own reason", "an adapter's own problem wins");
+  for (const hook of ["prompt", "output", "usage", "session-end", "inventory", "forensic"]) {
+    assert.equal("parseProblem" in claudeShapedEvent("codex", hook, {}, identity), false, hook);
+  }
+  assert.equal("parseProblem" in claudeShapedEvent("codex", "approval", { tool_name: "Bash" }, identity), false);
+  assert.equal(toolNameProblem("approval", "Bash"), null);
+  assert.equal(toolNameProblem("approval", undefined), "the tool call has no tool name");
+  assert.equal(toolNameProblem("output", undefined), null);
 });
 
 // ---- planned adapters ------------------------------------------------------------------------------

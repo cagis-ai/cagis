@@ -142,6 +142,26 @@ for (const a of ACTIVE) {
     assert.equal(ALLOW.seen.length, before, "never evaluated");
   });
 
+  test(`[${a.id}] (${channel}) empty or whitespace-only stdin is an unparseable request, never an allow (${a.caps.approval.ask ? "the agent's ask" : "a deny"})`, async () => {
+    const before = ALLOW.seen.length;
+    for (const stdin of ["", "  \n\t ", "\uFEFF"]) {
+      const r = await gate(a.id, { stdin });
+      assert.equal(verdict(r, channel), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
+      assert.match(reasonOf(r), /could not parse the tool request/);
+    }
+    assert.equal(ALLOW.seen.length, before, "never evaluated");
+  });
+
+  // Schema drift: the tool name under a key the adapter does not read. Evaluated as the generic "unknown" tool, no
+  // Bash rule would match and an allowing org policy would let `rm -rf` run — so it is never an allow.
+  test(`[${a.id}] (${channel}) a tool call with no readable tool name is never an allow, even under an allowing policy`, async () => {
+    const drift = { hook_event_name: "PreToolUse", session_id: "proto-noname", cwd: "/w", toolname: "Bash", tool_input: { command: "rm -rf /tmp/victim" } };
+    for (const stdin of [drift, {}]) {
+      const r = await gate(a.id, { stdin });
+      assert.equal(verdict(r, channel), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
+    }
+  });
+
   test(`[${a.id}] (${channel}) the watchdog answers a stalled gate with an enforced deny, well before the agent's ${a.caps.approval.timeoutMs} ms timeout`, async () => {
     const t0 = Date.now();
     const r = await gate(a.id, { env: { CAGIS_GATE_DEADLINE_MS: "300" } }); // stdin never closes

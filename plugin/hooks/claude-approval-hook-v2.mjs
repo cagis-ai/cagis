@@ -468,7 +468,9 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
     try {
       const raw = await readStdin(stdin);
       let payload = null;
-      try { payload = JSON.parse(raw || "{}"); } catch { payload = null; } // handled just below
+      // Empty or whitespace-only stdin is no tool request at all (was parsed as `{}` and evaluated as an
+      // "unknown" tool, which a permissive policy allowed): unparseable, like garbage.
+      if (typeof raw === "string" && raw.trim()) { try { payload = JSON.parse(raw); } catch { payload = null; } } // handled just below
       const parsed = isPlainObject(payload);
       if (parsed) agent = safeResolve(args, payload, adapters); // now a sniff can recognise the payload shape
       if (!agent.adapter || !isPlainObject(agent.adapter.caps?.approval)) out = unresolved(agent, st);

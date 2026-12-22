@@ -8,6 +8,7 @@
 //   isAnonSessionId(id)             true when stableSessionId had to synthesize the id (the agent sent none)
 //   serverSessionId(id)             the id to SEND to the server: the agent's own, never a synthesized one
 //   claudeShapedEvent(agent, hook, payload, toCanonical)  NormalizedEvent from Claude-style field names
+//   toolNameProblem(hook, rawName)  an approval that names no tool → a parseProblem (never auto-allowed)
 //   plannedAdapter(spec)            a complete, inert adapter for an agent CAGIS does not support yet
 //   detectPresence(ctx, {paths, bins})  "is it installed?" from a config path under home or a binary on PATH
 //   isCagisCommand(cmd)             true for any hook command CAGIS has ever written (re-exported by the registry)
@@ -150,10 +151,21 @@ function responseText(v) {
   try { return JSON.stringify(v); } catch { return String(v); }
 }
 
+// An approval whose payload names no tool (schema drift — a renamed or camel-cased field —, an empty payload, a
+// non-string name) cannot be matched by any Bash / Write / MCP rule: evaluated as the generic "unknown" tool, a
+// permissive org policy would auto-allow it. So it is a parseProblem (ask, or deny on a deny-only agent). Only the
+// approval hook: the best-effort hooks keep their "unknown" fallback. → the problem, or null.
+export const NO_TOOL_NAME = "the tool call has no tool name";
+export function toolNameProblem(hook, rawToolName) {
+  if (hook !== "approval") return null;
+  return typeof rawToolName === "string" && rawToolName.trim() ? null : NO_TOOL_NAME;
+}
+
 // NormalizedEvent from a payload that uses Claude Code's field names (Claude Code, Codex, and the generic
 // best-effort parse of planned stubs). Total: odd input yields toolName "unknown", never a throw.
 // `parseProblem` (present only when set): the adapter could not fully interpret the tool call — its canonical
-// result carried a `problem`, or toCanonical threw. The approval gate never auto-allows such a call.
+// result carried a `problem`, toCanonical threw, or (approval only) the payload names no tool. The approval gate
+// never auto-allows such a call.
 export function claudeShapedEvent(agent, hook, payload, toCanonical) {
   const p = isPlainObject(payload) ? payload : {};
   const rawToolName = p.tool_name ?? null;
@@ -162,6 +174,7 @@ export function claudeShapedEvent(agent, hook, payload, toCanonical) {
   let problem = null;
   try { canon = toCanonical(rawToolName, rawToolInput); } catch { canon = null; problem = "the agent adapter could not interpret this tool call"; }
   if (isPlainObject(canon) && typeof canon.problem === "string" && canon.problem.trim()) problem = canon.problem;
+  problem ||= toolNameProblem(hook, rawToolName);
   if (!isPlainObject(canon) || typeof canon.toolName !== "string" || !canon.toolName) {
     canon = { toolName: rawToolName ? String(rawToolName) : "unknown", toolInput: rawToolInput || {} };
   }
