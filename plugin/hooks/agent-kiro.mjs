@@ -14,7 +14,8 @@
 //                fs_read → Read {file_path} (every path read, one per line); web_fetch → WebFetch; use_subagent /
 //                invoke_sub_agent / delegate / subagent/<agent> → Task; delete_file → Bash `rm -f -- <path>`;
 //                mcp_<server>_<tool> → mcp__<server>__<tool> (an "_" in the server or tool is split with the
-//                server names in Kiro's MCP config; still ambiguous → a `problem`); anything else keeps its raw name.
+//                server names in Kiro's MCP config, and the server is named as configured, not sanitized; still
+//                ambiguous → a `problem`); anything else keeps its raw name.
 //                V3 tool input schemas are undocumented, so path / content keys are read defensively: every
 //                candidate key is read, two that disagree (a decoy) carry a `problem` and every value is checked,
 //                and a write without a recognisable path (or a shell call without a command) carries a `problem`.
@@ -288,9 +289,22 @@ function serverNames(servers) {
 // Kiro names an MCP tool by its sanitized internal id `mcp_<server>_<tool>` (hook types page); CLI 2.x used the
 // display form `@<server>/<tool>`. With one "_" after the prefix the split is certain; with more, a server tag
 // (`@<server>` in tool_tags — V2 harness only) or exactly one configured server name (sanitized) that prefixes the
-// id settles it; otherwise (no match, or several) it is ambiguous and flagged.
+// id settles it; otherwise (no match, or several) it is ambiguous and flagged. The canonical name carries the server
+// AS CONFIGURED ("github-enterprise", not Kiro's "github_enterprise"): that is the name Claude Code and every other
+// adapter send, so an org rule written for the server applies on Kiro too. Two configured names with one sanitized
+// id ("a-b" and "a.b") cannot be told apart: flagged.
 const SELECTORS = new Set(["@mcp", "@builtin", "@powers"]);
 const sanitize = (s) => s.replace(/[^A-Za-z0-9_]/g, "_");
+// sanitized id → the configured names that produce it (in config order, deduplicated).
+function configuredIds(servers) {
+  const byId = new Map();
+  for (const n of serverNames(servers)) {
+    const id = sanitize(n);
+    if (!byId.has(id)) byId.set(id, []);
+    if (!byId.get(id).includes(n)) byId.get(id).push(n);
+  }
+  return byId;
+}
 function mcpCall(name, input, tags, servers) {
   const toolInput = mcpArgs(input);
   if (name.startsWith("mcp__")) return { toolName: name, toolInput };
@@ -303,13 +317,19 @@ function mcpCall(name, input, tags, servers) {
   const rest = name.slice("mcp_".length);
   for (const t of tags) {
     if (typeof t !== "string" || !t.startsWith("@") || SELECTORS.has(t)) continue;
-    const server = sanitize(t.slice(1));
-    if (server && rest.startsWith(`${server}_`) && rest.length > server.length + 1) return { toolName: `mcp__${server}__${rest.slice(server.length + 1)}`, toolInput };
+    const id = sanitize(t.slice(1));
+    if (id && rest.startsWith(`${id}_`) && rest.length > id.length + 1) return { toolName: `mcp__${t.slice(1)}__${rest.slice(id.length + 1)}`, toolInput };
   }
   const parts = rest.split("_");
   if (parts.length === 2 && parts[0] && parts[1]) return { toolName: `mcp__${parts[0]}__${parts[1]}`, toolInput };
-  const matches = [...new Set(serverNames(servers).map(sanitize))].filter((s) => rest.startsWith(`${s}_`) && rest.length > s.length + 1);
-  if (matches.length === 1) return { toolName: `mcp__${matches[0]}__${rest.slice(matches[0].length + 1)}`, toolInput };
+  const byId = configuredIds(servers);
+  const matches = [...byId.keys()].filter((s) => rest.startsWith(`${s}_`) && rest.length > s.length + 1);
+  if (matches.length === 1) {
+    const names = byId.get(matches[0]);
+    const toolName = `mcp__${names[0]}__${rest.slice(matches[0].length + 1)}`;
+    if (names.length === 1) return { toolName, toolInput };
+    return { toolName, toolInput, problem: `ambiguous MCP tool id "${name}" — the configured MCP servers ${names.map((n) => JSON.stringify(n)).join(" and ")} share Kiro's id "${matches[0]}", so server-specific MCP rules may not apply` };
+  }
   const at = rest.indexOf("_");
   if (at > 0 && at < rest.length - 1) {
     return {
@@ -878,7 +898,7 @@ export default Object.freeze({
       "KIRO_HOME moves Kiro's global folder (hooks, settings, MCP config) per process: `cagis install` wires the folder of the KIRO_HOME it runs with (else ~/.kiro), so a kiro-cli started with a different KIRO_HOME — or without one — loads a hooks folder with no CAGIS gate; run `cagis install --agent kiro` once per profile (`cagis agents` checks the current one and flags the other)",
       "Kiro's docs contradict each other on non-zero exits: per the exit-codes reference only exit 2 blocks, so a gate that crashes (exit 1) or times out (30 s; timeout behaviour is undocumented) may let the tool run. The gate's own watchdog answers first: at the agent's timeout minus a safety margin it renders the CAGIS_FAIL_MODE decision (deny by default) — only a gate stuck in synchronous work, or one that never got to start, still reaches the agent's timeout (24 s here)",
       "only Kiro CLI V3 loads ~/.kiro/hooks — the Kiro IDE and Kiro Web load workspace .kiro/hooks only (repo-controlled), so IDE / Web sessions are NOT governed by `cagis install`",
-      "MCP tools arrive as mcp_<server>_<tool>; when the server or tool name contains \"_\" the split uses the server names in Kiro's MCP config (settings/mcp.json in the kiro root and the workspace, agent profiles' mcpServers); with no or several matching servers the call is ambiguous and denied (fail closed)",
+      "MCP tools arrive as mcp_<server>_<tool>; when the server or tool name contains \"_\" the split uses the server names in Kiro's MCP config (settings/mcp.json in the kiro root and the workspace, agent profiles' mcpServers); with no or several matching servers the call is ambiguous and denied (fail closed). The call is gated under the server name as configured — mcp__github-enterprise__<tool>, the name other agents send, not Kiro's sanitized github_enterprise — so two configured servers whose names differ only in characters Kiro turns into \"_\" (a-b and a.b) cannot be told apart, and such a call is denied too",
       "every tool call goes through the gate (matcher \"*\", the only multi-tool matcher Kiro documents for JSON hook files) — reads included: a native read (read_file / fs_read / read / readFile / readMultipleFiles → Read) is allowed WITHOUT a policy call, as Claude Code never gates reads; list_directory / grep_search / file_search keep their names and are evaluated, so an org whose default effect is ask must allow them, because ask is a deny here",
       "V3 built-in tool input schemas are undocumented: path / content / old_str / new_str / command (and camelCase forms) are read defensively; two candidate keys that disagree (e.g. path vs file_path — a decoy) are denied with every value checked, a write without a recognisable path or a shell call without a command string is denied, and unrecognised keys are DLP-scanned as JSON (a path under an unrecognised key is not path-checked until real payloads are captured)",
       "Kiro's `code` tool (AST pattern rewrite, rename, format) is gated as an Edit on its path: its operation names are undocumented, so only known read-only operations (symbol search, references, definition, diagnostics, hover, overview, pattern search) or a dry_run keep the raw name — a rename (changes files across the workspace), a rewrite / format whose scope is not one existing file, or an unknown operation is denied (fail closed)",

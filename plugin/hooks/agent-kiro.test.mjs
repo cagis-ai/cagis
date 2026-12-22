@@ -182,7 +182,9 @@ test("canonical: a gated call CAGIS cannot fully read carries a problem (the gat
 
 test("canonical: MCP ids — tool_tags name the server, @server/tool and mcp__ pass through, args parsed", () => {
   const tags = (t) => ({ tags: t });
-  assert.deepEqual(kiro.toCanonical("mcp_my_server_run_query", { q: 1 }, tags(["@mcp", "@my-server"])), { toolName: "mcp__my_server__run_query", toolInput: { q: 1 } }, "a sanitized server tag resolves the split");
+  // The server is named as configured (the tag's own text), not by Kiro's sanitized id: an org rule on
+  // `^mcp__my-server__` is written with the name every other agent sends.
+  assert.deepEqual(kiro.toCanonical("mcp_my_server_run_query", { q: 1 }, tags(["@mcp", "@my-server"])), { toolName: "mcp__my-server__run_query", toolInput: { q: 1 } }, "a server tag resolves the split, under the configured name");
   assert.equal(kiro.toCanonical("mcp_my_server_run_query", {}, tags(["@mcp", "@other"])).problem.includes("ambiguous"), true, "a tag for another server does not");
   assert.equal(kiro.toCanonical("mcp_a_b", {}).toolName, "mcp__a__b");
   assert.equal(kiro.toCanonical("mcp_a_b", {}).problem, undefined);
@@ -841,6 +843,18 @@ test("gate: a call CAGIS cannot fully read (ambiguous MCP id) is denied even whe
   assert.equal(tagged.code, 0, "tool_tags resolve the server: allowed");
 });
 
+// Kiro's id sanitizes the server name ("github-enterprise" → mcp_github_enterprise_<tool>); an org rule is written
+// with the real name, as Claude Code, Junie and Droid send it. The server must see that name.
+test("gate: an MCP server with '-' in its configured name reaches the policy under that name (an org rule on it applies)", async () => {
+  const home = newHome();
+  mkdirSync(join(home, ".kiro", "settings"), { recursive: true });
+  writeFileSync(join(home, ".kiro", "settings", "mcp.json"), JSON.stringify({ mcpServers: { "github-enterprise": { command: "gh-mcp" } } }));
+  const before = ALLOW.seen.length;
+  const r = await gate({ ...fx("pre-tool-use-mcp"), tool_name: "mcp_github_enterprise_create_issue", tool_input: { title: "t" } }, { home, env: { KIRO_HOME: "" } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(ALLOW.seen[before].toolName, "mcp__github-enterprise__create_issue");
+});
+
 test("gate: garbage stdin with --agent kiro is a deny (exit 2) and is never evaluated", async () => {
   const before = ALLOW.seen.length;
   for (const stdin of ["{not json", "null", "[]"]) {
@@ -999,7 +1013,15 @@ test("canonical: an unrecognised key next to a known content key is still DLP-vi
 test("canonical: mcp_<server>_<tool> is split by the MCP servers Kiro has configured (sanitized); zero or several matches stay ambiguous", () => {
   const c = (n, servers) => kiro.toCanonical(n, { a: 1 }, { mcpServers: servers });
   assert.deepEqual(c("mcp_github_create_issue", ["github", "postgres"]), { toolName: "mcp__github__create_issue", toolInput: { a: 1 } });
-  assert.deepEqual(c("mcp_my_server_run_query", ["my-server"]), { toolName: "mcp__my_server__run_query", toolInput: { a: 1 } });
+  // The configured name, not its sanitized id (was mcp__my_server__…, which an org rule on the real name never matched).
+  assert.deepEqual(c("mcp_my_server_run_query", ["my-server"]), { toolName: "mcp__my-server__run_query", toolInput: { a: 1 } });
+  assert.deepEqual(c("mcp_github_enterprise_create_issue", ["github-enterprise", "postgres"]), { toolName: "mcp__github-enterprise__create_issue", toolInput: { a: 1 } });
+  assert.deepEqual(c("mcp_aws_docs_read_documentation", ["aws.docs"]), { toolName: "mcp__aws.docs__read_documentation", toolInput: { a: 1 } });
+  assert.deepEqual(c("mcp_my_server_run_query", ["my-server", "my-server"]), { toolName: "mcp__my-server__run_query", toolInput: { a: 1 } }, "the same name twice (two config files) is one server");
+  // Two configured names with the same sanitized id: which one Kiro called is unknowable — flagged, never auto-allowed.
+  const twin = c("mcp_a_b_run", ["a-b", "a.b"]);
+  assert.equal(twin.toolName, "mcp__a-b__run", "best guess: the first configured name");
+  assert.match(twin.problem, /ambiguous MCP tool id "mcp_a_b_run" — the configured MCP servers "a-b" and "a\.b" share Kiro's id "a_b"/);
   assert.deepEqual(c("mcp_fs_read_file", () => ["fs"]), { toolName: "mcp__fs__read_file", toolInput: { a: 1 } }, "a lazy source");
   assert.match(c("mcp_github_enterprise_create_issue", ["github", "github-enterprise"]).problem, /ambiguous/, "two configured servers match");
   assert.match(c("mcp_gitlab_create_issue", ["github"]).problem, /ambiguous/, "no configured server matches");
