@@ -17,7 +17,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, chmod
 import { homedir } from "node:os";
 import { join, dirname, posix, win32 } from "node:path";
 import { claudeShapedEvent, claudeStyleApproval, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand } from "./adapter-kit.mjs";
-import { hookCommandPaths } from "./hook-io.mjs";
+import { hookCommandPaths, shellQuote } from "./hook-io.mjs";
 
 const ID = "claude-code";
 // The gate's hook timeout (seconds) — wired into settings.json and the watchdog's budget (caps.approval.timeoutMs).
@@ -37,9 +37,14 @@ export const CLAUDE_HOOK_PLAN = Object.freeze([
 
 // The command Claude Code runs for a hook: `node "<cli>/cagis-bin.mjs" hook <name>` (node mode) or
 // `"<binary>" hook <name>` (zero-dependency binary). Unchanged from the pre-adapter installer, so an
-// existing install re-wires byte-identically.
+// existing install re-wires byte-identically. Claude Code runs it through a shell (Git Bash on Windows), which
+// still expands $ and `…` inside double quotes, and reads a JSON escape (\t) literally: a path with any of those
+// is single-quoted instead (shellQuote, POSIX), so the shell runs the real file — else the gate would not start
+// and every tool would run unchecked. A NUL / CR / LF in the path is refused (shellQuote throws).
+const DQ_UNSAFE = /[$`\u0000-\u001f\u007f]/;
+const quotePath = (p) => (DQ_UNSAFE.test(p) ? shellQuote(p, "linux") : JSON.stringify(p));
 export function claudeHookCommand(hook, { cliDir, binaryPath = null } = {}) {
-  return binaryPath ? `${JSON.stringify(binaryPath)} hook ${hook}` : `node ${JSON.stringify(join(cliDir, "cagis-bin.mjs"))} hook ${hook}`;
+  return binaryPath ? `${quotePath(binaryPath)} hook ${hook}` : `node ${quotePath(join(cliDir, "cagis-bin.mjs"))} hook ${hook}`;
 }
 
 function toCanonical(rawName, rawInput) {

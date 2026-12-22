@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
 import claude, { CLAUDE_HOOK_PLAN, claudeHookCommand, classifyClaude, isCagisClaudeHandler, mergeClaudeHooks, stripClaudeHooks, claudeMatcherCovers } from "./agent-claude.mjs";
 import { buildHooksConfig } from "./cagis.mjs";
+import { hookCommandPaths, shellQuote } from "./hook-io.mjs";
+import { spawnSync } from "node:child_process";
 
 test("claude-code: stable, supports ask + updatedInput (Claude Code's native permission prompt + input rewrite)", () => {
   assert.equal(claude.id, "claude-code");
@@ -81,6 +83,31 @@ test("claudeHookCommand: exactly the command buildHooksConfig writes (node + sta
   assert.equal(claudeHookCommand("inventory", { cliDir: CLI, binaryPath: "/usr/local/bin/cagis" }), '"/usr/local/bin/cagis" hook inventory');
   assert.deepEqual(buildHooksConfig({ cliDir: CLI, binaryPath: "/b/cagis" }).hooks.Stop[0].hooks[0].command, '"/b/cagis" hook forensic');
 });
+
+// Claude Code runs a hook command through a shell (Git Bash on Windows). Inside the JSON double quotes the shell
+// still expands $ and `…`: from a HOME such as /Users/a$b the gate's path breaks, node exits 1 (a NON-blocking
+// error) and every tool runs unchecked. A path the double quotes do not protect is single-quoted instead; any
+// other path keeps the exact bytes every existing install has (no churn in settings.json).
+test("claudeHookCommand: a path with $, ` or a control character is single-quoted, so the shell runs the real file", () => withHome((home) => {
+  for (const weird of ["a$HOME", "a$(echo x)b", "a`echo x`b", "it's $x"]) {
+    const cli = join(home, weird, ".cagis", "cli");
+    mkdirSync(cli, { recursive: true });
+    writeFileSync(join(cli, "cagis-bin.mjs"), "process.stdout.write(process.argv.slice(2).join(' '));\n");
+    const cmd = claudeHookCommand("approval", { cliDir: cli });
+    const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home } });
+    assert.deepEqual([r.status, r.stdout], [0, "hook approval"], `${cmd}\n${r.stderr}`);
+    assert.ok(isCagisClaudeHandler({ type: "command", command: cmd }), cmd);
+    assert.deepEqual(hookCommandPaths(cmd, "linux"), { runtime: "node", entry: join(cli, "cagis-bin.mjs") });
+    const bin = join(home, weird, "cagis");
+    assert.equal(claudeHookCommand("output", { binaryPath: bin }), `${shellQuote(bin, "linux")} hook output`);
+  }
+  assert.equal(claudeHookCommand("approval", { cliDir: "/a\tb" }), `node '/a\tb/cagis-bin.mjs' hook approval`);
+  assert.throws(() => claudeHookCommand("approval", { cliDir: "/a\nb" }), /control character/);
+  // Every other path — spaces, quotes, Windows backslashes, non-ASCII — keeps the double-quoted form, byte for byte.
+  for (const cli of [CLI, "/Users/Jane Doe/.cagis/cli", '/x/"q"/.cagis/cli', "C:\\Users\\u\\.cagis\\cli", "/home/zoë/.cagis/cli"]) {
+    assert.equal(claudeHookCommand("approval", { cliDir: cli }), `node ${JSON.stringify(join(cli, "cagis-bin.mjs"))} hook approval`, cli);
+  }
+}));
 
 test("isCagisClaudeHandler: every command form CAGIS has written to settings.json, and nothing else", () => {
   for (const command of [
