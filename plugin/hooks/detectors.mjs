@@ -2,6 +2,8 @@
 // Used by the PreToolUse hook to scan tool inputs LOCALLY. Only {detector, category, count}
 // metadata is ever sent to the server — the matched value never leaves the machine.
 import { createHash } from "node:crypto";
+import { createContext, Script } from "node:vm";
+import { log as hookLog } from "./log.mjs";
 
 export const DETECTORS = [
   // URL-embedded credentials + Authorization tokens — MUST precede `email` (a dotted-domain host would
@@ -72,91 +74,135 @@ const passes = (id, m) => {
   return true;
 };
 // ---- linear-time matching -------------------------------------------------------------------------------
-// A regex runs synchronously, so the gate's watchdog (a timer) cannot interrupt it. email, url_credentials and
-// jwt backtrack quadratically on a long run of their leading character class: the engine retries every start
-// inside the run, and each retry re-reads the rest of the run (email: ≈ 0.5 s per 32 KB of ANY long token —
-// a hex blob, a minified line; ≈ 36 s for one 260 KB token, past Claude Code's 30 s hook timeout, where Claude
-// Code runs the tool). They are matched with the SAME regex (sticky), driven so each run is tried once: for
-// these three, a failed attempt at a valid start in a run means every later start in that run fails too —
-// the leading greedy run must reach the run's end (the next pattern char — "@", ":" or "." — is outside the
-// class), so the rest of the match does not depend on where in the run it started (jwt's {8,} length can only
-// get shorter). detectors.test.mjs checks the result is identical to the plain regex's. The regexes are
-// untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors keep their own regex.
-const RUN_SKIP = new Map();
+// A regex runs synchronously, so the gate's watchdog (a timer) cannot interrupt it. Four built-ins backtrack
+// quadratically on one long run, because the engine retries every start inside the run and each retry re-reads the
+// rest of it: email, url_credentials and jwt on a run of their leading character class (email: ≈ 0.5 s per 32 KB of
+// ANY long token — a hex blob, a minified line; ≈ 36 s for one 260 KB token, past Claude Code's 30 s hook timeout,
+// where Claude Code runs the tool), and secret_assignment, whose lookbehind is tried at every position and scans back
+// over a whitespace run (≈ 3 s per 64 KB of spaces or newlines; ≈ 41 s of CPU for 260 KB).
+//
+// They are matched with the SAME regex (sticky), driven exactly as platform/apps/api/src/dlp/detectors.ts drives
+// them, so that no start is retried when it provably fails:
+//   • `start` finds the next position the regex could start at (a necessary condition, checked in O(1) per position
+//     by the engine's own scan). Every position it skips fails the full regex.
+//   • `run` (email, url_credentials, jwt): after a failed attempt, skip the rest of the run. For these three a failed
+//     attempt at a valid start means every later start in the same run fails too: the leading greedy class must
+//     reach the end of the run (the next pattern char — "@", ":" or "." — is outside the class), so the rest of the
+//     match does not depend on where in the run it started; jwt's {8,} can only get shorter.
+//   • secret_assignment has no run to skip: its `start` alone keeps it linear. A match needs a value char at the
+//     position and, just before it, the lookbehind's last char (a quote, whitespace, ":" or "="), so whitespace runs
+//     are never tried. The lookbehind scans back over a whitespace run only from the next value char (after an
+//     optional quote), or from the char after the ":"/"=" that follows the run: at most twice.
+// The result is identical to the plain regex: detectors.test.mjs checks it against matchAll on a seeded corpus. The
+// regexes are untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors run inside a time
+// limit instead (below).
+const DRIVERS = new Map();
 for (const [id, start, run] of [
-  ["email", /[a-zA-Z0-9._%+-]/y, /[a-zA-Z0-9._%+-]+/y],
-  ["url_credentials", /\b[a-z]/iy, /[a-z0-9+.-]+/iy],
-  ["jwt", /\beyJ/y, /[A-Za-z0-9_-]+/y],
+  ["email", /[a-zA-Z0-9._%+-]/g, /[a-zA-Z0-9._%+-]+/y],
+  ["url_credentials", /\b[a-z]/gi, /[a-z0-9+.-]+/iy],
+  ["jwt", /\beyJ/g, /[A-Za-z0-9_-]+/y],
+  ["secret_assignment", /(?<=[\s"':=])[^\s"']/gi, undefined],
 ]) {
-  const d = DETECTORS.find((x) => x.id === id);
-  RUN_SKIP.set(d, { sticky: new RegExp(d.rx.source, d.rx.flags.replace("g", "") + "y"), start, run });
+  const rx = DETECTORS.find((d) => d.id === id).rx;
+  DRIVERS.set(rx, { sticky: new RegExp(rx.source, rx.flags.replace("g", "") + "y"), start, run });
 }
-// secret_assignment is `(?<=KEYWORD["']?\s*[:=]\s*["']?)VALUE`. V8 matches a lookbehind BACKWARDS from every
-// position, so inside a long whitespace run each position re-reads the run back to its start (quadratic: ≈ 3 s per
-// 64 KB of spaces or newlines, past Claude Code's 30 s hook timeout at 260 KB). Driven forwards instead, with the
-// lookbehind's own body as a plain regex: each keyword + separator match ends at the only position where a value can
-// start for that keyword (the separators' greedy end — a shorter \s* leaves whitespace there, a skipped quote leaves
-// the quote, and neither is a value character); a keyword cannot overlap a separator; and a value hides every later
-// candidate inside it, as the regex's own scan does. So the matches are exactly the regex's (detectors.test.mjs
-// checks them against matchAll), and each whitespace run is read once. The regex itself is unchanged (server parity).
-const LOOKBEHIND = new Map();
-{
-  const d = DETECTORS.find((x) => x.id === "secret_assignment");
-  const parts = /^\(\?<=(.+)\)(\[\^\\s"'\]\{6,\})$/.exec(d.rx.source);
-  if (parts) { // (were the regex to change shape, the detector would keep its plain regex: correct, not linear)
-    const flags = d.rx.flags.replace("g", "");
-    const key = new RegExp(parts[1], flags + "g");
-    const value = new RegExp(parts[2], flags + "y");
-    LOOKBEHIND.set(d, (s) => {
-      const out = [];
-      let last = 0;
-      for (const m of s.matchAll(key)) {
-        const at = m.index + m[0].length;
-        if (at < last) continue; // inside the previous value
-        value.lastIndex = at;
-        if (value.test(s)) { out.push([at, s.slice(at, value.lastIndex)]); last = value.lastIndex; }
-      }
-      return out;
-    });
-  }
-}
-const linear = (d) => RUN_SKIP.has(d) || LOOKBEHIND.has(d);
+
 // Every match of detector `d` in `s`, in order: [[index, text], …] — exactly what `s.matchAll(d.rx)` yields.
 export function detectorMatches(s, d) {
-  const lb = LOOKBEHIND.get(d);
-  if (lb) return lb(s);
-  const k = RUN_SKIP.get(d);
+  const k = DRIVERS.get(d.rx);
   if (!k) return [...s.matchAll(new RegExp(d.rx.source, d.rx.flags.includes("g") ? d.rx.flags : d.rx.flags + "g"))].map((m) => [m.index, m[0]]);
   const out = [];
-  for (let pos = 0; pos < s.length;) {
-    k.sticky.lastIndex = pos;
-    const m = k.sticky.exec(s);
-    if (m) { out.push([pos, m[0]]); pos += m[0].length || 1; continue; }
+  for (let pos = 0; ;) {
     k.start.lastIndex = pos;
-    if (k.start.test(s)) { k.run.lastIndex = pos; k.run.test(s); pos = Math.max(pos + 1, k.run.lastIndex); } // the run failed
-    else pos++;
+    const c = k.start.exec(s);
+    if (!c) break;
+    const at = c.index;
+    k.sticky.lastIndex = at;
+    const m = k.sticky.exec(s);
+    if (m) { out.push([at, m[0]]); pos = at + (m[0].length || 1); continue; }
+    if (k.run) { k.run.lastIndex = at; k.run.test(s); pos = Math.max(at + 1, k.run.lastIndex); } // the run failed
+    else pos = at + 1;
   }
   return out;
 }
-// `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it).
-function replaceMatches(s, d, fn) {
-  if (!linear(d)) return s.replace(d.rx, (m) => fn(m));
-  let out = "", last = 0;
-  for (const [i, m] of detectorMatches(s, d)) { out += s.slice(last, i) + fn(m); last = i + m.length; }
-  return out + s.slice(last);
-}
-const validMatches = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x));
 
-// Admin-defined custom detectors, loaded from the cache by each hook before scanning.
+// ---- custom detectors: a time limit on every pass ---------------------------------------------------------
+// Admin-defined patterns run on this same backtracking engine, over whole prompts and tool outputs, and one can be
+// catastrophic: (a+)+$ runs for hours on 40 characters. The API refuses such a pattern at save time
+// (platform/apps/api/src/dlp/pattern-guard.ts), but a pattern saved before that guard existed is never re-checked, and
+// a hook that outlives its timeout is killed by the agent, which then runs the tool ungoverned. A timer cannot
+// interrupt a running regex; a vm timeout can (V8 terminates it at the deadline). So every custom pass runs in one:
+//   • CUSTOM_PASS_MS bounds one pass of one detector over one text. A pass that runs past it (or throws) drops that
+//     detector for the rest of the run, since it would stall every later pass the same way. Logged once, at warn.
+//   • CUSTOM_TOTAL_MS bounds every custom pass of the run together (a run: one setCustomDetectors, once per hook), so
+//     many slow patterns cannot add up past the shortest scanning hook's timeout (10 s). Once it is spent, custom
+//     detectors are skipped for the rest of the run. Logged once, at warn.
+// Both are wall time on purpose: the agent's hook timeout is wall time. A dropped or skipped pass counts as no match —
+// DLP here is best-effort and never blocks a session — and the built-in detectors always run. A pass collects its
+// matches before anything is rewritten, so a pass that is cut off leaves no partial rewrite, count or vault entry.
+// The vm is only a clock here, not a sandbox: its script is a constant, and the pattern is compiled as data, as before.
+export const CUSTOM_PASS_MS = 250;
+export const CUSTOM_TOTAL_MS = 2000;
+const newBudget = ({ passMs = CUSTOM_PASS_MS, totalMs = CUSTOM_TOTAL_MS, now = () => performance.now(), log = hookLog } = {}) =>
+  ({ passMs, totalMs, now, log, spent: 0, spentLogged: false });
 let CUSTOM = [];
-export function setCustomDetectors(list) {
+let BUDGET = newBudget();
+
+// Loads the admin-defined custom detectors for this run (each hook, from the cache, before scanning) and starts their
+// time budget. The second parameter is a test seam only (limits, clock, logger); the hooks never pass it.
+export function setCustomDetectors(list, opts) {
   CUSTOM = [];
+  BUDGET = newBudget(opts);
   for (const c of list || []) {
     let flags = String(c.flags || "g");
     if (!flags.includes("g")) flags += "g";
-    try { CUSTOM.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", rx: new RegExp(c.pattern, flags) }); } catch { /* skip bad regex */ }
+    try { CUSTOM.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", rx: new RegExp(c.pattern, flags), custom: true }); } catch { /* skip bad regex */ }
   }
 }
+
+// The vm context a custom pass runs in: made on the first pass (≈ 2 ms), so never without custom detectors.
+let CLOCK = null;
+function withinMs(job, ms) {
+  if (!CLOCK) CLOCK = { ctx: createContext({ job: null }), script: new Script("job()") };
+  CLOCK.ctx.job = job;
+  try { return CLOCK.script.runInContext(CLOCK.ctx, { timeout: ms }); } finally { CLOCK.ctx.job = null; }
+}
+
+// Every match of custom detector `d` in `s` as [index, text] — what `s.matchAll(d.rx)` yields — found within the
+// budget; [] when the detector was dropped, the budget is spent, or this pass runs out of time.
+function customMatches(s, d) {
+  if (d.dropped) return [];
+  const b = BUDGET;
+  const left = b.totalMs - b.spent;
+  if (left < 1) {
+    if (!b.spentLogged) { b.spentLogged = true; b.log("warn", "dlp.custom_detectors_skipped", { reason: "the run's custom-detector budget is spent", totalMs: b.totalMs }); }
+    return [];
+  }
+  const limitMs = Math.max(1, Math.floor(Math.min(b.passMs, left)));
+  const t0 = b.now();
+  try {
+    return withinMs(() => { const out = []; for (const m of s.matchAll(d.rx)) out.push([m.index, m[0]]); return out; }, limitMs);
+  } catch (e) {
+    d.dropped = true;
+    b.log("warn", "dlp.custom_detector_dropped", { detector: d.id, reason: e?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT" ? "timeout" : String(e?.name || "Error"), limitMs });
+    return [];
+  } finally {
+    b.spent += b.now() - t0;
+  }
+}
+
+// A driven built-in or a custom detector is matched through its [index, text] pairs; any other built-in is its regex.
+const pairsOf = (s, d) => (d.custom === true ? customMatches(s, d) : DRIVERS.has(d.rx) ? detectorMatches(s, d) : null);
+// `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it).
+function replaceMatches(s, d, fn) {
+  const pairs = pairsOf(s, d);
+  if (!pairs) return s.replace(d.rx, (m) => fn(m));
+  let out = "", last = 0;
+  for (const [i, m] of pairs) { out += s.slice(last, i) + fn(m); last = i + m.length; }
+  return out + s.slice(last);
+}
+const validMatches = (s, d) => (pairsOf(s, d)?.map(([, m]) => m) ?? s.match(d.rx) ?? []).filter((x) => passes(d.id, x));
+
 const allDetectors = () => [...DETECTORS, ...CUSTOM];
 
 export function scanText(text) {

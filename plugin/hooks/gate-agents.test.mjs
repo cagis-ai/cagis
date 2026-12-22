@@ -48,10 +48,12 @@ after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 // Each throwaway HOME is removed when this test process exits (fixtures/temp-homes.mjs).
 const newHome = tempHomes("cagis-gate-agents-");
 
-function runGate({ args = [], env = {}, stdin, home = newHome(), policyUrl = ALLOW.url } = {}) {
+// killMs: SIGTERM the gate after that long (a test whose failure mode is a gate that never answers).
+function runGate({ args = [], env = {}, stdin, home = newHome(), policyUrl = ALLOW.url, killMs } = {}) {
   return new Promise((resolve) => {
     const ch = spawn(process.execPath, [BIN, "hook", "approval", ...args], {
       env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, ...env },
+      ...(killMs ? { timeout: killMs } : {}),
     });
     let stdout = "", stderr = "";
     ch.stdout.on("data", (d) => (stdout += d));
@@ -664,6 +666,24 @@ test("a 260 KB run of spaces (Write) or newlines (Bash) is scanned and answered 
     assert.equal(ALLOW.seen.length, before + 1, "evaluated by the policy, not answered by the watchdog");
     assert.ok(ms < 8000, `${payload.tool_name} answered after ${ms} ms`);
   }
+});
+
+// A custom detector saved before the API's save-time pattern guard can be catastrophic: (a+)+$ runs for hours on 40
+// characters, synchronously, so the watchdog never fires and the agent kills the hook and runs the tool. The gate
+// runs each custom pass inside a vm time limit: the pattern is dropped, logged, and the policy still answers.
+test("a catastrophic custom detector in the cache cannot stall the gate: the policy answers well before the deadline", async () => {
+  const home = newHome();
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify([{ id: "cd_legacy", name: "legacy", category: "secret", pattern: "(a+)+$" }]));
+  const before = ALLOW.seen.length;
+  const t0 = Date.now();
+  const r = await runGate({ home, env: { CAGIS_GATE_DEADLINE_MS: "8000" }, stdin: JSON.stringify(bash(`echo ${"a".repeat(40)}!`)), killMs: 20000 });
+  const ms = Date.now() - t0;
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: json("allow", "server: allow") }, `after ${ms} ms: ${r.stdout.slice(0, 300)}`);
+  assert.equal(ALLOW.seen.length, before + 1, "evaluated by the policy, not answered by the watchdog");
+  assert.ok(ms < 8000, `answered after ${ms} ms`);
+  const dropped = logLines(home).filter((l) => l.event === "dlp.custom_detector_dropped");
+  assert.deepEqual(dropped.map(({ level, detector, reason }) => ({ level, detector, reason })), [{ level: "warn", detector: "cd_legacy", reason: "timeout" }]);
 });
 
 // ---- cagis-bin passes args through -----------------------------------------------------------------
