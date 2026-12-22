@@ -380,7 +380,7 @@ const IN_PROCESS_HOME = mkdtempSync(join(tmpdir(), "cagis-install-planned-"));
 process.env.HOME = IN_PROCESS_HOME;
 process.env.USERPROFILE = IN_PROCESS_HOME;
 after(() => rmSync(IN_PROCESS_HOME, { recursive: true, force: true }));
-const { wireAgents, agentsWiredOnMachine } = await import("./cagis.mjs");
+const { wireAgents, agentsWiredOnMachine, governanceGaps } = await import("./cagis.mjs");
 const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent", paths: [".zz-planned"] });
 mkdirSync(join(IN_PROCESS_HOME, ".zz-planned")); // the planned agent IS installed: it must still never be wired
 
@@ -506,4 +506,28 @@ test("wireAgents: a wire result without a file list or warnings prints the wirin
   assert.deepEqual(r.result, ["zz-bare"]);
   assert.equal(r.exitCode, undefined);
   assert.match(r.out, /Wired Bare governance → {2}\(already up to date\)/);
+});
+
+// The install banner's qualifier: what keeps an agent CAGIS wired from being fully governed, named per agent.
+test("governanceGaps: Claude Code + remembered agents that are installed but ungoverned, or governed with a problem", () => {
+  const agent = (id, label, d) => ({ id, label, status: "beta", detect: typeof d === "function" ? d : () => d });
+  const adapters = {
+    "claude-code": agent("claude-code", "Claude Code", { installed: true, governed: true, problems: [] }),
+    "zz-trust": agent("zz-trust", "Trusty", { installed: true, governed: false, problems: ["wired — needs trust (/hooks)"] }),
+    "zz-open": agent("zz-open", "Opener", { installed: true, governed: true, problems: [null, " ", "the gate has no fail_closed:true"] }),
+    "zz-bare": agent("zz-bare", "Bare", { installed: true, governed: false }),
+    "zz-absent": agent("zz-absent", "Absent", { installed: false, governed: false, problems: ["not here"] }),
+    "zz-throws": agent("zz-throws", "Thrower", () => { throw new Error("boom"); }),
+    "zz-planned": PLANNED,
+  };
+  const cfg = { agents: ["zz-trust", "zz-open", "zz-bare", "zz-absent", "zz-throws", "zz-planned", "zz-unknown", "claude-code"] };
+  assert.deepEqual(governanceGaps({ adapters, home: IN_PROCESS_HOME, cfg }), [
+    "Trusty: wired — needs trust (/hooks)",
+    "Opener: the gate has no fail_closed:true",
+    "Bare: not governed — run `cagis agents` for details",
+  ]);
+  // Nothing remembered and Claude Code governed: no gap. Claude Code itself is always looked at.
+  assert.deepEqual(governanceGaps({ adapters, home: IN_PROCESS_HOME, cfg: {} }), []);
+  const claudeGone = { ...adapters, "claude-code": agent("claude-code", "Claude Code", { installed: true, governed: false, problems: ["the CAGIS approval gate cannot run"] }) };
+  assert.deepEqual(governanceGaps({ adapters: claudeGone, home: IN_PROCESS_HOME, cfg: null }), ["Claude Code: the CAGIS approval gate cannot run"]);
 });

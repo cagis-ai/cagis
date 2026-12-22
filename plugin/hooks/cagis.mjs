@@ -321,6 +321,24 @@ export function wireAgents({ requested = [], all = false, persisted = [], discov
   return attempted;
 }
 
+// What keeps the agents CAGIS wires on this machine (Claude Code + config.json `agents`) from being fully governed:
+// "<label>: <first problem>" for each one that is installed but not governed, or governed with a problem detect
+// reports (e.g. a Devin gate without fail_closed). Best-effort: a detect that throws is skipped (detect never throws).
+export function governanceGaps({ adapters = ADAPTERS, home = HOME, cfg = loadJson(join(CAGIS, "config.json"), {}) } = {}) {
+  const gaps = [];
+  for (const id of new Set(["claude-code", ...persistedAgents(cfg)])) {
+    const a = adapterIn(adapters, id);
+    if (!a || a.status === "planned") continue;
+    let d;
+    try { d = a.detect({ home }); } catch { continue; }
+    if (d?.installed !== true) continue;
+    const problems = Array.isArray(d.problems) ? d.problems.filter((p) => typeof p === "string" && p.trim()) : [];
+    if (d.governed === true && !problems.length) continue;
+    gaps.push(`${a.label}: ${problems[0] ?? "not governed — run `cagis agents` for details"}`);
+  }
+  return gaps;
+}
+
 // Remember wired agents in ~/.cagis/config.json `agents` (registry order; unknown junk dropped) so that
 // `install --no-config` — what self-update runs — re-wires them. Writes only when the list changes, 0600.
 function rememberAgents(wired, forget = []) {
@@ -545,7 +563,11 @@ async function configCmd(args) {
     await registerEndpoint(url, token); // show up in the console right away (best-effort)
     // `cagis install --token` reaches here after wiring: a failed wiring (exitCode already 1) means some agent
     // is NOT governed, so the success banner would be a false claim — say what is true instead.
+    // A wiring that succeeded can still leave an agent ungoverned (Codex runs new hooks only once trusted in /hooks;
+    // an older Devin is wired without fail_closed): then say so and name it — a next step, not a failure (exit 0).
+    const gaps = process.exitCode ? [] : governanceGaps();
     if (process.exitCode) console.error("\n✖ CAGIS is NOT governing everything on this machine — fix the wiring error(s) above, then re-run `cagis install`.");
+    else if (gaps.length) console.log(`\n⚠ CAGIS is set up, but not every agent is governed yet:\n${gaps.map((g) => `  • ${g}`).join("\n")}\n  Do the step(s) above, then check with \`cagis agents\`.`);
     else console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
     // #B — enable raw-body OTLP telemetry by DEFAULT so LLM request/response bodies reach CAGIS (for
     // Forensic Review + Capture=Flagged/All) WITHOUT the LLM Gateway. Skippable with --no-otel /
