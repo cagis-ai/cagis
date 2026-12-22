@@ -10,6 +10,8 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 
 const HOME = mkdtempSync(join(tmpdir(), "cagis-prompt-agents-"));
 process.env.HOME = HOME;
@@ -241,6 +243,38 @@ test("a fetch that throws synchronously is a missed beacon too; a marker removed
   const v = await run([], prompt("p-vanish"), { now: at(0), fetch: vanish });
   assert.deepEqual([beacons(v), v.stdout], [1, ""]);
   assert.equal(beacons(await run([], prompt("p-vanish"), { now: at(1_000) })), 1);
+});
+
+// The marker is written before the request leaves the process, and the request only leaves once the event loop runs —
+// after the synchronous DLP and injection scans. A hook killed in between (the agent's hook timeout during a long scan,
+// the user cancelling during the grace) never reaches the rewind: a marker dated "sent" would then silence the session
+// for the whole 5-minute interval with no beacon sent. So the marker is written provisional (due again 30 s on) and
+// only advanced to "sent" once the server has answered 2xx.
+test("a prompt hook killed before its beacon is answered leaves the session due again 30 s on, not 5 minutes", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  let onBeacon;
+  const arrived = new Promise((r) => { onBeacon = r; });
+  const server = createServer((req) => { if (req.url === "/v1/session/beacon") onBeacon(); }); // never answers
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "cagis-bin.mjs"), "hook", "prompt"], {
+    env: { PATH: process.env.PATH, HOME, USERPROFILE: HOME, TMPDIR: tmpdir(), CAGIS_TOKEN: "t-prompt-agents", CAGIS_API_BASE: base },
+  });
+  const exited = new Promise((r) => child.on("close", (code, signal) => r(signal)));
+  child.stdin.on("error", () => {});
+  child.stdin.end(JSON.stringify({ session_id: "p-killed", cwd: "/w", prompt: "hello" }));
+  const T = Date.now();
+  try {
+    await arrived; // the beacon is in flight, unanswered: kill the hook inside its grace, before any rewind
+    child.kill("SIGKILL");
+    assert.equal(await exited, "SIGKILL");
+  } finally { server.closeAllConnections?.(); server.close(); }
+  const prompt = { session_id: "p-killed", cwd: "/w", prompt: "hello" };
+  assert.equal(beacons(await run([], prompt, { now: () => T + 1_000 })), 0, "a concurrent prompt still does not send it twice");
+  assert.equal(beacons(await run([], prompt, { now: () => T + 31_000 })), 1, "31 s on: the beacon that never landed is sent");
+  assert.equal(beacons(await run([], prompt, { now: () => T + 32_000 })), 0, "it landed: throttled for the interval");
+  assert.equal(beacons(await run([], prompt, { now: () => T + 31_000 + 299_000 })), 0);
+  assert.equal(beacons(await run([], prompt, { now: () => T + 31_000 + 300_000 })), 1, "5 minutes after it landed");
 });
 
 test("a beacon marker that cannot be written never stops the beacon (attestation fails toward sending)", async () => {

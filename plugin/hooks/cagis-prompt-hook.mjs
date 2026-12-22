@@ -50,10 +50,13 @@ const MARKER = /^[0-9a-f]{32}$/;
 
 // Is this session's beacon due? One marker file per (agent, session) under ~/.cagis/beacons, its mtime the last
 // send. Due when there is no marker, or it is BEACON_INTERVAL_MS old (or from the future: a clock that went back
-// never silences a session). Marks the send BEFORE it happens (so two concurrent prompts do not both send) and
-// returns { file } — file null when it could not be marked — or null when not due. Best-effort, failing toward
-// SENDING: a marker it cannot read or write means the beacon goes out (attestation over latency). A new session
-// also prunes day-old markers.
+// never silences a session). Marks the send BEFORE it happens (so two concurrent prompts do not both send) — but
+// PROVISIONALLY, due again BEACON_RETRY_MS on: the request only leaves once the event loop runs, after the
+// synchronous scans, and a hook killed before the answer (the agent's timeout, the user cancelling) never gets to
+// correct the marker. beaconLanded advances it to a full interval once the server has answered 2xx. Returns
+// { file } — file null when it could not be marked — or null when not due. Best-effort, failing toward SENDING: a
+// marker it cannot read or write means the beacon goes out (attestation over latency). A new session also prunes
+// day-old markers.
 function beaconDue(agent, sessionId, now) {
   const dir = join(homedir(), ".cagis", "beacons");
   const file = join(dir, createHash("sha256").update(`${agent}\0${sessionId}`).digest("hex").slice(0, 32));
@@ -64,15 +67,23 @@ function beaconDue(agent, sessionId, now) {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(file, "", { mode: 0o600 });
-    utimesSync(file, new Date(now), new Date(now));
+    const provisional = new Date(now - BEACON_INTERVAL_MS + BEACON_RETRY_MS);
+    utimesSync(file, provisional, provisional);
     if (last === null) pruneMarkers(dir, now);
   } catch { return { file: null }; } // cannot mark: send every time rather than never
   return { file };
 }
+// The server answered 2xx: the beacon counts as sent, so the session is not due again for BEACON_INTERVAL_MS.
+// Best-effort: a marker that cannot be touched only means the beacon is sent again sooner.
+function beaconLanded(due, now) {
+  if (!due.file) return;
+  try { utimesSync(due.file, new Date(now), new Date(now)); } catch { /* the marker is gone: the next prompt sends anyway */ }
+}
 // A beacon that did not land must not count as sent: rewind its marker so a later prompt sends it again — the next
 // prompt after a refused / reset connection or a non-2xx answer (retryAfterMs 0), BEACON_RETRY_MS later when there
 // was no answer within the grace (the server may have it, or may be hanging: retrying on every prompt would cost each
-// one the grace again). Best-effort.
+// one the grace again; a hook killed before this point leaves beaconDue's provisional marker, which says the same).
+// Best-effort.
 function beaconMissed(due, now, retryAfterMs) {
   if (!due.file) return;
   const t = new Date(now - BEACON_INTERVAL_MS + retryAfterMs);
@@ -169,7 +180,8 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   // drops it — attestation is best-effort.
   if (beacon) {
     const landed = await Promise.race([beacon, new Promise((r) => { const t = setTimeout(() => r(null), BEACON_GRACE_MS); t?.unref?.(); })]);
-    if (landed !== true) beaconMissed(due, now(), landed === false ? 0 : BEACON_RETRY_MS); // null: no answer in time
+    if (landed === true) beaconLanded(due, now());
+    else beaconMissed(due, now(), landed === false ? 0 : BEACON_RETRY_MS); // null: no answer in time
   }
   // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
   // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt (the
