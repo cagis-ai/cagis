@@ -18,6 +18,7 @@ import gemini, { geminiMatcherCovers, GEMINI_MATCHERS } from "./agent-gemini-cli
 import { ADAPTERS, resolveAgent } from "./agent-registry.mjs";
 import { degradeApproval, dualFormDeny, isCagisCommand, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "cagis-bin.mjs");
@@ -29,11 +30,11 @@ const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at r
 
 const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_") && !k.startsWith("GEMINI_")));
 
-const homes = [];
-after(() => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const freshHome = tempHomes("cagis-gemini-");
 function newHome() {
-  const h = mkdtempSync(join(tmpdir(), "cagis-gemini-"));
-  homes.push(h);
+  const h = freshHome();
   return h;
 }
 // An env that can only see what the test put under `home`: no PATH (so no real `gemini`), system settings

@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import junie, { junieHookPlan, juniePaths, junieMcpServers } from "./agent-junie.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX, isCagisCommand } from "./adapter-kit.mjs";
 import { hookCommandLine } from "./hook-io.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = join(HERE, "fixtures", "agents", "junie");
@@ -36,9 +37,10 @@ const CLI = HERE; // a real cagis-bin.mjs: detect() checks that the wired entry 
 const cmd = (hook, opts = {}) => hookCommandLine({ hook, agentId: "junie", cliDir: CLI, nodePath: NODE, platform: "linux", ...opts });
 const PLAN = () => junieHookPlan(cmd);
 
-const temps = [];
-const newDir = (tag = "cagis-agent-junie-") => { const d = mkdtempSync(join(tmpdir(), tag)); temps.push(d); return d; };
-after(() => { for (const d of temps) rmSync(d, { recursive: true, force: true }); });
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const track = tempHomes("cagis-agent-junie-").track;
+const newDir = (tag = "cagis-agent-junie-") => track(mkdtempSync(join(tmpdir(), tag)));
 
 function withHome(fn) {
   const home = newDir();

@@ -23,6 +23,7 @@ const readDevinVersion = (ctx) => DEVIN_MODULE.readDevinVersion(ctx);
 import { degradeApproval } from "./adapter-kit.mjs";
 import { ADAPTERS, resolveAgent } from "./agent-registry.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "cagis-bin.mjs");
@@ -33,9 +34,10 @@ const NO_ENV = Object.freeze({});
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime (not a credential)
 const SUFFIX = " (blocked — this agent cannot prompt for approval)";
 
-const TMP = [];
-const tmp = (tag = "cagis-devin-") => { const d = mkdtempSync(join(tmpdir(), tag)); TMP.push(d); return d; };
-after(() => { for (const d of TMP) rmSync(d, { recursive: true, force: true }); });
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const track = tempHomes("cagis-devin-").track;
+const tmp = (tag = "cagis-devin-") => track(mkdtempSync(join(tmpdir(), tag)));
 
 // ---- interface -------------------------------------------------------------------------------------
 

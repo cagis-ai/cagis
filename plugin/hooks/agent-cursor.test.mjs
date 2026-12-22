@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import cursor, { CURSOR_EVENTS, CURSOR_MATCHERS, cursorCommand, cursorHookPlan, cursorPaths, cursorInstalled } from "./agent-cursor.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX, isCagisCommand } from "./adapter-kit.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 import { describe as gateDescribe, scannableText, matchesAny } from "./claude-approval-hook-v2.mjs";
 import { CASES as CLAUDE_CASES, KEY } from "./fixtures/claude-hooks/cases.mjs";
 
@@ -44,14 +45,14 @@ const DEFAULT_DENY = "CAGIS: blocked by policy.";
 // The child must not inherit this machine's live CAGIS_* settings (token, policy URL, source, fail mode…).
 const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
 
-const homes = [];
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const freshHome = tempHomes("cagis-agent-cursor-");
 const newHome = (installed = true) => {
-  const h = mkdtempSync(join(tmpdir(), "cagis-agent-cursor-"));
-  homes.push(h);
+  const h = freshHome();
   if (installed) mkdirSync(join(h, ".cursor"), { recursive: true });
   return h;
 };
-after(() => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 const hooksFile = (home) => join(home, ".cursor", "hooks.json");
 const readHooks = (home) => JSON.parse(readFileSync(hooksFile(home), "utf8"));
 const wireIn = (home, extra = {}) => cursor.wire({ home, cliDir: CLI, nodePath: process.execPath, platform: "linux", env: NO_PATH, ...extra });

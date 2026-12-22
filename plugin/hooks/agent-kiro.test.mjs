@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import kiro, { kiroPaths, kiroRoot, kiroHookPlan, KIRO_HOOK_FILE } from "./agent-kiro.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "cagis-bin.mjs");
@@ -374,13 +375,14 @@ test("wirePlan: one file, ~/.kiro/hooks/cagis.json — the gate on EVERY tool, p
 
 // ---- wire / unwire / detect (real files under a fresh tmp HOME) -------------------------------------------
 
-const roots = [];
-after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const track = tempHomes("cagis-kiro-").track;
 
 // A throwaway machine: HOME, a PATH dir with (optionally) a fake kiro-cli, and the ctx wire/detect take.
 function machine({ cli = true, kiroDir = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "cagis-kiro-"));
-  roots.push(root);
+  track(root);
   const home = join(root, "home");
   const bin = join(root, "bin");
   mkdirSync(home);
@@ -761,7 +763,7 @@ const ASK = await policyServer("ask");
 const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens on the discard port
 after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 
-const newHome = () => { const h = mkdtempSync(join(tmpdir(), "cagis-kiro-gate-")); roots.push(h); return h; };
+const newHome = () => { const h = mkdtempSync(join(tmpdir(), "cagis-kiro-gate-")); track(h); return h; };
 
 function run(argv, { stdin = "", env = {}, home = newHome(), policyUrl = ALLOW.url, shell = null } = {}) {
   return new Promise((resolve) => {
@@ -928,7 +930,7 @@ test("canonical: `code` — read-only operations and dry runs keep the raw name 
 
 test("canonical: `code` rewrite / format of ONE existing file → Edit on that file (Write/Edit path rules and DLP apply)", () => {
   const dir = mkdtempSync(join(tmpdir(), "cagis-kiro-code-"));
-  roots.push(dir);
+  track(dir);
   writeFileSync(join(dir, ".env"), "A=1\n");
   const r = kiro.toCanonical("code", { operation: "pattern_rewrite", path: ".env", pattern: "A=$X", replacement: `A=${KEY}` }, { cwd: dir });
   assert.equal(r.toolName, "Edit");
@@ -945,7 +947,7 @@ test("canonical: `code` rewrite / format of ONE existing file → Edit on that f
 
 test("canonical: a `code` call CAGIS cannot bound (rename across files, a directory / missing / glob scope, an unknown or missing operation) → Edit + problem", () => {
   const dir = mkdtempSync(join(tmpdir(), "cagis-kiro-code-"));
-  roots.push(dir);
+  track(dir);
   writeFileSync(join(dir, "a.ts"), "x");
   const cases = [
     [{ operation: "rename_symbol", path: join(dir, "a.ts"), symbol: "x", new_name: "y" }, /across files/],
