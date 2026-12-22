@@ -159,7 +159,11 @@ in a deny or in the `CAGIS_FAIL_MODE` decision (default `deny`):
   scans therefore have to finish far inside the deadline on their own. The detectors that backtrack on a
   long token (`email`, `url_credentials`, `jwt`) or on a long whitespace run (`secret_assignment`, whose
   lookbehind V8 re-reads from every position) are matched in linear time, with the same regex and the same
-  matches; an org's custom detector regex is not bounded this way.
+  matches, driven the same way the API drives them. An org's custom detector regex cannot be made linear, so
+  each custom pass runs inside a vm time limit (250 ms a pass, 2 s for all custom passes of one hook run),
+  which V8 enforces even mid-regex: a pattern that runs past it is dropped for the rest of the run and
+  logged (`dlp.custom_detector_dropped`), and the scan goes on without it. This covers patterns saved
+  before the API's save-time pattern guard, which are never re-checked.
 - **Any other error** in the gate: the `CAGIS_FAIL_MODE` decision, rendered for the agent.
 
 Native read tools listed in an adapter's `caps.approval.readOnly` are the one exception to evaluation:

@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, CUSTOM_PASS_MS } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -190,13 +190,12 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
 // email, url_credentials and jwt backtrack quadratically on a long run of their leading character class
 // (≈ 0.5 s per 32 KB for email, any long token; ≈ 36 s for one 260 KB token — past Claude Code's 30 s hook
 // timeout, where it runs the tool). They are matched by a run-skipping driver over the SAME regex, which must
-// return exactly what the regex returns.
-const DIFF_IDS = ["email", "url_credentials", "jwt"];
+// return exactly what the regex returns. Every built-in is checked, so a detector that gains a driver is covered.
 const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io", "1s", "_e", "Jey", "s:/"];
 function seeded(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const viaRegex = (s, d) => [...s.matchAll(new RegExp(d.rx.source, d.rx.flags))].map((m) => [m.index, m[0]]);
 
-test("detectorMatches returns exactly the regex's matches (index + text) for the run-skipping detectors", () => {
+test("detectorMatches returns exactly the regex's matches (index + text) for every built-in detector", () => {
   const rnd = seeded(0x5eed);
   const fixed = ["", "a@b.co", "x@y.com_z@w.com", "a@b@c.com", "a.b.c@d.e.fg", "aaaa@", "@a.bc", "u@h.c0m", "x@y.comma.de",
     "https://user:pass@host", "ftp://a:b@c d://e:f@g", "a.b-c+d://u:p:q@h", "1http://u:p@h", "eyJ" + "a".repeat(8) + "." + "b".repeat(8) + "." + "c".repeat(8),
@@ -204,7 +203,7 @@ test("detectorMatches returns exactly the regex's matches (index + text) for the
     // A match start right after a word character the run class excludes (pins the `\b` in each start class: without it
     // the driver skips a real match start inside the run — a DLP miss).
     "1s.s:/" + "/a:b@h", "J" + "ey" + "J-ey" + "J" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5)];
-  for (const d of DETECTORS.filter((x) => DIFF_IDS.includes(x.id))) {
+  for (const d of DETECTORS) {
     for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), `${d.id} ${JSON.stringify(s)}`);
     for (let n = 0; n < 4000; n++) {
       let s = "";
@@ -221,8 +220,9 @@ test("detectorMatches returns exactly the regex's matches (index + text) for the
 
 // secret_assignment's value is found by a LOOKBEHIND, `(?<=KEYWORD["']?\s*[:=]\s*["']?)`, which V8 matches backwards
 // from every position: inside a long whitespace run each position re-reads the whole run (≈ 3 s per 64 KB of plain
-// spaces or newlines; 260 KB ran past Claude Code's 30 s hook timeout). It is driven forwards instead — find each
-// keyword + separator, then the value right after it — and must return exactly what the regex returns.
+// spaces or newlines; 260 KB ran past Claude Code's 30 s hook timeout). It is driven as the API drives it: the same
+// regex (sticky) is tried only where a value can start — a value character right after a quote, whitespace, ":" or
+// "=" — and must return exactly what the regex returns.
 const SA_ALPHABET = ["password", "PassWD", "pwd", "secret", "client_secret", "api-key", "API_KEY", "apikey", "access_token", "secret_access_key",
   "=", ":", " ", "  ", "\n", "\t", "\u00a0", "\u2028", '"', "'", "a", "Z", "0", "_", "-", ".", "/", "\u212a", "x=", "=:", "abcdef"];
 test("secret_assignment: detectorMatches returns exactly the lookbehind regex's matches (index + text)", () => {
@@ -232,6 +232,16 @@ test("secret_assignment: detectorMatches returns exactly the lookbehind regex's 
     "password=abcdefpassword=ghijkl", "password=xxxxxxpassword = yyyyyy", "password=password=abcdefgh", "pass\u212aword=abcdefgh", "api_secret:  \n  abcdefgh",
     "password=\"\"abcdefgh", "password='\n'abcdefgh", "pwd: abcdef ghijkl secret=zzzzzz", "x" + " ".repeat(40) + "password\t:\t" + " ".repeat(40) + "abcdefg", "apikey=a:b=c:d"];
   for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  // Each character that can sit right before a value (a quote, whitespace, ":" or "=") with nothing else between the
+  // keyword and the value, and value-shaped text after characters that cannot (pins the driver's start class: drop any
+  // one of them and a real value is skipped — a DLP miss). Built from parts so no line here is itself a secret.
+  const j = (...p) => p.join("");
+  const starts = [j("password", ":", "abcdefgh"), j("password", "=", "abcdefgh"), j("password", "=", '"', "abcdefgh"), j("password", "=", "'", "abcdefgh"),
+    j("password", "\u00a0", "=", "\u2028", "abcdefgh"), j("password", "=", ":", "abcdefgh"), j("passwordpassword", "=", "abcdefgh"), j("password", " = ", '"', "  abcdefgh"),
+    j("password", "=", "abcdefgh", ' "=")}', "abcdefgh"), j('"secret"', ":", '"', "abcdefgh", ' " ")}', 'abcdefgh"'), j("secret", "=", '"', "abcdefgh", '"', " token=", " ".repeat(40), "zzzzzz"),
+    j("x", "=", "abcdefgh"), j("password", "abcdefgh"), j("password", "-", "abcdefgh")];
+  for (const s of starts) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  assert.equal(starts.filter((s) => viaRegex(s, d).length).length, 10, "the corpus keeps both matching and non-matching shapes");
   for (let n = 0; n < 6000; n++) {
     let s = "";
     const len = Math.floor(rnd() * 14);
@@ -242,15 +252,27 @@ test("secret_assignment: detectorMatches returns exactly the lookbehind regex's 
   assert.equal(redact("export DB_PASSWORD='hunter2hunter2' # and secret: s3cr3tv4lue").text, "export DB_PASSWORD='[REDACTED:secret_assignment]' # and secret: [REDACTED:secret_assignment]");
 });
 
-test("a 260 KB whitespace run is scanned in linear time (secret_assignment's lookbehind re-read it from every position)", () => {
+// CPU milliseconds this process spends in `fn`. CPU time, not wall time: a quadratic scan burns its tens of seconds of
+// CPU on any machine, while wall time also counts waiting for a core, which fails a timing assertion on a loaded host
+// (a coverage run beside the other suites) with linear code. Whole-process CPU only over-counts, never under.
+const cpuMs = (fn) => { const c0 = process.cpuUsage(); fn(); const c = process.cpuUsage(c0); return (c.user + c.system) / 1000; };
+// "Well under a second" per call: linear matching takes milliseconds on 260 KB, the quadratic engine took 48–94 s.
+const FAST_MS = 500;
+const primitives = (s) => [["scanText", () => scanText(s)], ["redact", () => redact(s, ["secret", "pii"])], ["processOutput", () => processOutput(s)],
+  ["processPrompt", () => processPrompt(s)], ["tokenizeSecrets", () => tokenizeSecrets(s)]];
+
+test("a 260 KB whitespace run costs well under a second of CPU in every scan primitive (secret_assignment's lookbehind re-read it from every position)", () => {
   const kb = 260 * 1024;
-  const inputs = [" ".repeat(kb), "\n".repeat(kb), "x" + " ".repeat(kb) + "y", "password" + " ".repeat(kb), "password=" + " ".repeat(kb), "\t\r\n ".repeat(kb / 4), "= ".repeat(kb / 2), "password: \n".repeat(kb / 11)];
-  const t0 = performance.now();
-  for (const s of inputs) {
-    scanText(s);
-    redact(s, ["secret", "pii"]);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 5000, `scanning ${JSON.stringify(s.slice(0, 12))}… (${s.length} chars) brought the total to ${Math.round(ms)} ms (quadratic: minutes)`);
+  const inputs = {
+    "spaces": " ".repeat(kb), "newlines": "\n".repeat(kb), "x, spaces, y": "x" + " ".repeat(kb) + "y", "password, spaces": "password" + " ".repeat(kb),
+    "password=, spaces": "password=" + " ".repeat(kb), "password=, spaces, a quote": "password=" + " ".repeat(kb) + "'", "a quote, spaces, a value": "'" + " ".repeat(kb) + "abcdefgh",
+    "tab/CR/LF/space repeated": "\t\r\n ".repeat(kb / 4), "\"= \" repeated": "= ".repeat(kb / 2), "\"password: \\n\" repeated": "password: \n".repeat(kb / 11),
+  };
+  for (const [shape, s] of Object.entries(inputs)) {
+    for (const [name, run] of primitives(s)) {
+      const ms = cpuMs(run);
+      assert.ok(ms < FAST_MS, `${name} used ${Math.round(ms)} ms of CPU on 260 KB of ${shape} (quadratic: tens of seconds)`);
+    }
   }
   // …and a secret after such a run is still found, the value only.
   const { text } = redact(`${" ".repeat(kb)}password = ${"\n".repeat(kb)}"hunter2hunter2"`);
@@ -260,14 +282,101 @@ test("a 260 KB whitespace run is scanned in linear time (secret_assignment's loo
 test("a 260 KB token is scanned in linear time — every input that made a built-in detector quadratic", () => {
   const kb = 260 * 1024;
   const inputs = ["a".repeat(kb), "a.".repeat(kb / 2), "a-".repeat(kb / 2), "eyJ-".repeat(kb / 4), "0123456789abcdef".repeat(kb / 16), "a".repeat(kb) + "@", "x@" + "a".repeat(kb), "1".repeat(kb), "https://" + "a".repeat(kb)];
-  const t0 = performance.now();
   for (const s of inputs) {
-    scanText(s);
-    redact(s, ["secret", "pii"]);
+    for (const [name, run] of primitives(s)) {
+      const ms = cpuMs(run);
+      assert.ok(ms < FAST_MS, `${name} used ${Math.round(ms)} ms of CPU on ${JSON.stringify(s.slice(0, 12))}… (${s.length} chars; quadratic: tens of seconds)`);
+    }
   }
-  const ms = performance.now() - t0;
-  assert.ok(ms < 5000, `scanning 9 × 260 KB took ${Math.round(ms)} ms (quadratic: minutes)`);
   // …and the matches are still found around such a run.
   const hits = scanText(`${"a".repeat(kb)} mail bob@example.org now`);
   assert.equal(find(hits, "email")?.count, 1);
+});
+
+// ---- custom detectors run inside a time limit ---------------------------------------------------------------------
+// Admin-defined patterns run on this same backtracking engine, synchronously, so the gate's watchdog cannot stop one.
+// The API refuses a catastrophic pattern at save time (platform/apps/api/src/dlp/pattern-guard.ts), but a pattern
+// saved before that guard is never re-checked: (a+)+$ on 40 characters runs for hours, past every hook timeout, where
+// the agent runs the tool ungoverned. Each custom pass therefore runs inside a vm time limit.
+const CATASTROPHIC = { id: "cd_legacy", name: "legacy", category: "secret", pattern: "(a+)+$" };
+const EMP = { id: "cd_emp", name: "Employee id", category: "pii", pattern: "EMP-\\d{6}" };
+// (a+)+$ tries ~2^30 ways to split the run before it fails: ≈ 14 s of CPU on a laptop, doubling per added "a".
+const STALL = "a".repeat(30) + "!";
+
+test("a catastrophic custom pattern cannot stall a scan: it is dropped at its time limit and everything else still runs", () => {
+  const logged = [];
+  setCustomDetectors([CATASTROPHIC, EMP, { id: "cd_bad", pattern: "(" }], { log: (...a) => logged.push(a) });
+  try {
+    const text = `${STALL} EMP-123456 key ${AWS}`;
+    let hits;
+    const ms = cpuMs(() => { hits = scanText(text); });
+    assert.ok(ms < CUSTOM_PASS_MS * 4, `the first scan used ${Math.round(ms)} ms of CPU (the pattern alone: ≈ 14 s)`);
+    assert.equal(find(hits, "cd_legacy"), undefined, "the dropped detector reports nothing");
+    assert.equal(find(hits, "cd_bad"), undefined, "a pattern that does not compile is skipped, as before");
+    assert.equal(find(hits, "cd_emp")?.count, 1, "the other custom detector still runs");
+    assert.ok(find(hits, "aws_key"), "the built-ins still run");
+    // Dropped for the rest of the run: no later pass spends its limit again, in any primitive.
+    const later = cpuMs(() => {
+      assert.equal(find(scanText(text), "cd_legacy"), undefined);
+      const out = processOutput(text);
+      assert.ok(out.text.startsWith(`${STALL} EMP-123456 key `) && !out.text.includes(AWS), out.text);
+      assert.equal(find(out.hits, "cd_legacy"), undefined);
+      assert.equal(find(out.hits, "cd_emp")?.action, "log");
+      assert.equal(find(processPrompt(text).hits, "cd_legacy"), undefined);
+      assert.ok(redact(text).text.endsWith("key [REDACTED:aws_key]"));
+      assert.deepEqual(tokenizeSecrets(text).hits.map((h) => h.detector), ["aws_key", "cd_emp"]);
+    });
+    assert.ok(later < CUSTOM_PASS_MS, `the later scans used ${Math.round(later)} ms of CPU`);
+    // Logged once, as metadata only — which detector and why, never the pattern or the scanned text.
+    assert.deepEqual(logged, [["warn", "dlp.custom_detector_dropped", { detector: "cd_legacy", reason: "timeout", limitMs: CUSTOM_PASS_MS }]]);
+  } finally {
+    setCustomDetectors([]);
+  }
+});
+
+test("a custom detector's matches and rewrites are exactly its regex's (zero-width matches included)", () => {
+  const logged = [];
+  setCustomDetectors([EMP, { id: "cd_word", category: "pii", pattern: "\\b", flags: "" }, { id: "cd_tok", category: "secret", pattern: "tok-[a-z]{4}", flags: "gi" }], { log: (...a) => logged.push(a) });
+  try {
+    const text = "EMP-123456 and EMP-654321; TOK-abcd";
+    assert.deepEqual(Object.fromEntries(scanText(text).map((h) => [h.detector, h.count])), { cd_emp: 2, cd_word: text.match(/\b/g).length, cd_tok: 1 });
+    const { text: out, map } = tokenizeSecrets(text);
+    assert.equal(out, `EMP-123456 and EMP-654321; ${tokenFor("TOK-abcd")}`);
+    assert.equal(map[tokenFor("TOK-abcd")], "TOK-abcd");
+    assert.equal(processOutput("x EMP-123456", { cd_emp: "mask" }).text, "x EMP-***56");
+    assert.deepEqual(logged, [], "a pattern that finishes in time is never dropped");
+  } finally {
+    setCustomDetectors([]);
+  }
+});
+
+test("a custom pass never runs past what is left of the run's total budget", () => {
+  const logged = [];
+  setCustomDetectors([CATASTROPHIC], { totalMs: 120, log: (...a) => logged.push(a) });
+  try {
+    const ms = cpuMs(() => scanText(STALL));
+    assert.ok(ms < 120 * 4, `used ${Math.round(ms)} ms of CPU`);
+    assert.deepEqual(logged, [["warn", "dlp.custom_detector_dropped", { detector: "cd_legacy", reason: "timeout", limitMs: 120 }]]);
+  } finally {
+    setCustomDetectors([]);
+  }
+});
+
+test("every custom pass of a run shares one total budget: once it is spent, custom detectors are skipped, logged once", () => {
+  const logged = [];
+  let t = 0;
+  const now = () => (t += 300); // every pass appears to take 300 ms of the run's wall time
+  setCustomDetectors([EMP, { ...EMP, id: "cd_emp2" }], { totalMs: 1500, now, log: (...a) => logged.push(a) });
+  try {
+    const ids = (s) => scanText(s).map((h) => h.detector);
+    assert.deepEqual(ids("EMP-123456"), ["cd_emp", "cd_emp2"], "both run: 600 ms spent");
+    assert.deepEqual(ids("EMP-123456"), ["cd_emp", "cd_emp2"], "both run: 1200 ms spent");
+    assert.deepEqual(ids("EMP-123456"), ["cd_emp"], "one more pass spends the last 300 ms; the next is skipped");
+    assert.deepEqual(ids("EMP-123456 key " + AWS), ["aws_key"], "spent: custom detectors are skipped, the built-ins still run");
+    assert.deepEqual(logged, [["warn", "dlp.custom_detectors_skipped", { reason: "the run's custom-detector budget is spent", totalMs: 1500 }]]);
+    setCustomDetectors([EMP], { totalMs: 1500, now });
+    assert.deepEqual(ids("EMP-123456"), ["cd_emp"], "a new detector set starts a new budget");
+  } finally {
+    setCustomDetectors([]);
+  }
 });
