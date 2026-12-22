@@ -23,6 +23,7 @@ import claudeAdapter, { claudeHookCommand } from "./agent-claude.mjs";
 import { ADAPTERS, AGENT_IDS, getAdapter } from "./agent-registry.mjs";
 import { capturesCmd } from "./cagis-capture.mjs";
 import { saveNotices } from "./notices.mjs";
+import { main as agentsMain } from "./cagis-agents.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -60,9 +61,27 @@ function wiringFailed(label, e, id) {
   return { agent: id, kind: "failed", text: `Could not wire ${label}: ${why} — ${label} is NOT governed by CAGIS until this is fixed; then re-run \`cagis install\`.` };
 }
 
-// Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through.
-function run(script, args) {
+// Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through. The compiled binary has
+// no such file (its modules are embedded under /$bunfs; spawning the binary with that path only printed the help):
+// those verbs say so and exit 2 instead of doing nothing.
+function run(script, args, verb) {
+  if (RUNNING_AS_BINARY) {
+    console.error(`cagis ${verb}: not available in the self-contained cagis binary — it needs the Node version of the CAGIS CLI (install CAGIS with Node >= 22.6 available).`);
+    process.exitCode = 2;
+    return;
+  }
   const child = spawn(process.execPath, [join(DIR, script), ...args], { stdio: "inherit" });
+  child.on("close", (code) => process.exit(code || 0));
+}
+
+// The command that runs this CLI again: the compiled binary IS the CLI (`<binary> <args>`); under Node it is node +
+// cagis-bin.mjs. (In the binary DIR is inside its embedded /$bunfs: no file there can be spawned.)
+export function selfCommand(args, { binary = RUNNING_AS_BINARY, execPath = process.execPath, dir = DIR } = {}) {
+  return binary ? { cmd: execPath, argv: [...args] } : { cmd: execPath, argv: [join(dir, "cagis-bin.mjs"), ...args] };
+}
+function runSelf(args) {
+  const { cmd, argv } = selfCommand(args);
+  const child = spawn(cmd, argv, { stdio: "inherit" });
   child.on("close", (code) => process.exit(code || 0));
 }
 
@@ -632,11 +651,11 @@ export function runCli(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "config": return configCmd(rest);
-    case "reveal": return run("cagis-reveal.mjs", rest);
-    case "scan": return run("cagis-scan.mjs", rest);
-    case "agents": return run("cagis-agents.mjs", rest);
-    case "otel": return run("cagis-otel-setup.mjs", rest);
-    case "sync": return run("cagis-bin.mjs", ["hook", "inventory", ...rest]);
+    case "reveal": return run("cagis-reveal.mjs", rest, cmd);
+    case "scan": return run("cagis-scan.mjs", rest, cmd);
+    case "agents": return agentsMain();
+    case "otel": return run("cagis-otel-setup.mjs", rest, cmd);
+    case "sync": return runSelf(["hook", "inventory", ...rest]);
     case "status": return status();
     case "install": return install(rest);
     case "unwire":

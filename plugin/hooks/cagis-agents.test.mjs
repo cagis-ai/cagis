@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { discoverAgents, formatAgents } from "./cagis-agents.mjs";
+import { discoverAgents, formatAgents, main as agentsMain } from "./cagis-agents.mjs";
 import { ADAPTERS, AGENT_IDS } from "./agent-registry.mjs";
 import { plannedAdapter } from "./adapter-kit.mjs";
 
@@ -64,8 +64,8 @@ test("CLI (temp HOME, no CODEX_HOME, empty PATH): a wired-but-untrusted Codex is
     writeFileSync(join(home, ".cagis", "cli", "cagis-bin.mjs"), "");
     const plan = codexHookPlan((h) => codexCommand(h, { cliDir: join(home, ".cagis", "cli"), platform: "linux" }));
     writeFileSync(join(home, ".codex", "hooks.json"), JSON.stringify({ hooks: plan }));
-    const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
-    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
+    const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-bin.mjs"); // `cagis agents`, as a user runs it
+    const r = spawnSync(process.execPath, [script, "agents"], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     // Was /codex\s+yes\s+NO — not gated/: the governed column now distinguishes "wired, waiting for trust".
     assert.match(r.stdout, /codex\s+yes\s+needs trust\s+stable/);
@@ -177,7 +177,7 @@ test("CLI: a managed hooks.json governs Codex; requirements.toml turning hooks o
     const managed = join(home, "etc-codex");
     mkdirSync(managed);
     writeFileSync(join(managed, "hooks.json"), JSON.stringify({ hooks: codexHookPlan((h) => codexCommand(h, { cliDir: hooksDir, platform: "linux" })) }));
-    const run = () => spawnSync(process.execPath, [join(hooksDir, "cagis-agents.mjs")], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: managed }, encoding: "utf8" });
+    const run = () => spawnSync(process.execPath, [join(hooksDir, "cagis-bin.mjs"), "agents"], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: managed }, encoding: "utf8" });
     const r = run();
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /codex\s+yes\s+yes \(managed hooks\.json/);
@@ -201,8 +201,8 @@ test("CLI: an installed beta agent with no CAGIS gate is listed as NOT governed,
   const home = mkdtempSync(join(tmpdir(), "cagis-agents-"));
   try {
     mkdirSync(join(home, ".cursor"), { recursive: true });
-    const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-agents.mjs");
-    const r = spawnSync(process.execPath, [script], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
+    const script = join(dirname(fileURLToPath(import.meta.url)), "cagis-bin.mjs"); // `cagis agents`, as a user runs it
+    const r = spawnSync(process.execPath, [script, "agents"], { env: { HOME: home, USERPROFILE: home, CODEX_HOME: "", PATH: "", CAGIS_CODEX_MANAGED_DIR: join(home, "no-managed-policy") }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /cursor\s+yes\s+NO — not gated\s+beta\n\s+· no CAGIS gate on Cursor's shell commands/);
     assert.match(r.stdout, /claude-code\s+no\s+—\s+stable/);
@@ -211,4 +211,14 @@ test("CLI: an installed beta agent with no CAGIS gate is listed as NOT governed,
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// `cagis agents` runs in-process (main is exported; the module never runs itself), so the compiled binary — where
+// no .mjs file can be spawned — has it too. Importing the module prints nothing.
+test("cagis-agents: main() prints the table; importing the module runs nothing", async () => {
+  const lines = [];
+  const saved = console.log;
+  console.log = (...a) => lines.push(a.join(" "));
+  try { agentsMain({ home: "/nonexistent-home-for-cagis-agents" }); } finally { console.log = saved; }
+  assert.match(lines.join("\n"), /claude-code\s+no\s+—\s+stable/);
 });

@@ -86,9 +86,8 @@ function detectAll(home) {
   return detected;
 }
 
-function main() {
-  const home = homedir();
+// `cagis agents` (cagis.mjs runs it in-process, so the compiled binary has it too). Export only: this module never
+// runs itself (cagis-bin.mjs is the sole self-executing entrypoint).
+export function main({ home = homedir() } = {}) {
   console.log(formatAgents(discoverAgents({ detected: detectAll(home) })));
 }
-
-if (import.meta.main ?? (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href)) main();
