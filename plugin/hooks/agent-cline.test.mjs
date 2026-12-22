@@ -996,9 +996,15 @@ test("cagis-bin gate: `cline` run in a subdirectory — the server sees the rela
   const payload = { ...fx("pre-tool-use-apply-patch"), workspaceRoots: [root] };
   payload.tool_call = { ...payload.tool_call, input: { input: "*** Begin Patch\n*** Add File: .github/workflows/x.yml\n+on: push\n*** End Patch" } };
   payload.preToolUse = { toolName: "apply_patch", parameters: mapParams(payload.tool_call.input) };
+  const before = ALLOW.seen.length;
   const r = await run(NODE, [BIN, "hook", "approval", "--agent", "cline"], { stdin: JSON.stringify(payload), home, cwd: sub, env: { CAGIS_POLICY_URL: ALLOW.url } });
   assert.equal(r.stdout, '{"cancel":false}');
-  assert.equal(ALLOW.seen.at(-1).subject, `${root}/.github/workflows/x.yml\n${sub}/.github/workflows/x.yml`);
+  // The joined subject first (as before), then each candidate path as its own subject — an anchored rule such as
+  // ^/repo/\.github/ could not match past the first line of the joined one.
+  const [rootPath, subPath] = [`${root}/.github/workflows/x.yml`, `${sub}/.github/workflows/x.yml`];
+  const seen = ALLOW.seen.slice(before).map((s) => s.subject);
+  assert.equal(seen[0], `${rootPath}\n${subPath}`);
+  assert.deepEqual(seen.slice(1).sort(), [rootPath, subPath].sort());
 });
 
 test("cagis-bin gate: a call the adapter cannot fully read is never allowed, even on a policy allow", async () => {
