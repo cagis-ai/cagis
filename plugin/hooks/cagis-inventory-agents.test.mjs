@@ -138,6 +138,22 @@ test("--agent codex with a pinned key: signed self-update with the exact re-wire
   assert.deepEqual(notes, [["CAGIS updated", "Updated to v9.9.9. Restart Codex to apply."]]);
 });
 
+// The compiled binary runs every hook as `<binary> hook …`: a signed .mjs bundle staged into ~/.cagis/cli never takes
+// effect there, its own plugin.json is inside the binary (the version read is "", so every release looks newer), and
+// the re-wire would spawn the binary with a .mjs path it cannot run. It downloaded, staged and announced "Updated —
+// restart" on EVERY session. Until binary releases are signed and swapped (open), it does not self-update.
+test("in the compiled binary there is no .mjs self-update: nothing staged, no re-wire, no false 'Updated' notice", async () => {
+  setup({ pinnedKey: true, caps: { inventory: false, dlp: false } });
+  let updated = false;
+  const notes = [];
+  globalThis.Bun = globalThis.Bun ?? { cagisTestStub: true };
+  try {
+    await main(["--agent", "codex"], { selfUpdate: async () => { updated = true; return { ok: true, version: "9.9.9" }; }, notify: (...a) => notes.push(a) });
+  } finally { if (globalThis.Bun?.cagisTestStub) delete globalThis.Bun; }
+  assert.equal(updated, false);
+  assert.deepEqual(notes, []);
+});
+
 test("--agent codex: no pinned key → no self-update and no Claude-specific version nudge; a failing update is ignored", async () => {
   const calls = setup({ caps: { inventory: false, dlp: false } });
   let updated = false;

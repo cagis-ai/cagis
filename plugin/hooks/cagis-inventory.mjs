@@ -146,6 +146,11 @@ function versionCheck(ctx) {
 // version nudge; nothing for other agents). Best-effort and fail-open — never blocks the session;
 // verification lives in cagis-selfupdate.mjs. deps (tests): selfUpdate, spawn, notify.
 async function trySelfUpdate(ctx, { label = "Claude Code", noKey = () => {}, deps = {} } = {}) {
+  // The compiled binary (Bun) runs every hook as `<binary> hook …`: a .mjs bundle staged into ~/.cagis/cli never
+  // takes effect there, its own plugin.json is embedded (installedVersion() reads "", so every release looks newer)
+  // and the re-wire below would spawn the binary with a .mjs path. It would download, stage and announce "Updated"
+  // on every session. Until binary releases are signed and swapped in, the binary only nudges (noKey).
+  if (typeof globalThis.Bun !== "undefined") { noKey(); return; }
   let pinnedKeyPem = "";
   try { pinnedKeyPem = readFileSync(join(ctx.home, ".cagis", "update-key.pub"), "utf8"); } catch { /* not pinned */ }
   if (!pinnedKeyPem) { noKey(); return; }
