@@ -28,13 +28,13 @@ const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
 
-async function run(args, payload, { adapters, now } = {}) {
+async function run(args, payload, { adapters, now, fetch: fetchImpl } = {}) {
   const out = { stdout: "", stderr: "", code: null, posts: [] };
   const sink = (k) => ({ write: (s, cb) => { out[k] += s; if (cb) cb(); return true; } });
   const io = { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => { out.code = c; } };
   const saved = { exit: process.exit, fetch: globalThis.fetch };
   process.exit = (c) => { throw { __exit: c ?? 0 }; };
-  globalThis.fetch = async (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return { ok: true }; };
+  globalThis.fetch = async (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return fetchImpl ? fetchImpl(url, opts) : { ok: true }; };
   try {
     await main(args, { stdin: Readable.from([Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload))]), io, adapters, ...(now ? { now } : {}) });
   } catch (e) {
@@ -200,6 +200,30 @@ test("the session beacon is sent on a session's first prompt, then at most every
   assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(-600_000) })), 1);
 });
 
+// The marker is written BEFORE the send (that is what keeps two concurrent prompts from both sending), so a beacon
+// that did not land must not count as sent: a refused / reset connection or a non-2xx answer is retried on the next
+// prompt; no answer within the grace (process exit then drops the request — or the server is hanging) is retried
+// 30 s on, so a hanging server does not cost every prompt the grace again.
+test("a beacon that fails is not counted as sent: the next prompt retries it (no answer in time: 30 s on)", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 3);
+  const at = (ms) => () => T + ms;
+  const prompt = (sid) => ({ session_id: sid, cwd: "/w", prompt: "hello" });
+  const reset = async () => { throw new Error("ECONNRESET"); };
+  assert.equal(beacons(await run([], prompt("p-reset"), { now: at(0), fetch: reset })), 1, "sent, connection reset");
+  assert.equal(beacons(await run([], prompt("p-reset"), { now: at(1_000) })), 1, "the next prompt sends it again");
+  assert.equal(beacons(await run([], prompt("p-reset"), { now: at(2_000) })), 0, "it landed: throttled again");
+  const http500 = async () => ({ ok: false, status: 500 });
+  assert.equal(beacons(await run([], prompt("p-500"), { now: at(0), fetch: http500 })), 1);
+  assert.equal(beacons(await run([], prompt("p-500"), { now: at(1_000) })), 1, "a non-2xx answer is a miss too");
+  // No answer within the grace: maybe received, maybe a hanging server — retried after 30 s, not on every prompt.
+  const late = (_url, opts) => new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(0), fetch: late })), 1);
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(1_000) })), 0, "not on the very next prompt");
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(30_000) })), 1, "30 s on: retried");
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(31_000) })), 0);
+});
+
 test("a beacon marker that cannot be written never stops the beacon (attestation fails toward sending)", async () => {
   const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
   const dir = join(HOME, ".cagis", "beacons");
@@ -208,6 +232,10 @@ test("a beacon marker that cannot be written never stops the beacon (attestation
   writeFileSync(dir, "a file where the directory should be");
   try {
     for (let i = 0; i < 2; i++) assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" })), 1, `prompt ${i + 1}`);
+    // …and a beacon that then fails has no marker to rewind: the next prompt still sends.
+    const refused = async () => { throw new Error("ECONNREFUSED"); };
+    assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" }, { fetch: refused })), 1);
+    assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" })), 1);
   } finally { rmSync(dir, { force: true }); }
 });
 

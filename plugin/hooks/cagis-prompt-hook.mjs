@@ -15,7 +15,8 @@
 // every early exit (unreadable stdin, DLP and gate both off, a render that fails) answers with that agent's no-op,
 // adapter.render("prompt", {}): empty for Claude Code and Codex, "{}" for Antigravity. The session beacon is sent
 // only for an event that carries a prompt (Antigravity's PreInvocation fires before every model call), and only on a
-// session's first prompt and then at most once per BEACON_INTERVAL_MS (beaconDue).
+// session's first prompt and then at most once per BEACON_INTERVAL_MS (beaconDue); one that did not land is retried
+// (beaconMissed).
 
 import { readFileSync, statSync, writeFileSync, utimesSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -44,26 +45,38 @@ const BEACON_GRACE_MS = 300; // how long a prompt may wait for its session beaco
 // minutes, flags one silent after 5 with no gate decision, and every gate decision refreshes it too.
 const BEACON_INTERVAL_MS = 5 * 60_000;
 const BEACON_MARKER_TTL_MS = 86_400_000; // a marker older than a day belongs to a finished session
+const BEACON_RETRY_MS = 30_000; // a beacon with no answer within the grace is retried this much later (beaconMissed)
 const MARKER = /^[0-9a-f]{32}$/;
 
 // Is this session's beacon due? One marker file per (agent, session) under ~/.cagis/beacons, its mtime the last
 // send. Due when there is no marker, or it is BEACON_INTERVAL_MS old (or from the future: a clock that went back
-// never silences a session). Marks the send. Best-effort, failing toward SENDING: a marker it cannot read or
-// write means the beacon goes out (attestation over latency). A new session also prunes day-old markers.
+// never silences a session). Marks the send BEFORE it happens (so two concurrent prompts do not both send) and
+// returns { file } — file null when it could not be marked — or null when not due. Best-effort, failing toward
+// SENDING: a marker it cannot read or write means the beacon goes out (attestation over latency). A new session
+// also prunes day-old markers.
 function beaconDue(agent, sessionId, now) {
   const dir = join(homedir(), ".cagis", "beacons");
   const file = join(dir, createHash("sha256").update(`${agent}\0${sessionId}`).digest("hex").slice(0, 32));
   let last = null;
   try { last = statSync(file).mtimeMs; } catch { last = null; }
   const age = last === null ? null : now - last;
-  if (age !== null && age >= 0 && age < BEACON_INTERVAL_MS) return false;
+  if (age !== null && age >= 0 && age < BEACON_INTERVAL_MS) return null;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(file, "", { mode: 0o600 });
     utimesSync(file, new Date(now), new Date(now));
     if (last === null) pruneMarkers(dir, now);
-  } catch { /* cannot mark: send every time rather than never */ }
-  return true;
+  } catch { return { file: null }; } // cannot mark: send every time rather than never
+  return { file };
+}
+// A beacon that did not land must not count as sent: rewind its marker so a later prompt sends it again — the next
+// prompt after a refused / reset connection or a non-2xx answer (retryAfterMs 0), BEACON_RETRY_MS later when there
+// was no answer within the grace (the server may have it, or may be hanging: retrying on every prompt would cost each
+// one the grace again). Best-effort.
+function beaconMissed(due, now, retryAfterMs) {
+  if (!due.file) return;
+  const t = new Date(now - BEACON_INTERVAL_MS + retryAfterMs);
+  try { utimesSync(due.file, t, t); } catch { /* the marker is gone: the next prompt sends anyway */ }
 }
 function pruneMarkers(dir, now) {
   for (const name of readdirSync(dir)) {
@@ -72,19 +85,21 @@ function pruneMarkers(dir, now) {
   }
 }
 
+// → true when the server answered 2xx, else false (never throws: fail-open).
 async function postJson(url, body) {
-  if (!TOKEN) return;
+  if (!TOKEN) return false;
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 4000);
-    await fetch(url, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}` },
       body: JSON.stringify(body),
       signal: ctrl.signal,
-    }).catch(() => {});
+    }).catch(() => null);
     clearTimeout(t);
-  } catch { /* fail-open */ }
+    return Boolean(res && res.ok);
+  } catch { return false; }
 }
 
 // `source` on /v1/dlp/event is the SURFACE ("prompt"); the agent goes in its own `agent` field. Callers send only
@@ -111,8 +126,8 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   // BEACON_INTERVAL_MS (beaconDue). Started now (it overlaps the scan) and given a short grace before exit:
   // process.exit would kill the request in flight.
   const hasPrompt = typeof ev.prompt === "string" && ev.prompt !== "";
-  const beacon = gateOn && hasPrompt && TOKEN && !isAnonSessionId(ev.sessionId) && beaconDue(agent, ev.sessionId, now())
-    ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
+  const due = gateOn && hasPrompt && TOKEN && !isAnonSessionId(ev.sessionId) ? beaconDue(agent, ev.sessionId, now()) : null;
+  const beacon = due ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const prompt = hasPrompt ? ev.prompt : "";
 
   // --- DLP ---
@@ -152,7 +167,10 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   // The beacon gets a short bounded grace, not its 4 s fetch timeout: a slow or unreachable server must not stall
   // the user's prompt (main fired it and forgot it). Within the grace it usually lands; past it, process exit
   // drops it — attestation is best-effort.
-  if (beacon) await Promise.race([beacon, new Promise((r) => { const t = setTimeout(r, BEACON_GRACE_MS); t?.unref?.(); })]);
+  if (beacon) {
+    const landed = await Promise.race([beacon, new Promise((r) => { const t = setTimeout(() => r(null), BEACON_GRACE_MS); t?.unref?.(); })]);
+    if (landed !== true) beaconMissed(due, now(), landed === false ? 0 : BEACON_RETRY_MS); // null: no answer in time
+  }
   // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
   // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt (the
   // agent's no-op answer, or nothing).
