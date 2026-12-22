@@ -182,3 +182,36 @@ for (const a of ACTIVE) {
     });
   }
 }
+
+// ---- CAGIS_SOURCE (env) wiring: main's DIY recipe vs the agent's own payload ------------------------------------
+// main documented `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1 … hook approval` for a harness that maps its pre-tool
+// event to Claude Code's shape and reads Claude's decision (hookSpecificOutput.permissionDecision). CAGIS_SOURCE
+// alone must not switch such a shim to another protocol: a shim reading Claude's key would find no decision and
+// run the tool (Gemini CLI's {"decision":"deny"}, Cline's {"cancel":true}, exit 2 where it expects 0). The env
+// value selects an adapter only for main's Codex wiring, or when that adapter recognises the payload as its own.
+const claudeAnswer = (r) => { try { return JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { return "(none)"; } };
+const envGate = (id, opts) => runChild([BIN, "hook", "approval"], { ...opts, env: { CAGIS_SOURCE: id, CAGIS_DENY_ONLY: "1", ...opts.env } });
+const sourceOf = (body) => JSON.parse(body).source;
+
+for (const a of ACTIVE.filter((x) => x.id !== "claude-code" && x.id !== "codex")) {
+  const channel = a.caps.approval.channel;
+
+  test(`[${a.id}] a DIY Claude-shaped shim wired with CAGIS_SOURCE=${a.id} keeps main's contract: Claude's decision at exit 0, attributed to ${a.id}`, async () => {
+    for (const [policy, want] of [[DENY, "deny"], [ALLOW, "allow"]]) {
+      const before = policy.seen.length;
+      const r = await envGate(a.id, { stdin: SHELL["claude-code"](), policyUrl: policy.url });
+      assert.equal(r.exitCode, 0, show(r));
+      assert.equal(claudeAnswer(r), want, show(r));
+      assert.equal(policy.seen.length, before + 1, "evaluated");
+      assert.equal(sourceOf(policy.seen[before]), a.id, "the env value stays the audit source");
+      assert.equal(JSON.parse(policy.seen[before]).toolName, "Bash");
+    }
+  });
+
+  if (typeof a.sniff === "function") {
+    test(`[${a.id}] (${channel}) CAGIS_SOURCE=${a.id} with ${a.label}'s own payload answers in ${a.label}'s protocol`, async () => {
+      const r = await envGate(a.id, { stdin: SHELL[a.id](), policyUrl: DENY.url });
+      assert.equal(verdict(r, channel), "deny", show(r));
+    });
+  }
+}

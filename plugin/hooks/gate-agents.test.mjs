@@ -323,19 +323,23 @@ test("an unrecognised CAGIS_SOURCE is still the audit label (server POST and loc
   }
 });
 
-// Decision: a CAGIS_SOURCE naming a SUPPORTED adapter (stable or beta) selects that adapter, so the gate answers
-// in the agent's native format with its deny semantics. Was: "the README's DIY wiring `CAGIS_SOURCE=cursor
-// CAGIS_DENY_ONLY=1` keeps working (deny-only Claude format, exit 0)" — from when Cursor had no adapter.
-// Supported agents are wired with `cagis install --agent <id>`; the payload here is Claude-shaped on purpose,
-// so it is CAGIS_SOURCE (not a payload sniff) that picks Cursor.
-test("CAGIS_SOURCE=cursor selects the Cursor adapter: Cursor's JSON, ask → deny at exit 2, attributed to cursor", async () => {
+// Decision (changed on purpose): CAGIS_SOURCE=cursor selects the Cursor adapter only for a payload Cursor's sniff
+// claims. Was: with a Claude-shaped payload too — which switched main's DIY shim (`CAGIS_SOURCE=cursor
+// CAGIS_DENY_ONLY=1`, reading Claude's permissionDecision at exit 0) to Cursor's JSON at exit 2, so the shim saw no
+// decision. A Claude-shaped payload keeps main's contract (deny-only Claude format, exit 0), attributed to cursor;
+// Cursor's own payload gets Cursor's protocol. (Every supported value: gate-protocol.test.mjs.)
+test("CAGIS_SOURCE=cursor: a Claude-shaped DIY shim keeps Claude's format at exit 0; Cursor's own payload gets Cursor's JSON (ask → deny at exit 2)", async () => {
   for (const env of [{ CAGIS_SOURCE: "cursor" }, { CAGIS_SOURCE: "cursor", CAGIS_DENY_ONLY: "1" }]) {
+    const denyOnly = env.CAGIS_DENY_ONLY === "1";
     const before = ASK.seen.length;
-    const ask = await runGate({ env, policyUrl: ASK.url });
-    assert.deepEqual({ code: ask.code, stdout: ask.stdout, stderr: ask.stderr }, cursorDeny("server: ask" + SUFFIX), JSON.stringify(env));
+    const shim = await runGate({ env, policyUrl: ASK.url });
+    assert.deepEqual({ code: shim.code, stdout: shim.stdout, stderr: shim.stderr }, { code: 0, stdout: denyOnly ? json("deny", "server: ask" + SUFFIX) : json("ask", "server: ask"), stderr: "" }, JSON.stringify(env));
     assert.equal(ASK.seen[before].source, "cursor");
-    assert.equal(logLines(ask.home).find((l) => l.event === "gate.decision").source, "cursor");
-    const allow = await runGate({ env, policyUrl: ALLOW.url });
+    assert.equal(logLines(shim.home).find((l) => l.event === "gate.decision").source, "cursor");
+    assert.equal((await runGate({ env, policyUrl: ALLOW.url })).stdout, json("allow", "server: allow"));
+    const native = await runGate({ env, stdin: JSON.stringify(cursorFixture("before-shell-execution")), policyUrl: ASK.url });
+    assert.deepEqual({ code: native.code, stdout: native.stdout, stderr: native.stderr }, cursorDeny("server: ask" + SUFFIX), JSON.stringify(env));
+    const allow = await runGate({ env, stdin: JSON.stringify(cursorFixture("before-shell-execution")), policyUrl: ALLOW.url });
     assert.deepEqual({ code: allow.code, stdout: allow.stdout }, { code: 0, stdout: '{"permission":"allow"}' });
   }
 });

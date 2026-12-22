@@ -47,19 +47,29 @@ const boundId = (v) => normId(v).replace(/[^\x20-\x7e]/g, "").slice(0, 64);
 // Which adapter handles this invocation (DESIGN §2.1):
 //   1. `--agent <id>` (our own wiring) — an UNKNOWN or empty explicit id returns adapter null: the gate must
 //      deny (fail closed) and best-effort hooks exit 0. It never falls back to another agent's format.
-//   2. CAGIS_SOURCE env (the existing `CAGIS_SOURCE=codex …` Codex wiring) — only when `useEnv` (the approval
-//      gate; the legacy wiring never wired anything else). A value naming a SUPPORTED adapter (stable or beta)
-//      selects it, so the gate answers in that agent's native format (CAGIS_SOURCE=cursor → Cursor's JSON and
-//      deny semantics). An unrecognised OR planned value selects nothing: it is the DIY wiring for a harness
-//      CAGIS has no adapter for (`CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), which the Claude Code default
-//      serves — but it stays the audit label (`source`), as main sent it. Only an explicit `--agent <planned>`
-//      fails closed.
+//   2. CAGIS_SOURCE env — only when `useEnv` (the approval gate and `cagis capture`). It selects a SUPPORTED
+//      adapter only for main's `CAGIS_SOURCE=codex …` Codex wiring (Codex's payload is Claude-shaped), or when
+//      that adapter's sniff claims the payload as its own (CAGIS_SOURCE=cursor + a Cursor payload → Cursor's
+//      JSON and deny semantics). Otherwise — any other value, a planned or unknown one, or a supported one whose
+//      adapter does not recognise the payload — it selects nothing: that is main's DIY wiring
+//      (`CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), a shim that maps its event to Claude Code's shape and reads
+//      Claude's decision, which the steps below serve. It stays the audit label (`source`), as main sent it.
+//      Only an explicit `--agent <planned>` fails closed.
 //   3. sniff — the first adapter whose sniff(payload) is true (payloads arriving through hooks another agent
 //      imported from ~/.claude/settings.json). A throwing sniff counts as false.
 //   4. claude-code.
 // → { adapter, id, via, source }: `source` is the attribution label for the server and the log (the adapter
 // id, or the bounded CAGIS_SOURCE value it fell back from) — attribution only, never authorization.
 // `args` may be the raw argv after `hook <name>` or parseArgs() output. `adapters` is injectable for tests.
+// The one env value main's installer wrote (its Codex wiring) — selected without a sniff.
+const LEGACY_ENV_AGENT = "codex";
+// Does adapter `a` recognise `payload` as its own? A missing or throwing sniff is "no": a buggy sniff must not
+// break resolution.
+function claims(a, payload) {
+  if (!isPlainObject(payload) || typeof a?.sniff !== "function") return false;
+  try { return a.sniff(payload) === true; } catch { return false; }
+}
+
 export function resolveAgent({ args, env = process.env, payload, adapters = ADAPTERS, useEnv = true } = {}) {
   const parsed = Array.isArray(args) ? parseArgs(args) : isPlainObject(args) ? args : {};
   const get = (id) => (has(adapters, id) ? adapters[id] : null);
@@ -70,13 +80,12 @@ export function resolveAgent({ args, env = process.env, payload, adapters = ADAP
   }
   const envId = useEnv ? boundId(env?.CAGIS_SOURCE) : "";
   const envAdapter = envId ? get(envId) : null;
-  if (envAdapter && envAdapter.status !== "planned") return { adapter: envAdapter, id: envId, via: "env", source: envId };
+  if (envAdapter && envAdapter.status !== "planned" && (envId === LEGACY_ENV_AGENT || claims(envAdapter, payload))) {
+    return { adapter: envAdapter, id: envId, via: "env", source: envId };
+  }
   if (isPlainObject(payload)) {
     for (const [id, a] of Object.entries(adapters)) {
-      if (typeof a?.sniff !== "function") continue;
-      let hit = false;
-      try { hit = a.sniff(payload) === true; } catch { hit = false; } // a buggy sniff must not break resolution
-      if (hit) return { adapter: a, id, via: "sniff", source: id };
+      if (claims(a, payload)) return { adapter: a, id, via: "sniff", source: id };
     }
   }
   return { adapter: get(DEFAULT_AGENT), id: DEFAULT_AGENT, via: "default", source: envId || DEFAULT_AGENT };

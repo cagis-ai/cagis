@@ -105,9 +105,11 @@ An adapter declares:
 
 1. **`--agent <id>`** on the hook command, which is how `cagis install` wires every agent but Claude Code.
    An unknown or empty id resolves to no adapter.
-2. **`CAGIS_SOURCE`** (the approval gate only; the legacy `CAGIS_SOURCE=codex` wiring). A value naming a
-   stable or beta adapter selects it. Any other value, a planned one included, falls through to the
-   steps below, but is kept as the audit `source` label (the server records unknown labels as `other`).
+2. **`CAGIS_SOURCE`** (the approval gate only; the legacy `CAGIS_SOURCE=codex` wiring). It selects a stable
+   or beta adapter only for `codex`, or when that adapter's sniff recognizes the payload as its own. Any
+   other case falls through to the steps below: a planned or unknown value, or a supported one with a
+   Claude-shaped payload (a DIY shim that reads Claude Code's decision keeps getting it). The value is still
+   kept as the audit `source` label (the server records unknown labels as `other`).
 3. **sniff** — the first adapter that recognizes the payload's shape (for an agent that runs hooks it
    imported from `~/.claude/settings.json`). A sniff that throws counts as no match.
 4. **`claude-code`**.

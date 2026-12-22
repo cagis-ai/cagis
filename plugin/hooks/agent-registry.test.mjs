@@ -98,19 +98,39 @@ test("resolveAgent: an unrecognised CAGIS_SOURCE is ignored (today it meant the 
   assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "" } }).via, "default");
 });
 
-// Decision: a CAGIS_SOURCE that names a SUPPORTED adapter (stable or beta) selects that adapter for the gate,
-// so the gate answers in that agent's native format with its deny semantics (CAGIS_SOURCE=cursor → Cursor's
-// JSON + exit 2). Was: every value but `codex` kept Claude Code's format (README's old DIY recipe).
-test("resolveAgent: a CAGIS_SOURCE naming a SUPPORTED adapter (stable or beta) selects that adapter", () => {
-  const supported = AGENT_IDS.filter((id) => ADAPTERS[id].status !== "planned");
+// Decision (changed on purpose): a CAGIS_SOURCE naming a SUPPORTED adapter selects it only for main's Codex wiring
+// (`CAGIS_SOURCE=codex`, whose payload is Claude-shaped) or when that adapter's sniff claims the payload. Was: any
+// supported value selected its adapter — which switched main's DIY Claude-shaped shims (`CAGIS_SOURCE=<harness>
+// CAGIS_DENY_ONLY=1`, reading hookSpecificOutput.permissionDecision) to another protocol, so a shim found no
+// decision and ran the tool (gemini-cli's {"decision":"deny"}, cline's {"cancel":true}). A value that does not
+// select its adapter falls through like an unknown one and stays the audit label.
+test("resolveAgent: CAGIS_SOURCE selects a supported adapter only for codex, or when that adapter claims the payload", () => {
+  const supported = AGENT_IDS.filter((id) => ADAPTERS[id].status !== "planned" && id !== "claude-code");
   assert.ok(supported.includes("cursor") && supported.includes("cline"), "the beta adapters are supported");
+  const claudeShaped = { session_id: "s", cwd: "/w", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } };
   for (const id of supported) {
-    const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: id }, payload: { tool_name: "Bash", tool_input: { command: "ls" } } });
-    assert.equal(r.adapter, ADAPTERS[id], id);
-    assert.deepEqual([r.id, r.via, r.source], [id, "env", id], id);
+    const shim = resolveAgent({ args: [], env: { CAGIS_SOURCE: id }, payload: claudeShaped });
+    if (id === "codex") assert.deepEqual([shim.id, shim.via, shim.source], ["codex", "env", "codex"], "main's Codex wiring");
+    else assert.deepEqual([shim.adapter, shim.id, shim.via, shim.source], [ADAPTERS["claude-code"], "claude-code", "default", id], id);
   }
-  const cursor = resolveAgent({ args: [], env: { CAGIS_SOURCE: " Cursor " } });
-  assert.deepEqual([cursor.id, cursor.via], ["cursor", "env"], "trimmed + lower-cased like --agent");
+  // The agent's own payload: its sniff claims it, so the env value selects it.
+  const adapters = { ...ADAPTERS, zz: sniffer("zz", (p) => p && p.zz === true) };
+  const own = resolveAgent({ args: [], env: { CAGIS_SOURCE: " ZZ " }, payload: { zz: true }, adapters });
+  assert.deepEqual([own.adapter, own.id, own.via, own.source], [adapters.zz, "zz", "env", "zz"], "trimmed + lower-cased like --agent");
+  const cursorNative = { hook_event_name: "beforeShellExecution", command: "ls", cwd: "/w", conversation_id: "c", generation_id: "g", cursor_version: "1.7.0", workspace_roots: ["/w"] };
+  assert.equal(ADAPTERS.cursor.sniff(cursorNative), true, "precondition: Cursor's sniff claims its own payload");
+  const cur = resolveAgent({ args: [], env: { CAGIS_SOURCE: "cursor" }, payload: cursorNative });
+  assert.deepEqual([cur.id, cur.via], ["cursor", "env"]);
+  // No payload (unparseable stdin) and an adapter with no sniff: Claude Code, labelled with the env value.
+  for (const [id, payload] of [["cursor", null], ["cline", claudeShaped], ["kiro", undefined]]) {
+    const r = resolveAgent({ args: [], env: { CAGIS_SOURCE: id }, payload });
+    assert.deepEqual([r.id, r.via, r.source], ["claude-code", "default", id], id);
+  }
+  // A sniff that throws counts as "not mine".
+  const boom = { ...ADAPTERS, zz: sniffer("zz", () => { throw new Error("bad sniff"); }) };
+  assert.equal(resolveAgent({ args: [], env: { CAGIS_SOURCE: "zz" }, payload: claudeShaped, adapters: boom }).id, "claude-code");
+  const legacy = resolveAgent({ args: [], env: { CAGIS_SOURCE: "codex" } });
+  assert.deepEqual([legacy.id, legacy.via], ["codex", "env"], "codex needs no payload");
 });
 
 test("resolveAgent: a PLANNED CAGIS_SOURCE falls through like an unknown one (the DIY recipe for harnesses without an adapter)", () => {
