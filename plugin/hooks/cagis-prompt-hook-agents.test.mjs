@@ -228,6 +228,26 @@ test("beacon markers older than a day are pruned when a new session starts", asy
   assert.ok(left.includes("not-a-marker.txt"), "only marker files are touched");
 });
 
+test("a stale marker that cannot be pruned is skipped: the prompt and its beacon still go through", async () => {
+  const dir = join(HOME, ".cagis", "beacons");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.UTC(2026, 0, 3);
+  // A marker-named DIRECTORY (with content) makes rmSync throw; pruning is best-effort and moves on.
+  const stuck = join(dir, "2".repeat(32));
+  mkdirSync(join(stuck, "x"), { recursive: true });
+  utimesSync(stuck, new Date(T - 2 * 86_400_000), new Date(T - 2 * 86_400_000));
+  writeFileSync(join(dir, "3".repeat(32)), "");
+  utimesSync(join(dir, "3".repeat(32)), new Date(T - 2 * 86_400_000), new Date(T - 2 * 86_400_000));
+  try {
+    const r = await run([], { session_id: "p-prune-stuck", cwd: "/w", prompt: "hi" }, { now: () => T });
+    assert.equal(r.code, 0);
+    assert.equal(r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length, 1);
+    const left = readdirSync(dir);
+    assert.ok(left.includes("2".repeat(32)), "the marker it could not remove stays");
+    assert.ok(!left.includes("3".repeat(32)), "…and the next stale one is still pruned");
+  } finally { rmSync(stuck, { recursive: true, force: true }); }
+});
+
 test("the session beacon is sent only when the event carries a prompt (Antigravity's PreInvocation fires before EVERY model call)", async () => {
   const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon"));
   const { lastUserInput, ...noInput } = fx("antigravity", "pre-invocation-later");

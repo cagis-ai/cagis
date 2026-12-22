@@ -660,6 +660,9 @@ test("rewireNeedsTrust: true only when a re-wire would CHANGE a hook declaration
   writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "sha256:old"']]));
   const before = readFileSync(hp, "utf8");
   assert.equal(codex.rewireNeedsTrust(ctx), true);
+  // cliDir defaults to ~/.cagis/cli, and an injected exists() reaches the dry run: the same answer.
+  assert.equal(codex.rewireNeedsTrust({ home, env: NO_PATH, platform: "linux", nodePath: process.execPath }), true);
+  assert.equal(codex.rewireNeedsTrust({ ...ctx, exists: () => true }), true);
   assert.equal(readFileSync(hp, "utf8"), before, "a dry run never writes hooks.json");
   assert.equal(existsSync(join(home, ".cagis", "codex-trust.json")), false, "…nor the stale-trust record");
   assert.equal(existsSync(hp + ".pre-cagis.bak"), false);

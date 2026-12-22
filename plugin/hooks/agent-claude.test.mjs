@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
-import claude, { CLAUDE_HOOK_PLAN, claudeHookCommand, isCagisClaudeHandler, mergeClaudeHooks, stripClaudeHooks, claudeMatcherCovers } from "./agent-claude.mjs";
+import claude, { CLAUDE_HOOK_PLAN, claudeHookCommand, classifyClaude, isCagisClaudeHandler, mergeClaudeHooks, stripClaudeHooks, claudeMatcherCovers } from "./agent-claude.mjs";
 import { buildHooksConfig } from "./cagis.mjs";
 
 test("claude-code: stable, supports ask + updatedInput (Claude Code's native permission prompt + input rewrite)", () => {
@@ -316,6 +316,34 @@ test("claude-code detect: a gate whose cagis-bin.mjs (or cagis binary) no longer
   // An exists() that throws is not proof the file is gone (never a false alarm, never a throw).
   const throwing = claude.detect({ home: H, readText: fs(settings).readText, exists: (p) => { if (p.endsWith("cagis-bin.mjs")) throw new Error("EACCES"); return true; } });
   assert.equal(throwing.governed, true);
+});
+
+test("classifyClaude: only a gate command it can read is checked; a bare `cagis`, a shell or env-prefixed form, or no exists() is taken as runnable", () => {
+  const gate = (command) => ({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } });
+  const nothingExists = () => false;
+  // A form hookCommandPaths cannot split into runtime + entry (env prefix, sh -c) is resolved by the shell at run
+  // time: never reported missing, even when no file exists at all.
+  for (const command of ['CAGIS_X=1 node "/gone/cagis-bin.mjs" hook approval', `sh -c 'node /gone/cagis-bin.mjs hook approval'`]) {
+    const c = classifyClaude({ installed: true, settings: gate(command), exists: nothingExists, platform: "linux" });
+    assert.deepEqual([c.governed, c.problems], [true, []], command);
+  }
+  // A PATH-relative binary is found by the shell; an absolute one that is gone is not.
+  assert.equal(classifyClaude({ installed: true, settings: gate("cagis hook approval"), exists: nothingExists, platform: "linux" }).governed, true);
+  const binGone = classifyClaude({ installed: true, settings: gate('"/opt/cagis/bin/cagis" hook approval'), exists: nothingExists });
+  assert.equal(binGone.governed, false, "platform defaults to this machine's: a POSIX absolute path is absolute everywhere");
+  assert.match(binGone.problems.join("\n"), /the cagis binary \/opt\/cagis\/bin\/cagis no longer exists/);
+  // An absolute node runtime that is gone is named before the entry point.
+  const nodeGone = classifyClaude({ installed: true, settings: gate('"/opt/node/bin/node" "/x/cagis-bin.mjs" hook approval'), exists: (p) => p === "/x/cagis-bin.mjs", platform: "linux" });
+  assert.equal(nodeGone.governed, false);
+  assert.match(nodeGone.problems.join("\n"), /its node runtime \/opt\/node\/bin\/node no longer exists/);
+  // The pure path (no exists()) checks nothing.
+  assert.equal(classifyClaude({ installed: true, settings: gate('node "/gone/cagis-bin.mjs" hook approval') }).governed, true);
+  // Settings that are not an object (missing, an array) wire nothing.
+  for (const settings of [undefined, null, [], "x"]) {
+    const c = classifyClaude({ installed: true, settings });
+    assert.equal(c.governed, false);
+    assert.match(c.problems.join("\n"), /approval gate is not wired/);
+  }
 });
 
 test("claude-code detect: on Windows the JSON-quoted entry point is checked as a Windows path", () => {

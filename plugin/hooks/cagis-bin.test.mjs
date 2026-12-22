@@ -23,7 +23,7 @@ function runScript(file, argv, stdin, extraEnv = {}) {
       env: { ...NO_CAGIS_ENV(), HOME: home, ...extraEnv },
       encoding: "utf8",
     });
-    return { code: r.status, stdout: r.stdout };
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -60,6 +60,11 @@ test("buildHooksConfig binary mode → `<binary> hook <name>` (no node), no MCP"
 test("dispatch: unknown hook exits 2 with a helpful message", () => {
   const r = runScript("cagis-bin.mjs", ["hook", "nope"], "");
   assert.equal(r.code, 2);
+  assert.match(r.stderr, /cagis: unknown hook 'nope'\n  known: approval, prompt, output, inventory, session-end, usage, forensic, capture/);
+  // `cagis hook` with no name at all: the same message, naming an empty hook (never "undefined").
+  const bare = runScript("cagis-bin.mjs", ["hook"], "");
+  assert.equal(bare.code, 2);
+  assert.match(bare.stderr, /cagis: unknown hook ''\n  known: approval,/);
 });
 
 test("dispatch: `agents` routes to the CLI (lists agents, read-only)", () => {
