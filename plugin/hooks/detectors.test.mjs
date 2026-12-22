@@ -192,7 +192,7 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
 // timeout, where it runs the tool). They are matched by a run-skipping driver over the SAME regex, which must
 // return exactly what the regex returns.
 const DIFF_IDS = ["email", "url_credentials", "jwt"];
-const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io"];
+const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io", "1s", "_e", "Jey", "s:/"];
 function seeded(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const viaRegex = (s, d) => [...s.matchAll(new RegExp(d.rx.source, d.rx.flags))].map((m) => [m.index, m[0]]);
 
@@ -200,7 +200,10 @@ test("detectorMatches returns exactly the regex's matches (index + text) for the
   const rnd = seeded(0x5eed);
   const fixed = ["", "a@b.co", "x@y.com_z@w.com", "a@b@c.com", "a.b.c@d.e.fg", "aaaa@", "@a.bc", "u@h.c0m", "x@y.comma.de",
     "https://user:pass@host", "ftp://a:b@c d://e:f@g", "a.b-c+d://u:p:q@h", "1http://u:p@h", "eyJ" + "a".repeat(8) + "." + "b".repeat(8) + "." + "c".repeat(8),
-    "eyJ-eyJ" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5), "xeyJ" + "a".repeat(9) + "." + "b".repeat(9) + "." + "c".repeat(9)];
+    "eyJ-eyJ" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5), "xeyJ" + "a".repeat(9) + "." + "b".repeat(9) + "." + "c".repeat(9),
+    // A match start right after a word character the run class excludes (pins the `\b` in each start class: without it
+    // the driver skips a real match start inside the run — a DLP miss).
+    "1s.s:/" + "/a:b@h", "J" + "ey" + "J-ey" + "J" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5)];
   for (const d of DETECTORS.filter((x) => DIFF_IDS.includes(x.id))) {
     for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), `${d.id} ${JSON.stringify(s)}`);
     for (let n = 0; n < 4000; n++) {
