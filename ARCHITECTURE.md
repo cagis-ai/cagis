@@ -148,7 +148,12 @@ in a deny or in the `CAGIS_FAIL_MODE` decision (default `deny`):
   only if that fails too does the gate print the all-agents deny above.
 - **A slow run**: a watchdog answers with the `CAGIS_FAIL_MODE` decision at the agent's hook timeout
   minus a safety margin (20%, at least 2 s; the deadline is never under 1 s), because several agents run
-  the tool when a hook times out. `CAGIS_GATE_DEADLINE_MS` can only shorten it.
+  the tool when a hook times out. `CAGIS_GATE_DEADLINE_MS` can only shorten it. The watchdog is a timer,
+  so it bounds waiting (stdin, the policy call) but cannot interrupt synchronous work: a CPU-bound local
+  scan delays it until the scan ends, and its reason then states how long the gate really ran. The local
+  scans therefore have to finish far inside the deadline on their own. The detectors that backtrack on a
+  long token (`email`, `url_credentials`, `jwt`) are matched in linear time; an org's custom detector
+  regex is not bounded this way.
 - **Any other error** in the gate: the `CAGIS_FAIL_MODE` decision, rendered for the agent.
 
 Native read tools listed in an adapter's `caps.approval.readOnly` are the one exception to evaluation:

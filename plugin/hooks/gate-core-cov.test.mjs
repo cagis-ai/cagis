@@ -23,13 +23,14 @@ const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" }
 const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 // Run the gate in-process; capture what it would print and the exit code it would use.
-async function gate({ args = [], payload = { session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } }, adapters, raw, stdin } = {}) {
+async function gate({ args = [], payload = { session_id: "s", tool_name: "Bash", tool_input: { command: "echo hi" } }, adapters, raw, stdin, now } = {}) {
   const out = { stdout: "", stderr: "", exit: null, writes: 0 };
   const sink = (k) => ({ write: (c, cb) => { out[k] += c; out.writes++; cb(); return true; } });
   await main(args, {
     stdin: stdin ?? Readable.from([raw ?? JSON.stringify(payload)]),
     io: { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => { out.exit = c; } },
     adapters,
+    ...(now ? { now } : {}),
   });
   return out;
 }
@@ -265,10 +266,25 @@ test("watchdog: stdin that never ends → the FAIL_MODE deny (default), rendered
     assert.equal(o.exit, 0);
     const d = JSON.parse(o.stdout).hookSpecificOutput;
     assert.equal(d.permissionDecision, "deny");
-    assert.match(d.permissionDecisionReason, /^CAGIS: the gate did not decide within 120 ms \(stdin or the policy call stalled\)\. Falling back to 'deny'\.$/);
+    // Was "(stdin or the policy call stalled)": the reason now says how long the gate ran, and that a local scan
+    // (CPU-bound, which a timer cannot interrupt) can be the cause too.
+    assert.match(d.permissionDecisionReason, /^CAGIS: the gate did not decide within 120 ms \(it ran \d+ ms; stdin, the policy call or a local scan stalled\)\. Falling back to 'deny'\.$/);
     const ag = await gate({ args: ["--agent", "antigravity"], stdin: stalledStdin() });
     assert.equal(ag.exit, 0, "Antigravity: exit 0 (a non-zero exit fails open there)");
     assert.equal(JSON.parse(ag.stdout).decision, "deny");
+  });
+});
+
+// A timer cannot interrupt synchronous work: after a long CPU-bound stretch the watchdog fires LATE. Its reason
+// must then say how long the gate really ran, not just the deadline it missed.
+test("watchdog: the reason states how long the gate actually ran (a late timer is not reported as on time)", async () => {
+  const T = 1_700_000_000_000;
+  const clock = [T, T + 5432];
+  await withDeadline(120, async () => {
+    const o = await gate({ stdin: stalledStdin(), now: () => clock.shift() ?? T + 5432 });
+    const d = JSON.parse(o.stdout).hookSpecificOutput;
+    assert.equal(d.permissionDecision, "deny");
+    assert.match(d.permissionDecisionReason, /the gate did not decide within 120 ms \(it ran 5432 ms; stdin, the policy call or a local scan stalled\)/);
   });
 });
 

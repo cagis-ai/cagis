@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -184,4 +184,49 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
   } finally {
     setEmailAllowlist(null);
   }
+});
+
+// ---- linear-time matching (the gate's watchdog cannot pre-empt a synchronous regex) ---------------------
+// email, url_credentials and jwt backtrack quadratically on a long run of their leading character class
+// (≈ 0.5 s per 32 KB for email, any long token; ≈ 36 s for one 260 KB token — past Claude Code's 30 s hook
+// timeout, where it runs the tool). They are matched by a run-skipping driver over the SAME regex, which must
+// return exactly what the regex returns.
+const DIFF_IDS = ["email", "url_credentials", "jwt"];
+const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io"];
+function seeded(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
+const viaRegex = (s, d) => [...s.matchAll(new RegExp(d.rx.source, d.rx.flags))].map((m) => [m.index, m[0]]);
+
+test("detectorMatches returns exactly the regex's matches (index + text) for the run-skipping detectors", () => {
+  const rnd = seeded(0x5eed);
+  const fixed = ["", "a@b.co", "x@y.com_z@w.com", "a@b@c.com", "a.b.c@d.e.fg", "aaaa@", "@a.bc", "u@h.c0m", "x@y.comma.de",
+    "https://user:pass@host", "ftp://a:b@c d://e:f@g", "a.b-c+d://u:p:q@h", "1http://u:p@h", "eyJ" + "a".repeat(8) + "." + "b".repeat(8) + "." + "c".repeat(8),
+    "eyJ-eyJ" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5), "xeyJ" + "a".repeat(9) + "." + "b".repeat(9) + "." + "c".repeat(9)];
+  for (const d of DETECTORS.filter((x) => DIFF_IDS.includes(x.id))) {
+    for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), `${d.id} ${JSON.stringify(s)}`);
+    for (let n = 0; n < 4000; n++) {
+      let s = "";
+      const len = Math.floor(rnd() * 24);
+      for (let i = 0; i < len; i++) s += ALPHABET[Math.floor(rnd() * ALPHABET.length)];
+      assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), `${d.id} ${JSON.stringify(s)}`);
+    }
+  }
+  // Every other detector (and a custom one) is the regex itself.
+  const ssn = DETECTORS.find((x) => x.id === "ssn");
+  assert.deepEqual(detectorMatches("a 123-45-6789 b 987-65-4321", ssn), viaRegex("a 123-45-6789 b 987-65-4321", ssn));
+  assert.deepEqual(detectorMatches("PRJ-1 PRJ-22", { id: "email", category: "pii", rx: /PRJ-\d+/g }), [[0, "PRJ-1"], [6, "PRJ-22"]], "a custom detector named email keeps its own regex");
+});
+
+test("a 260 KB token is scanned in linear time — every input that made a built-in detector quadratic", () => {
+  const kb = 260 * 1024;
+  const inputs = ["a".repeat(kb), "a.".repeat(kb / 2), "a-".repeat(kb / 2), "eyJ-".repeat(kb / 4), "0123456789abcdef".repeat(kb / 16), "a".repeat(kb) + "@", "x@" + "a".repeat(kb), "1".repeat(kb), "https://" + "a".repeat(kb)];
+  const t0 = performance.now();
+  for (const s of inputs) {
+    scanText(s);
+    redact(s, ["secret", "pii"]);
+  }
+  const ms = performance.now() - t0;
+  assert.ok(ms < 5000, `scanning 9 × 260 KB took ${Math.round(ms)} ms (quadratic: minutes)`);
+  // …and the matches are still found around such a run.
+  const hits = scanText(`${"a".repeat(kb)} mail bob@example.org now`);
+  assert.equal(find(hits, "email")?.count, 1);
 });

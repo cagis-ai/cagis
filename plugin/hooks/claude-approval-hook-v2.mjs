@@ -444,6 +444,9 @@ function safeResolve(args, payload, adapters) {
 // deadline is the wired agent's hook timeout (adapter caps.approval.timeoutMs; 30 s when there is none) minus a
 // safety margin for process start-up and writing the answer (20%, at least 2 s), never under 1 s.
 // CAGIS_GATE_DEADLINE_MS can only shorten it (tests, a slow box) — never past the agent's own deadline.
+// It is a timer: it bounds WAITING (stdin, the policy call), not synchronous work. A CPU-bound stretch (a local
+// scan) delays it until that stretch ends, so the local scans must stay far inside the deadline themselves
+// (detectors.mjs matches its backtracking-prone detectors in linear time); its reason states the real run time.
 const DEFAULT_GATE_TIMEOUT_MS = 30000;
 function gateDeadlineMs(timeoutMs, env = process.env) {
   const t = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GATE_TIMEOUT_MS;
@@ -455,8 +458,9 @@ function gateDeadlineMs(timeoutMs, env = process.env) {
 // `args` = what follows `hook approval` (cagis-bin passes them). Always ends in exactly one rendered
 // decision (writeAndExit flushes stdout + stderr, then exits with the render's code) — the decision, or, when
 // the watchdog fires first, the CAGIS_FAIL_MODE decision rendered for the agent known at that moment. The
-// second parameter is a test seam only (stdin stream, output/exit sink, adapter table); cagis-bin never passes it.
-async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
+// second parameter is a test seam only (stdin stream, output/exit sink, adapter table, clock); cagis-bin never passes it.
+async function main(args = [], { stdin = process.stdin, io, adapters, now = Date.now } = {}) {
+  const t0 = now();
   const st = newState();
   let agent = safeResolve(args, undefined, adapters); // before stdin: --agent / CAGIS_SOURCE / default (no sniff yet)
   // The wired agent's timeout bounds this run (a sniffed agent still runs under the wiring that started it).
@@ -498,8 +502,8 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   clearTimeout(timer); // the normal path: same bytes, same timing — the timer just never fires
   if (!out) {
     st.expired = true;
-    log("warn", "gate.deadline", { source: agent.id, deadlineMs: deadline, tool: st.ctx.tool });
-    out = failClosed(agent, st, `the gate did not decide within ${deadline} ms (stdin or the policy call stalled)`);
+    log("warn", "gate.deadline", { source: agent.id, deadlineMs: deadline, latencyMs: Math.max(0, Math.round(now() - t0)), tool: st.ctx.tool });
+    out = failClosed(agent, st, `the gate did not decide within ${deadline} ms (it ran ${Math.max(0, Math.round(now() - t0))} ms; stdin, the policy call or a local scan stalled)`);
   }
   return writeAndExit(out, io);
 }

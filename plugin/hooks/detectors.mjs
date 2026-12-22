@@ -71,7 +71,49 @@ const passes = (id, m) => {
   if (id === "email" && emailAllowed(m)) return false;    // allowlisted internal email → not flagged
   return true;
 };
-const validMatches = (s, d) => { const m = s.match(d.rx); return m ? m.filter((x) => passes(d.id, x)) : []; };
+// ---- linear-time matching -------------------------------------------------------------------------------
+// A regex runs synchronously, so the gate's watchdog (a timer) cannot interrupt it. email, url_credentials and
+// jwt backtrack quadratically on a long run of their leading character class: the engine retries every start
+// inside the run, and each retry re-reads the rest of the run (email: ≈ 0.5 s per 32 KB of ANY long token —
+// a hex blob, a minified line; ≈ 36 s for one 260 KB token, past Claude Code's 30 s hook timeout, where Claude
+// Code runs the tool). They are matched with the SAME regex (sticky), driven so each run is tried once: for
+// these three, a failed attempt at a valid start in a run means every later start in that run fails too —
+// the leading greedy run must reach the run's end (the next pattern char — "@", ":" or "." — is outside the
+// class), so the rest of the match does not depend on where in the run it started (jwt's {8,} length can only
+// get shorter). detectors.test.mjs checks the result is identical to the plain regex's. The regexes are
+// untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors keep their own regex.
+const RUN_SKIP = new Map();
+for (const [id, start, run] of [
+  ["email", /[a-zA-Z0-9._%+-]/y, /[a-zA-Z0-9._%+-]+/y],
+  ["url_credentials", /\b[a-z]/iy, /[a-z0-9+.-]+/iy],
+  ["jwt", /\beyJ/y, /[A-Za-z0-9_-]+/y],
+]) {
+  const d = DETECTORS.find((x) => x.id === id);
+  RUN_SKIP.set(d, { sticky: new RegExp(d.rx.source, d.rx.flags.replace("g", "") + "y"), start, run });
+}
+// Every match of detector `d` in `s`, in order: [[index, text], …] — exactly what `s.matchAll(d.rx)` yields.
+export function detectorMatches(s, d) {
+  const k = RUN_SKIP.get(d);
+  if (!k) return [...s.matchAll(new RegExp(d.rx.source, d.rx.flags.includes("g") ? d.rx.flags : d.rx.flags + "g"))].map((m) => [m.index, m[0]]);
+  const out = [];
+  for (let pos = 0; pos < s.length;) {
+    k.sticky.lastIndex = pos;
+    const m = k.sticky.exec(s);
+    if (m) { out.push([pos, m[0]]); pos += m[0].length || 1; continue; }
+    k.start.lastIndex = pos;
+    if (k.start.test(s)) { k.run.lastIndex = pos; k.run.test(s); pos = Math.max(pos + 1, k.run.lastIndex); } // the run failed
+    else pos++;
+  }
+  return out;
+}
+// `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it).
+function replaceMatches(s, d, fn) {
+  if (!RUN_SKIP.has(d)) return s.replace(d.rx, (m) => fn(m));
+  let out = "", last = 0;
+  for (const [i, m] of detectorMatches(s, d)) { out += s.slice(last, i) + fn(m); last = i + m.length; }
+  return out + s.slice(last);
+}
+const validMatches = (s, d) => (RUN_SKIP.has(d) ? detectorMatches(s, d).map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x));
 
 // Admin-defined custom detectors, loaded from the cache by each hook before scanning.
 let CUSTOM = [];
@@ -103,7 +145,7 @@ export function redact(text, redactCategories = ["secret"]) {
   const hits = [];
   for (const d of allDetectors()) {
     let count = 0;
-    s = s.replace(d.rx, (m) => {
+    s = replaceMatches(s, d, (m) => {
       if (!passes(d.id, m)) return m;
       count++;
       return redactCategories.includes(d.category) ? `[REDACTED:${d.id}]` : m;
@@ -140,9 +182,9 @@ export function processOutput(text, overrides = {}, secretBaseline = "tokenize")
     const action = overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
     if (action === "allow") continue;
     let count = 0;
-    if (action === "mask") s = s.replace(d.rx, (m) => { if (!passes(d.id, m)) return m; count++; return maskValue(m); });
-    else if (action === "redact") s = s.replace(d.rx, (m) => { if (!passes(d.id, m)) return m; count++; return `[REDACTED:${d.id}]`; });
-    else if (action === "tokenize") s = s.replace(d.rx, (m) => { if (!passes(d.id, m)) return m; count++; const t = tokenFor(m); map[t] = m; return t; });
+    if (action === "mask") s = replaceMatches(s, d, (m) => { if (!passes(d.id, m)) return m; count++; return maskValue(m); });
+    else if (action === "redact") s = replaceMatches(s, d, (m) => { if (!passes(d.id, m)) return m; count++; return `[REDACTED:${d.id}]`; });
+    else if (action === "tokenize") s = replaceMatches(s, d, (m) => { if (!passes(d.id, m)) return m; count++; const t = tokenFor(m); map[t] = m; return t; });
     else { const mm = validMatches(s, d); count = mm.length; if (action === "block" && count) block = true; }
     if (count) hits.push({ detector: d.id, category: d.category, count, action });
   }
@@ -175,7 +217,7 @@ export function tokenizeSecrets(text) {
   const map = {};
   for (const d of allDetectors()) {
     let count = 0;
-    s = s.replace(d.rx, (m) => {
+    s = replaceMatches(s, d, (m) => {
       if (!passes(d.id, m)) return m;
       count++;
       if (d.category !== "secret") return m;
