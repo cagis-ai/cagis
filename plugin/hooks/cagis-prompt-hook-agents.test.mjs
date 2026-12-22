@@ -6,7 +6,7 @@
 import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,7 @@ const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
 
-async function run(args, payload, { adapters } = {}) {
+async function run(args, payload, { adapters, now } = {}) {
   const out = { stdout: "", stderr: "", code: null, posts: [] };
   const sink = (k) => ({ write: (s, cb) => { out[k] += s; if (cb) cb(); return true; } });
   const io = { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => { out.code = c; } };
@@ -36,7 +36,7 @@ async function run(args, payload, { adapters } = {}) {
   process.exit = (c) => { throw { __exit: c ?? 0 }; };
   globalThis.fetch = async (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return { ok: true }; };
   try {
-    await main(args, { stdin: Readable.from([Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload))]), io, adapters });
+    await main(args, { stdin: Readable.from([Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload))]), io, adapters, ...(now ? { now } : {}) });
   } catch (e) {
     if (e && e.__exit !== undefined) out.code = e.__exit; else throw e;
   } finally {
@@ -178,6 +178,54 @@ test("a render that fails on the result falls back to the agent's no-op answer (
   };
   const r = await run(["--agent", "codex"], secretPrompt, { adapters: withRender(render) });
   assert.deepEqual([r.code, r.stdout, r.stderr], [0, "{}", ""]);
+});
+
+// The beacon enrolls / heartbeats a session for gate-coverage attestation; the server only needs it now and then
+// (a session is "active" if seen in the last 15 minutes, and every gate decision refreshes it too). Sent on EVERY
+// prompt, its bounded grace still added a server round trip — up to 300 ms — to each prompt. It is sent on a
+// session's first prompt, then at most once per BEACON_INTERVAL_MS (a per-session marker under ~/.cagis/beacons).
+test("the session beacon is sent on a session's first prompt, then at most every 5 minutes — not on every prompt", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 1);
+  const at = (ms) => () => T + ms;
+  const prompt = (sid) => ({ session_id: sid, cwd: "/w", prompt: "hello" });
+  assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(0) })), 1, "first prompt of the session");
+  assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(1_000) })), 0, "second prompt, 1 s later");
+  assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(299_999) })), 0, "still inside 5 minutes");
+  assert.equal(beacons(await run([], prompt("p-other"), { now: at(1_000) })), 1, "another session is its own");
+  assert.equal(beacons(await run(["--agent", "codex"], prompt("p-throttle"), { now: at(2_000) })), 1, "another agent's session with the same id is its own");
+  assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(300_000) })), 1, "5 minutes on: the heartbeat");
+  assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(301_000) })), 0);
+  // A clock that went backwards (or a marker from the future) never silences a session for good.
+  assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(-600_000) })), 1);
+});
+
+test("a beacon marker that cannot be written never stops the beacon (attestation fails toward sending)", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const dir = join(HOME, ".cagis", "beacons");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(join(HOME, ".cagis"), { recursive: true });
+  writeFileSync(dir, "a file where the directory should be");
+  try {
+    for (let i = 0; i < 2; i++) assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" })), 1, `prompt ${i + 1}`);
+  } finally { rmSync(dir, { force: true }); }
+});
+
+test("beacon markers older than a day are pruned when a new session starts", async () => {
+  const dir = join(HOME, ".cagis", "beacons");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.UTC(2026, 0, 2);
+  writeFileSync(join(dir, "0".repeat(32)), "");
+  utimesSync(join(dir, "0".repeat(32)), new Date(T - 2 * 86_400_000), new Date(T - 2 * 86_400_000));
+  writeFileSync(join(dir, "1".repeat(32)), "");
+  utimesSync(join(dir, "1".repeat(32)), new Date(T - 3_600_000), new Date(T - 3_600_000));
+  writeFileSync(join(dir, "not-a-marker.txt"), "");
+  utimesSync(join(dir, "not-a-marker.txt"), new Date(T - 9 * 86_400_000), new Date(T - 9 * 86_400_000));
+  await run([], { session_id: "p-prune", cwd: "/w", prompt: "hi" }, { now: () => T });
+  const left = readdirSync(dir);
+  assert.ok(!left.includes("0".repeat(32)), "a 2-day-old marker is pruned");
+  assert.ok(left.includes("1".repeat(32)), "an hour-old one is kept");
+  assert.ok(left.includes("not-a-marker.txt"), "only marker files are touched");
 });
 
 test("the session beacon is sent only when the event carries a prompt (Antigravity's PreInvocation fires before EVERY model call)", async () => {

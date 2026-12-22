@@ -14,9 +14,11 @@
 // speak for (unknown, planned, or without a prompt hook) gets no output and nothing is sent. Once the agent is known,
 // every early exit (unreadable stdin, DLP and gate both off, a render that fails) answers with that agent's no-op,
 // adapter.render("prompt", {}): empty for Claude Code and Codex, "{}" for Antigravity. The session beacon is sent
-// only for an event that carries a prompt: Antigravity's PreInvocation fires before every model call.
+// only for an event that carries a prompt (Antigravity's PreInvocation fires before every model call), and only on a
+// session's first prompt and then at most once per BEACON_INTERVAL_MS (beaconDue).
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync, utimesSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { processPrompt, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
@@ -38,6 +40,37 @@ const BEACON_URL = process.env.CAGIS_BEACON_URL || (BASE && `${BASE}/v1/session/
 const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
 const INJECTION_BLOCK = process.env.CAGIS_INJECTION_BLOCK === "1"; // opt-in: hard-block high-severity prompt injection
 const BEACON_GRACE_MS = 300; // how long a prompt may wait for its session beacon (see main)
+// The server needs the beacon now and then, not per prompt: it counts a session "active" when seen in the last 15
+// minutes, flags one silent after 5 with no gate decision, and every gate decision refreshes it too.
+const BEACON_INTERVAL_MS = 5 * 60_000;
+const BEACON_MARKER_TTL_MS = 86_400_000; // a marker older than a day belongs to a finished session
+const MARKER = /^[0-9a-f]{32}$/;
+
+// Is this session's beacon due? One marker file per (agent, session) under ~/.cagis/beacons, its mtime the last
+// send. Due when there is no marker, or it is BEACON_INTERVAL_MS old (or from the future: a clock that went back
+// never silences a session). Marks the send. Best-effort, failing toward SENDING: a marker it cannot read or
+// write means the beacon goes out (attestation over latency). A new session also prunes day-old markers.
+function beaconDue(agent, sessionId, now) {
+  const dir = join(homedir(), ".cagis", "beacons");
+  const file = join(dir, createHash("sha256").update(`${agent}\0${sessionId}`).digest("hex").slice(0, 32));
+  let last = null;
+  try { last = statSync(file).mtimeMs; } catch { last = null; }
+  const age = last === null ? null : now - last;
+  if (age !== null && age >= 0 && age < BEACON_INTERVAL_MS) return false;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, "", { mode: 0o600 });
+    utimesSync(file, new Date(now), new Date(now));
+    if (last === null) pruneMarkers(dir, now);
+  } catch { /* cannot mark: send every time rather than never */ }
+  return true;
+}
+function pruneMarkers(dir, now) {
+  for (const name of readdirSync(dir)) {
+    if (!MARKER.test(name)) continue;
+    try { if (now - statSync(join(dir, name)).mtimeMs > BEACON_MARKER_TTL_MS) rmSync(join(dir, name), { force: true }); } catch { /* best-effort */ }
+  }
+}
 
 async function postJson(url, body) {
   if (!TOKEN) return;
@@ -60,7 +93,7 @@ const report = (agent, hits, action) => postJson(DLP_URL, { source: "prompt", ac
 const reportInjection = (agent, findings) => postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent });
 
 // `args` = what follows `hook prompt` (cagis-bin passes them). The second parameter is a test seam only.
-async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
+async function main(args = [], { stdin = process.stdin, io, adapters, now = Date.now } = {}) {
   let payload, unreadable = false;
   try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { payload = {}; unreadable = true; }
   const h = resolveHookEvent({ hook: "prompt", cap: "prompt", args, payload, adapters });
@@ -74,10 +107,12 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   // #3 — enroll/heartbeat this session for gate-coverage attestation (so a session that runs but never
   // gates a tool — a stripped hook — is detectable). Gated on the gate capability and on a session id the
   // agent sent itself, and on an event that carries a prompt (Antigravity's PreInvocation runs before EVERY model
-  // call; one without the user's input is not a prompt). Started now (it overlaps the scan) and given a short grace
-  // before exit: process.exit would kill the request in flight.
+  // call; one without the user's input is not a prompt). Sent on the session's first prompt, then at most every
+  // BEACON_INTERVAL_MS (beaconDue). Started now (it overlaps the scan) and given a short grace before exit:
+  // process.exit would kill the request in flight.
   const hasPrompt = typeof ev.prompt === "string" && ev.prompt !== "";
-  const beacon = gateOn && hasPrompt && !isAnonSessionId(ev.sessionId) ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
+  const beacon = gateOn && hasPrompt && TOKEN && !isAnonSessionId(ev.sessionId) && beaconDue(agent, ev.sessionId, now())
+    ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const prompt = hasPrompt ? ev.prompt : "";
 
   // --- DLP ---
@@ -114,9 +149,9 @@ async function main(args = [], { stdin = process.stdin, io, adapters } = {}) {
   } else if (injBlock) {
     result = { block: true, reason: `CAGIS blocked this prompt — it looks like a prompt-injection / jailbreak attempt (${worstInj.id}). If this is legitimate, rephrase without instruction-override language.` };
   }
-  // The beacon gets a short bounded grace, not its 4 s fetch timeout: it is sent on EVERY prompt, so a slow
-  // or unreachable server must not stall the user's prompt (main fired it and forgot it). Within the grace it
-  // usually lands; past it, process exit drops it — attestation is best-effort.
+  // The beacon gets a short bounded grace, not its 4 s fetch timeout: a slow or unreachable server must not stall
+  // the user's prompt (main fired it and forgot it). Within the grace it usually lands; past it, process exit
+  // drops it — attestation is best-effort.
   if (beacon) await Promise.race([beacon, new Promise((r) => { const t = setTimeout(r, BEACON_GRACE_MS); t?.unref?.(); })]);
   // The adapter renders the result in its agent's protocol (Claude Code / Codex: top-level
   // {"decision":"block","reason"}). Best-effort: a render that throws or returns garbage allows the prompt (the

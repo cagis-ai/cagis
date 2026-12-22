@@ -19,7 +19,8 @@ nothing reaches a real server. Secret-shaped values are assembled at runtime in 
 
 The test compares requests after removing only the deliberate differences from `main`, each pinned by its own
 test: the agent attribution every request now carries (`source` / `agent`), and the prompt hook's session
-beacon (main's `process.exit` cut it in flight; the current hook delivers it). It also checks every request
+beacon (main's `process.exit` cut it in flight; the current hook delivers it, on a session's first prompt and
+then at most every 5 minutes). It also checks every request
 names `claude-code` and never carries the secret.
 
 ## Regenerate
