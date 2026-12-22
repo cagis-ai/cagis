@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches, setCustomDetectors, customDetectorMatches } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -316,4 +316,92 @@ test("2 MB of BEGIN PRIVATE KEY header lines with no END is scanned in linear ti
   const s = fill(PK("BEGIN") + "\n") + "MIIE\n" + PK("END") + "\n" + PK("BEGIN");
   assert.deepEqual(detectorMatches(s, d), viaRegex(s, d));
   assert.equal(find(scanText(s), "private_key")?.count, 2);
+});
+
+// ---- admin custom detectors (setCustomDetectors) ---------------------------------------------------------------
+// An admin's pattern is arbitrary, and ordinary ones are quadratic on one long token or line: an internal-email rule,
+// a `.*keyword.*` line rule, a `\w*codename\w*` word rule (≈ 7-12 s each per 128 KB; 260 KB through the gate ran
+// 46 s, past Claude Code's 30 s hook timeout, where it runs the tool). The watchdog cannot pre-empt a synchronous
+// regex, so the scan itself must stay bounded.
+const AT = "@";
+const QUADRATIC_CUSTOM = [
+  { id: "internal_email", name: "Internal email", category: "pii", pattern: "[A-Za-z0-9._%+-]+" + AT + "acme\\.com", flags: "i" },
+  { id: "confidential_line", name: "Confidential", category: "secret", pattern: ".*confidential.*", flags: "i" },
+  { id: "codename", name: "Codename", category: "pii", pattern: "\\w*projectx\\w*", flags: "i" },
+];
+test("custom detectors: ordinary quadratic admin patterns on a 128 KB token stay far inside the hook timeout (were ≈ 30 s)", () => {
+  setCustomDetectors(QUADRATIC_CUSTOM);
+  try {
+    const s = "a".repeat(128 * 1024);
+    const t0 = performance.now();
+    scanText(s);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 6000, `scanning a 128 KB token with ${QUADRATIC_CUSTOM.length} custom detectors took ${Math.round(ms)} ms`);
+  } finally { setCustomDetectors([]); }
+});
+
+// Windowed, the matches are the regex's own whenever a match and the context it reads (\b, a lookbehind, a lookahead,
+// ^ in multiline) fit in the margin — here a 16-character chunk and margin over inputs up to ≈ 15 windows long.
+const WIN_ALPHABET = ["EMP-", "123", "4", "id:", "secret", "SECRET", "x", "xx", "ab", "c", "a", " ", "\n", AT + "ac.me", "q", "é", "_"];
+const WIN_PATTERNS = [["\\bEMP-\\d{3}\\b", "g"], ["(?<=id:)\\d{2,4}", "g"], ["x{0,3}", "g"], ["\\w{0,4}secret\\w{0,2}", "gi"], ["[^\\s" + AT + "]{1,5}" + AT + "ac\\.me", "g"],
+  ["(?:ab|a)(?=c)", "gu"], ["^EMP", "gm"], ["(?:)", "g"], ["q$", "g"], ["EMP", "gy"]];
+test("custom detectors: the windowed scan returns exactly the regex's matches when a match and its context fit the margin", () => {
+  const rnd = seeded(0xc057);
+  setCustomDetectors([], { chunk: 16, margin: 16, now: () => 0 });
+  try {
+    for (const [pattern, flags] of WIN_PATTERNS) {
+      const d = { id: "c", category: "pii", rx: new RegExp(pattern, flags), custom: true };
+      for (const s of ["", "EMP-123", "x".repeat(16) + "EMP-123 " + "q", "EMP-123".repeat(20), "a".repeat(15) + "id:1234" + "c".repeat(40) + "q"]) {
+        assert.deepEqual(customDetectorMatches(s, d), { matches: viaRegex(s, d), overrun: false }, `${pattern} ${JSON.stringify(s)}`);
+      }
+      for (let n = 0; n < 1500; n++) {
+        let s = "";
+        const len = Math.floor(rnd() * 80);
+        for (let i = 0; i < len; i++) s += WIN_ALPHABET[Math.floor(rnd() * WIN_ALPHABET.length)];
+        assert.deepEqual(customDetectorMatches(s, d), { matches: viaRegex(s, d), overrun: false }, `${pattern} ${JSON.stringify(s)}`);
+      }
+    }
+    // A match longer than the margin is cut at its window's edge — still a hit, never lost.
+    const long = { id: "c", category: "pii", rx: /x+/g, custom: true };
+    const cut = customDetectorMatches("x".repeat(100), long).matches;
+    assert.equal(cut.map(([, m]) => m).join(""), "x".repeat(100));
+    assert.ok(cut.length >= 1 && cut[0][0] === 0);
+  } finally { setCustomDetectors([]); }
+});
+
+// The time budget, with an injected clock: each reading advances it 40 ms; 100 ms are allowed.
+const tickingClock = (step = 40) => { let t = 0; return () => (t += step); };
+const INTERNAL = { id: "internal_email", name: "Internal email", category: "pii", pattern: "[a-z]+" + AT + "acme\\.com", flags: "i" };
+const CODENAME = { id: "codename", name: "Codename", category: "secret", pattern: "projectx", flags: "i" };
+test("custom detectors: past the scan's time budget, a detector's unscanned rest counts as one more hit (its action applies)", () => {
+  const mail = "bob" + AT + "acme.com";
+  const s = `${mail} ${"a".repeat(300)} ${mail}`; // the second address sits past the budget
+  try {
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    // internal_email: 2 windows scanned (1 address found), then out of budget → 1 + 1; codename: no budget left → 1.
+    assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"),
+      [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
+    const d = { id: "c", category: "pii", rx: /projectx/gi, custom: true };
+    setCustomDetectors([], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    assert.deepEqual(customDetectorMatches("projectx " + "z".repeat(300), d), { matches: [[0, "projectx"]], overrun: true });
+    // The prompt surface blocks on it (secret baseline, or an explicit block); output redacts what it reached.
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    assert.equal(processPrompt(s).block, true, "codename (secret) was not scanned: its block applies");
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    const out = processOutput(s, { internal_email: "redact" });
+    assert.ok(out.text.startsWith("[REDACTED:internal_email] "), out.text.slice(0, 40));
+    assert.deepEqual(out.hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2, action: "redact" }, { detector: "codename", category: "secret", count: 1, action: "tokenize" }]);
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    assert.equal(processOutput(s, { internal_email: "block" }).block, true);
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    assert.deepEqual(redact(s).hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    assert.deepEqual(tokenizeSecrets(s).hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
+    // A clock that never advances: everything is scanned, nothing is invented.
+    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, now: () => 0 });
+    assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"), [{ detector: "internal_email", category: "pii", count: 2 }]);
+    // The hooks pass the list only: the defaults are back (one window, the real clock).
+    setCustomDetectors([INTERNAL]);
+    assert.deepEqual(scanText(`x ${mail}`).filter((h) => h.detector === "internal_email"), [{ detector: "internal_email", category: "pii", count: 1 }]);
+  } finally { setCustomDetectors([]); }
 });

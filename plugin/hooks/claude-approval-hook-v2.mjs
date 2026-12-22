@@ -464,7 +464,9 @@ function safeResolve(args, payload, adapters) {
 // CAGIS_GATE_DEADLINE_MS can only shorten it (tests, a slow box) — never past the agent's own deadline.
 // It is a timer: it bounds WAITING (stdin, the policy call), not synchronous work. A CPU-bound stretch (a local
 // scan) delays it until that stretch ends, so the local scans must stay far inside the deadline themselves
-// (detectors.mjs matches its backtracking-prone detectors in linear time); its reason states the real run time.
+// (detectors.mjs matches its backtracking-prone built-in detectors in linear time, and runs an admin's custom
+// patterns over bounded windows under a shared time budget); its reason states the real run time. A custom pattern
+// that backtracks catastrophically within one window is not bounded by this (see detectors.mjs).
 const DEFAULT_GATE_TIMEOUT_MS = 30000;
 function gateDeadlineMs(timeoutMs, env = process.env) {
   const t = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GATE_TIMEOUT_MS;

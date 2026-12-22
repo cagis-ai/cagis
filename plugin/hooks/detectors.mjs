@@ -81,7 +81,7 @@ const passes = (id, m) => {
 // the leading greedy run must reach the run's end (the next pattern char — "@", ":" or "." — is outside the
 // class), so the rest of the match does not depend on where in the run it started (jwt's {8,} length can only
 // get shorter). detectors.test.mjs checks the result is identical to the plain regex's. The regexes are
-// untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors keep their own regex.
+// untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors are bounded separately (below).
 const RUN_SKIP = new Map();
 for (const [id, start, run] of [
   ["email", /[a-zA-Z0-9._%+-]/y, /[a-zA-Z0-9._%+-]+/y],
@@ -167,33 +167,89 @@ export function detectorMatches(s, d) {
   }
   return out;
 }
-// `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it).
-function replaceMatches(s, d, fn) {
-  if (!linear(d)) return s.replace(d.rx, (m) => fn(m));
+const splice = (s, matches, fn) => {
   let out = "", last = 0;
-  for (const [i, m] of detectorMatches(s, d)) { out += s.slice(last, i) + fn(m); last = i + m.length; }
+  for (const [i, m] of matches) { out += s.slice(last, i) + fn(m); last = i + m.length; }
   return out + s.slice(last);
+};
+// `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it) →
+// { text, overrun }; overrun: a custom detector ran out of the scan's time budget (customDetectorMatches).
+function replaceMatches(s, d, fn, budget) {
+  if (d.custom) { const { matches, overrun } = customDetectorMatches(s, d, budget); return { text: splice(s, matches, fn), overrun }; }
+  return { text: linear(d) ? splice(s, detectorMatches(s, d), fn) : s.replace(d.rx, (m) => fn(m)), overrun: false };
 }
-const validMatches = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x));
+// The matched texts that pass d's validator → { found, overrun }.
+function validMatches(s, d, budget) {
+  const { matches, overrun } = d.custom ? customDetectorMatches(s, d, budget) : { matches: linear(d) ? detectorMatches(s, d) : null, overrun: false };
+  return { found: (matches ? matches.map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x)), overrun };
+}
 
-// Admin-defined custom detectors, loaded from the cache by each hook before scanning.
+// ---- admin-defined custom detectors, loaded from the cache by each hook before scanning ------------------------
+// An admin's pattern is arbitrary, and ordinary ones are quadratic on one long token or line (an internal-email rule
+// `[A-Za-z0-9._%+-]+@acme\.com`, `.*confidential.*`, `\w*codename\w*`: ≈ 9 s per 128 KB; 260 KB in one Bash command
+// held the gate 46 s, past Claude Code's 30 s hook timeout, where it runs the tool — the watchdog, a timer, cannot
+// pre-empt a synchronous regex). So a custom pattern is bounded twice:
+//   • it runs over windows. Each window owns `chunk` characters of match starts and also sees `margin` characters on
+//     either side; the scan resumes where the previous match ended, as the regex's own scan does. The cost is then
+//     linear in the input (× the window), and the matches are the regex's own whenever a match and the context it
+//     reads fit in the margin (a longer match is cut at the window's edge: still a hit). An input of up to `chunk`
+//     characters is one window: exactly the regex.
+//   • the custom detectors of one scan share a time budget, checked before each window. Past it, a detector's rest is
+//     left unscanned and counted as one more hit, so that detector's own action applies (toward ask / deny / redact)
+//     instead of the scan outliving the agent's hook timeout.
+// Not bounded: a pattern that backtracks catastrophically (`(a+)+b`) inside ONE window — that needs a worker with a
+// hard time limit, or the server rejecting such patterns when the admin saves them.
+const CUSTOM_DEFAULTS = Object.freeze({ chunk: 4096, margin: 256, budgetMs: 3000, now: () => performance.now() });
 let CUSTOM = [];
-export function setCustomDetectors(list) {
+let CUSTOM_OPTS = CUSTOM_DEFAULTS;
+// `opts` ({ chunk, margin, budgetMs, now }) is a test seam: every hook passes the list only, which restores the defaults.
+export function setCustomDetectors(list, opts = {}) {
   CUSTOM = [];
+  CUSTOM_OPTS = { ...CUSTOM_DEFAULTS, ...opts };
   for (const c of list || []) {
     let flags = String(c.flags || "g");
     if (!flags.includes("g")) flags += "g";
-    try { CUSTOM.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", rx: new RegExp(c.pattern, flags) }); } catch { /* skip bad regex */ }
+    try { CUSTOM.push({ id: c.id, name: c.name, category: c.category === "secret" ? "secret" : "pii", rx: new RegExp(c.pattern, flags), custom: true }); } catch { /* skip bad regex */ }
   }
 }
 const allDetectors = () => [...DETECTORS, ...CUSTOM];
+// One scan's budget, shared by its custom detectors.
+const customBudget = () => ({ deadline: CUSTOM_OPTS.now() + CUSTOM_OPTS.budgetMs });
+
+// Every match of custom detector `d` in `s`, windowed and within `budget` (see above) → { matches: [[index, text], …],
+// overrun } — overrun: the budget ran out before all of `s` was scanned (`matches` then holds what was found so far).
+export function customDetectorMatches(s, d, budget = customBudget()) {
+  const { chunk, margin, now } = CUSTOM_OPTS;
+  const rx = new RegExp(d.rx.source, d.rx.flags.includes("g") ? d.rx.flags : d.rx.flags + "g");
+  const unicode = rx.unicode || rx.unicodeSets === true;
+  const out = [];
+  let pos = 0; // where the regex's own scan would resume
+  for (let w = 0; ; w += chunk) {
+    if (now() > budget.deadline) return { matches: out, overrun: true };
+    const last = w + chunk >= s.length;
+    const from = Math.max(0, w - margin);
+    const slice = s.slice(from, last ? s.length : w + chunk + margin);
+    rx.lastIndex = Math.max(pos, w) - from;
+    let m;
+    while ((m = rx.exec(slice))) {
+      const at = from + m.index;
+      if (!last && at >= w + chunk) break; // the next window owns it (and sees more of what follows)
+      out.push([at, m[0]]);
+      pos = at + m[0].length;
+      if (m[0] === "") rx.lastIndex += unicode && slice.codePointAt(rx.lastIndex) > 0xffff ? 2 : 1;
+    }
+    if (last || (rx.sticky && !m)) return { matches: out, overrun: false }; // a sticky scan ends at its first miss
+  }
+}
 
 export function scanText(text) {
   const s = String(text || "");
   const out = [];
+  const budget = customBudget();
   for (const d of allDetectors()) {
-    const m = validMatches(s, d);
-    if (m.length) out.push({ detector: d.id, category: d.category, count: m.length });
+    const { found, overrun } = validMatches(s, d, budget);
+    const count = found.length + (overrun ? 1 : 0);
+    if (count) out.push({ detector: d.id, category: d.category, count });
   }
   return out;
 }
@@ -204,13 +260,16 @@ export function scanText(text) {
 export function redact(text, redactCategories = ["secret"]) {
   let s = String(text || "");
   const hits = [];
+  const budget = customBudget();
   for (const d of allDetectors()) {
     let count = 0;
-    s = replaceMatches(s, d, (m) => {
+    const r = replaceMatches(s, d, (m) => {
       if (!passes(d.id, m)) return m;
       count++;
       return redactCategories.includes(d.category) ? `[REDACTED:${d.id}]` : m;
-    });
+    }, budget);
+    s = r.text;
+    if (r.overrun) count++;
     if (count) hits.push({ detector: d.id, category: d.category, count });
   }
   return { text: s, hits };
@@ -239,14 +298,16 @@ export function processOutput(text, overrides = {}, secretBaseline = "tokenize")
   const hits = [];
   const map = {};
   let block = false;
+  const budget = customBudget();
   for (const d of allDetectors()) {
     const action = overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
     if (action === "allow") continue;
     let count = 0;
-    if (action === "mask") s = replaceMatches(s, d, (m) => { if (!passes(d.id, m)) return m; count++; return maskValue(m); });
-    else if (action === "redact") s = replaceMatches(s, d, (m) => { if (!passes(d.id, m)) return m; count++; return `[REDACTED:${d.id}]`; });
-    else if (action === "tokenize") s = replaceMatches(s, d, (m) => { if (!passes(d.id, m)) return m; count++; const t = tokenFor(m); map[t] = m; return t; });
-    else { const mm = validMatches(s, d); count = mm.length; if (action === "block" && count) block = true; }
+    const rewrite = (fn) => { const r = replaceMatches(s, d, fn, budget); s = r.text; if (r.overrun) count++; };
+    if (action === "mask") rewrite((m) => { if (!passes(d.id, m)) return m; count++; return maskValue(m); });
+    else if (action === "redact") rewrite((m) => { if (!passes(d.id, m)) return m; count++; return `[REDACTED:${d.id}]`; });
+    else if (action === "tokenize") rewrite((m) => { if (!passes(d.id, m)) return m; count++; const t = tokenFor(m); map[t] = m; return t; });
+    else { const { found, overrun } = validMatches(s, d, budget); count = found.length + (overrun ? 1 : 0); if (action === "block" && count) block = true; }
     if (count) hits.push({ detector: d.id, category: d.category, count, action });
   }
   return { text: s, hits, map, block };
@@ -258,14 +319,16 @@ export function processPrompt(text, overrides = {}) {
   const s = String(text || "");
   const hits = [];
   let block = false;
+  const budget = customBudget();
   for (const d of allDetectors()) {
     const action = overrides[d.id] || (d.category === "secret" ? "block" : "log");
     if (action === "allow") continue;
-    const mm = validMatches(s, d);
-    if (!mm.length) continue;
+    const { found, overrun } = validMatches(s, d, budget);
+    const count = found.length + (overrun ? 1 : 0);
+    if (!count) continue;
     const blocks = action === "block";
     if (blocks) block = true;
-    hits.push({ detector: d.id, category: d.category, count: mm.length, action: blocks ? "blocked" : "logged" });
+    hits.push({ detector: d.id, category: d.category, count, action: blocks ? "blocked" : "logged" });
   }
   return { hits, block };
 }
@@ -276,16 +339,19 @@ export function tokenizeSecrets(text) {
   let s = String(text || "");
   const hits = [];
   const map = {};
+  const budget = customBudget();
   for (const d of allDetectors()) {
     let count = 0;
-    s = replaceMatches(s, d, (m) => {
+    const r = replaceMatches(s, d, (m) => {
       if (!passes(d.id, m)) return m;
       count++;
       if (d.category !== "secret") return m;
       const tok = tokenFor(m);
       map[tok] = m;
       return tok;
-    });
+    }, budget);
+    s = r.text;
+    if (r.overrun) count++;
     if (count) hits.push({ detector: d.id, category: d.category, count });
   }
   return { text: s, hits, map };

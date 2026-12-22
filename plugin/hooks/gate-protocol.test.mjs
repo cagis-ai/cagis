@@ -216,3 +216,21 @@ for (const a of ACTIVE.filter((x) => x.id !== "claude-code" && x.id !== "codex")
     });
   }
 }
+
+// An admin custom detector is arbitrary, and an ordinary one (an internal-email rule) is quadratic on one long token:
+// 260 KB in a Bash command held the gate's synchronous scan for 46 s, past Claude Code's 30 s hook timeout — the
+// watchdog (a timer) could not fire, and Claude Code ran the tool. The scan is bounded: the server's answer arrives
+// well before the gate's deadline (24 s for Claude Code), and the watchdog never has to speak.
+test("[claude-code] an email-style custom detector on a 260 KB token: the gate decides well before its deadline", async () => {
+  const home = newHome();
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  const custom = [{ id: "internal_email", name: "Internal email", category: "pii", pattern: "[A-Za-z0-9._%+-]+" + "@" + "acme\\.com", flags: "i" }];
+  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify(custom));
+  const before = ALLOW.seen.length;
+  const t0 = Date.now();
+  const r = await gate("claude-code", { home, stdin: { ...SHELL["claude-code"](), tool_input: { command: `echo ${"a".repeat(260 * 1024)}` } } });
+  const ms = Date.now() - t0;
+  assert.equal(claudeAnswer(r), "allow", `the server's answer, not the watchdog's (${ms} ms): ${show(r).slice(0, 400)}`);
+  assert.equal(ALLOW.seen.length, before + 1, "evaluated by the server");
+  assert.ok(ms < 15000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
+});
