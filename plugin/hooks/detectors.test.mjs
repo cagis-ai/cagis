@@ -271,3 +271,49 @@ test("a 260 KB token is scanned in linear time — every input that made a built
   const hits = scanText(`${"a".repeat(kb)} mail bob@example.org now`);
   assert.equal(find(hits, "email")?.count, 1);
 });
+
+// private_key's `(?:[\s\S]*?-----END …PRIVATE KEY-----)?` scans to the end of the input from EVERY BEGIN header that
+// has no END after it: headers × length, quadratic (≈ 10 s for 1 MB of header lines through the gate, ≈ 40 s for 2 MB
+// — past Claude Code's 30 s hook timeout, where it runs the tool). It is driven instead — each header, then the first
+// END after it, each stretch read once — and must return exactly what the regex returns.
+const PK = (kind, type = "") => "-----" + kind + " " + type + "PRIVATE KEY" + "-----";
+const PK_ALPHABET = [PK("BEGIN"), PK("END"), PK("BEGIN", "RSA "), PK("END", "RSA "), PK("BEGIN", "OPENSSH "), PK("END", "EC "), PK("END", "PGP "), PK("BEGIN", "DSA "),
+  "-----BEGIN ", "-----END ", "RSA ", "PGP ", "PRIVATE KEY-----", "PRIVATE ", "KEY", "-----", "--", "-", "x", "MIIE", "\n", " ", "\r\n"];
+test("private_key: detectorMatches returns exactly the regex's matches (index + text)", () => {
+  const d = DETECTORS.find((x) => x.id === "private_key");
+  const rnd = seeded(0x9e4b);
+  const fixed = ["", PK("BEGIN"), PK("BEGIN") + "\nMIIE\n" + PK("END"), PK("BEGIN") + PK("BEGIN") + "x" + PK("END") + PK("BEGIN"),
+    PK("BEGIN", "RSA ") + "x" + PK("END", "EC ") + PK("END"), PK("END") + PK("BEGIN"), PK("BEGIN") + PK("END").slice(0, -1),
+    PK("BEGIN").slice(0, -1) + PK("END"), PK("BEGIN") + "\n" + PK("BEGIN") + "\n" + PK("END") + "\n" + PK("BEGIN") + "\n",
+    PK("BEGIN") + PK("END") + PK("END") + PK("BEGIN") + "-" + PK("END")];
+  for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  for (let n = 0; n < 6000; n++) {
+    let s = "";
+    const len = Math.floor(rnd() * 12);
+    for (let i = 0; i < len; i++) s += PK_ALPHABET[Math.floor(rnd() * PK_ALPHABET.length)];
+    assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  }
+  // The same matches drive redact: a whole block (header to END) and a lone header are each one hit.
+  const block = PK("BEGIN") + "\nMIIEkeymaterial\n" + PK("END");
+  const r = redact(`a ${block} b ${PK("BEGIN")} c`);
+  assert.equal(r.text, "a [REDACTED:private_key] b [REDACTED:private_key] c");
+  assert.equal(find(r.hits, "private_key")?.count, 2);
+});
+
+test("2 MB of BEGIN PRIVATE KEY header lines with no END is scanned in linear time (was minutes)", () => {
+  const size = 2 * 1024 * 1024;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length));
+  const inputs = [fill(PK("BEGIN") + "\n"), fill(PK("BEGIN", "RSA ")), fill(PK("BEGIN") + "x".repeat(40) + "\n"), fill(PK("END") + PK("BEGIN"))];
+  const t0 = performance.now();
+  for (const s of inputs) {
+    scanText(s);
+    redact(s, ["secret", "pii"]);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 5000, `scanning ${JSON.stringify(s.slice(0, 40))}… (${s.length} chars) brought the total to ${Math.round(ms)} ms (quadratic: minutes)`);
+  }
+  // …and an END after such a run is still found: as with the regex, the first header's match runs to it (one hit).
+  const d = DETECTORS.find((x) => x.id === "private_key");
+  const s = fill(PK("BEGIN") + "\n") + "MIIE\n" + PK("END") + "\n" + PK("BEGIN");
+  assert.deepEqual(detectorMatches(s, d), viaRegex(s, d));
+  assert.equal(find(scanText(s), "private_key")?.count, 2);
+});

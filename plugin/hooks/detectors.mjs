@@ -99,7 +99,7 @@ for (const [id, start, run] of [
 // the quote, and neither is a value character); a keyword cannot overlap a separator; and a value hides every later
 // candidate inside it, as the regex's own scan does. So the matches are exactly the regex's (detectors.test.mjs
 // checks them against matchAll), and each whitespace run is read once. The regex itself is unchanged (server parity).
-const LOOKBEHIND = new Map();
+const DRIVEN = new Map();
 {
   const d = DETECTORS.find((x) => x.id === "secret_assignment");
   const parts = /^\(\?<=(.+)\)(\[\^\\s"'\]\{6,\})$/.exec(d.rx.source);
@@ -107,7 +107,7 @@ const LOOKBEHIND = new Map();
     const flags = d.rx.flags.replace("g", "");
     const key = new RegExp(parts[1], flags + "g");
     const value = new RegExp(parts[2], flags + "y");
-    LOOKBEHIND.set(d, (s) => {
+    DRIVEN.set(d, (s) => {
       const out = [];
       let last = 0;
       for (const m of s.matchAll(key)) {
@@ -120,10 +120,39 @@ const LOOKBEHIND = new Map();
     });
   }
 }
-const linear = (d) => RUN_SKIP.has(d) || LOOKBEHIND.has(d);
+// private_key is `HEADER(?:[\s\S]*?END)?`. For each header the lazy group scans to the end of the input whenever no END
+// line follows it, so a run of headers with no END costs headers × length (≈ 40 s for 2 MB of header lines, past
+// Claude Code's 30 s hook timeout). Driven instead: the regex's match at a header is the header plus, when there is
+// one, everything up to the end of the FIRST END line that starts at or after the header's end (the lazy group stops
+// at the earliest such END; neither part depends on what precedes it). So: find each header, then that END once —
+// the next header starts past the END, so each stretch is read once; with no END left, none follows any later header.
+{
+  const d = DETECTORS.find((x) => x.id === "private_key");
+  const parts = /^(-----BEGIN [^()]*\(\?:[^()]*\)\?[^()]*-----)\(\?:\[\\s\\S\]\*\?(-----END [^()]*\(\?:[^()]*\)\?[^()]*-----)\)\?$/.exec(d.rx.source);
+  if (parts) { // (were the regex to change shape, the detector would keep its plain regex: correct, not linear)
+    const flags = d.rx.flags.replace("g", "");
+    const header = new RegExp(parts[1], flags + "g");
+    const end = new RegExp(parts[2], flags + "g");
+    DRIVEN.set(d, (s) => {
+      const out = [];
+      let noEnd = false;
+      header.lastIndex = 0;
+      for (let h; (h = header.exec(s));) {
+        const at = h.index + h[0].length;
+        let e = null;
+        if (!noEnd) { end.lastIndex = at; e = end.exec(s); noEnd = !e; }
+        const stop = e ? e.index + e[0].length : at;
+        out.push([h.index, s.slice(h.index, stop)]);
+        header.lastIndex = stop;
+      }
+      return out;
+    });
+  }
+}
+const linear = (d) => RUN_SKIP.has(d) || DRIVEN.has(d);
 // Every match of detector `d` in `s`, in order: [[index, text], …] — exactly what `s.matchAll(d.rx)` yields.
 export function detectorMatches(s, d) {
-  const lb = LOOKBEHIND.get(d);
+  const lb = DRIVEN.get(d);
   if (lb) return lb(s);
   const k = RUN_SKIP.get(d);
   if (!k) return [...s.matchAll(new RegExp(d.rx.source, d.rx.flags.includes("g") ? d.rx.flags : d.rx.flags + "g"))].map((m) => [m.index, m[0]]);
