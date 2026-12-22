@@ -204,6 +204,22 @@ function subjectsOf(toolName, subject) {
 }
 const strictest = (effects) => effects.reduce((a, b) => ((DECISION_RANK[b] || 0) > (DECISION_RANK[a] || 0) ? b : a));
 
+// The policy server matches a rule's subject pattern against the WHOLE subject it is sent (^ and $ anchor to the
+// joined text), so a multi-file edit is evaluated per path online too: `\.env$` must catch .env wherever it sits in
+// the patch, and an allow-list `^/repo/src/` must hold for every file. The joined subject goes first, carrying the
+// DLP metadata exactly as a single-subject call does (every Claude Code call: one request, unchanged); a deny there
+// is already the strictest answer, so no per-path call (and no extra audit row) follows. Otherwise the paths are
+// evaluated in parallel and the strictest answer wins, with its reason. If a path goes unanswered the call is
+// decided offline — `floor` (the strictest answer the server did give) keeps that never looser than the server.
+async function serverEvaluateAll(ev, source, toolName, subjects, risk, dlp) {
+  const first = await serverEvaluate(ev, source, toolName, subjects[0], risk, dlp);
+  if (subjects.length === 1 || first.decision === null || first.decision === "deny") return { ...first, floor: null };
+  const rest = await Promise.all(subjects.slice(1).map((s) => serverEvaluate(ev, source, toolName, s, risk, undefined)));
+  const answered = [first, ...rest].filter((e) => e.decision !== null);
+  const worst = answered.reduce((a, b) => ((DECISION_RANK[b.decision] || 0) > (DECISION_RANK[a.decision] || 0) ? b : a));
+  return answered.length === subjects.length ? { ...worst, floor: null } : { decision: null, reason: null, floor: worst };
+}
+
 // Per-invocation state: the audit context (metadata only) and, when tokenization re-injected real
 // values, the detokenized tool input. That input is attached (updatedInput) ONLY on an "allow" for an
 // agent that supports it. Native-only approval has no re-inject callback for `ask`, so a token-bearing
@@ -266,7 +282,7 @@ async function decide(ev, source, st, label) {
   }
 
   // Policy: server first (authoritative + audited), offline fallback to local policy.json.
-  const evald = await serverEvaluate(ev, source, toolName, subject, risk, dlpHits);
+  const evald = await serverEvaluateAll(ev, source, toolName, subjects, risk, dlpHits);
   let effect = evald.decision;
   let reason = evald.reason;
   if (effect === null) {
@@ -284,6 +300,8 @@ async function decide(ev, source, st, label) {
       effect = "ask";
       reason = "CAGIS: control plane unreachable and emergency-stop state unconfirmed — approve this higher-risk action explicitly.";
     }
+    // Part of a multi-file edit went unanswered: what the server DID answer still binds (tighten only).
+    if (evald.floor && (DECISION_RANK[evald.floor.decision] || 0) > (DECISION_RANK[effect] || 0)) { effect = evald.floor.decision; reason = evald.floor.reason; }
   }
 
   // Local threat enforcement — TIGHTEN ONLY (never loosen a server/policy decision). Offline this is

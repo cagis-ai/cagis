@@ -127,7 +127,12 @@ threat rules covers every agent: `Bash {command}`, `Write {file_path, content}`,
 to, `Bash {command: "rm -f -- <paths>"}`, so `rm` rules apply to every agent's delete tool. A tool
 with no mapping keeps its raw name and is evaluated with its whole input as the subject, at medium risk.
 Local path rules, the threat scan and chain tags are applied to each line of a multi-line `file_path`,
-and the strictest result wins; the server sees the joined value.
+and the strictest result wins. The policy server is asked the same way: the server matches a rule's
+subject pattern against the whole subject it is sent (`^` and `$` anchor to the joined text, so on the
+joined value alone `\.env$` would see only the last path and `^/repo/src/` only the first), so the gate
+sends the joined value first (with the DLP metadata) and then, unless that was already a deny, one
+evaluation per path, and takes the strictest answer. Each of those evaluations is audited. If a per-path
+evaluation goes unanswered the call is decided offline, and an answer the server did give still binds.
 
 ### Fail-closed rules
 
