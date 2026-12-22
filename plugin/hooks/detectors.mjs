@@ -91,8 +91,40 @@ for (const [id, start, run] of [
   const d = DETECTORS.find((x) => x.id === id);
   RUN_SKIP.set(d, { sticky: new RegExp(d.rx.source, d.rx.flags.replace("g", "") + "y"), start, run });
 }
+// secret_assignment is `(?<=KEYWORD["']?\s*[:=]\s*["']?)VALUE`. V8 matches a lookbehind BACKWARDS from every
+// position, so inside a long whitespace run each position re-reads the run back to its start (quadratic: ≈ 3 s per
+// 64 KB of spaces or newlines, past Claude Code's 30 s hook timeout at 260 KB). Driven forwards instead, with the
+// lookbehind's own body as a plain regex: each keyword + separator match ends at the only position where a value can
+// start for that keyword (the separators' greedy end — a shorter \s* leaves whitespace there, a skipped quote leaves
+// the quote, and neither is a value character); a keyword cannot overlap a separator; and a value hides every later
+// candidate inside it, as the regex's own scan does. So the matches are exactly the regex's (detectors.test.mjs
+// checks them against matchAll), and each whitespace run is read once. The regex itself is unchanged (server parity).
+const LOOKBEHIND = new Map();
+{
+  const d = DETECTORS.find((x) => x.id === "secret_assignment");
+  const parts = /^\(\?<=(.+)\)(\[\^\\s"'\]\{6,\})$/.exec(d.rx.source);
+  if (parts) { // (were the regex to change shape, the detector would keep its plain regex: correct, not linear)
+    const flags = d.rx.flags.replace("g", "");
+    const key = new RegExp(parts[1], flags + "g");
+    const value = new RegExp(parts[2], flags + "y");
+    LOOKBEHIND.set(d, (s) => {
+      const out = [];
+      let last = 0;
+      for (const m of s.matchAll(key)) {
+        const at = m.index + m[0].length;
+        if (at < last) continue; // inside the previous value
+        value.lastIndex = at;
+        if (value.test(s)) { out.push([at, s.slice(at, value.lastIndex)]); last = value.lastIndex; }
+      }
+      return out;
+    });
+  }
+}
+const linear = (d) => RUN_SKIP.has(d) || LOOKBEHIND.has(d);
 // Every match of detector `d` in `s`, in order: [[index, text], …] — exactly what `s.matchAll(d.rx)` yields.
 export function detectorMatches(s, d) {
+  const lb = LOOKBEHIND.get(d);
+  if (lb) return lb(s);
   const k = RUN_SKIP.get(d);
   if (!k) return [...s.matchAll(new RegExp(d.rx.source, d.rx.flags.includes("g") ? d.rx.flags : d.rx.flags + "g"))].map((m) => [m.index, m[0]]);
   const out = [];
@@ -108,12 +140,12 @@ export function detectorMatches(s, d) {
 }
 // `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it).
 function replaceMatches(s, d, fn) {
-  if (!RUN_SKIP.has(d)) return s.replace(d.rx, (m) => fn(m));
+  if (!linear(d)) return s.replace(d.rx, (m) => fn(m));
   let out = "", last = 0;
   for (const [i, m] of detectorMatches(s, d)) { out += s.slice(last, i) + fn(m); last = i + m.length; }
   return out + s.slice(last);
 }
-const validMatches = (s, d) => (RUN_SKIP.has(d) ? detectorMatches(s, d).map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x));
+const validMatches = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x));
 
 // Admin-defined custom detectors, loaded from the cache by each hook before scanning.
 let CUSTOM = [];

@@ -216,6 +216,44 @@ test("detectorMatches returns exactly the regex's matches (index + text) for the
   assert.deepEqual(detectorMatches("PRJ-1 PRJ-22", { id: "email", category: "pii", rx: /PRJ-\d+/g }), [[0, "PRJ-1"], [6, "PRJ-22"]], "a custom detector named email keeps its own regex");
 });
 
+// secret_assignment's value is found by a LOOKBEHIND, `(?<=KEYWORD["']?\s*[:=]\s*["']?)`, which V8 matches backwards
+// from every position: inside a long whitespace run each position re-reads the whole run (≈ 3 s per 64 KB of plain
+// spaces or newlines; 260 KB ran past Claude Code's 30 s hook timeout). It is driven forwards instead — find each
+// keyword + separator, then the value right after it — and must return exactly what the regex returns.
+const SA_ALPHABET = ["password", "PassWD", "pwd", "secret", "client_secret", "api-key", "API_KEY", "apikey", "access_token", "secret_access_key",
+  "=", ":", " ", "  ", "\n", "\t", "\u00a0", "\u2028", '"', "'", "a", "Z", "0", "_", "-", ".", "/", "\u212a", "x=", "=:", "abcdef"];
+test("secret_assignment: detectorMatches returns exactly the lookbehind regex's matches (index + text)", () => {
+  const d = DETECTORS.find((x) => x.id === "secret_assignment");
+  const rnd = seeded(0x5ec7e7);
+  const fixed = ["", "password=abcdefgh", "DB_PASSWORD = 'abcdefgh'", 'password" : "abcdefgh"', "password=abc", "password==abcdefgh", "password = = abcdefgh",
+    "password=abcdefpassword=ghijkl", "password=xxxxxxpassword = yyyyyy", "password=password=abcdefgh", "pass\u212aword=abcdefgh", "api_secret:  \n  abcdefgh",
+    "password=\"\"abcdefgh", "password='\n'abcdefgh", "pwd: abcdef ghijkl secret=zzzzzz", "x" + " ".repeat(40) + "password\t:\t" + " ".repeat(40) + "abcdefg", "apikey=a:b=c:d"];
+  for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  for (let n = 0; n < 6000; n++) {
+    let s = "";
+    const len = Math.floor(rnd() * 14);
+    for (let i = 0; i < len; i++) s += SA_ALPHABET[Math.floor(rnd() * SA_ALPHABET.length)];
+    assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  }
+  // The same matches drive redact / tokenize: the value (never the keyword) is replaced.
+  assert.equal(redact("export DB_PASSWORD='hunter2hunter2' # and secret: s3cr3tv4lue").text, "export DB_PASSWORD='[REDACTED:secret_assignment]' # and secret: [REDACTED:secret_assignment]");
+});
+
+test("a 260 KB whitespace run is scanned in linear time (secret_assignment's lookbehind re-read it from every position)", () => {
+  const kb = 260 * 1024;
+  const inputs = [" ".repeat(kb), "\n".repeat(kb), "x" + " ".repeat(kb) + "y", "password" + " ".repeat(kb), "password=" + " ".repeat(kb), "\t\r\n ".repeat(kb / 4), "= ".repeat(kb / 2), "password: \n".repeat(kb / 11)];
+  const t0 = performance.now();
+  for (const s of inputs) {
+    scanText(s);
+    redact(s, ["secret", "pii"]);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 5000, `scanning ${JSON.stringify(s.slice(0, 12))}… (${s.length} chars) brought the total to ${Math.round(ms)} ms (quadratic: minutes)`);
+  }
+  // …and a secret after such a run is still found, the value only.
+  const { text } = redact(`${" ".repeat(kb)}password = ${"\n".repeat(kb)}"hunter2hunter2"`);
+  assert.ok(text.endsWith(`"[REDACTED:secret_assignment]"`) && !text.includes("hunter2"), text.slice(-60));
+});
+
 test("a 260 KB token is scanned in linear time — every input that made a built-in detector quadratic", () => {
   const kb = 260 * 1024;
   const inputs = ["a".repeat(kb), "a.".repeat(kb / 2), "a-".repeat(kb / 2), "eyJ-".repeat(kb / 4), "0123456789abcdef".repeat(kb / 16), "a".repeat(kb) + "@", "x@" + "a".repeat(kb), "1".repeat(kb), "https://" + "a".repeat(kb)];

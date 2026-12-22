@@ -562,6 +562,22 @@ test("one 260 KB token is scanned and answered by the policy well before the gat
   assert.ok(ms < 8000, `answered after ${ms} ms`);
 });
 
+// secret_assignment's lookbehind re-read a whitespace run from every position inside it (≈ 30 s for 200 KB, 48 s
+// for 260 KB, past Claude Code's 30 s hook timeout). File content and commands are scanned before the policy call.
+test("a 260 KB run of spaces (Write) or newlines (Bash) is scanned and answered by the policy well before the deadline", async () => {
+  const kb = 260 * 1024;
+  const write = { session_id: "ws", cwd: "/w", hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: "/w/a.txt", content: "x" + " ".repeat(kb) + "y" } };
+  for (const payload of [write, bash(`printf '${"\n".repeat(kb)}' done`, "nl")]) {
+    const before = ALLOW.seen.length;
+    const t0 = Date.now();
+    const r = await runGate({ env: { CAGIS_GATE_DEADLINE_MS: "8000" }, stdin: JSON.stringify(payload) });
+    const ms = Date.now() - t0;
+    assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: json("allow", "server: allow") }, `${payload.tool_name} after ${ms} ms: ${r.stdout.slice(0, 300)}`);
+    assert.equal(ALLOW.seen.length, before + 1, "evaluated by the policy, not answered by the watchdog");
+    assert.ok(ms < 8000, `${payload.tool_name} answered after ${ms} ms`);
+  }
+});
+
 // ---- cagis-bin passes args through -----------------------------------------------------------------
 
 test("cagis-bin: other hooks receive (and tolerate) the args after the hook name", async () => {
