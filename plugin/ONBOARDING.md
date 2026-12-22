@@ -1,21 +1,26 @@
 # CAGIS — employee onboarding
 
-CAGIS governs your AI coding agent (Claude Code, and OpenAI Codex): native, policy-driven approval
+CAGIS governs your AI coding agent (Claude Code and OpenAI Codex; eleven more agents in beta): native, policy-driven approval
 for risky actions (allow / deny / ask — where `ask` defers to the agent's own permission prompt),
 on-device behavioral threat detection, PII/secret DLP, and audit.
 
 ## Fastest path — one command
 
 Paste the line your admin gave you (it includes your token). It puts `cagis` on your machine,
-wires Claude Code (terminal **and** desktop) plus Codex, verifies your token, and registers this
-laptop — nothing to hand-edit:
+wires Claude Code (terminal **and** desktop) plus Codex if you have it, verifies your token, and
+registers this laptop — nothing to hand-edit:
 
 ```bash
 curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-cagis-host>/api --token cagis_xxxxxxxx
 ```
 
-Add `--no-codex` if you don't use Codex. Then **restart Claude Code**. That's it — skip to step 4 to
-verify. The manual, step-by-step path below is for anyone who'd rather install the plugin by hand.
+Add `--no-codex` if you don't use Codex. Using another agent too? Add `--agent <id>` for each one
+(e.g. `--agent cursor`), or `--all-agents` for every supported agent on this laptop; later,
+`cagis install --agent <id>` does the same. The ids, and which agents are still in beta (built from the
+vendor's documentation, not yet tested against the live agent), are in the
+[support matrix](../README.md#supported-agents). Then **restart Claude Code** (and any other agent you
+wired). That's it — skip to step 4 to verify. The manual, step-by-step path below is for anyone who'd
+rather install the plugin by hand.
 
 ## 1. Install the plugin
 
@@ -61,6 +66,8 @@ cagis status
 
 You should see your server URL, `agent token: set`, and (if your org enabled audit) `telemetry: on`.
 Then a risky action (e.g. `git push`) should be handled per your org's policy — auto-allowed, auto-denied, or (for `ask`) surfaced as Claude Code's own permission prompt. The gate fails closed.
+`cagis agents` lists the agents on this laptop and whether CAGIS governs each one (and, if not, why). On
+an agent that cannot show a permission prompt, an `ask` is enforced as a deny.
 
 ## 5. Optional — meter your usage & cost (only if your org runs the LLM gateway)
 

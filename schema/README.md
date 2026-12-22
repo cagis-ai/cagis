@@ -34,6 +34,11 @@ and an unknown value can change the label but never the decision.
 - **Claude Code** — `plugin/hooks/claude-approval-hook-v2.mjs` (PreToolUse hook). `describe()` maps
   each tool's input to `subject`/`summary`/`risk`; `scanText` produces `dlp[]`.
 - **Codex** — same gate via `plugin/hooks/agent-codex.mjs` (`hook approval --agent codex`, deny-only); maps shell → `Bash`, `apply_patch` → `MultiEdit`, MCP as-is. See `plugin/adapters/codex/`.
+- **Beta agents** — Cursor, GitHub Copilot, Gemini CLI, Google Antigravity, Devin, Windsurf, Factory
+  Droid, JetBrains Junie, Augment Auggie, Kiro and Cline: the same gate via `plugin/hooks/agent-<id>.mjs`
+  (`hook approval --agent <id>`), each built from the vendor's hook documentation and not yet tested
+  against the live agent. See `plugin/adapters/<id>/` and the
+  [support matrix](../README.md#supported-agents).
 - **Retroactive** — `plugin/hooks/cagis-scan.mjs` reconstructs the same request shape from on-disk
   transcripts for a read-only backfill.
 

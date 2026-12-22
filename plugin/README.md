@@ -7,8 +7,9 @@ curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-c
 ```
 
 That runs [`install.sh`](install.sh): stages the `cagis` CLI, wires Claude Code (terminal +
-desktop) and — unless `--no-codex` — OpenAI Codex, sets + verifies your token, and registers the
-endpoint. Uses a compiled binary if your server publishes one (see [BINARY.md](BINARY.md));
+desktop) and — unless `--no-codex` — OpenAI Codex if it is installed, sets + verifies your token, and
+registers the endpoint. `--agent <id>` (repeatable) and `--all-agents` wire other agents too: see
+[Other agents](#other-agents). Uses a compiled binary if your server publishes one (see [BINARY.md](BINARY.md));
 otherwise it runs on Node.js 22.6 or newer. Admins/MDM: pass `--token`/`--url` for a fully
 non-interactive install.
 
@@ -56,6 +57,26 @@ platform's native consent, which keeps the endpoint fast and the footprint small
 > **Already on an older version?** Run `/plugin marketplace update`, then `/plugin update cagis`,
 > then `cagis install` again (it is idempotent).
 
+## Other agents
+The same hooks govern other coding agents through per-agent adapters. Codex is stable; Cursor,
+GitHub Copilot, Gemini CLI, Google Antigravity, Devin, Windsurf, Factory Droid, JetBrains Junie,
+Augment Auggie, Kiro and Cline are **beta — built from vendor documentation, not yet tested against the
+live agent**. What each one covers, its limits and its minimum version are in the
+[support matrix](../README.md#supported-agents) and in [`adapters/<id>/README.md`](adapters/).
+
+```bash
+cagis install --agent cursor      # wire one more agent (repeatable; --codex = --agent codex)
+cagis install --all-agents        # every supported agent installed on this machine
+cagis agents                      # installed? governed by CAGIS? (and why not)
+cagis unwire cursor               # remove CAGIS's hooks from one agent; your own hooks stay
+```
+
+An agent that is not installed is skipped. Wired agents are remembered in `~/.cagis/config.json`, so
+every later `cagis install`, including the one a signed self-update runs, wires them again. To help move
+a beta adapter to stable, record what the agent really sends with `cagis hook capture` (each adapter's
+README has the snippet) and send the redacted files to us: see
+[Record real payloads](../README.md#record-real-payloads-and-send-them-to-us).
+
 ## How config works
 The server URL and token live in `~/.cagis/config.json` (`{ "token": "...", "apiBase": "..." }`,
 mode 600), written by `cagis install` / `cagis config`. Environment variables `CAGIS_TOKEN` and
@@ -67,6 +88,9 @@ app. Policy is managed centrally in the dashboard.
 - `.claude-plugin/plugin.json` — manifest (hooks, inline)
 - `hooks/cagis-bin.mjs` — the single entrypoint; every hook/CLI runs via `cagis-bin.mjs <verb>`
 - `hooks/claude-approval-hook-v2.mjs` — PreToolUse approval gate logic (native-only: allow/deny/ask), dispatched by `cagis-bin.mjs hook approval`
+- `hooks/agent-registry.mjs` — every agent CAGIS knows and which adapter handles a hook call; `hooks/agent-<id>.mjs` (Claude Code: `agent-claude.mjs`) — one adapter per agent; `hooks/adapter-kit.mjs` — their shared helpers
+- `hooks/cagis-capture.mjs` — `cagis hook capture` / `cagis captures`: record redacted hook payloads
+- `adapters/<id>/README.md` — per-agent install notes, coverage and limits (generated part: `node scripts/gen-agent-docs.mjs`)
 - `hooks/cagis-prompt-hook.mjs` / `cagis-output-hook.mjs` — DLP on prompts / tool output
 - `hooks/threats.mjs` / `chains.mjs` / `shell-ast.mjs` / `detectors.mjs` — on-device threat catalog (60 rules), chain + shell-AST detection, DLP detectors
 - `hooks/log.mjs` — local structured audit log (`~/.cagis/logs/cagis.log`)
