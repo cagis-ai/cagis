@@ -10,7 +10,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ADAPTERS, AGENT_IDS, resolveAgent } from "./agent-registry.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
-import { degradeApproval, isPlainObject } from "./adapter-kit.mjs";
+import { degradeApproval, isPlainObject, plannedAdapter } from "./adapter-kit.mjs";
 import { CHANNELS, DECISION_KEYS, verdict, reasonOf } from "./fixtures/agent-oracle.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -20,7 +20,10 @@ const EXPECTED_IDS = ["claude-code", "codex", "cursor", "copilot", "gemini-cli",
 const HOOKS = ["approval", "prompt", "output", "usage", "inventory", "session-end", "forensic", "capture"];
 const ODD_PAYLOADS = [undefined, null, 42, "str", [], {}, { tool_name: 5, tool_input: "x", session_id: {}, cwd: 7 },
   { tool_name: "Bash", tool_input: { command: ["not", "a", "string"] } }, { hook_event_name: "PreToolUse", tool_name: null, tool_input: null }];
-const all = Object.values(ADAPTERS);
+// Every registered adapter, plus a synthetic planned stub: the registry ships none today, and without one every
+// planned-status case below would run over an empty list.
+const PLANNED_STUB = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent", paths: [".zz-planned"] });
+const all = [...Object.values(ADAPTERS), PLANNED_STUB];
 const active = all.filter((a) => a.status !== "planned");
 
 // How each agent reads a gate result (caps.approval.channel), from the verified vendor research — pinned here so an
@@ -351,6 +354,14 @@ for (const a of all.filter((x) => x.status === "planned")) {
     for (const decision of ["allow", "ask", "deny"]) for (const ch of ["both", "exit"]) assert.equal(verdict(a.render("approval", { decision, reason: "r" }), ch), "deny");
   });
 }
+
+// The registry ships no planned adapter today, so every `status === "planned"` case above ran over an empty list.
+// The planned contract must still be exercised: a synthetic stub from plannedAdapter() is one of the adapters.
+test("the planned-adapter contract cases are not vacuous (a plannedAdapter() stub is among the adapters tested)", () => {
+  const planned = all.filter((a) => a.status === "planned");
+  assert.ok(planned.length > 0, "no planned adapter is tested: the planned branches above ran over an empty list");
+  for (const a of planned) assert.ok(!AGENT_IDS.includes(a.id) || ADAPTERS[a.id] === a, `${a.id}: a test stub never shadows a registered adapter`);
+});
 
 // ---- sniff isolation (permanent; ported from the integration review's cross-adapter probe) ----------------
 // A sniff identifies a CAGIS hook that reached an agent WITHOUT --agent. It must never claim another agent's payload
