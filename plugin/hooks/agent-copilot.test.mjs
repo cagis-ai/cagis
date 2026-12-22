@@ -76,6 +76,9 @@ test("copilot: beta; interactive ask; prompt blocked by replacing the model-faci
   // The real reason no detokenized input is re-injected (not "Copilot ignores modifiedArgs").
   assert.doesNotMatch(limits, /Copilot ignores modifiedArgs/);
   assert.match(limits, /modifiedArgs/);
+  // The built-in GitHub MCP server is its own server name: an org rule for "the GitHub MCP" must name both.
+  assert.match(limits, /github-mcp-server-<tool>.*mcp__github-mcp-server__<tool>/);
+  assert.match(limits, /\^mcp__\(github\|github-mcp-server\)__/);
   assert.match(copilot.docs.capture, /hook capture --agent copilot --event preToolUse/);
   JSON.parse(copilot.docs.capture.slice(copilot.docs.capture.indexOf("{"))); // the snippet is valid JSON
 });

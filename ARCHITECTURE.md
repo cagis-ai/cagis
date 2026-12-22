@@ -123,7 +123,10 @@ to another agent's format.
 Adapters map native tools onto Claude Code's tool names, so one set of policy rules, risk heuristics and
 threat rules covers every agent: `Bash {command}`, `Write {file_path, content}`, `Edit`, `MultiEdit`
 (one call that edits several files lists every path, one per line, in `file_path`), `Read`, `WebFetch`,
-`Task`, and MCP tools as `mcp__<server>__<tool>`. A file delete is gated as the shell command it amounts
+`Task`, and MCP tools as `mcp__<server>__<tool>`, with the server named as the user configured it (Kiro's
+sanitized id `github_enterprise` is gated as `github-enterprise`). A server an agent ships built in keeps
+its own name: Copilot's built-in GitHub MCP is `mcp__github-mcp-server__<tool>`, so a rule for "the GitHub
+MCP" has to name both, e.g. `^mcp__(github|github-mcp-server)__`. A file delete is gated as the shell command it amounts
 to, `Bash {command: "rm -f -- <paths>"}`, so `rm` rules apply to every agent's delete tool. A tool
 with no mapping keeps its raw name and is evaluated with its whole input as the subject, at medium risk.
 Local path rules, the threat scan and chain tags are applied to each line of a multi-line `file_path`,
