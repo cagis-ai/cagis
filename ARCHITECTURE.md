@@ -3,7 +3,7 @@
 ## What CAGIS is
 
 CAGIS is an org-level **control plane for AI coding agents** — it gives a CISO/admin
-visibility into, and control over, what agents (Claude Code first) do on employee
+visibility into, and control over, what agents (Claude Code and Codex, plus eleven agents in beta) do on employee
 endpoints: human **approval-gating** of risky tool calls, PII/secret **detection with
 tokenization**, an **audit** trail, org-wide **policy** pushed to every endpoint, and an
 **inventory** of the AI assets running across the fleet.
@@ -24,7 +24,7 @@ Cross-cutting: **enterprise identity** (OIDC + SAML SSO), **SIEM/event connector
 ```
  Employee endpoint                          Control plane (per-tenant, org-scoped)
 ┌───────────────────────────┐              ┌────────────────────────────────────────┐
-│ Claude Code + CAGIS plugin │              │ NestJS API  (platform/apps/api, :8091) │
+│ Coding agent + CAGIS hooks │              │ NestJS API  (platform/apps/api, :8091) │
 │ (plugin/hooks/, zero-dep)  │   HTTPS      │  • policy engine (rule→risk→default)    │
 │  • PreToolUse    → gate    │ ──/v1/*────▶ │  • audit trail (every decision)         │
 │  • UserPromptSubmit → DLP  │ agent token  │  • DLP policy + forensic tier           │
@@ -35,6 +35,9 @@ Cross-cutting: **enterprise identity** (OIDC + SAML SSO), **SIEM/event connector
                                             Next.js dashboard
                                             (apps/web, :8090)
 ```
+
+The hook names in the box are Claude Code's. Every other agent is wired through its own hook events,
+which its adapter maps onto these (see [Agent adapters](#agent-adapters)).
 
 Optional per-tenant data-plane services:
 
@@ -50,9 +53,11 @@ The endpoint ships two ways: as zero-dependency Node hooks, and as a single **co
 
 ## The gating flow (the core loop)
 
-1. The agent is about to run a tool (Bash / Write / Edit / WebFetch / Task / MCP…). Claude Code
-   fires the **PreToolUse** hook (`plugin/hooks/claude-approval-hook-v2.mjs`), which blocks the
-   action, scans it locally, and POSTs to `/v1/policy/evaluate` with the employee's agent token.
+1. The agent is about to run a tool (Bash / Write / Edit / WebFetch / Task / MCP…). It fires its
+   pre-tool hook (Claude Code: **PreToolUse**), which runs `cagis hook approval`
+   (`plugin/hooks/claude-approval-hook-v2.mjs`; other agents' hooks add `--agent <id>`). The gate holds the
+   action, has the agent's adapter map it onto the canonical tool contract, scans it locally, and POSTs it to
+   `/v1/policy/evaluate` with the employee's agent token.
 2. The **server policy engine** decides, first match wins: **rule** (tool/subject regex + max-risk) →
    **risk-based auto-decision** → **default effect**. A matched **behavioral threat** can raise the
    effective risk (never lower it). Result is `allow` / `deny` / `ask`.
@@ -61,10 +66,94 @@ The endpoint ships two ways: as zero-dependency Node hooks, and as a single **co
    answer — never loosen it. Offline it *is* the decision; online it is defense-in-depth against a
    stale or permissive server.
 4. `allow` / `deny` return immediately. An `ask` defers to the agent's own native permission prompt
-   (`deny` / `allow` are still enforced by the hook regardless). The gate **fails closed** — any error
-   ends in a decision (default `deny`), because a crashed hook is treated as *allow* by Claude Code.
-5. The decision returns to the hook, which allows or blocks the tool call. **Every** decision is
-   persisted as an **audit** record — locally (metadata only) and server-side.
+   (`deny` / `allow` are still enforced by the hook regardless); on an agent whose hooks cannot prompt,
+   the ask is enforced as a deny. The gate **fails closed** — any error ends in a decision (default
+   `deny`), because a crashed hook is treated as *allow* by Claude Code and by most other agents.
+5. The decision returns to the hook, rendered in the agent's own format, and the agent allows or blocks
+   the tool call. **Every** decision is persisted as an **audit** record — locally (metadata only) and
+   server-side, attributed to the agent.
+
+## Agent adapters
+
+CAGIS's core (the gate, DLP, threat catalog, chains, vault, audit) is written once, against one
+**canonical tool contract**. Each agent gets an **adapter**, `plugin/hooks/agent-<id>.mjs` (Claude Code's
+is `agent-claude.mjs`), that translates between that contract and the agent's own hooks. The registry,
+`plugin/hooks/agent-registry.mjs`, lists them in a fixed order: `claude-code` and `codex` are **stable**;
+`cursor`, `copilot`, `gemini-cli`, `antigravity`, `devin`, `windsurf`, `droid`, `junie`, `auggie`, `kiro`
+and `cline` are **beta** (built from each vendor's hook documentation, not yet tested against the live
+agent). The per-agent facts (what is covered, the limits, minimum version, hook files) are generated
+from the adapters into the [README support matrix](README.md#supported-agents) and
+`plugin/adapters/<id>/README.md` by `scripts/gen-agent-docs.mjs`.
+
+An adapter declares:
+
+- **`caps`** — what the agent's hooks can do. `caps.approval`: whether it can show an `ask` prompt,
+  whether it can apply a rewritten tool input (`updatedInput`), how it reads a decision (JSON, exit
+  code, or both), its hook timeout, and `readOnly`, the native read tools CAGIS may allow without a
+  policy call. `caps.prompt` and `caps.output`: whether prompt DLP and tool-output DLP are possible at all.
+- **`parse` / `toCanonical`** — the agent's payload → a normalized event: session id, cwd, the canonical
+  tool name and input, and the raw name and input it came from. When the adapter cannot fully read a
+  call, it sets a `parseProblem`, and the gate never auto-allows that call.
+- **`render`** — CAGIS's decision → the bytes, stderr and exit code that agent enforces.
+- **`wirePlan` / `wire` / `unwire` / `detect`** — which hook files it writes, writing and removing
+  only CAGIS's own entries (the user's hooks stay), and whether the agent is installed and wired.
+- **`docs`** — coverage, limits, minimum version and the capture-hook snippet, the source of the docs.
+
+### Which adapter handles a call
+
+`resolveAgent` decides, in this order:
+
+1. **`--agent <id>`** on the hook command, which is how `cagis install` wires every agent but Claude Code.
+   An unknown or empty id resolves to no adapter.
+2. **`CAGIS_SOURCE`** (the approval gate only; the legacy `CAGIS_SOURCE=codex` wiring). A value naming a
+   stable or beta adapter selects it. Any other value, a planned one included, falls through to the
+   steps below, but is kept as the audit `source` label (the server records unknown labels as `other`).
+3. **sniff** — the first adapter that recognizes the payload's shape (for an agent that runs hooks it
+   imported from `~/.claude/settings.json`). A sniff that throws counts as no match.
+4. **`claude-code`**.
+
+The best-effort hooks (prompt, output, usage, session-end, forensic) resolve the same way but never
+read `CAGIS_SOURCE`, so a value leaked into Claude Code's environment cannot switch Claude Code's hooks
+to another agent's format.
+
+### The canonical tool contract
+
+Adapters map native tools onto Claude Code's tool names, so one set of policy rules, risk heuristics and
+threat rules covers every agent: `Bash {command}`, `Write {file_path, content}`, `Edit`, `MultiEdit`
+(one call that edits several files lists every path, one per line, in `file_path`), `Read`, `WebFetch`,
+`Task`, and MCP tools as `mcp__<server>__<tool>`. A file delete is gated as the shell command it amounts
+to, `Bash {command: "rm -f -- <paths>"}`, so `rm` rules apply to every agent's delete tool. A tool
+with no mapping keeps its raw name and is evaluated with its whole input as the subject, at medium risk.
+Local path rules, the threat scan and chain tags are applied to each line of a multi-line `file_path`,
+and the strictest result wins; the server sees the joined value.
+
+### Fail-closed rules
+
+The approval gate always prints exactly one decision, and every path that is not a clean decision ends
+in a deny or in the `CAGIS_FAIL_MODE` decision (default `deny`):
+
+- **No usable adapter** (an unknown `--agent`, or a planned one): the call is not evaluated. The gate
+  denies in a form every agent enforces — Claude Code's deny JSON plus a top-level `decision: "block"`
+  and reason, the reason on stderr, and exit code 2.
+- **Stdin that is not a JSON object**: an `ask`, which becomes a deny on an agent that cannot prompt. A
+  UTF-8 BOM in front of the JSON is dropped first.
+- **An `ask` the agent cannot show** becomes a deny with the reason saying so (`degradeApproval`). An
+  invalid decision becomes a deny. A rewritten input is passed on only with an allow, and only to an
+  agent that can apply it. `CAGIS_DENY_ONLY=1` treats every agent as unable to prompt.
+- **A spoofed MCP name** (an empty server part, or a tool part that embeds another `mcp__` name) and any
+  call the adapter could not fully read are never auto-allowed.
+- **A render that throws or returns garbage**: the same adapter is asked once more, for a plain deny;
+  only if that fails too does the gate print the all-agents deny above.
+- **A slow run**: a watchdog answers with the `CAGIS_FAIL_MODE` decision at the agent's hook timeout
+  minus a safety margin (20%, at least 2 s; the deadline is never under 1 s), because several agents run
+  the tool when a hook times out. `CAGIS_GATE_DEADLINE_MS` can only shorten it.
+- **Any other error** in the gate: the `CAGIS_FAIL_MODE` decision, rendered for the agent.
+
+Native read tools listed in an adapter's `caps.approval.readOnly` are the one exception to evaluation:
+they are allowed without a policy call, as Claude Code never sends reads to its gate, but they are still
+DLP-scanned and recorded in the session's chain trail. The best-effort hooks fail the other way: when
+they cannot identify the agent or the agent lacks the capability, they exit 0 with no output, so they
+never block a session.
 
 ## Behavioral threat detection
 
@@ -114,6 +203,9 @@ secrets (keys / tokens / assignment-style values), plus admin-defined custom det
   reversible token (`CGS_<sha256[:10]>`); the real value is stashed in a local session **vault**
   (`~/.cagis/vault/`, mode 0600) and re-injected only when a subsequent action is **approved**.
   The vault is wiped at SessionEnd.
+- Other agents get prompt and output DLP only where their hooks allow it (`caps.prompt` /
+  `caps.output`): some can block a prompt but not replace a tool's output, some neither. Each agent's
+  coverage and limits are in the [support matrix](README.md#supported-agents).
 - The server only ever receives **metadata** (`{detector, count}`) — matched values never leave
   the machine. An optional **forensic tier** retains redacted + encrypted bodies for review when
   the tenant enables it.
@@ -127,7 +219,10 @@ rules are merged into each machine's `~/.claude/settings.json` (so governance wo
 CLI and the desktop app), and the rest are cached for the hooks to read. MDM
 (`platform/deploy/managed-settings.template.json`) can enforce the managed settings so the
 governance can't simply be switched off. Endpoints keep an offline fallback
-(`plugin/hooks/policy.json`).
+(`plugin/hooks/policy.json`). For other agents, `cagis hook inventory --agent <id>` (wired to the
+agent's session-start event where it has one, and what `cagis sync --agent <id>` runs) does the
+agent-neutral part only: signed self-update, the capability and DLP-policy caches, and a minimal
+inventory report. It never touches `~/.claude`.
 
 ## Inventory
 
@@ -178,9 +273,16 @@ See `platform/docs/hosted-surface-governance.md`.
 
 ## Extending
 
-- **New agent harness** (Codex / Cursor / OpenCode / headless SDK): anything that can run a
-  pre-execution hook or an MCP callback can POST to `/v1/policy/evaluate` with an agent token
-  and reuse the whole pipeline.
+- **New agent**: add `plugin/hooks/agent-<id>.mjs` (the helpers in `plugin/hooks/adapter-kit.mjs`
+  cover the common parts), register it in `plugin/hooks/agent-registry.mjs`, and add its id to the
+  server's `AGENT_IDS` (`platform/apps/api/src/common/agent-source.ts`), or its events are recorded as
+  `other`. `plugin/hooks/agent-contract.test.mjs` holds every registered adapter to the gate rules
+  above. Add payload fixtures under `plugin/hooks/fixtures/agents/<id>/`, the id to `install.sh --help`,
+  and run `node scripts/gen-agent-docs.mjs` for its docs.
+- **A harness with no adapter** (for example a headless SDK script): wire the gate as
+  `CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1 cagis hook approval`. It answers in Claude Code's format,
+  deny-only, and is audited under that label (recorded as `other` unless the server knows it). A
+  hosted surface that can make MCP calls can go through the MCP gateway instead.
 - **New detector**: add a DLP detector on both the endpoint (`plugin/hooks/detectors.mjs`) and
   the server (`platform/apps/api/src/dlp/detectors.ts`) — kept in parity by the detectors-parity test.
 
