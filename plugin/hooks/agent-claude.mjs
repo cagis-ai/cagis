@@ -13,7 +13,7 @@
 // Pure module: nothing runs at import time; imports only Node built-ins, adapter-kit and hook-io (never
 // cagis.mjs or agent-registry.mjs, which import this).
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, chmodSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, posix, win32 } from "node:path";
 import { claudeShapedEvent, claudeStyleApproval, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand } from "./adapter-kit.mjs";
@@ -227,28 +227,84 @@ const isGate = (h) => isCagisClaudeHandler(h) && APPROVAL_CMD.test(h.command);
 // else null. Claude Code runs a hook through a shell (Git Bash on Windows), so the command is split the POSIX
 // way; only absolute paths are checked — a PATH- or $HOME-relative word (bare `node`, `$HOME/…`, the
 // plugin's ${CLAUDE_PLUGIN_ROOT}) is resolved at run time. An exists() that throws is not proof of absence.
-// Without an exists() (the pure classifyClaude path) nothing is checked.
-function brokenGate(h, exists, platform) {
+// Without an exists() (the pure classifyClaude path) nothing is checked. With a stat() (detect on the real
+// filesystem) existence is not enough: the entry point (or binary) must be a non-empty file — node exits 1 on a
+// directory and 0, an ALLOW, on an empty (truncated) file — and so must every module the entry loads (missingModule).
+function brokenGate(h, exists, platform, stat, readText) {
   if (typeof exists !== "function") return null;
   const found = hookCommandPaths(h.command, "linux");
   if (!found) return null;
   const abs = platform === "win32" ? (p) => win32.isAbsolute(p) : (p) => posix.isAbsolute(p);
-  const gone = (p) => typeof p === "string" && abs(p) && !/[$%]/.test(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();
-  if (found.entry === null) return gone(found.runtime) ? `the cagis binary ${found.runtime} no longer exists` : null;
+  const checked = (p) => typeof p === "string" && abs(p) && !/[$%]/.test(p);
+  const gone = (p) => checked(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();
+  const notFile = (p) => (checked(p) ? fileProblem(p, stat) : null);
+  if (found.entry === null) {
+    if (gone(found.runtime)) return `the cagis binary ${found.runtime} no longer exists`;
+    const bad = notFile(found.runtime);
+    return bad ? `the cagis binary ${found.runtime} ${bad}` : null;
+  }
   if (gone(found.runtime)) return `its node runtime ${found.runtime} no longer exists`;
   if (gone(found.entry)) return `its entry point ${found.entry} no longer exists`;
+  const bad = notFile(found.entry);
+  if (bad) return `its entry point ${found.entry} ${bad}`;
+  return checked(found.entry) ? missingModule(found.entry, stat, readText, platform) : null;
+}
+
+// "is not a file" / "is empty" / "no longer exists" for a path a hook needs, else null. No stat() (an injected fs),
+// or one that throws, proves nothing.
+function fileProblem(p, stat) {
+  if (typeof stat !== "function") return null;
+  let st;
+  try { st = stat(p); } catch { return null; }
+  if (!st) return "no longer exists";
+  if (st.isFile !== true) return "is not a file";
+  return st.size === 0 ? "is empty" : null;
+}
+
+// The entry's relative static imports, followed to the end: the first that is missing, not a file or empty →
+// the reason (node fails to load the gate: exit 1, the tool runs unchecked), else null. Only `import … from`,
+// `export … from` and `import "…"` statements that start a line are followed (not comments, strings or dynamic
+// import(), which the gate guards itself). Bounded; the walk needs a stat() and readText().
+const IMPORT_RE = /^[ \t]*(?:(?:import|export)\b[^;"'`()]*?\bfrom\s*|import\s*)(["'])(\.\.?\/[^"'\n]+)\1/gm;
+const MAX_MODULES = 500;
+function missingModule(entry, stat, readText, platform) {
+  if (typeof stat !== "function" || typeof readText !== "function") return null;
+  const path = platform === "win32" ? win32 : posix;
+  const seen = new Set([entry]);
+  const queue = [entry];
+  while (queue.length && seen.size <= MAX_MODULES) {
+    const file = queue.shift();
+    let text = "";
+    try { text = String(readText(file) ?? ""); } catch { text = ""; }
+    for (const m of text.matchAll(IMPORT_RE)) {
+      const dep = path.resolve(path.dirname(file), m[2]);
+      if (seen.has(dep)) continue;
+      seen.add(dep);
+      const bad = fileProblem(dep, stat);
+      if (bad) return `${dep}, a module it loads, ${bad}`;
+      queue.push(dep);
+    }
+  }
   return null;
+}
+// detect's stat() on the real filesystem: follows symlinks (as node does); null when the path cannot be reached —
+// as existsSync, which detect already uses: what this user cannot stat, node cannot load for them either.
+function statFile(p) {
+  try {
+    const st = statSync(p);
+    return { isFile: st.isFile(), size: st.size };
+  } catch { return null; }
 }
 
 // The CAGIS approval gate in settings.json → null when one Claude Code will run on Bash, else the reason there
 // is none. A gate that cannot start exits 1 — a NON-blocking hook error in Claude Code — so it does not count.
-function gateProblem(hooks, { exists, platform } = {}) {
+function gateProblem(hooks, { exists, platform, stat, readText } = {}) {
   const groups = isPlainObject(hooks) && Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
   const gates = [];
   for (const g of groups) for (const h of handlersOf(g)) if (isGate(h)) gates.push({ g, h });
   const sync = gates.filter((x) => x.h.async !== true);
   const covering = sync.filter((x) => claudeMatcherCovers(x.g.matcher, "Bash"));
-  const broken = covering.map((x) => brokenGate(x.h, exists, platform));
+  const broken = covering.map((x) => brokenGate(x.h, exists, platform, stat, readText));
   if (broken.some((why) => why === null)) return null;
   if (broken.length) return `the CAGIS approval gate cannot run — ${broken[0]} (Claude Code runs every tool unchecked when the gate fails to start); run \`cagis install\``;
   if (gates.length && !sync.length) return "the CAGIS approval gate is async in settings.json — Claude Code cannot block with it; run `cagis install`";
@@ -259,8 +315,9 @@ function gateProblem(hooks, { exists, platform } = {}) {
 // Pure: classify Claude Code from its (already parsed) settings. governed = Claude Code will run a CAGIS
 // PreToolUse gate on Bash: wired in settings.json (sync, matcher covering Bash) or via the enabled cagis
 // plugin (its hooks include that gate) — and hooks not disabled. `invalid` = settings.json did not parse.
-// `exists` / `platform` (optional): check that each wired gate's entry point is still there.
-export function classifyClaude({ installed = false, settings, pluginEnabled = false, invalid = false, exists, platform = process.platform } = {}) {
+// `exists` / `platform` (optional): check that each wired gate's entry point is still there; with `stat` /
+// `readText` too, that it is a non-empty file and so is every module it loads.
+export function classifyClaude({ installed = false, settings, pluginEnabled = false, invalid = false, exists, platform = process.platform, stat, readText } = {}) {
   if (installed !== true) return { installed: false, governed: false, via: null, problems: [] };
   const problems = [];
   if (invalid) problems.push("~/.claude/settings.json is not valid JSON — Claude Code cannot load its hooks; fix it, then run `cagis install`");
@@ -269,14 +326,15 @@ export function classifyClaude({ installed = false, settings, pluginEnabled = fa
     problems.push("all hooks are turned off (disableAllHooks: true in ~/.claude/settings.json) — CAGIS cannot gate anything");
     return { installed: true, governed: false, via: null, problems };
   }
-  const hooksProblem = gateProblem(s.hooks, { exists, platform });
+  const hooksProblem = gateProblem(s.hooks, { exists, platform, stat, readText });
   const viaHooks = hooksProblem === null;
   const governed = viaHooks || pluginEnabled === true;
   if (!governed) problems.push(hooksProblem);
   return { installed: true, governed, via: governed ? (viaHooks ? "settings.json hooks" : "plugin") : null, problems };
 }
 
-function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, platform = process.platform } = {}) {
+// An injected fs (exists / readText stubs) is checked for existence only, unless it brings its own stat().
+function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, platform = process.platform, stat = exists === existsSync ? statFile : undefined } = {}) {
   const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
   let installed = false;
   try { installed = Boolean(exists(join(home, ".claude"))); } catch { installed = false; }
@@ -287,7 +345,7 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
   const plugins = parseJsonSafe(read(join(home, ".claude", "plugins", "installed_plugins.json")), {});
   const pluginPresent = Object.keys(isPlainObject(plugins?.plugins) ? plugins.plugins : {}).some((k) => /cagis/i.test(k));
   const pluginEnabled = pluginPresent && (isPlainObject(s.enabledPlugins) ? s.enabledPlugins : {})["cagis@cagis"] !== false;
-  return classifyClaude({ installed: true, settings: s, pluginEnabled, invalid: Boolean(text.trim()) && !isPlainObject(settings), exists, platform });
+  return classifyClaude({ installed: true, settings: s, pluginEnabled, invalid: Boolean(text.trim()) && !isPlainObject(settings), exists, platform, stat, readText });
 }
 
 export default Object.freeze({

@@ -318,6 +318,59 @@ test("claude-code detect: a gate whose cagis-bin.mjs (or cagis binary) no longer
   assert.equal(throwing.governed, true);
 });
 
+// Existence alone is not "can start": node exits 1 (a NON-blocking error in Claude Code: the tool runs unchecked) when
+// the entry point is a directory or a module it imports is missing, and exits 0 — an allow — when the entry is an
+// empty (truncated) file. A half-updated ~/.cagis/cli is exactly that. On the real filesystem detect checks the
+// entry is a non-empty file and walks its relative static imports; each must be a non-empty file too.
+test("claude-code detect (real fs): an entry point that is a directory or empty, or a module it imports that is missing or empty, does NOT govern", () => withHome((home) => {
+  const cli = join(home, ".cagis", "cli");
+  const stage = () => {
+    mkdirSync(join(cli, "lib"), { recursive: true });
+    writeFileSync(join(cli, "cagis-bin.mjs"), 'import { main } from "./claude-approval-hook-v2.mjs";\nimport {\n  x,\n  y,\n} from "./lib/util.mjs";\nawait main();\n');
+    writeFileSync(join(cli, "claude-approval-hook-v2.mjs"), 'export * from "./hook-io.mjs";\nimport "./side-effect.mjs";\nexport const main = async () => {};\n// import { gone } from "./commented-out.mjs";\nconst s = `import x from "./in-a-template.mjs"`;\n');
+    writeFileSync(join(cli, "lib", "util.mjs"), 'import { a } from "../hook-io.mjs";\nexport const x = 1, y = 2;\n');
+    writeFileSync(join(cli, "hook-io.mjs"), "export const a = 1;\n");
+    writeFileSync(join(cli, "side-effect.mjs"), "globalThis.z = 1;\n");
+  };
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: buildHooksConfig({ cliDir: cli }).hooks }));
+  stage();
+  assert.deepEqual(claude.detect({ home }), { installed: true, governed: true, via: "settings.json hooks", problems: [] }, "a complete cli governs");
+  const broken = (why, re) => {
+    const d = claude.detect({ home });
+    assert.equal(d.governed, false, why);
+    assert.match(d.problems.join("\n"), re, why);
+    rmSync(cli, { recursive: true, force: true });
+    stage();
+  };
+  rmSync(join(cli, "cagis-bin.mjs")); mkdirSync(join(cli, "cagis-bin.mjs"));
+  broken("entry is a directory", /cannot run — its entry point .*cagis-bin\.mjs is not a file/);
+  writeFileSync(join(cli, "cagis-bin.mjs"), "");
+  broken("entry truncated", /cannot run — its entry point .*cagis-bin\.mjs is empty/);
+  rmSync(join(cli, "claude-approval-hook-v2.mjs"));
+  broken("a directly imported module is gone", /cannot run — .*claude-approval-hook-v2\.mjs, a module it loads, no longer exists/);
+  rmSync(join(cli, "hook-io.mjs"));
+  broken("a module two levels down (and via ../) is gone", /cannot run — .*hook-io\.mjs, a module it loads, no longer exists/);
+  rmSync(join(cli, "side-effect.mjs"));
+  broken("a side-effect import is gone", /side-effect\.mjs, a module it loads, no longer exists/);
+  writeFileSync(join(cli, "lib", "util.mjs"), "");
+  broken("an imported module is truncated", /util\.mjs, a module it loads, is empty/);
+  // Text that only looks like an import (a comment, a template string) is not followed: never a false alarm.
+  assert.equal(claude.detect({ home }).governed, true);
+  // The cagis binary form: a directory or an empty file where the binary should be cannot start either.
+  const bin = join(home, "bin", "cagis");
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: buildHooksConfig({ cliDir: cli, binaryPath: bin }).hooks }));
+  mkdirSync(bin, { recursive: true });
+  assert.match(claude.detect({ home }).problems.join("\n"), /cannot run — the cagis binary .*cagis is not a file/);
+  rmSync(bin, { recursive: true }); writeFileSync(bin, "");
+  assert.match(claude.detect({ home }).problems.join("\n"), /the cagis binary .*cagis is empty/);
+  writeFileSync(bin, "ELF");
+  assert.equal(claude.detect({ home }).governed, true);
+  // An injected fs without a stat() is checked for existence only (the unit tests' fs() stubs).
+  assert.equal(claude.detect({ home, exists: () => true, readText: (p) => readFileSync(p, "utf8") }).governed, true);
+  assert.equal(classifyClaude({ installed: true, settings: { hooks: buildHooksConfig({ cliDir: "/nowhere" }).hooks }, exists: () => true, stat: () => { throw new Error("EIO"); }, readText: () => "" }).governed, true, "a stat() that throws proves nothing");
+}));
+
 test("classifyClaude: only a gate command it can read is checked; a bare `cagis`, a shell or env-prefixed form, or no exists() is taken as runnable", () => {
   const gate = (command) => ({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } });
   const nothingExists = () => false;
