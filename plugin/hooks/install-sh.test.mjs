@@ -54,6 +54,26 @@ test("install.sh rejects an --agent id that is empty or not [a-z0-9-] (no shell 
   }
 });
 
+// `shift 2` with only the flag left is an error that ends sh at once (exit 1, no word of why): `… --token` pasted
+// with the token missing must say what is wrong. A value that is another flag is not a value either.
+test("install.sh: --token / --url with no value (last on the line, or followed by a flag) is a clear error", { skip: !shAvailable }, () => {
+  for (const [args, flag] of [[["--url", "https://h/api", "--token"], "token"], [["--token", "t", "--url"], "url"], [["--token", "--url", "https://h/api"], "token"], [["--url", "--token", "t"], "url"]]) {
+    const r = run(args);
+    assert.equal(r.code, 1, JSON.stringify(args));
+    assert.match(r.stderr, new RegExp(`--${flag} needs a value`), JSON.stringify(args));
+    assert.equal(argvOf(r.stdout), null, "the CLI never ran");
+  }
+});
+
+// --dry-run prints the plan, nothing else: it must not stop at "no agent token" before showing it.
+test("install.sh --dry-run without a token still prints the plan (and says a token is needed)", { skip: !shAvailable }, () => {
+  const r = run(["--dry-run", "--url", "https://h.example/api"], { fake: false });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /cagis-install plan \(dry run/);
+  assert.match(r.stdout, /token\s*: \(none — provide --token/);
+  assert.match(r.stdout, /url\s*: https:\/\/h\.example\/api/);
+});
+
 test("install.sh --dry-run lists the agents it would wire", { skip: !shAvailable }, () => {
   const def = run(["--token", "t", "--dry-run"], { fake: false });
   assert.equal(def.code, 0, def.stderr);

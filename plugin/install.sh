@@ -83,13 +83,19 @@ add_agent() {
   esac
   AGENTS="${AGENTS:+$AGENTS }$1"
 }
+# --token / --url take the next word. Missing (the flag was last: `shift 2` would end sh with no word of why) or
+# another flag (`--token --url …`) is not a value.
+need_value() { # $1=flag  $2=number of args left  $3=the next arg  $4=an example value
+  if [ "$2" -lt 2 ]; then die "$1 needs a value (e.g. $1 $4)"; fi
+  case "$3" in -*) die "$1 needs a value (e.g. $1 $4), not the flag '$3'" ;; esac
+}
 
 # ---- args ----
 while [ $# -gt 0 ]; do
   case "$1" in
-    --token) TOKEN="${2:-}"; shift 2 ;;
+    --token) need_value --token $# "${2:-}" 'cagis_…'; TOKEN="$2"; shift 2 ;;
     --token=*) TOKEN="${1#--token=}"; shift ;;
-    --url) URL="${2:-}"; shift 2 ;;
+    --url) need_value --url $# "${2:-}" 'https://<host>/api'; URL="$2"; shift 2 ;;
     --url=*) URL="${1#--url=}"; shift ;;
     --codex) WANT_CODEX=1; shift ;;
     --no-codex) WANT_CODEX=0; shift ;;
@@ -127,8 +133,9 @@ if [ -n "$TTY" ]; then
   [ -z "$URL" ] && prompt_tty URL 'Your CAGIS server URL, including /api (e.g. https://cagis.example.com/api): '
   [ -z "$TOKEN" ] && prompt_tty TOKEN 'CAGIS agent token (Dashboard → My Agent → Generate token): '
 fi
-# A token is required to configure + verify the endpoint. Fail clearly rather than proceed half-set-up.
-[ -n "$TOKEN" ] || die "no agent token — re-run in a terminal to be prompted, or pass --token cagis_… (Dashboard → My Agent)."
+# A token is required to configure + verify the endpoint. Fail clearly rather than proceed half-set-up. A dry run
+# only prints the plan, which says a token is missing.
+[ -n "$TOKEN" ] || [ "$DRY_RUN" = "1" ] || die "no agent token — re-run in a terminal to be prompted, or pass --token cagis_… (Dashboard → My Agent)."
 
 # Resolve the runtime source (see RELEASE_BASE note above). If you didn't set CAGIS_RELEASE_BASE, fetch
 # the `cagis` runtime from YOUR server — the same host as --url, which serves a version-matched bundle
