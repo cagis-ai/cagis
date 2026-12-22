@@ -1,6 +1,6 @@
 {
   "name": "cagis",
-  "version": "2.1.5",
+  "version": "2.2.0",
   "description": "CAGIS.ai — govern your AI coding agent on-device: behavioral threat detection (60+ rules, shell-AST de-obfuscation, multi-step attack chains), PII/secret DLP with reversible tokenization, native approval policy (auto-approve / explicit-approval), and usage/cost metering. Cost · Agent · Governance · Intelligence · Security.",
   "author": {
     "name": "Dinesh Kandakatla"
