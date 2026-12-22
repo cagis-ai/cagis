@@ -14,8 +14,8 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ADAPTERS } from "./agent-registry.mjs";
@@ -76,7 +76,8 @@ const READ = {
   cline: () => fixture("cline", "pre-tool-use-read-files"),
 };
 
-const newHome = () => mkdtempSync(join(tmpdir(), "cagis-gate-protocol-"));
+// Each throwaway HOME is removed when this test process exits (fixtures/temp-homes.mjs).
+const newHome = tempHomes("cagis-gate-protocol-");
 function homeWithCorruptDetectors() {
   const home = newHome();
   mkdirSync(join(home, ".cagis"), { recursive: true });

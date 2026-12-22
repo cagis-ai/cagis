@@ -18,8 +18,8 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,7 +48,8 @@ const API = `http://127.0.0.1:${server.address().port}`;
 after(() => server.close());
 
 let runs = 0;
-const newHome = () => mkdtempSync(join(tmpdir(), "cagis-hook-agents-"));
+// Each throwaway HOME is removed when this test process exits (fixtures/temp-homes.mjs).
+const newHome = tempHomes("cagis-hook-agents-");
 
 // Run one hook; resolves with its output and ONLY the POSTs made with this run's token.
 function runHook(hook, { args = [], stdin, env = {}, home = newHome(), caps } = {}) {

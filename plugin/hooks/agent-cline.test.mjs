@@ -11,6 +11,7 @@ import {
   mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, rmSync, chmodSync, symlinkSync, unlinkSync, realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import cline from "./agent-cline.mjs";
@@ -26,14 +27,14 @@ const fx = (name) => JSON.parse(readFileSync(join(FIX, `${name}.json`), "utf8"))
 const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
 const CAPS = cline.caps.approval;
 
-const homes = [];
+// Each throwaway HOME is removed when this test process exits (fixtures/temp-homes.mjs). A top-level after() ran
+// before the tests registered after this file's top-level await, and left their homes behind.
+const tempHome = tempHomes("cagis-cline-");
 const newHome = (installed = true) => {
-  const h = mkdtempSync(join(tmpdir(), "cagis-cline-"));
-  homes.push(h);
+  const h = tempHome();
   if (installed) mkdirSync(join(h, ".cline"), { recursive: true });
   return h;
 };
-after(() => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 
 const hooksDir = (home) => join(home, "Documents", "Cline", "Hooks");
 const EVENTS = ["PreToolUse", "UserPromptSubmit", "TaskStart"];
@@ -989,7 +990,7 @@ test("cagis-bin gate: the extension payload, an MCP call and a file edit reach t
 test("cagis-bin gate: `cline` run in a subdirectory — the server sees the relative path under the root AND the session cwd", async () => {
   const home = newHome();
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cagis-cline-repo-")));
-  homes.push(root);
+  tempHome.track(root);
   const sub = join(root, "packages", "web");
   mkdirSync(sub, { recursive: true });
   const payload = { ...fx("pre-tool-use-apply-patch"), workspaceRoots: [root] };
@@ -1095,19 +1096,28 @@ test("wrapper: PreToolUse fails CLOSED when the gate cannot run or answers in an
 test("wrapper: UserPromptSubmit is best-effort (no answer → {cancel:false}); TaskStart never waits for the sync", { skip: !unix }, async () => {
   const home = newHome();
   const marker = join(home, "inventory-ran");
+  const pidFile = join(home, "inventory-pid");
   const cli = fakeCli(home, [
     "const hook = process.argv[3];",
     "if (hook === 'prompt') process.exitCode = 1;",
+    `if (hook === 'inventory') process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
     `if (hook === 'inventory') setTimeout(() => process.getBuiltinModule('node:fs').writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(' ')), 3000);`,
   ].join("\n"));
   cline.wire(wireCtx(home, { cliDir: cli }));
-  const prompt = await run(join(hooksDir(home), "UserPromptSubmit"), [], { stdin: JSON.stringify(fx("user-prompt-submit")), home });
-  assert.equal(prompt.stdout, '{"cancel":false}\n');
-  const start = await run(join(hooksDir(home), "TaskStart"), [], { stdin: JSON.stringify(fx("task-start")), home });
-  assert.equal(start.stdout, '{"cancel":false}\n');
-  assert.ok(start.ms < 2500, `TaskStart returned after ${start.ms} ms — it must not wait for the background sync`);
-  for (let i = 0; i < 100 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 100));
-  assert.equal(readFileSync(marker, "utf8"), "hook inventory --agent cline");
+  try {
+    const prompt = await run(join(hooksDir(home), "UserPromptSubmit"), [], { stdin: JSON.stringify(fx("user-prompt-submit")), home });
+    assert.equal(prompt.stdout, '{"cancel":false}\n');
+    const start = await run(join(hooksDir(home), "TaskStart"), [], { stdin: JSON.stringify(fx("task-start")), home });
+    assert.equal(start.stdout, '{"cancel":false}\n');
+    assert.ok(start.ms < 2500, `TaskStart returned after ${start.ms} ms — it must not wait for the background sync`);
+    for (let i = 0; i < 100 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(readFileSync(marker, "utf8"), "hook inventory --agent cline");
+  } finally {
+    // The detached sync outlives the wrapper: never leave it running (writing into a removed HOME) when this test
+    // fails before the marker appears. A pid that has already exited is fine.
+    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0;
+    if (pid > 0) { try { process.kill(pid); } catch { /* already exited */ } }
+  }
 });
 
 // ---- fixtures hygiene -------------------------------------------------------------------------------

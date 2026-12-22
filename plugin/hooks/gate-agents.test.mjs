@@ -9,8 +9,8 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,7 +45,8 @@ const ASK = await policyServer("ask");
 const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens on the discard port
 after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 
-const newHome = () => mkdtempSync(join(tmpdir(), "cagis-gate-agents-"));
+// Each throwaway HOME is removed when this test process exits (fixtures/temp-homes.mjs).
+const newHome = tempHomes("cagis-gate-agents-");
 
 function runGate({ args = [], env = {}, stdin, home = newHome(), policyUrl = ALLOW.url } = {}) {
   return new Promise((resolve) => {
