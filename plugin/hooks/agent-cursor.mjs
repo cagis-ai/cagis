@@ -454,12 +454,58 @@ export function cursorPaths({ home = homedir(), platform = process.platform } = 
 }
 
 // The command Cursor runs for a hook. On Windows Cursor runs hook commands through PowerShell, which needs the
-// call operator before a quoted executable path.
+// call operator before a quoted executable path, and expands $name and `-escapes inside "…" (C:\Users\dev$x\…
+// would lose "$x" and the gate would not start): paths are single-quoted PowerShell literals there, a quote —
+// straight or typographic, which PowerShell also reads as one — doubled.
+const PS_QUOTE = /['\u2018\u2019\u201A\u201B]/g;
+const psQuote = (value) => `'${value.replace(PS_QUOTE, "$&$&")}'`;
 export function cursorCommand(hook, { cliDir, binaryPath = null, nodePath = process.execPath, platform = process.platform } = {}) {
-  const line = hookCommandLine({ hook, agentId: ID, cliDir, binaryPath, nodePath, platform });
-  return platform === "win32" ? `& ${line}` : line;
+  const line = hookCommandLine({ hook, agentId: ID, cliDir, binaryPath, nodePath, platform }); // validates names + paths
+  if (platform !== "win32") return line;
+  const words = binaryPath ? [binaryPath] : [nodePath, win32.join(cliDir, "cagis-bin.mjs")];
+  return `& ${words.map(psQuote).join(" ")} hook ${hook} --agent ${ID}`;
 }
 const stripCallOp = (cmd) => (typeof cmd === "string" ? cmd.replace(/^\s*&\s+/, "") : cmd);
+// The words of a PowerShell hook command: '…' literal (a doubled quote is one quote), "…" groups (the form earlier
+// builds wrote), anything else splits on whitespace. Never throws.
+const PS_Q = /['\u2018\u2019\u201A\u201B]/;
+function psWords(s) {
+  const words = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (i >= s.length) break;
+    let w = "";
+    while (i < s.length && !/\s/.test(s[i])) {
+      if (PS_Q.test(s[i])) {
+        i++;
+        while (i < s.length) {
+          if (PS_Q.test(s[i])) {
+            if (PS_Q.test(s[i + 1] ?? "")) { w += s[i]; i += 2; continue; }
+            i++;
+            break;
+          }
+          w += s[i++];
+        }
+      } else if (s[i] === '"') {
+        const end = s.indexOf('"', i + 1);
+        w += end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
+        i = end === -1 ? s.length : end + 1;
+      } else w += s[i++];
+    }
+    words.push(w);
+  }
+  return words;
+}
+// The runtime and entry point (node form) of a CAGIS command, as hookCommandPaths reads them; PowerShell's rules on
+// Windows.
+function commandPaths(cmd, platform) {
+  if (platform !== "win32" || typeof cmd !== "string") return hookCommandPaths(stripCallOp(cmd), platform);
+  const w = psWords(stripCallOp(cmd));
+  if (w.length >= 3 && /(^|[\\/])cagis-bin\.mjs$/.test(w[1]) && w[2] === "hook") return { runtime: w[0], entry: w[1] };
+  if (w.length >= 2 && w[1] === "hook") return { runtime: w[0], entry: null };
+  return null;
+}
 
 export function cursorHookPlan(command) {
   const gate = command("approval");
@@ -578,7 +624,7 @@ function wiredNode(file, platform) {
   for (const list of Object.values(file.hooks)) {
     for (const entry of Array.isArray(list) ? list : []) {
       if (!isOurs(entry)) continue;
-      const paths = hookCommandPaths(stripCallOp(entry.command), platform);
+      const paths = commandPaths(entry.command, platform);
       if (paths?.entry) return paths.runtime;
     }
   }
@@ -701,7 +747,7 @@ function matcherHits(matcher, subject) {
 
 // The paths a wired command runs: a missing absolute runtime / entry / binary means Cursor's call fails.
 function commandProblem(cmd, platform, exists) {
-  const paths = hookCommandPaths(stripCallOp(cmd), platform);
+  const paths = commandPaths(cmd, platform);
   if (!paths) return null; // an env-prefixed or shell form cannot be checked; it is taken as runnable
   const p = pathMod(platform);
   const gone = (x) => { if (!x || !p.isAbsolute(x)) return false; try { return !exists(x); } catch { return false; } };
