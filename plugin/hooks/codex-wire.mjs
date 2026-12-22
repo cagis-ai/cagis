@@ -290,7 +290,11 @@ function readExisting(path) {
 // Node mode never pins a node the next upgrade deletes (see stableNodePath): it keeps the node CAGIS already
 // wired while that still runs — so a self-update re-wire under another node leaves the declaration, and the
 // user's Codex trust, untouched — else the package manager's stable PATH link, else the running node.
-export function wireCodex({ home = homedir(), env = process.env, platform = process.platform, cliDir, binaryPath = null, nodePath = process.execPath, exists = existsSync } = {}) {
+// `dryRun`: compute everything (the merged file, `changed`, `needsTrust`, `invalidatesTrust`) and write NOTHING —
+// what `cagis install` asks before a silent re-wire (rewireNeedsTrust in agent-codex.mjs).
+// `invalidatesTrust`: this re-wire changes the declaration of a CAGIS hook the user had trusted, so Codex stops
+// running it until the user re-trusts it in /hooks.
+export function wireCodex({ home = homedir(), env = process.env, platform = process.platform, cliDir, binaryPath = null, nodePath = process.execPath, exists = existsSync, dryRun = false } = {}) {
   const paths = codexPaths({ home, env, platform });
   if (!codexInstalled({ home, env, platform, exists }).installed) throw notInstalled(paths);
 
@@ -313,7 +317,7 @@ export function wireCodex({ home = homedir(), env = process.env, platform = proc
   const text = JSON.stringify(file, null, 2) + "\n";
   const changed = raw !== text;
   const backup = paths.hooks + ".pre-cagis.bak";
-  if (changed) {
+  if (changed && !dryRun) {
     mkdirSync(paths.dir, { recursive: true });
     if (raw !== null && !existsSync(backup)) copyFileSync(paths.hooks, backup);
     writeFileSync(paths.hooks, text);
@@ -331,16 +335,17 @@ export function wireCodex({ home = homedir(), env = process.env, platform = proc
   const stale = readStaleTrust(home);
   const keep = Object.fromEntries(Object.entries(stale).filter(([k, h]) => states[k]?.trusted_hash === h)); // drop re-trusted / gone keys
   let needsTrust = false;
+  let invalidatesTrust = false;
   for (const event of Object.keys(plan)) {
     const g = file.hooks[event].findIndex((grp) => grp === plan[event][0]);
     const { key, state } = findHookState(states, paths.hooks, event, g, 0);
     const hash = state && typeof state.trusted_hash === "string" ? state.trusted_hash : null;
     if (!hash) { needsTrust = true; continue; }
     const prior = isPlainObject(before.hooks) && Array.isArray(before.hooks[event]) ? before.hooks[event][g] : undefined;
-    if (declaration(prior) !== declaration(plan[event][0])) keep[key] = hash;
+    if (declaration(prior) !== declaration(plan[event][0])) { keep[key] = hash; invalidatesTrust = true; }
     if (keep[key] === hash) needsTrust = true;
   }
-  if (canonical(keep) !== canonical(stale)) {
+  if (!dryRun && canonical(keep) !== canonical(stale)) {
     const p = staleTrustPath(home);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, JSON.stringify(keep, null, 2) + "\n", { mode: 0o600 });
@@ -349,7 +354,7 @@ export function wireCodex({ home = homedir(), env = process.env, platform = proc
   return {
     codexHome: paths.dir, hooksPath: paths.hooks, configPath: paths.config, files: [paths.hooks],
     changed, command: command("approval"), commands: { approval: command("approval"), prompt: command("prompt"), output: command("output") },
-    warnings, backup: existsSync(backup) ? backup : null, needsTrust, hooksDisabled: !feature.enabled,
+    warnings, backup: existsSync(backup) ? backup : null, needsTrust, invalidatesTrust, hooksDisabled: !feature.enabled,
   };
 }
 

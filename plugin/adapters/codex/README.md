@@ -52,6 +52,7 @@ What the installer does:
   - A file Codex could not load (invalid JSON, a handler Codex would reject) is left untouched, and the install fails (non-zero exit) with the reason.
 - **Never writes `config.toml`.** If you turned hooks off (`[features] hooks = false` or `codex_hooks = false`), the installer tells you and leaves that setting alone.
 - **Remembers Codex** in `~/.cagis/config.json` (`"agents": ["codex"]`), so every later `cagis install` — including the one a signed self-update runs — re-wires it.
+- **Never silently breaks a gate you trusted.** A re-wire you did not ask for (a plain `cagis install`, or the one a signed self-update runs in the background) leaves the CAGIS hooks as they are while Codex runs them and updating them would need a re-trust. That includes the old `CAGIS_SOURCE=codex` gate an earlier CAGIS wrote, which keeps working with the updated CLI. Run `cagis install --agent codex` yourself to update them, then re-trust them in `/hooks`. A hand-made `CAGIS_SOURCE=…` entry of your own is never adopted or replaced by a background re-wire.
 - **Writes each command with an absolute `node` path** (`'<node>' '<home>/.cagis/cli/cagis-bin.mjs' hook <name> --agent codex`), so it works without `node` on `PATH`. On Windows the paths are double-quoted.
 
 **Then trust the hooks.** Codex runs a new or changed user hook only after you review it. Open Codex, run

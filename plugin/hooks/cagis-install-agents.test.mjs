@@ -115,6 +115,62 @@ test("install --no-config migrates main-style Codex wiring found in hooks.json, 
   assert.deepEqual(readJson(configPath(home)), { apiBase: "http://x", token: "cagis_t", agents: ["codex"] });
 }));
 
+// Signed self-update re-wires with `install --no-config`, detached, its output discarded. Codex runs a changed user
+// hook only after the user re-trusts it in /hooks, so migrating main's TRUSTED gate there would silently switch
+// the CAGIS gate off. The legacy CAGIS_SOURCE=codex gate still works with this CLI: it is left as it is.
+const trustedLegacy = (home) => {
+  installCodex(home);
+  const cmd = `CAGIS_SOURCE=codex node ${JSON.stringify(join(home, ".cagis", "cli", "cagis-bin.mjs"))} hook approval`;
+  writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: cmd, timeout: 30 }] }] } }, null, 2) + "\n");
+  writeFileSync(join(home, ".codex", "config.toml"), `model = "o4"\n\n[hooks.state."${hooksJson(home)}:pre_tool_use:0:0"]\ntrusted_hash = "sha256:trusted-by-user"\n`);
+  return readFileSync(hooksJson(home), "utf8");
+};
+const codexDetect = (home) => ADAPTERS.codex.detect({ home, env: { PATH: "" }, platform: process.platform, managedDir: ISOLATED.CAGIS_CODEX_MANAGED_DIR });
+
+test("install --no-config (self-update) leaves main's TRUSTED Codex gate as it is — Codex stays governed", () => withHome((home) => {
+  const before = trustedLegacy(home);
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(readFileSync(hooksJson(home), "utf8"), before, "hooks.json untouched: Codex keeps running the trusted gate");
+  assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+  assert.equal(existsSync(join(home, ".cagis", "codex-trust.json")), false, "no trust was made stale");
+  assert.doesNotMatch(r.stdout, /Wired Codex governance/);
+  assert.match(r.stdout, /Codex: left the CAGIS hooks you trusted as they are[\s\S]*cagis install --agent codex/);
+  assert.equal(existsSync(configPath(home)), false, "not remembered: nothing was wired");
+  // Remembered (config.json `agents`) is just as silent on self-update: still left alone.
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  writeFileSync(configPath(home), JSON.stringify({ agents: ["codex"] }));
+  const again = cli(["install", "--no-config"], home);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(readFileSync(hooksJson(home), "utf8"), before);
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"], "still remembered");
+}));
+
+test("install --codex (explicit, the user is there) does update main's trusted gate, and says to re-trust it", () => withHome((home) => {
+  trustedLegacy(home);
+  const r = cli(["install", "--codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(readFileSync(hooksJson(home), "utf8"), /hook approval --agent codex/);
+  assert.match(r.stdout, /run \/hooks/);
+  const d = codexDetect(home);
+  assert.equal(d.needsTrust, true, JSON.stringify(d));
+}));
+
+test("install --no-config never adopts a hand-made CAGIS_SOURCE gate (another agent's, or a Codex shim): the user's entry stays", () => withHome((home) => {
+  mkdirSync(join(home, ".cursor"), { recursive: true });
+  const cursorFile = JSON.stringify({ version: 1, hooks: { beforeShellExecution: [{ command: "CAGIS_SOURCE=cursor CAGIS_DENY_ONLY=1 /usr/local/bin/my-cursor-shim hook approval" }] } }, null, 2);
+  writeFileSync(join(home, ".cursor", "hooks.json"), cursorFile);
+  installCodex(home);
+  const codexFile = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "CAGIS_SOURCE=codex /usr/local/bin/my-codex-shim hook approval" }] }] } }, null, 2);
+  writeFileSync(hooksJson(home), codexFile);
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(readFileSync(join(home, ".cursor", "hooks.json"), "utf8"), cursorFile, "the user's Cursor shim is not replaced");
+  assert.equal(readFileSync(hooksJson(home), "utf8"), codexFile, "the user's Codex shim is not replaced");
+  assert.doesNotMatch(r.stdout, /Cursor|Codex/);
+  assert.equal(existsSync(configPath(home)) && readJson(configPath(home)).agents !== undefined, false, "nothing remembered");
+}));
+
 test("install --no-config does NOT start wiring an installed Codex that holds no CAGIS hooks", () => withHome((home) => {
   installCodex(home);
   const user = { matcher: "^Bash$", hooks: [{ type: "command", command: "acme-guard hook pretool --agent codex" }] };
@@ -349,10 +405,50 @@ test("wireAgents --all-agents: never wires an installed PLANNED agent; with noth
   assert.deepEqual(calls.map((c) => [c.home, c.cliDir]), [[IN_PROCESS_HOME, "/c"]]);
 });
 
-test("agentsWiredOnMachine: a PLANNED adapter is never consulted; a supported one wired on the machine is", () => {
+// Was: any supported adapter whose detect().userWired was true — which adopted hand-made wiring (the README's DIY
+// CAGIS_SOURCE recipe) on a detached self-update. Now only what a pre-adapter CAGIS installer wrote
+// (adapter.legacyWiring) is discovered.
+test("agentsWiredOnMachine: only an earlier CAGIS installer's wiring (legacyWiring) is discovered; never a PLANNED adapter, never hand-made wiring", () => {
   let consulted = 0;
-  const planned = { ...PLANNED, detect: () => { consulted++; return { installed: true, userWired: true }; } };
-  const adapters = { "claude-code": ADAPTERS["claude-code"], "zz-planned": planned, "zz-fake": fakeSupported([]) };
-  assert.deepEqual(agentsWiredOnMachine({ adapters, home: IN_PROCESS_HOME }), ["zz-fake"]);
+  const planned = { ...PLANNED, detect: () => { consulted++; return { installed: true, userWired: true }; }, legacyWiring: () => { consulted++; return true; } };
+  const legacy = { ...fakeSupported([]), id: "zz-legacy", legacyWiring: ({ home }) => home === IN_PROCESS_HOME };
+  const throwing = { ...fakeSupported([]), id: "zz-throws", legacyWiring: () => { throw new Error("EIO"); } };
+  const adapters = { "claude-code": ADAPTERS["claude-code"], "zz-planned": planned, "zz-fake": fakeSupported([]), "zz-legacy": legacy, "zz-throws": throwing };
+  assert.deepEqual(agentsWiredOnMachine({ adapters, home: IN_PROCESS_HOME }), ["zz-legacy"], "zz-fake only has userWired (hand-made) wiring");
   assert.equal(consulted, 0);
+});
+
+test("wireAgents: a governed agent whose silent re-wire would need re-trust is left alone (remembered or discovered); an explicit request re-wires it", () => {
+  const calls = [];
+  const trusting = (governed, needs) => ({ ...fakeSupported(calls), id: "zz-trust", label: "Trusty", detect: () => ({ installed: true, governed, problems: [] }), rewireNeedsTrust: () => needs });
+  for (const why of ["persisted", "discovered"]) {
+    calls.length = 0;
+    const r = captured(() => wireAgents({ [why]: ["zz-trust"], adapters: { "zz-trust": trusting(true, true) }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+    assert.deepEqual(r.result, [], why);
+    assert.equal(calls.length, 0, `${why}: never wired`);
+    assert.match(r.out, /Trusty: left the CAGIS hooks you trusted as they are[\s\S]*cagis install --agent zz-trust/);
+  }
+  for (const [adapter, why] of [[trusting(true, false), "a byte-identical re-wire keeps the trust"], [trusting(false, true), "not governed now: nothing to lose"]]) {
+    calls.length = 0;
+    const r = captured(() => wireAgents({ persisted: ["zz-trust"], adapters: { "zz-trust": adapter }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+    assert.deepEqual(r.result, ["zz-trust"], why);
+    assert.equal(calls.length, 1, why);
+  }
+  for (const req of [{ requested: ["zz-trust"] }, { all: true }]) {
+    calls.length = 0;
+    const r = captured(() => wireAgents({ ...req, adapters: { "zz-trust": trusting(true, true) }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+    assert.deepEqual(r.result, ["zz-trust"], JSON.stringify(req));
+  }
+  const boom = { ...trusting(true, true), rewireNeedsTrust: () => { throw new Error("EIO"); } };
+  calls.length = 0;
+  assert.deepEqual(captured(() => wireAgents({ discovered: ["zz-trust"], adapters: { "zz-trust": boom }, home: IN_PROCESS_HOME, cliDir: "/c" })).result, ["zz-trust"], "a failing check does not block the re-wire");
+  const planned = captured(() => wireAgents({ discovered: ["zz-planned"], adapters: { "zz-planned": PLANNED }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.match(planned.out, /Note: Planned Test Agent is not supported by this CAGIS version yet — skipped\./);
+});
+
+test("wireAgents: a re-wire that leaves the agent needing trust says so on stderr too (a governance gap)", () => {
+  const needing = { ...fakeSupported([]), id: "zz-needs", label: "Needy", wire: () => ({ files: ["/f"], changed: true, needsTrust: true, nextSteps: ["Next: trust it"] }) };
+  const r = captured(() => wireAgents({ requested: ["zz-needs"], adapters: { "zz-needs": needing }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.match(r.out, /Next: trust it/);
+  assert.match(r.err, /Needy does not run the CAGIS hooks until you trust them in Needy \(\/hooks\) — until then it is NOT governed\./);
 });

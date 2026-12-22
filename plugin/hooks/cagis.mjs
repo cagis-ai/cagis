@@ -173,8 +173,8 @@ async function install(args = []) {
   // Only an INSTALLED agent is wired (never create ~/.codex etc. for an absent one); a failure is loud.
   const flags = agentFlags(args);
   for (const err of flags.errors) installError(err);
-  const persisted = [...persistedAgents(loadJson(join(CAGIS, "config.json"), {})), ...agentsWiredOnMachine()];
-  const wired = wireAgents({ ...flags, persisted, cliDir: cli, binaryPath: wiredBin });
+  const persisted = persistedAgents(loadJson(join(CAGIS, "config.json"), {}));
+  const wired = wireAgents({ ...flags, persisted, discovered: agentsWiredOnMachine(), cliDir: cli, binaryPath: wiredBin });
   rememberAgents(wired);
 
   const cfg = loadJson(join(CAGIS, "config.json"), {});
@@ -243,27 +243,42 @@ export function persistedAgents(cfg) {
   return [...new Set(list.filter((x) => typeof x === "string" && x.trim()).map(normAgentId))];
 }
 
-// Supported agents whose own hook config already holds CAGIS handlers (detect().userWired) — e.g. a machine
-// wired before config.json had `agents` (main's `CAGIS_SOURCE=codex` gate). Treated like remembered agents,
-// so the self-update re-wire migrates that wiring and rememberAgents then records it. `cagis unwire` removes
-// the handlers, so an unwired agent is not picked up again. Best-effort: a detect failure skips that agent.
+// Supported agents that a PRE-ADAPTER CAGIS installer wired, on a machine that predates config.json `agents` —
+// today only main's `cagis install --codex` gate (adapter.legacyWiring, Codex only). The self-update re-wire may
+// then migrate it (unless the user trusted it: see wireAgents) and rememberAgents records it. Wiring the user made
+// by hand (the README's DIY `CAGIS_SOURCE=<harness>` recipe, a shim of their own) is NEVER adopted here: a detached
+// re-wire would replace it with no one to see the message. `cagis unwire` removes the handlers, so an unwired
+// agent is not picked up again. Best-effort: a failing check skips that agent.
 // `adapters` / `home` are test seams (default: the registry and the real home); install never passes them.
 export function agentsWiredOnMachine({ adapters = ADAPTERS, home = HOME } = {}) {
   const ids = [];
   for (const a of Object.values(adapters)) {
-    if (a.id === "claude-code" || a.status === "planned") continue;
-    try { if (a.detect({ home }).userWired === true) ids.push(a.id); } catch { /* not wired, as far as we can tell */ }
+    if (a.id === "claude-code" || a.status === "planned" || typeof a.legacyWiring !== "function") continue;
+    try { if (a.legacyWiring({ home }) === true) ids.push(a.id); } catch { /* not wired, as far as we can tell */ }
   }
   return ids;
+}
+
+// A SILENT re-wire (a remembered or discovered agent — what self-update's detached `install --no-config` does)
+// must never turn a governed agent into one that runs no CAGIS gate. Codex runs a changed user hook only once the
+// user re-trusts it in /hooks (adapter.rewireNeedsTrust): while its gate is governed and a re-wire would change a
+// declaration the user trusted, leave it as it is — the gate code itself is still updated (it runs from
+// ~/.cagis/cli). An explicit `--agent <id>` / `--codex` / `--all-agents` updates it and says to re-trust.
+function keepsTrustedWiring(a, why, ctx) {
+  if (why !== "persisted" && why !== "discovered") return false;
+  if (typeof a.rewireNeedsTrust !== "function") return false;
+  try { return a.detect({ home: ctx.home }).governed === true && a.rewireNeedsTrust(ctx) === true; } catch { return false; }
 }
 
 // Wire each agent and print what happened. Returns the ids that are installed and were wired (or attempted —
 // a failed wiring is remembered so the next install retries it). Claude Code is wired by writeSettingsHooks.
 // `adapters` / `home`: test seams, as for agentsWiredOnMachine.
-export function wireAgents({ requested = [], all = false, persisted = [], cliDir, binaryPath = null, adapters = ADAPTERS, home = HOME }) {
-  const plan = new Map(); // id → "requested" | "persisted" | "all" (strongest reason wins: first added)
+// `discovered`: agentsWiredOnMachine() — wired by an earlier CAGIS, not remembered yet.
+export function wireAgents({ requested = [], all = false, persisted = [], discovered = [], cliDir, binaryPath = null, adapters = ADAPTERS, home = HOME }) {
+  const plan = new Map(); // id → "requested" | "persisted" | "discovered" | "all" (strongest reason wins: first added)
   for (const id of requested) if (!plan.has(id)) plan.set(id, "requested");
   for (const id of persisted) if (!plan.has(id)) plan.set(id, "persisted");
+  for (const id of discovered) if (!plan.has(id)) plan.set(id, "discovered");
   if (all) for (const a of Object.values(adapters)) if (a.status !== "planned" && !plan.has(a.id)) plan.set(a.id, "all");
   const attempted = [];
   for (const [id, why] of plan) {
@@ -276,13 +291,17 @@ export function wireAgents({ requested = [], all = false, persisted = [], cliDir
     }
     if (a.status === "planned") {
       if (why === "requested") installError(`${a.label} (${id}) is not supported by this CAGIS version yet (adapter planned) — not wired. See \`cagis agents\`.`);
-      else if (why === "persisted") console.log(`\nNote: ${a.label} is not supported by this CAGIS version yet — skipped.`);
+      else if (why === "persisted" || why === "discovered") console.log(`\nNote: ${a.label} is not supported by this CAGIS version yet — skipped.`);
       continue;
     }
     let installed = false;
     try { installed = a.detect({ home }).installed === true; } catch { installed = false; } // detect never throws; belt and braces
     const skip = () => { if (why !== "all") console.log(`\n${a.label} was not found on this machine — skipped (install it, then re-run \`cagis install --agent ${id}\`).`); };
     if (!installed) { skip(); continue; }
+    if (keepsTrustedWiring(a, why, { home, cliDir, binaryPath })) {
+      console.log(`\n${a.label}: left the CAGIS hooks you trusted as they are — updating them now would make ${a.label} skip the CAGIS gate until you trust them again. To update them, run \`cagis install --agent ${id}\`, then trust the CAGIS hooks in ${a.label} (/hooks).`);
+      continue;
+    }
     try {
       const r = a.wire({ home, cliDir, binaryPath });
       attempted.push(id);
@@ -290,6 +309,8 @@ export function wireAgents({ requested = [], all = false, persisted = [], cliDir
       if (r.summary) console.log(`  ${r.summary}`);
       for (const w of r.warnings || []) console.log(`  ⚠ ${w}`);
       for (const s of r.nextSteps || []) console.log(`  ${s}`);
+      // Also on stderr: a hook the agent will not run until the user trusts it is a governance gap.
+      if (r.needsTrust === true) console.error(`\n⚠ ${a.label} does not run the CAGIS hooks until you trust them in ${a.label} (/hooks) — until then it is NOT governed.`);
     } catch (e) {
       if (e?.code === "CAGIS_AGENT_NOT_INSTALLED") { skip(); continue; }
       attempted.push(id);

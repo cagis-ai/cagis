@@ -25,7 +25,7 @@ import { homedir } from "node:os";
 import { join, win32, posix } from "node:path";
 import { claudeShapedEvent, dualFormDeny, passThrough, parseJsonSafe, readTextSafe, isPlainObject } from "./adapter-kit.mjs";
 import { parseToml } from "./toml-lite.mjs";
-import { hookCommandPaths } from "./hook-io.mjs";
+import { hookCommandPaths, splitCommandLine } from "./hook-io.mjs";
 import { readApplyPatch, resolveAgainst, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
 import {
   codexPaths, codexInstalled, codexHooksFeature, codexHookPlan, codexMatcherCovers, codexHooksFileProblems,
@@ -284,6 +284,38 @@ function holdsCagisHandler(text) {
   return events.some((groups) => Array.isArray(groups) && groups.some((g) => isPlainObject(g) && Array.isArray(g.hooks) && g.hooks.some((h) => isCagisHandler(h))));
 }
 
+// ---- the silent re-wire (`install --no-config`, what signed self-update runs; its output is discarded) ----------
+
+// A gate a PRE-ADAPTER CAGIS installer wrote: `CAGIS_SOURCE=codex` + the CAGIS-staged entry point (node
+// "<…>/.cagis/cli/cagis-bin.mjs" hook approval, or the older claude-approval-hook-v2.mjs) or the cagis binary
+// ("<…>/cagis" hook approval). Such a machine predates config.json `agents`, so install discovers it here. A
+// hand-made entry (a shim of the user's own, any other agent's CAGIS_SOURCE) is the user's — never adopted.
+const LEGACY_PREFIX = /^\s*CAGIS_SOURCE=codex\s+/;
+const STAGED_ENTRY = /[\\/]\.cagis[\\/]cli[\\/](cagis-bin|claude-approval-hook-v2)\.mjs$/;
+function isLegacyGate(cmd) {
+  if (typeof cmd !== "string" || !LEGACY_PREFIX.test(cmd)) return false;
+  const w = splitCommandLine(cmd.replace(LEGACY_PREFIX, ""), "linux");
+  if (w.length >= 2 && STAGED_ENTRY.test(w[1])) return w[1].endsWith("claude-approval-hook-v2.mjs") ? w.length === 2 : w.length === 4 && w[2] === "hook" && w[3] === "approval";
+  return w.length === 3 && /(^|[\\/])cagis(\.exe)?$/.test(w[0]) && w[1] === "hook" && w[2] === "approval";
+}
+function legacyWiring({ home = homedir(), readText = readTextSafe, exists = existsSync, env = process.env, platform = process.platform } = {}) {
+  try {
+    if (!codexInstalled({ home, env, platform, exists }).installed) return false;
+    const file = parseJsonSafe(readText(codexPaths({ home, env, platform }).hooks), null);
+    const groups = isPlainObject(file) && isPlainObject(file.hooks) && Array.isArray(file.hooks.PreToolUse) ? file.hooks.PreToolUse : [];
+    return groups.some((g) => isPlainObject(g) && Array.isArray(g.hooks) && g.hooks.some((h) => isPlainObject(h) && isLegacyGate(h.command)));
+  } catch { return false; }
+}
+
+// Would re-wiring now CHANGE a CAGIS hook declaration the user trusted in Codex? Codex then stops running that
+// hook until the user re-trusts it in /hooks — so a silent re-wire must leave a governed Codex alone. A dry run:
+// writes nothing. Anything it cannot read is "no": the real wire reports it.
+function rewireNeedsTrust({ home = homedir(), cliDir, binaryPath = null, env = process.env, platform = process.platform, nodePath = process.execPath, exists } = {}) {
+  try {
+    return wireCodex({ home, env, platform, cliDir: cliDir || join(home, ".cagis", "cli"), binaryPath, nodePath, ...(exists ? { exists } : {}), dryRun: true }).invalidatesTrust === true;
+  } catch { return false; }
+}
+
 export default Object.freeze({
   id: ID,
   label: "Codex",
@@ -302,6 +334,8 @@ export default Object.freeze({
   wire,
   unwire,
   detect,
+  legacyWiring,
+  rewireNeedsTrust,
   docs: Object.freeze({
     coverage: "PreToolUse gate on shell commands (Bash / exec_command), apply_patch file edits and MCP tools (deny-only); prompt DLP (UserPromptSubmit); tool-output DLP on shell and MCP results (PostToolUse — the model receives the redacted text instead of the result).",
     limits: Object.freeze([

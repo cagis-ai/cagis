@@ -620,3 +620,57 @@ test("toCanonical: a shell input that is neither a string nor an object is kept 
   assert.equal(codex.toCanonical("shell", 10n).toolInput.command, "10");
   assert.equal(codex.toCanonical("shell", Symbol.for("x")).toolInput.command, "Symbol(x)");
 });
+
+// ---- the self-update re-wire must never silently drop a trusted gate ------------------------------------------
+// Codex runs a changed user hook only after the user re-trusts it in /hooks. `install --no-config` (what signed
+// self-update runs, output discarded) asks these two before touching Codex's hooks.json.
+
+test("legacyWiring: true only for a gate a pre-adapter CAGIS installer wrote (CAGIS_SOURCE=codex + a CAGIS entry point)", () => withHome((home) => {
+  const hp = join(home, ".codex", "hooks.json");
+  const ctx = { home, env: NO_PATH, platform: "linux" };
+  assert.equal(codex.legacyWiring(ctx), false, "Codex not installed");
+  installCodex(home);
+  assert.equal(codex.legacyWiring(ctx), false, "no hooks.json");
+  const gate = (command, matcher = "^Bash$") => ({ hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command, timeout: 30 }] }] } });
+  for (const [file, want, why] of [
+    [gate(`CAGIS_SOURCE=codex node ${JSON.stringify(join(home, ".cagis", "cli", "cagis-bin.mjs"))} hook approval`), true, "main's `install --codex` (node mode)"],
+    [{ hooks: { PreToolUse: [OLD_GROUP] } }, true, "the $HOME form from main's example hooks.json"],
+    [gate('CAGIS_SOURCE=codex "/usr/local/bin/cagis" hook approval'), true, "main's binary mode"],
+    [gate('CAGIS_SOURCE=codex node "/home/u/.cagis/cli/claude-approval-hook-v2.mjs"'), true, "the pre-dispatcher script"],
+    [gate('CAGIS_SOURCE=codex /usr/local/bin/my-codex-shim hook approval'), false, "a hand-made shim is the user's own"],
+    [gate('CAGIS_SOURCE=codex node "/opt/acme/cagis-bin.mjs" hook approval'), false, "not a CAGIS-staged entry point"],
+    [{ hooks: PLAN }, false, "the current --agent codex wiring is remembered in config.json, not discovered"],
+    [gate("acme-guard hook pretool --agent codex"), false, "a foreign hook"],
+    [{ hooks: { PreToolUse: "junk" } }, false, "malformed"],
+  ]) {
+    writeFileSync(hp, JSON.stringify(file));
+    assert.equal(codex.legacyWiring(ctx), want, why);
+  }
+  writeFileSync(hp, "{not json");
+  assert.equal(codex.legacyWiring(ctx), false);
+  assert.equal(codex.legacyWiring({ ...ctx, readText: () => { throw new Error("EIO"); } }), false, "never throws");
+}));
+
+test("rewireNeedsTrust: true only when a re-wire would CHANGE a hook declaration the user trusted (dry run, writes nothing)", () => withHome((home) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const ctx = { home, env: NO_PATH, platform: "linux", cliDir: CLI, nodePath: process.execPath };
+  // main's trusted Bash-only gate: replacing it changes the trusted declaration.
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [OLD_GROUP] } }));
+  writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "sha256:old"']]));
+  const before = readFileSync(hp, "utf8");
+  assert.equal(codex.rewireNeedsTrust(ctx), true);
+  assert.equal(readFileSync(hp, "utf8"), before, "a dry run never writes hooks.json");
+  assert.equal(existsSync(join(home, ".cagis", "codex-trust.json")), false, "…nor the stale-trust record");
+  assert.equal(existsSync(hp + ".pre-cagis.bak"), false);
+  // Untrusted: nothing the user trusted would change.
+  writeFileSync(join(home, ".codex", "config.toml"), "");
+  assert.equal(codex.rewireNeedsTrust(ctx), false);
+  // Current wiring, trusted: a re-wire is byte-identical, so trust holds.
+  codex.wire(ctx);
+  writeFileSync(join(home, ".codex", "config.toml"), ALL_TRUSTED(hp));
+  assert.equal(codex.rewireNeedsTrust(ctx), false);
+  // Not installed / unreadable hooks.json: the real wire will report it; never a throw here.
+  writeFileSync(hp, "{not json");
+  assert.equal(codex.rewireNeedsTrust(ctx), false);
+}));
