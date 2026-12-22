@@ -437,6 +437,27 @@ test("claude-code detect: on Windows the JSON-quoted entry point is checked as a
   assert.equal(claude.detect({ home: H, platform: "win32", ...fs(settings), exists: () => true }).governed, true);
 });
 
+// The module walk resolves imports with the platform's own path rules (a Windows entry's "./lib/x.mjs" is
+// C:\…\lib\x.mjs), and a module it cannot read (unreadable, or no text) is simply not followed — never a false alarm.
+test("classifyClaude: on Windows the gate's imports are followed as Windows paths; an unreadable module is not followed", () => {
+  const cli = "C:\\cagis\\cli";
+  const entry = `${cli}\\cagis-bin.mjs`;
+  const settings = { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `node ${JSON.stringify(entry)} hook approval` }] }] } };
+  const files = {
+    [entry]: 'import { a } from "./lib/a.mjs";\nimport "./lib/locked.mjs";\nimport "./lib/blank.mjs";\n',
+    [`${cli}\\lib\\a.mjs`]: 'export { b } from "./b.mjs";\n',
+    [`${cli}\\lib\\locked.mjs`]: 'import "./never-followed.mjs";\n',
+    [`${cli}\\lib\\blank.mjs`]: undefined, // readText() gave no text
+  };
+  const stat = (p) => (p in files || p === `${cli}\\lib\\b.mjs` ? { isFile: true, size: 1 } : null);
+  const readText = (p) => { if (p.endsWith("locked.mjs")) throw new Error("EACCES"); return files[p]; };
+  const c = classifyClaude({ installed: true, settings, exists: () => true, stat, readText, platform: "win32" });
+  assert.deepEqual([c.governed, c.problems], [true, []], "every module present; the unreadable one is not followed");
+  const gone = classifyClaude({ installed: true, settings, exists: () => true, stat: (p) => (p.endsWith("\\b.mjs") ? null : stat(p)), readText, platform: "win32" });
+  assert.equal(gone.governed, false);
+  assert.match(gone.problems.join("\n"), /C:\\cagis\\cli\\lib\\b\.mjs, a module it loads, no longer exists/);
+});
+
 test("claude-code detect: a corrupt settings.json is reported as a problem", () => {
   const d = claude.detect({ home: H, ...fs({ [SETTINGS]: "{corrupt" }) });
   assert.match(d.problems.join("\n"), /settings\.json is not valid JSON/);

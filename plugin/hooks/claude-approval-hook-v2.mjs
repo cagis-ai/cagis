@@ -215,8 +215,8 @@ async function serverEvaluateAll(ev, source, toolName, subjects, risk, dlp) {
   const first = await serverEvaluate(ev, source, toolName, subjects[0], risk, dlp);
   if (subjects.length === 1 || first.decision === null || first.decision === "deny") return { ...first, floor: null };
   const rest = await Promise.all(subjects.slice(1).map((s) => serverEvaluate(ev, source, toolName, s, risk, undefined)));
-  const answered = [first, ...rest].filter((e) => e.decision !== null);
-  const worst = answered.reduce((a, b) => ((DECISION_RANK[b.decision] || 0) > (DECISION_RANK[a.decision] || 0) ? b : a));
+  const answered = [first, ...rest].filter((e) => e.decision !== null); // allow | ask | deny (serverEvaluate)
+  const worst = answered.reduce((a, b) => (DECISION_RANK[b.decision] > DECISION_RANK[a.decision] ? b : a));
   return answered.length === subjects.length ? { ...worst, floor: null } : { decision: null, reason: null, floor: worst };
 }
 

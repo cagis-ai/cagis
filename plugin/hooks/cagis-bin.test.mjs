@@ -73,6 +73,15 @@ test("dispatch: `agents` routes to the CLI (lists agents, read-only)", () => {
   assert.match(r.stdout, /AI coding agents on this machine/);
 });
 
+test("dispatch: `sync` re-runs the CLI's SessionStart sync; `reveal` delegates to its script", () => {
+  const sync = runScript("cagis-bin.mjs", ["sync"], "");
+  assert.equal(sync.code, 0, sync.stderr);
+  assert.match(JSON.parse(sync.stdout).hookSpecificOutput.additionalContext, /NOT configured/, "unconfigured: the not-configured guidance");
+  const reveal = runScript("cagis-bin.mjs", ["reveal"], "");
+  assert.equal(reveal.code, 0, reveal.stderr);
+  assert.match(reveal.stdout, /^CAGIS reveal — resolve DLP tokens/);
+});
+
 // ---- `cagis hook <name>` outcomes ---------------------------------------
 // The individual hook modules no longer self-execute (cagis-bin is the sole entrypoint), so we
 // assert the OUTCOME of dispatching each hook through the binary directly.

@@ -467,9 +467,9 @@ export function cursorCommand(hook, { cliDir, binaryPath = null, nodePath = proc
 }
 const stripCallOp = (cmd) => (typeof cmd === "string" ? cmd.replace(/^\s*&\s+/, "") : cmd);
 // The words of a PowerShell hook command: '…' literal (a doubled quote is one quote), "…" groups (the form earlier
-// builds wrote), anything else splits on whitespace. Never throws.
+// builds wrote), anything else splits on whitespace. Never throws. (Exported for its tests.)
 const PS_Q = /['\u2018\u2019\u201A\u201B]/;
-function psWords(s) {
+export function psWords(s) {
   const words = [];
   let i = 0;
   while (i < s.length) {

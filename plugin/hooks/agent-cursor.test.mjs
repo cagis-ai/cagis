@@ -23,7 +23,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import cursor, { CURSOR_EVENTS, CURSOR_MATCHERS, cursorCommand, cursorHookPlan, cursorPaths, cursorInstalled } from "./agent-cursor.mjs";
+import cursor, { CURSOR_EVENTS, CURSOR_MATCHERS, cursorCommand, cursorHookPlan, cursorPaths, cursorInstalled, psWords } from "./agent-cursor.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX, isCagisCommand } from "./adapter-kit.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
 import { tempHomes } from "./fixtures/temp-homes.mjs";
@@ -750,6 +750,34 @@ test("cursorCommand (win32): paths are single-quoted PowerShell literals; detect
   const oldForm = fileFor((h) => `& "${node}" "${entry}" hook ${h} --agent cursor`);
   assert.equal(detectWith(oldForm, [node, entry]).governed, true);
   assert.match(detectWith(oldForm, [entry]).problems.join("\n"), /the node runtime .*node\.exe no longer exists/);
+});
+
+// How detect splits a PowerShell command back into words: what it gets wrong, it reads as the wrong file.
+test("psWords: PowerShell literal and grouped words, doubled and typographic quotes, unterminated quotes, stray space", () => {
+  assert.deepEqual(psWords("  & 'C:\\Program Files\\node.exe'  \"C:\\a b\\cagis-bin.mjs\" hook approval  "), ["&", "C:\\Program Files\\node.exe", "C:\\a b\\cagis-bin.mjs", "hook", "approval"]);
+  assert.deepEqual(psWords("'it''s'"), ["it's"], "a doubled quote is one quote, also right at the end");
+  assert.deepEqual(psWords("\u2018x\u2019\u2019y\u201B"), ["x\u2019y"], "typographic quotes quote too");
+  assert.deepEqual(psWords("a'b c'd e"), ["ab cd", "e"], "a quote inside a word");
+  assert.deepEqual(psWords("'never closed"), ["never closed"]);
+  assert.deepEqual(psWords('"never closed'), ["never closed"]);
+  assert.deepEqual(psWords(""), []);
+  assert.deepEqual(psWords("   "), []);
+});
+
+test("cursor detect (win32): the binary form is checked; a command it cannot split into runtime + entry is taken as runnable", () => {
+  const home = "C:\\Users\\u";
+  const fileFor = (cmd) => JSON.stringify({ version: 1, hooks: cursorHookPlan((h) => cmd(h)) });
+  const detectWith = (file, present) => cursor.detect({ home, env: { PATH: "", ProgramData: "C:\\ProgramData" }, platform: "win32", readText: (p) => (p === `${home}\\.cursor\\hooks.json` ? file : ""), exists: (p) => p === `${home}\\.cursor` || present.includes(p) });
+  const bin = "C:\\cagis\\cagis.exe";
+  const binForm = fileFor((h) => cursorCommand(h, { binaryPath: bin, platform: "win32" }));
+  assert.equal(detectWith(binForm, [bin]).governed, true);
+  const gone = detectWith(binForm, []);
+  assert.equal(gone.governed, false);
+  assert.ok(gone.problems.join("\n").includes(`the cagis binary ${bin} no longer exists`), gone.problems.join("\n"));
+  // An extra word between node and the entry point: not a shape detect can read — never reported missing.
+  const odd = fileFor((h) => `& 'C:\\node\\node.exe' '--no-warnings' 'C:\\cli\\cagis-bin.mjs' hook ${h} --agent cursor`);
+  const d = detectWith(odd, []);
+  assert.deepEqual([d.governed, d.problems], [true, []]);
 });
 
 test("cursorPaths / cursorInstalled: ~/.cursor, a Cursor binary on PATH, or the desktop app (macOS / Windows)", () => {

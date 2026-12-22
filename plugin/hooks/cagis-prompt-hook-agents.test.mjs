@@ -28,13 +28,15 @@ const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
 
-async function run(args, payload, { adapters, now, fetch: fetchImpl } = {}) {
+async function run(args, payload, { adapters, now, fetch: fetchImpl, syncFetch } = {}) {
   const out = { stdout: "", stderr: "", code: null, posts: [] };
   const sink = (k) => ({ write: (s, cb) => { out[k] += s; if (cb) cb(); return true; } });
   const io = { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => { out.code = c; } };
   const saved = { exit: process.exit, fetch: globalThis.fetch };
   process.exit = (c) => { throw { __exit: c ?? 0 }; };
   globalThis.fetch = async (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return fetchImpl ? fetchImpl(url, opts) : { ok: true }; };
+  // syncFetch: a fetch that throws synchronously, before any promise exists (no usable fetch in this runtime).
+  if (syncFetch) globalThis.fetch = (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return syncFetch(url, opts); };
   try {
     await main(args, { stdin: Readable.from([Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload))]), io, adapters, ...(now ? { now } : {}) });
   } catch (e) {
@@ -222,6 +224,23 @@ test("a beacon that fails is not counted as sent: the next prompt retries it (no
   assert.equal(beacons(await run([], prompt("p-late"), { now: at(1_000) })), 0, "not on the very next prompt");
   assert.equal(beacons(await run([], prompt("p-late"), { now: at(30_000) })), 1, "30 s on: retried");
   assert.equal(beacons(await run([], prompt("p-late"), { now: at(31_000) })), 0);
+});
+
+test("a fetch that throws synchronously is a missed beacon too; a marker removed mid-send is no crash and the next prompt sends", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 4);
+  const at = (ms) => () => T + ms;
+  const prompt = (sid) => ({ session_id: sid, cwd: "/w", prompt: "hello" });
+  const r = await run([], prompt("p-sync"), { now: at(0), syncFetch: () => { throw new TypeError("fetch is not available"); } });
+  assert.deepEqual([beacons(r), r.stdout, r.code ?? 0], [1, "", 0], "the prompt goes through");
+  assert.equal(beacons(await run([], prompt("p-sync"), { now: at(1_000) })), 1, "not counted as sent: retried");
+  // The marker disappears while the beacon is in flight (another prompt pruned it, the user cleared ~/.cagis): the
+  // rewind has nothing to touch, the prompt is not disturbed, and with no marker the next prompt sends.
+  const dir = join(HOME, ".cagis", "beacons");
+  const vanish = async () => { rmSync(dir, { recursive: true, force: true }); return { ok: false, status: 503 }; };
+  const v = await run([], prompt("p-vanish"), { now: at(0), fetch: vanish });
+  assert.deepEqual([beacons(v), v.stdout], [1, ""]);
+  assert.equal(beacons(await run([], prompt("p-vanish"), { now: at(1_000) })), 1);
 });
 
 test("a beacon marker that cannot be written never stops the beacon (attestation fails toward sending)", async () => {

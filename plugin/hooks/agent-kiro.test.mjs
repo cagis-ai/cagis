@@ -163,6 +163,7 @@ test("canonical: a gated call CAGIS cannot fully read carries a problem (the gat
     ["web_fetch", { mode: "full" }, /URL/],
     ["mcp_github_create_issue", { title: "t" }, /ambiguous/],
     ["mcp_postgres", {}, /server and tool/],
+    ["mcp_", {}, /server and tool/],
     ["@postgres", {}, /server and tool/],
     [undefined, {}, /tool name/],
     [42, "x", /tool name/],
@@ -176,6 +177,7 @@ test("canonical: a gated call CAGIS cannot fully read carries a problem (the gat
   const amb = kiro.toCanonical("mcp_github_create_issue", { title: "t" });
   assert.equal(amb.toolName, "mcp__github__create_issue", "an ambiguous id still reaches mcp__ rules");
   assert.equal(kiro.toCanonical(42, "x").toolName, "42");
+  assert.equal(kiro.toCanonical("mcp_", {}).toolName, "mcp__unknown");
   assert.equal(kiro.toCanonical(undefined, undefined).toolName, "unknown");
   const ev = parseFx("pre-tool-use-mcp-ambiguous");
   assert.match(ev.parseProblem, /ambiguous MCP tool id "mcp_github_create_issue"/);
@@ -187,6 +189,7 @@ test("canonical: MCP ids — tool_tags name the server, @server/tool and mcp__ p
   // `^mcp__my-server__` is written with the name every other agent sends.
   assert.deepEqual(kiro.toCanonical("mcp_my_server_run_query", { q: 1 }, tags(["@mcp", "@my-server"])), { toolName: "mcp__my-server__run_query", toolInput: { q: 1 } }, "a server tag resolves the split, under the configured name");
   assert.equal(kiro.toCanonical("mcp_my_server_run_query", {}, tags(["@mcp", "@other"])).problem.includes("ambiguous"), true, "a tag for another server does not");
+  assert.equal(kiro.toCanonical("mcp_my_server_run_query", {}, tags([7, "@", "my-server"])).problem.includes("ambiguous"), true, "nor a tag that is not a string, an empty @, or one without @");
   assert.equal(kiro.toCanonical("mcp_a_b", {}).toolName, "mcp__a__b");
   assert.equal(kiro.toCanonical("mcp_a_b", {}).problem, undefined);
   assert.deepEqual(kiro.toCanonical("@git/status", { repo: "." }), { toolName: "mcp__git__status", toolInput: { repo: "." } });
