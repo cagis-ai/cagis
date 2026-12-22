@@ -393,3 +393,24 @@ test("read-only parity: a review-only read is allowed but never seeds the trail;
     assert.equal(bodies.length, 1);
   });
 });
+
+// describe() / scannableText() on inputs that lack the fields they read: the subject sent for evaluation is what
+// the call names (nothing when it names nothing), and no input — even one JSON cannot encode — breaks the gate.
+test("the evaluated subject: a NotebookEdit / Task / MultiEdit with missing fields, a Task named by its sub-agent, an unencodable MCP input", async () => {
+  await withPolicyStub("allow", async (bodies) => {
+    const subjectOf = async (tool_name, tool_input, adapters) => {
+      const o = await gate({ payload: { session_id: "s", tool_name, tool_input }, adapters, ...(adapters ? { args: ["--agent", "fake"] } : {}) });
+      assert.equal(o.exit, 0, JSON.stringify(o));
+      return bodies.at(-1).subject;
+    };
+    assert.equal(await subjectOf("NotebookEdit", { new_source: "x" }), "");
+    assert.equal(await subjectOf("NotebookEdit", {}), "");
+    assert.equal(await subjectOf("Task", { subagent_type: "explorer" }), "explorer");
+    assert.equal(await subjectOf("Task", {}), "");
+    assert.equal(await subjectOf("MultiEdit", { file_path: "/a.txt", edits: [{}, { old_string: "a" }] }), "/a.txt");
+    assert.equal(await subjectOf("MultiEdit", { edits: "not a list" }), "");
+    // A BigInt cannot reach the gate through JSON stdin, but an adapter's parse may hand one over.
+    const bigint = { fake: fake({ parse: (hook, p) => ({ ...ADAPTERS["claude-code"].parse(hook, p), agent: "fake", toolInput: { n: 1n } }) }) };
+    assert.equal(await subjectOf("mcp__srv__op", { n: 1 }, bigint), "[object Object]");
+  });
+});

@@ -452,3 +452,19 @@ test("wireAgents: a re-wire that leaves the agent needing trust says so on stder
   assert.match(r.out, /Next: trust it/);
   assert.match(r.err, /Needy does not run the CAGIS hooks until you trust them in Needy \(\/hooks\) — until then it is NOT governed\./);
 });
+
+test("wireAgents: a wire that throws a non-Error still names the agent, says why, and fails the command (exit 1)", () => {
+  const throwsText = { ...fakeSupported([]), id: "zz-text", label: "Texty", wire: () => { throw "hooks dir is read-only"; } }; // eslint-disable-line no-throw-literal
+  const r = captured(() => wireAgents({ requested: ["zz-text"], adapters: { "zz-text": throwsText }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.deepEqual(r.result, ["zz-text"]);
+  assert.equal(r.exitCode, 1);
+  assert.match(r.err, /✖ Could not wire Texty: hooks dir is read-only\n {2}Texty is NOT governed by CAGIS until this is fixed/);
+});
+
+test("wireAgents: a wire result without a file list or warnings prints the wiring without crashing", () => {
+  const bare = { ...fakeSupported([]), id: "zz-bare", label: "Bare", wire: () => ({ changed: false }) };
+  const r = captured(() => wireAgents({ requested: ["zz-bare"], adapters: { "zz-bare": bare }, home: IN_PROCESS_HOME, cliDir: "/c" }));
+  assert.deepEqual(r.result, ["zz-bare"]);
+  assert.equal(r.exitCode, undefined);
+  assert.match(r.out, /Wired Bare governance → {2}\(already up to date\)/);
+});

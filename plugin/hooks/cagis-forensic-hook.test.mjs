@@ -130,3 +130,42 @@ test("main: an unknown or planned agent exits 0 at once and sends nothing", asyn
     globalThis.fetch = saved.fetch;
   }
 });
+
+test("extractTurn: the role falls back to message.role; a role that is neither user nor assistant is left out; a missing uuid is null", () => {
+  const recs = extractTurn(jsonl(
+    L({ message: { role: "user", content: "deploy staging" } }), // no `type`: the role comes from message.role
+    L({ type: "system", uuid: "s1", message: { content: "a system note with text" } }), // not request/response
+    L({ uuid: "x1", message: { content: "no role anywhere" } }), // no role at all
+    L({ type: "assistant", message: { content: [{ type: "text", text: "deployed" }] } }),
+  ));
+  assert.deepEqual(recs, [
+    { kind: "request", text: "deploy staging", uuid: null },
+    { kind: "response", text: "deployed", uuid: null },
+  ]);
+});
+
+test("captureTurn: a transcript path without a session id is skipped (nothing to file it under)", async () => {
+  const { d, calls } = deps();
+  assert.deepEqual(await captureTurn({ transcript_path: "/t.jsonl" }, d), { skipped: "no-transcript" });
+  assert.deepEqual(await captureTurn({ transcript_path: "/t.jsonl", session_id: "" }, d), { skipped: "no-transcript" });
+  assert.equal(calls.length, 0);
+});
+
+test("main: empty stdin and garbage stdin both exit 0 and send nothing (fail-open)", async () => {
+  const EXIT = Symbol("exit");
+  const saved = { exit: process.exit, fetch: globalThis.fetch };
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched++; return { ok: true }; };
+  try {
+    for (const stdin of ["", "{not json"]) {
+      let code = null;
+      process.exit = (c) => { code = c ?? 0; throw EXIT; };
+      await main(["--agent", "claude-code"], { stdin: Readable.from([Buffer.from(stdin)]) }).catch((e) => { if (e !== EXIT) throw e; });
+      assert.equal(code, 0, JSON.stringify(stdin));
+    }
+    assert.equal(fetched, 0);
+  } finally {
+    process.exit = saved.exit;
+    globalThis.fetch = saved.fetch;
+  }
+});

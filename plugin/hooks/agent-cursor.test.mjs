@@ -1408,3 +1408,30 @@ test("toCanonical: a Delete whose input JSON cannot encode is still gated as rm,
     assert.deepEqual(canon("Delete", input, "/r"), { toolName: "Bash", toolInput: { command: "rm -f -- ''" }, problem: "CAGIS could not find the file path of this delete" });
   }
 });
+
+// Restored after `agentsWiredOnMachine` stopped calling every adapter's detect (these branches were only ever
+// reached incidentally through it): a hooks.json that cannot be read is an error, never a silent overwrite; a
+// detect whose exists() throws is not proof the gate is gone.
+test("wire / unwire: a hooks.json that exists but cannot be read (a directory) is an error and is left untouched", () => {
+  const home = newHome();
+  mkdirSync(hooksFile(home), { recursive: true });
+  assert.throws(() => wireIn(home), /cagis: cannot read .*hooks\.json \(EISDIR\) — left untouched\./);
+  assert.throws(() => cursor.unwire({ home, platform: "linux" }), /cannot read .*hooks\.json \(EISDIR\)/);
+  assert.ok(statSync(hooksFile(home)).isDirectory(), "never replaced");
+});
+
+test("detect: an exists() that throws on the gate's files is not proof they are gone — the gate still governs", () => {
+  const home = newHome();
+  wireIn(home);
+  const d = det(home, { exists: (p) => { if (p.includes(".cagis") || p === process.execPath) throw new Error("EACCES"); return existsSync(p); } });
+  assert.equal(d.governed, true, JSON.stringify(d));
+  assert.deepEqual(d.problems, []);
+  // A binary-form gate whose binary is there governs (its absence is covered above).
+  const binHome = newHome();
+  const binary = join(binHome, "bin", "cagis");
+  mkdirSync(dirname(binary), { recursive: true });
+  writeFileSync(binary, "#!/bin/sh\n", { mode: 0o755 });
+  wireIn(binHome, { binaryPath: binary });
+  const bin = det(binHome);
+  assert.equal(bin.governed, true, JSON.stringify(bin));
+});
