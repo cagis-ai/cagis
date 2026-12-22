@@ -9,6 +9,7 @@ import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ADAPTERS, DEFAULT_AGENT } from "./agent-registry.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "install.sh");
 const shAvailable = spawnSync("sh", ["-c", "exit 0"]).status === 0;
@@ -69,4 +70,19 @@ test("install.sh --help documents --agent and --all-agents", { skip: !shAvailabl
   assert.match(r.stdout, /--agent <id>/);
   assert.match(r.stdout, /--all-agents/);
   assert.match(r.stdout, /Codex if it is installed/);
+});
+
+// The help is a heredoc (it must work under `curl … | sh`, with no registry to read), so this pins it to the
+// registry: every agent --agent accepts is listed under its status, and nothing else is.
+test("install.sh --help lists every --agent id under its registry status (stable / beta), and the beta caveat", { skip: !shAvailable }, () => {
+  const help = run(["--help"]).stdout;
+  const listed = (label) => {
+    const m = help.match(new RegExp(`^\\s+${label}:\\s+(.+)$`, "m"));
+    return m ? m[1].trim().split(/\s+/) : null;
+  };
+  const ids = (status) => Object.values(ADAPTERS).filter((a) => a.status === status && a.id !== DEFAULT_AGENT).map((a) => a.id);
+  assert.deepEqual(listed("stable"), ids("stable"), "stable ids, registry order");
+  assert.deepEqual(listed("beta"), ids("beta"), "beta ids, registry order");
+  assert.match(help, /beta = built from vendor documentation, not yet tested against the live agent/);
+  assert.match(help, /--agent=<id>/);
 });

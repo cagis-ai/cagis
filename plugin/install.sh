@@ -19,8 +19,9 @@
 # network fetch: CAGIS_BIN=/path/to/cagis or CAGIS_NODE=/path/to/node. Pilot/local install from a
 # repo checkout: CAGIS_SRC=/path/to/CAGIS.
 #
-#   Flags:  --token <t>   --url <u>   --codex (default) / --no-codex   --agent <id> (repeatable)
+#   Flags:  --token <t>   --url <u>   --codex (default) / --no-codex   --agent <id> / --agent=<id> (repeatable)
 #           --all-agents   --dry-run   -h|--help
+#   The --help agent-id list is pinned to the registry by install-sh.test.mjs: update both together.
 #   Env:    CAGIS_BIN  CAGIS_NODE  CAGIS_SRC  CAGIS_RELEASE_BASE
 
 set -eu
@@ -56,10 +57,16 @@ them (needs a terminal). Wired agents are remembered and re-wired by every updat
   --token <t>          your CAGIS agent token (Dashboard → My Agent → Generate token)
   --url <u>            your CAGIS server URL, e.g. https://<host>/api (required; prompted for in a terminal)
   --no-codex           don't wire OpenAI Codex
-  --agent <id>         also wire this agent (repeatable; see `cagis agents` for ids, e.g. codex)
-  --all-agents         wire every supported agent that is installed on this machine
+  --agent <id>         also wire this agent; also --agent=<id> (repeatable; ids below)
+  --all-agents         wire every supported agent that is installed on this machine (beta ones too)
   --dry-run            print the plan; download nothing, change nothing
   -h, --help           this help
+
+  Agent ids for --agent (an agent that is not installed is skipped):
+    stable:  codex
+    beta:    cursor copilot gemini-cli antigravity devin windsurf droid junie auggie kiro cline
+  beta = built from vendor documentation, not yet tested against the live agent.
+  `cagis agents` shows what is installed and governed; `cagis unwire <id>` removes CAGIS from one agent.
 
   Env: CAGIS_BIN=/path/to/cagis   CAGIS_NODE=/path/to/node   CAGIS_SRC=/path/to/CAGIS
        CAGIS_RELEASE_BASE=https://…
