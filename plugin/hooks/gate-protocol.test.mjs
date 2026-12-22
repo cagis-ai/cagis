@@ -122,13 +122,13 @@ for (const a of ACTIVE) {
 
   test(`[${a.id}] (${channel}) an internal error is an enforced deny in this agent's protocol (CAGIS_FAIL_MODE default)`, async () => {
     const r = await gate(a.id, { stdin: shell(), home: homeWithCorruptDetectors() });
-    assert.equal(verdict(r, channel), "deny", show(r));
+    assert.equal(verdict(r, channel, a.id), "deny", show(r));
     assert.match(reasonOf(r), /CAGIS: hook error \(.+\)\. Falling back to 'deny'\./);
   });
 
   test(`[${a.id}] (${channel}) a render that throws is retried as this agent's own deny`, async () => {
     const r = await gateWithFlakyRender(a.id, { stdin: shell() });
-    assert.equal(verdict(r, channel), "deny", show(r));
+    assert.equal(verdict(r, channel, a.id), "deny", show(r));
     assert.match(reasonOf(r), new RegExp(`could not render the decision for the '${a.id}' agent`));
   });
 
@@ -136,7 +136,7 @@ for (const a of ACTIVE) {
     const before = ALLOW.seen.length;
     for (const stdin of ["{not json", "null", "[]", "42", '"str"', "\uFEFF{oops"]) {
       const r = await gate(a.id, { stdin });
-      assert.equal(verdict(r, channel), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
+      assert.equal(verdict(r, channel, a.id), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
       assert.match(reasonOf(r), /could not parse the tool request/);
     }
     assert.equal(ALLOW.seen.length, before, "never evaluated");
@@ -146,7 +146,7 @@ for (const a of ACTIVE) {
     const before = ALLOW.seen.length;
     for (const stdin of ["", "  \n\t ", "\uFEFF"]) {
       const r = await gate(a.id, { stdin });
-      assert.equal(verdict(r, channel), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
+      assert.equal(verdict(r, channel, a.id), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
       assert.match(reasonOf(r), /could not parse the tool request/);
     }
     assert.equal(ALLOW.seen.length, before, "never evaluated");
@@ -158,7 +158,7 @@ for (const a of ACTIVE) {
     const drift = { hook_event_name: "PreToolUse", session_id: "proto-noname", cwd: "/w", toolname: "Bash", tool_input: { command: "rm -rf /tmp/victim" } };
     for (const stdin of [drift, {}]) {
       const r = await gate(a.id, { stdin });
-      assert.equal(verdict(r, channel), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
+      assert.equal(verdict(r, channel, a.id), a.caps.approval.ask ? "ask" : "deny", `${JSON.stringify(stdin)} → ${show(r)}`);
     }
   });
 
@@ -166,7 +166,7 @@ for (const a of ACTIVE) {
     const t0 = Date.now();
     const r = await gate(a.id, { env: { CAGIS_GATE_DEADLINE_MS: "300" } }); // stdin never closes
     assert.ok(Date.now() - t0 < a.caps.approval.timeoutMs / 2, `took ${Date.now() - t0} ms`);
-    assert.equal(verdict(r, channel), "deny", show(r));
+    assert.equal(verdict(r, channel, a.id), "deny", show(r));
     assert.match(reasonOf(r), /the gate did not decide within 300 ms/);
   });
 
@@ -174,10 +174,10 @@ for (const a of ACTIVE) {
     test(`[${a.id}] (${channel}) a native read is allowed without a policy call, even under a denying policy`, async () => {
       const before = DENY.seen.length;
       const r = await gate(a.id, { stdin: READ[a.id](), policyUrl: DENY.url });
-      assert.ok(["allow", "none"].includes(verdict(r, channel)), show(r));
+      assert.ok(["allow", "none"].includes(verdict(r, channel, a.id)), show(r));
       assert.equal(DENY.seen.length, before, "no policy call");
       const shellRun = await gate(a.id, { stdin: shell(), policyUrl: DENY.url });
-      assert.equal(verdict(shellRun, channel), "deny", "a shell call is still evaluated");
+      assert.equal(verdict(shellRun, channel, a.id), "deny", "a shell call is still evaluated");
       assert.equal(DENY.seen.length, before + 1);
     });
   }
@@ -211,7 +211,7 @@ for (const a of ACTIVE.filter((x) => x.id !== "claude-code" && x.id !== "codex")
   if (typeof a.sniff === "function") {
     test(`[${a.id}] (${channel}) CAGIS_SOURCE=${a.id} with ${a.label}'s own payload answers in ${a.label}'s protocol`, async () => {
       const r = await envGate(a.id, { stdin: SHELL[a.id](), policyUrl: DENY.url });
-      assert.equal(verdict(r, channel), "deny", show(r));
+      assert.equal(verdict(r, channel, a.id), "deny", show(r));
     });
   }
 }

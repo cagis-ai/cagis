@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ADAPTERS, AGENT_IDS, resolveAgent } from "./agent-registry.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
 import { degradeApproval, isPlainObject } from "./adapter-kit.mjs";
-import { CHANNELS, verdict, reasonOf } from "./fixtures/agent-oracle.mjs";
+import { CHANNELS, DECISION_KEYS, verdict, reasonOf } from "./fixtures/agent-oracle.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -105,6 +105,52 @@ test("verdict oracle: every documented decision format, graded per decision chan
   }
   assert.throws(() => verdict(exit2, "stdout"), /unknown decision channel/);
   assert.throws(() => verdict(exit2), /unknown decision channel/);
+});
+
+// Graded per AGENT, not per channel: each agent reads ONE documented decision field. Was: every "both" agent was
+// graded with the union of all agents' keys (hookSpecificOutput.permissionDecision ?? permissionDecision ??
+// permission ?? decision), so an adapter that wrote ANOTHER agent's key (Claude's hookSpecificOutput to Cursor,
+// which reads only `permission`) still graded "deny" while the real agent saw no decision and ran the tool.
+// The table is pinned here: every non-planned adapter, its channel, and the exact field.
+test("DECISION_KEYS: the one decision field each supported agent reads, pinned per adapter", () => {
+  const expected = {
+    "claude-code": "hookSpecificOutput.permissionDecision", codex: "hookSpecificOutput.permissionDecision",
+    cursor: "permission", copilot: "permissionDecision", "gemini-cli": "decision", antigravity: "decision",
+    devin: "decision", windsurf: null, droid: "hookSpecificOutput.permissionDecision", junie: "decision",
+    auggie: "hookSpecificOutput.permissionDecision", kiro: null, cline: "cancel",
+  };
+  assert.deepEqual({ ...DECISION_KEYS }, expected);
+  for (const a of active) {
+    assert.ok(Object.prototype.hasOwnProperty.call(DECISION_KEYS, a.id), `${a.id} has no DECISION_KEYS entry`);
+    assert.equal(DECISION_KEYS[a.id] === null, a.caps.approval.channel === "exit", `${a.id}: only an exit-code agent reads no stdout field`);
+  }
+  assert.throws(() => verdict({ stdout: "{}", stderr: "", exitCode: 0 }, "both", "zz-unknown"), /no decision field for agent 'zz-unknown'/);
+});
+
+test("verdict(r, channel, id): a decision under ANOTHER agent's key is no decision for this agent", () => {
+  const out = (o, exitCode = 0, stderr = "") => ({ stdout: JSON.stringify(o), stderr, exitCode });
+  const fields = {
+    "hookSpecificOutput.permissionDecision": { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "r" } },
+    permissionDecision: { permissionDecision: "deny", permissionDecisionReason: "r" },
+    permission: { permission: "deny", user_message: "r" },
+    decision: { decision: "deny", reason: "r" },
+    cancel: { cancel: true, errorMessage: "r" },
+  };
+  for (const a of active) {
+    const own = DECISION_KEYS[a.id];
+    const channel = a.caps.approval.channel;
+    if (own === null) continue; // exit-code agents: stdout is never read (graded by the channel cases above)
+    const foreign = Object.assign({}, ...Object.entries(fields).filter(([k]) => k !== own).map(([, v]) => v));
+    assert.equal(verdict(out(foreign), channel, a.id), "none", `${a.id} reads only ${own}: ${JSON.stringify(foreign)}`);
+    assert.equal(verdict(out({ ...foreign, ...fields[own] }), channel, a.id), "deny", `${a.id}: its own ${own}`);
+    assert.equal(verdict(out(fields[own], 2, "r\n"), channel, a.id), channel === "json" ? "failed" : "deny", `${a.id}: exit 2`);
+  }
+  // The field's own values: Devin's "block", Antigravity's "force_ask", Cline's cancel:false.
+  assert.equal(verdict(out({ decision: "block" }), "both", "devin"), "deny");
+  assert.equal(verdict(out({ decision: "force_ask" }), "json", "antigravity"), "ask");
+  assert.equal(verdict(out({ cancel: false }), "json", "cline"), "none");
+  assert.equal(verdict(out({ decision: "allow" }), "json", "gemini-cli"), "allow");
+  assert.equal(verdict(out({ hookSpecificOutput: "deny" }), "both", "claude-code"), "none", "a nested field under a non-object");
 });
 
 test("wiredGateTimeouts: finds each gate handler's timeout (own or enclosing entry), null when it has none", () => {
@@ -282,19 +328,19 @@ for (const a of active) {
 
   test(`[${a.id}] gate: deny renders as an enforced deny with a non-empty reason`, () => {
     const r = a.render("approval", degradeApproval({ decision: "deny", reason: "CAGIS: blocked by policy." }, caps));
-    assert.equal(verdict(r, caps.channel), "deny");
+    assert.equal(verdict(r, caps.channel, a.id), "deny");
     assert.ok(reasonOf(r), "deny reason must be non-empty");
   });
 
   test(`[${a.id}] gate: ask is never an allow — an ask when supported, otherwise an enforced deny`, () => {
     const r = a.render("approval", degradeApproval({ decision: "ask", reason: "CAGIS: approve?", updatedInput: ui }, caps));
-    assert.equal(verdict(r, caps.channel), caps.ask ? "ask" : "deny");
+    assert.equal(verdict(r, caps.channel, a.id), caps.ask ? "ask" : "deny");
     assert.doesNotMatch(r.stdout, /real-value/, "no updatedInput on a non-allow");
   });
 
   test(`[${a.id}] gate: allow is never rendered as a deny/failure; updatedInput only when supported`, () => {
     const r = a.render("approval", degradeApproval({ decision: "allow", reason: "ok", updatedInput: ui }, caps));
-    assert.ok(["allow", "none"].includes(verdict(r, caps.channel)), `allow rendered as ${verdict(r, caps.channel)}`);
+    assert.ok(["allow", "none"].includes(verdict(r, caps.channel, a.id)), `allow rendered as ${verdict(r, caps.channel, a.id)}`);
     if (!caps.updatedInput) assert.doesNotMatch(r.stdout, /real-value/);
   });
 }
