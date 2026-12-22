@@ -228,7 +228,8 @@ test("claude-code detect: not installed without ~/.claude", () => {
 });
 
 test("claude-code detect: governed via settings.json hooks that reference CAGIS", () => {
-  const files = { [SETTINGS]: JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ command: 'node "/x/.cagis/cli/cagis-bin.mjs" hook approval' }] }] } }) };
+  // (the wired entry point must exist: a gate that cannot start does not govern — see below)
+  const files = { [SETTINGS]: JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ command: 'node "/x/.cagis/cli/cagis-bin.mjs" hook approval' }] }] } }), "/x/.cagis/cli/cagis-bin.mjs": "" };
   assert.deepEqual(claude.detect({ home: H, ...fs(files) }), { installed: true, governed: true, via: "settings.json hooks", problems: [] });
 });
 
@@ -268,7 +269,7 @@ test("claude-code detect: a gate whose matcher misses Bash, or an async gate, do
     assert.equal(d.governed, false, JSON.stringify(group));
     assert.match(d.problems.join("\n"), /does not cover Bash|async/);
   }
-  const full = claude.detect({ home: H, ...fs({ [SETTINGS]: JSON.stringify({ hooks: buildHooksConfig({ cliDir: CLI }).hooks }) }) });
+  const full = claude.detect({ home: H, ...fs({ [SETTINGS]: JSON.stringify({ hooks: buildHooksConfig({ cliDir: CLI }).hooks }), [join(CLI, "cagis-bin.mjs")]: "" }) });
   assert.deepEqual(full, { installed: true, governed: true, via: "settings.json hooks", problems: [] });
 });
 
@@ -277,6 +278,55 @@ test("claude-code detect: disableAllHooks:true turns every hook off — not gove
   const d = claude.detect({ home: H, ...fs({ ...plugin, [SETTINGS]: JSON.stringify({ disableAllHooks: true, hooks: buildHooksConfig({ cliDir: CLI }).hooks }) }) });
   assert.equal(d.governed, false);
   assert.match(d.problems.join("\n"), /disableAllHooks/);
+});
+
+// A wired gate whose entry point (or cagis binary) is gone exits 1 (MODULE_NOT_FOUND / ENOENT) on every
+// PreToolUse, and Claude Code treats exit 1 as a NON-blocking hook error: every tool then runs unchecked.
+// detect must say so, as every other adapter does, instead of reporting the agent governed.
+test("claude-code detect: a gate whose cagis-bin.mjs (or cagis binary) no longer exists does NOT govern", () => {
+  const hooks = buildHooksConfig({ cliDir: CLI }).hooks;
+  const entry = join(CLI, "cagis-bin.mjs");
+  const settings = { [SETTINGS]: JSON.stringify({ hooks }) };
+  const ok = claude.detect({ home: H, ...fs({ ...settings, [entry]: "// staged" }) });
+  assert.deepEqual(ok, { installed: true, governed: true, via: "settings.json hooks", problems: [] });
+  const gone = claude.detect({ home: H, ...fs(settings) });
+  assert.equal(gone.installed, true);
+  assert.equal(gone.governed, false, "an entry point that is gone cannot gate anything");
+  assert.equal(gone.via, null);
+  assert.match(gone.problems.join("\n"), /CAGIS approval gate cannot run — its entry point .*cagis-bin\.mjs no longer exists.*cagis install/);
+
+  const bin = "/opt/cagis/bin/cagis";
+  const binHooks = buildHooksConfig({ cliDir: CLI, binaryPath: bin }).hooks;
+  const binSettings = { [SETTINGS]: JSON.stringify({ hooks: binHooks }) };
+  assert.equal(claude.detect({ home: H, ...fs({ ...binSettings, [bin]: "ELF" }) }).governed, true);
+  const binGone = claude.detect({ home: H, ...fs(binSettings) });
+  assert.equal(binGone.governed, false);
+  assert.match(binGone.problems.join("\n"), /cannot run — the cagis binary \/opt\/cagis\/bin\/cagis no longer exists/);
+
+  // One runnable gate is enough; a PATH- or $HOME-relative word is resolved by the shell at run time, so it is
+  // never reported as missing; the enabled plugin still governs on its own.
+  const both = { hooks: { PreToolUse: [...hooks.PreToolUse, { matcher: "Bash", hooks: [{ type: "command", command: 'node "/elsewhere/cagis-bin.mjs" hook approval' }] }] } };
+  assert.equal(claude.detect({ home: H, ...fs({ [SETTINGS]: JSON.stringify(both), "/elsewhere/cagis-bin.mjs": "" }) }).governed, true);
+  const rel = { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: 'node "$HOME/.cagis/cli/cagis-bin.mjs" hook approval' }] }] } };
+  assert.equal(claude.detect({ home: H, ...fs({ [SETTINGS]: JSON.stringify(rel) }) }).governed, true);
+  const plugin = { [PLUGINS]: JSON.stringify({ plugins: { "cagis@cagis": [{ version: "2" }] } }) };
+  const viaPlugin = claude.detect({ home: H, ...fs({ ...plugin, ...settings }) });
+  assert.equal(viaPlugin.governed, true);
+  assert.equal(viaPlugin.via, "plugin");
+  // An exists() that throws is not proof the file is gone (never a false alarm, never a throw).
+  const throwing = claude.detect({ home: H, readText: fs(settings).readText, exists: (p) => { if (p.endsWith("cagis-bin.mjs")) throw new Error("EACCES"); return true; } });
+  assert.equal(throwing.governed, true);
+});
+
+test("claude-code detect: on Windows the JSON-quoted entry point is checked as a Windows path", () => {
+  const cli = "C:\\Users\\u\\.cagis\\cli";
+  const cmd = `node ${JSON.stringify(cli + "\\cagis-bin.mjs")} hook approval`;
+  const settings = { [SETTINGS]: JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: cmd }] }] } }) };
+  const seen = [];
+  const d = claude.detect({ home: H, platform: "win32", readText: fs(settings).readText, exists: (p) => { seen.push(p); return p !== cli + "\\cagis-bin.mjs" && fs(settings).exists(p); } });
+  assert.ok(seen.includes(cli + "\\cagis-bin.mjs"), JSON.stringify(seen));
+  assert.equal(d.governed, false);
+  assert.equal(claude.detect({ home: H, platform: "win32", ...fs(settings), exists: () => true }).governed, true);
 });
 
 test("claude-code detect: a corrupt settings.json is reported as a problem", () => {

@@ -8,14 +8,16 @@
 //                                         the user's own hooks are never deleted (was: `s.hooks = ours`)
 //   wire / unwire                         the settings.json write (backup once, 0600) and its inverse
 //   detect                                governed = a CAGIS PreToolUse gate covering Bash that Claude Code runs
+//                                         (and that can start: its entry point / binary still exists)
 //
-// Pure module: nothing runs at import time; imports only Node built-ins and adapter-kit (never cagis.mjs or
-// agent-registry.mjs, which import this).
+// Pure module: nothing runs at import time; imports only Node built-ins, adapter-kit and hook-io (never
+// cagis.mjs or agent-registry.mjs, which import this).
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, posix, win32 } from "node:path";
 import { claudeShapedEvent, claudeStyleApproval, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand } from "./adapter-kit.mjs";
+import { hookCommandPaths } from "./hook-io.mjs";
 
 const ID = "claude-code";
 // The gate's hook timeout (seconds) — wired into settings.json and the watchdog's budget (caps.approval.timeoutMs).
@@ -221,13 +223,34 @@ function unwire({ home = homedir() } = {}) {
 const APPROVAL_CMD = /\bhook\s+approval\b|claude-approval-hook-v2\.mjs/;
 const isGate = (h) => isCagisClaudeHandler(h) && APPROVAL_CMD.test(h.command);
 
-// The CAGIS approval gate in settings.json → { gate: true } or the reason there is none.
-function gateProblem(hooks) {
+// Why a wired gate's command cannot start (~/.cagis/cli was deleted or half-updated, the cagis binary moved),
+// else null. Claude Code runs a hook through a shell (Git Bash on Windows), so the command is split the POSIX
+// way; only absolute paths are checked — a PATH- or $HOME-relative word (bare `node`, `$HOME/…`, the
+// plugin's ${CLAUDE_PLUGIN_ROOT}) is resolved at run time. An exists() that throws is not proof of absence.
+// Without an exists() (the pure classifyClaude path) nothing is checked.
+function brokenGate(h, exists, platform) {
+  if (typeof exists !== "function") return null;
+  const found = hookCommandPaths(h.command, "linux");
+  if (!found) return null;
+  const abs = platform === "win32" ? (p) => win32.isAbsolute(p) : (p) => posix.isAbsolute(p);
+  const gone = (p) => typeof p === "string" && abs(p) && !/[$%]/.test(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();
+  if (found.entry === null) return gone(found.runtime) ? `the cagis binary ${found.runtime} no longer exists` : null;
+  if (gone(found.runtime)) return `its node runtime ${found.runtime} no longer exists`;
+  if (gone(found.entry)) return `its entry point ${found.entry} no longer exists`;
+  return null;
+}
+
+// The CAGIS approval gate in settings.json → null when one Claude Code will run on Bash, else the reason there
+// is none. A gate that cannot start exits 1 — a NON-blocking hook error in Claude Code — so it does not count.
+function gateProblem(hooks, { exists, platform } = {}) {
   const groups = isPlainObject(hooks) && Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
   const gates = [];
   for (const g of groups) for (const h of handlersOf(g)) if (isGate(h)) gates.push({ g, h });
   const sync = gates.filter((x) => x.h.async !== true);
-  if (sync.some((x) => claudeMatcherCovers(x.g.matcher, "Bash"))) return null;
+  const covering = sync.filter((x) => claudeMatcherCovers(x.g.matcher, "Bash"));
+  const broken = covering.map((x) => brokenGate(x.h, exists, platform));
+  if (broken.some((why) => why === null)) return null;
+  if (broken.length) return `the CAGIS approval gate cannot run — ${broken[0]} (Claude Code runs every tool unchecked when the gate fails to start); run \`cagis install\``;
   if (gates.length && !sync.length) return "the CAGIS approval gate is async in settings.json — Claude Code cannot block with it; run `cagis install`";
   if (gates.length) return `the CAGIS approval gate does not cover Bash (matcher ${JSON.stringify(sync[0].g.matcher ?? "")}); run \`cagis install\``;
   return "the CAGIS approval gate is not wired in ~/.claude/settings.json — run `cagis install`";
@@ -236,7 +259,8 @@ function gateProblem(hooks) {
 // Pure: classify Claude Code from its (already parsed) settings. governed = Claude Code will run a CAGIS
 // PreToolUse gate on Bash: wired in settings.json (sync, matcher covering Bash) or via the enabled cagis
 // plugin (its hooks include that gate) — and hooks not disabled. `invalid` = settings.json did not parse.
-export function classifyClaude({ installed = false, settings, pluginEnabled = false, invalid = false } = {}) {
+// `exists` / `platform` (optional): check that each wired gate's entry point is still there.
+export function classifyClaude({ installed = false, settings, pluginEnabled = false, invalid = false, exists, platform = process.platform } = {}) {
   if (installed !== true) return { installed: false, governed: false, via: null, problems: [] };
   const problems = [];
   if (invalid) problems.push("~/.claude/settings.json is not valid JSON — Claude Code cannot load its hooks; fix it, then run `cagis install`");
@@ -245,14 +269,14 @@ export function classifyClaude({ installed = false, settings, pluginEnabled = fa
     problems.push("all hooks are turned off (disableAllHooks: true in ~/.claude/settings.json) — CAGIS cannot gate anything");
     return { installed: true, governed: false, via: null, problems };
   }
-  const hooksProblem = gateProblem(s.hooks);
+  const hooksProblem = gateProblem(s.hooks, { exists, platform });
   const viaHooks = hooksProblem === null;
   const governed = viaHooks || pluginEnabled === true;
   if (!governed) problems.push(hooksProblem);
   return { installed: true, governed, via: governed ? (viaHooks ? "settings.json hooks" : "plugin") : null, problems };
 }
 
-function detect({ home = homedir(), readText = readTextSafe, exists = existsSync } = {}) {
+function detect({ home = homedir(), readText = readTextSafe, exists = existsSync, platform = process.platform } = {}) {
   const read = (p) => { try { const t = readText(p); return typeof t === "string" ? t : ""; } catch { return ""; } };
   let installed = false;
   try { installed = Boolean(exists(join(home, ".claude"))); } catch { installed = false; }
@@ -263,7 +287,7 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
   const plugins = parseJsonSafe(read(join(home, ".claude", "plugins", "installed_plugins.json")), {});
   const pluginPresent = Object.keys(isPlainObject(plugins?.plugins) ? plugins.plugins : {}).some((k) => /cagis/i.test(k));
   const pluginEnabled = pluginPresent && (isPlainObject(s.enabledPlugins) ? s.enabledPlugins : {})["cagis@cagis"] !== false;
-  return classifyClaude({ installed: true, settings: s, pluginEnabled, invalid: Boolean(text.trim()) && !isPlainObject(settings) });
+  return classifyClaude({ installed: true, settings: s, pluginEnabled, invalid: Boolean(text.trim()) && !isPlainObject(settings), exists, platform });
 }
 
 export default Object.freeze({
