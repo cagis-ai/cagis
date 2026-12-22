@@ -122,7 +122,8 @@ export async function main(args = [], deps = {}) {
   try { text = String(await readInput()); } catch { text = null; } // nothing to capture; still answer
   let payload;
   try { payload = text === null ? undefined : JSON.parse(text); } catch { payload = undefined; }
-  const { adapter, id } = resolveAgent({ args: parsed, env, payload, adapters: deps.adapters });
+  // CAGIS_SOURCE is the approval gate's legacy label only: a capture hook is identified by --agent or its payload.
+  const { adapter, id } = resolveAgent({ args: parsed, env, payload, adapters: deps.adapters, useEnv: false });
   if (!adapter) {
     return writeAndExit({ ...passThrough(), stderr: `cagis capture: unknown agent '${id}' (known: ${AGENT_IDS.join(", ")}) — nothing captured.\n` }, io);
   }

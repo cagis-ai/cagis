@@ -47,10 +47,10 @@ const boundId = (v) => normId(v).replace(/[^\x20-\x7e]/g, "").slice(0, 64);
 // Which adapter handles this invocation (DESIGN §2.1):
 //   1. `--agent <id>` (our own wiring) — an UNKNOWN or empty explicit id returns adapter null: the gate must
 //      deny (fail closed) and best-effort hooks exit 0. It never falls back to another agent's format.
-//   2. CAGIS_SOURCE env — only when `useEnv` (the approval gate and `cagis capture`). It selects a SUPPORTED
-//      adapter only for main's `CAGIS_SOURCE=codex …` Codex wiring (Codex's payload is Claude-shaped), or when
-//      that adapter's sniff claims the payload as its own (CAGIS_SOURCE=cursor + a Cursor payload → Cursor's
-//      JSON and deny semantics). Otherwise — any other value, a planned or unknown one, or a supported one whose
+//   2. CAGIS_SOURCE env — only when `useEnv` (the approval gate; every other caller passes false). It selects
+//      a SUPPORTED adapter only for main's `CAGIS_SOURCE=codex …` Codex wiring (Codex's payload is
+//      Claude-shaped), or when that adapter's sniff claims the payload as its own (CAGIS_SOURCE=cursor + a
+//      Cursor payload → Cursor's JSON and deny semantics). Otherwise — any other value, a planned or unknown one, or a supported one whose
 //      adapter does not recognise the payload — it selects nothing: that is main's DIY wiring
 //      (`CAGIS_SOURCE=<harness> CAGIS_DENY_ONLY=1`), a shim that maps its event to Claude Code's shape and reads
 //      Claude's decision, which the steps below serve. It stays the audit label (`source`), as main sent it.

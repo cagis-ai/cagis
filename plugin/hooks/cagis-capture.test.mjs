@@ -235,6 +235,22 @@ test("hook capture: reading stdin failing is a pass-through too", () => withHome
   assert.equal(io.out, "");
 }));
 
+// The capture hook is identified by --agent (or the payload's sniff), like every best-effort hook: CAGIS_SOURCE is
+// the approval gate's legacy label only (README / ARCHITECTURE). A value leaked into the environment of a capture
+// hook wired without --agent must neither relabel the capture nor switch the answer to another agent's protocol.
+test("hook capture: CAGIS_SOURCE is ignored — --agent, the payload's sniff, else claude-code", () => withHome(async (home) => {
+  const claudePayload = JSON.stringify({ session_id: "s", cwd: "/w", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } });
+  for (const leaked of ["codex", "cline", "cursor"]) {
+    const io = await capture(home, [], claudePayload, { env: { CAGIS_SOURCE: leaked } });
+    assert.equal(io.code, 0);
+    assert.equal(io.out, "", `${leaked}: Claude Code's pass-through (no output), not ${leaked}'s`);
+  }
+  assert.deepEqual(readdirSync(capDir(home)).sort(), ["claude-code-PreToolUse-1.json", "claude-code-PreToolUse-2.json", "claude-code-PreToolUse-3.json"]);
+  const io = await capture(home, ["--agent", "codex"], claudePayload, { env: { CAGIS_SOURCE: "cline" } });
+  assert.equal(io.code, 0);
+  assert.ok(readdirSync(capDir(home)).includes("codex-PreToolUse-1.json"), "--agent still decides");
+}));
+
 // ---- cagis captures [--clear] ---------------------------------------------------------------------------
 
 function collect() {
