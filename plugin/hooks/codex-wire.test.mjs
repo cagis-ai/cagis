@@ -205,6 +205,34 @@ test("merge is idempotent", () => {
   assert.deepEqual(mergeCodexHooks(once, PLAN).file, once);
 });
 
+// Codex keys trust by <group>:<handler>. When the user added their own handler to CAGIS's group and CAGIS's handler
+// is already what it would write, splitting the group would move both handlers to new keys (both stop running
+// until re-trusted) for no change at all. Such a group is kept exactly where and as it is.
+test("merge keeps a group the user shares with an UP-TO-DATE CAGIS handler exactly as it is (no trust key moves)", () => {
+  const mine = { type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 };
+  const ours = PLAN.PreToolUse[0];
+  for (const hooks of [[ours.hooks[0], mine], [mine, ours.hooks[0]]]) {
+    const shared = { matcher: ours.matcher, hooks };
+    const src = { hooks: { PreToolUse: [shared], UserPromptSubmit: PLAN.UserPromptSubmit, PostToolUse: PLAN.PostToolUse } };
+    const { file } = mergeCodexHooks(src, PLAN);
+    assert.deepEqual(file.hooks.PreToolUse, [shared], "kept in place, CAGIS's handler not duplicated");
+    assert.deepEqual(mergeCodexHooks(file, PLAN).file, file, "idempotent");
+  }
+  // Key order inside the handler does not matter (Codex hashes the value, not the text).
+  const reordered = { matcher: ours.matcher, hooks: [Object.fromEntries(Object.entries(ours.hooks[0]).reverse()), mine] };
+  assert.deepEqual(mergeCodexHooks({ hooks: { PreToolUse: [reordered] } }, PLAN).file.hooks.PreToolUse, [reordered]);
+  // An outdated CAGIS handler, another matcher, or two CAGIS handlers in the group: split as before.
+  const stale = { matcher: ours.matcher, hooks: [{ ...ours.hooks[0], timeout: 5 }, mine] };
+  assert.deepEqual(mergeCodexHooks({ hooks: { PreToolUse: [stale] } }, PLAN).file.hooks.PreToolUse, [{ matcher: ours.matcher, hooks: [mine] }, ours]);
+  const otherMatcher = { matcher: "^Bash$", hooks: [ours.hooks[0], mine] };
+  assert.deepEqual(mergeCodexHooks({ hooks: { PreToolUse: [otherMatcher] } }, PLAN).file.hooks.PreToolUse, [{ matcher: "^Bash$", hooks: [mine] }, ours]);
+  const twice = { matcher: ours.matcher, hooks: [ours.hooks[0], mine, ours.hooks[0]] };
+  assert.deepEqual(mergeCodexHooks({ hooks: { PreToolUse: [twice] } }, PLAN).file.hooks.PreToolUse, [{ matcher: ours.matcher, hooks: [mine] }, ours]);
+  // A later pure-CAGIS duplicate of a kept shared group is still dropped.
+  const shared = { matcher: ours.matcher, hooks: [ours.hooks[0], mine] };
+  assert.deepEqual(mergeCodexHooks({ hooks: { PreToolUse: [shared, ours] } }, PLAN).file.hooks.PreToolUse, [shared]);
+});
+
 // ---- trust state (read-only) -----------------------------------------------------------------------
 
 test("hook trust keys and states: `<hooks.json>:<event_label>:<group>:<handler>` under [hooks.state] in config.toml", () => {
@@ -364,6 +392,54 @@ test("wireCodex: a declaration that did not change keeps its trust (nothing reco
   const r = wire(home);
   assert.equal(r.needsTrust, false);
   assert.deepEqual(readStaleTrust(home), {});
+}));
+
+// A user handler sharing the group with an OLD CAGIS handler (main's CAGIS_SOURCE form) forces a split: CAGIS's
+// handler moves to a new group, the user's slides into a trusted slot. Every trusted key whose declaration a re-wire
+// changes is a hook Codex stops running — that is invalidatesTrust, whatever slot CAGIS's new handler lands in.
+test("wireCodex: splitting a TRUSTED shared group invalidates trust (CAGIS first or user first); a dry run writes nothing", () => withHome((home) => {
+  const dir = installCodex(home);
+  const hp = join(dir, "hooks.json");
+  const mine = { type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 };
+  const old = OLD_GROUP.hooks[0];
+  const trusted = `[hooks.state."${codexHookKey(hp, "PreToolUse", 0, 0)}"]\ntrusted_hash = "sha256:a"\n[hooks.state."${codexHookKey(hp, "PreToolUse", 0, 1)}"]\ntrusted_hash = "sha256:b"\n`;
+  for (const hooks of [[old, mine], [mine, old]]) {
+    const text = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks }] } });
+    writeFileSync(hp, text);
+    writeFileSync(join(dir, "config.toml"), trusted);
+    const r = wire(home, { dryRun: true });
+    assert.equal(r.invalidatesTrust, true, JSON.stringify(hooks));
+    assert.equal(r.needsTrust, true, "CAGIS's gate lands at a key the user never trusted");
+    assert.equal(readFileSync(hp, "utf8"), text, "dry run");
+    assert.equal(existsSync(join(home, ".cagis", "codex-trust.json")), false);
+  }
+  // Untrusted, the same split invalidates nothing.
+  writeFileSync(join(dir, "config.toml"), "");
+  assert.equal(wire(home, { dryRun: true }).invalidatesTrust, false);
+}));
+
+test("wireCodex: an up-to-date CAGIS handler sharing its TRUSTED group with the user's is left alone — byte-identical, trust holds", () => withHome((home) => {
+  const dir = installCodex(home);
+  const hp = join(dir, "hooks.json");
+  wire(home);
+  const f = readJson(hp);
+  f.hooks.PreToolUse[0].hooks.push({ type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 });
+  writeFileSync(hp, JSON.stringify(f, null, 2) + "\n");
+  const text = readFileSync(hp, "utf8");
+  writeFileSync(join(dir, "config.toml"), [["PreToolUse", 0, 0], ["PreToolUse", 0, 1], ["UserPromptSubmit", 0, 0], ["PostToolUse", 0, 0]]
+    .map(([e, g, h]) => `[hooks.state."${codexHookKey(hp, e, g, h)}"]\ntrusted_hash = "sha256:${e}${g}${h}"\n`).join(""));
+  const r = wire(home);
+  assert.equal(r.changed, false);
+  assert.equal(readFileSync(hp, "utf8"), text);
+  assert.equal(r.needsTrust, false);
+  assert.equal(r.invalidatesTrust, false);
+  assert.deepEqual(readStaleTrust(home), {});
+  // The user's handler FIRST and CAGIS's second: its trust key is <group>:1 — found there, still trusted.
+  f.hooks.PreToolUse[0].hooks.reverse();
+  writeFileSync(hp, JSON.stringify(f, null, 2) + "\n");
+  const r2 = wire(home);
+  assert.equal(r2.changed, false);
+  assert.equal(r2.needsTrust, false, "the trust at pre_tool_use:0:1 is CAGIS's");
 }));
 
 test("readStaleTrust tolerates a missing or corrupt record", () => withHome((home) => {

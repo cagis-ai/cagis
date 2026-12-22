@@ -146,6 +146,45 @@ test("install --no-config (self-update) leaves main's TRUSTED Codex gate as it i
   assert.deepEqual(readJson(configPath(home)).agents, ["codex"], "still remembered");
 }));
 
+// The user's own handler sharing CAGIS's TRUSTED PreToolUse group — main's legacy gate (CAGIS first or user first)
+// or this CLI's own wiring. A re-wire that split the group would move CAGIS's gate to an untrusted key and the
+// user's handler onto CAGIS's trusted one: both would stop running. The silent self-update path leaves it alone.
+test("install --no-config (self-update) leaves a TRUSTED Codex group the user shares with the CAGIS gate as it is", () => withHome((home) => {
+  installCodex(home);
+  const legacy = { type: "command", command: `CAGIS_SOURCE=codex node ${JSON.stringify(join(home, ".cagis", "cli", "cagis-bin.mjs"))} hook approval`, timeout: 30 };
+  const mine = { type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 };
+  // A fresh hash per call: the user trusting the declaration they see NOW (an older hash would read as stale).
+  let n = 0;
+  const trust = (keys) => { n++; writeFileSync(join(home, ".codex", "config.toml"), `model = "o4"\n` + keys.map(([e, g, h]) => `\n[hooks.state."${hooksJson(home)}:${e}:${g}:${h}"]\ntrusted_hash = "sha256:${n}${e}${g}${h}"\n`).join("")); };
+  const cases = [["main, CAGIS first", [legacy, mine]], ["main, user first", [mine, legacy]]];
+  for (const [why, hooks] of cases) {
+    writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks }] } }, null, 2) + "\n");
+    trust([["pre_tool_use", 0, 0], ["pre_tool_use", 0, 1]]);
+    const before = readFileSync(hooksJson(home), "utf8");
+    assert.equal(codexDetect(home).governed, true, why);
+    const r = cli(["install", "--no-config"], home);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readFileSync(hooksJson(home), "utf8"), before, `${why}: hooks.json untouched`);
+    assert.equal(codexDetect(home).governed, true, `${why}: ${JSON.stringify(codexDetect(home))}`);
+    assert.match(r.stdout, /Codex: left the CAGIS hooks you trusted as they are/, why);
+    assert.doesNotMatch(r.stderr, /does not run the CAGIS hooks/, why);
+  }
+  // This CLI's own wiring (remembered), the user's handler appended to CAGIS's group, everything trusted.
+  rmSync(hooksJson(home));
+  const first = cli(["install", "--agent", "codex", "--no-config"], home);
+  assert.equal(first.code, 0, first.stderr);
+  const f = readJson(hooksJson(home));
+  f.hooks.PreToolUse[0].hooks.push(mine);
+  writeFileSync(hooksJson(home), JSON.stringify(f, null, 2) + "\n");
+  trust([["pre_tool_use", 0, 0], ["pre_tool_use", 0, 1], ["user_prompt_submit", 0, 0], ["post_tool_use", 0, 0]]);
+  const before = readFileSync(hooksJson(home), "utf8");
+  assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(readFileSync(hooksJson(home), "utf8"), before, "native shared group: hooks.json untouched");
+  assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+}));
+
 test("install --codex (explicit, the user is there) does update main's trusted gate, and says to re-trust it", () => withHome((home) => {
   trustedLegacy(home);
   const r = cli(["install", "--codex", "--no-config"], home);

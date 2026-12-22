@@ -183,10 +183,16 @@ export function isCagisHandler(h) {
   return isPlainObject(h) && h.type === "command" && (isCagisCommand(h.command) || isCagisCommand(h.commandWindows) || isCagisCommand(h.command_windows));
 }
 
+// A group the user shares with exactly one CAGIS handler that is already what the plan would write (same matcher,
+// same handler value): splitting it would only move both handlers to new trust keys, so it is kept as it is.
+const sharesCurrentHandler = (g, ours, ourGroups) => ourGroups.length === 1 && ours.length === 1
+  && (g.matcher ?? null) === (ourGroups[0].matcher ?? null) && canonical(ours[0]) === canonical(ourGroups[0].hooks[0]);
+
 // Merge the plan into a (validated) hooks.json object without mutating it. Per planned event: the FIRST group
 // made only of CAGIS handlers is replaced in place (its index — part of Codex's trust key — survives), later
-// pure-CAGIS groups are dropped, CAGIS handlers are removed from groups the user shares with them, and ours is
-// appended when there was none. Every other group, event and the description are kept as they are.
+// pure-CAGIS groups are dropped, CAGIS handlers are removed from groups the user shares with them — unless the
+// group's one CAGIS handler is already current (sharesCurrentHandler: kept where it is, so no trust key moves) —
+// and ours is appended when there was none. Every other group, event and the description are kept as they are.
 export function mergeCodexHooks(obj, plan) {
   const src = isPlainObject(obj) ? obj : {};
   const droppedKeys = Object.keys(src).filter((k) => !TOP_LEVEL_KEYS.includes(k));
@@ -200,6 +206,7 @@ export function mergeCodexHooks(obj, plan) {
       const ours = handlers.filter(isCagisHandler);
       if (ours.length === 0) { out.push(g); continue; }
       const theirs = handlers.filter((h) => !isCagisHandler(h));
+      if (theirs.length && !placed && sharesCurrentHandler(g, ours, ourGroups)) { out.push(g); placed = true; continue; }
       if (theirs.length) { out.push({ ...g, hooks: theirs }); continue; }
       if (!placed) { out.push(...ourGroups); placed = true; }
     }
@@ -250,8 +257,21 @@ export function readStaleTrust(home = homedir(), readText = (p) => readFileSync(
 }
 
 const canonical = (v) => JSON.stringify(v, (k, x) => (isPlainObject(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
-const declaration = (group) => (isPlainObject(group) && Array.isArray(group.hooks) && group.hooks.length
-  ? canonical({ matcher: group.matcher ?? null, handler: group.hooks[0] }) : null);
+// What Codex hashes for the trust key <event>:<g>:<h> of a hooks.json object (matcher + handler), else null.
+function declarationAt(file, event, g, h) {
+  const groups = isPlainObject(file) && isPlainObject(file.hooks) && Array.isArray(file.hooks[event]) ? file.hooks[event] : [];
+  const group = groups[g];
+  return isPlainObject(group) && Array.isArray(group.hooks) && h < group.hooks.length
+    ? canonical({ matcher: group.matcher ?? null, handler: group.hooks[h] }) : null;
+}
+// Where the merge put the plan's handler for one event: the plan group itself (<g>:0), or a shared group kept in
+// place because its CAGIS handler was already current (<g>:<h>). The merge leaves exactly one such handler.
+function planSlot(groups, planGroup) {
+  const want = canonical(planGroup.hooks[0]);
+  const at = (grp) => (isPlainObject(grp) && Array.isArray(grp.hooks) ? grp.hooks.findIndex((x) => isCagisHandler(x) && canonical(x) === want) : -1);
+  const g = groups.findIndex((grp) => at(grp) >= 0);
+  return { g, h: at(groups[g]) };
+}
 
 // ---- filesystem ------------------------------------------------------------------------------------
 
@@ -334,16 +354,26 @@ export function wireCodex({ home = homedir(), env = process.env, platform = proc
   const states = codexHookStates(configText);
   const stale = readStaleTrust(home);
   const keep = Object.fromEntries(Object.entries(stale).filter(([k, h]) => states[k]?.trusted_hash === h)); // drop re-trusted / gone keys
+  const trustedAt = (event, g, h) => {
+    const { key, state } = findHookState(states, paths.hooks, event, g, h);
+    return { key, hash: state && typeof state.trusted_hash === "string" ? state.trusted_hash : null };
+  };
   let needsTrust = false;
   let invalidatesTrust = false;
   for (const event of Object.keys(plan)) {
-    const g = file.hooks[event].findIndex((grp) => grp === plan[event][0]);
-    const { key, state } = findHookState(states, paths.hooks, event, g, 0);
-    const hash = state && typeof state.trusted_hash === "string" ? state.trusted_hash : null;
+    const { g, h } = planSlot(file.hooks[event], plan[event][0]);
+    const { key, hash } = trustedAt(event, g, h);
     if (!hash) { needsTrust = true; continue; }
-    const prior = isPlainObject(before.hooks) && Array.isArray(before.hooks[event]) ? before.hooks[event][g] : undefined;
-    if (declaration(prior) !== declaration(plan[event][0])) { keep[key] = hash; invalidatesTrust = true; }
+    if (declarationAt(before, event, g, h) !== declarationAt(file, event, g, h)) { keep[key] = hash; invalidatesTrust = true; }
     if (keep[key] === hash) needsTrust = true;
+  }
+  // Any OTHER trusted key whose declaration this re-wire changes — a shared group split, a duplicate dropped, so a
+  // handler (CAGIS's or the user's) moves and another lands on its trusted slot — is a hook Codex stops running.
+  for (const event of Object.keys(plan)) {
+    const groups = isPlainObject(before.hooks) && Array.isArray(before.hooks[event]) ? before.hooks[event] : [];
+    groups.forEach((grp, g) => (isPlainObject(grp) && Array.isArray(grp.hooks) ? grp.hooks : []).forEach((_, h) => {
+      if (trustedAt(event, g, h).hash && declarationAt(before, event, g, h) !== declarationAt(file, event, g, h)) invalidatesTrust = true;
+    }));
   }
   if (!dryRun && canonical(keep) !== canonical(stale)) {
     const p = staleTrustPath(home);
