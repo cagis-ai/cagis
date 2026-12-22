@@ -458,7 +458,9 @@ so existing tokens keep working — just repoint `apiBase`. Otherwise generate t
 ### One-command endpoint install (served by your own server)
 
 Developers don't hand-edit anything — the web app serves `install.sh` at your host root, and it
-does the whole setup in one run (prompts for URL + token, wires Claude Code + Codex, verifies):
+does the whole setup in one run (prompts for URL + token, wires Claude Code + Codex if it is installed,
+verifies; `--agent <id>` / `--all-agents` wire other agents, see the
+[support matrix](../README.md#supported-agents)):
 
 ```bash
 curl -fsSL https://your-domain.com/install.sh | sh
