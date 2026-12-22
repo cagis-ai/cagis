@@ -173,10 +173,17 @@ function defaultManagedDir(platform, env) {
 
 // Why a wired gate's command cannot start (a node upgrade removed the wired node, ~/.cagis/cli was deleted,
 // the cagis binary moved), else null. Only absolute paths are checked: a PATH- or $HOME-relative word
-// (the legacy `CAGIS_SOURCE=codex node "$HOME/…"` form, a bare `cagis`) is resolved by the shell at run time.
+// (a bare `node` or `cagis`, the legacy `"$HOME/…"` entry) is resolved by the shell at run time. Leading
+// NAME=value assignments (main's `CAGIS_SOURCE=codex …` gate) are skipped first: the shell runs the word after them.
+const ENV_PREFIX = /^\s*[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\]*\s+/;
+function withoutEnvPrefix(cmd) {
+  let rest = str(cmd);
+  for (let m; (m = ENV_PREFIX.exec(rest));) rest = rest.slice(m[0].length);
+  return rest;
+}
 function missingRuntime(handler, platform, exists) {
   const cmd = platform === "win32" && str(handler.commandWindows) ? handler.commandWindows : handler.command;
-  const found = hookCommandPaths(cmd, platform);
+  const found = hookCommandPaths(platform === "win32" ? cmd : withoutEnvPrefix(cmd), platform);
   if (!found) return null;
   const abs = platform === "win32" ? win32.isAbsolute : posix.isAbsolute;
   const gone = (p) => typeof p === "string" && abs(p) && !/[$%]/.test(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();

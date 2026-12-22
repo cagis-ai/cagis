@@ -151,6 +151,9 @@ test("install --no-config (self-update) leaves main's TRUSTED Codex gate as it i
 // user's handler onto CAGIS's trusted one: both would stop running. The silent self-update path leaves it alone.
 test("install --no-config (self-update) leaves a TRUSTED Codex group the user shares with the CAGIS gate as it is", () => withHome((home) => {
   installCodex(home);
+  // A working legacy gate: its entry point is staged (detect checks it exists; install re-stages it anyway).
+  mkdirSync(join(home, ".cagis", "cli"), { recursive: true });
+  writeFileSync(join(home, ".cagis", "cli", "cagis-bin.mjs"), "");
   const legacy = { type: "command", command: `CAGIS_SOURCE=codex node ${JSON.stringify(join(home, ".cagis", "cli", "cagis-bin.mjs"))} hook approval`, timeout: 30 };
   const mine = { type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 };
   // A fresh hash per call: the user trusting the declaration they see NOW (an older hash would read as stale).
@@ -183,6 +186,27 @@ test("install --no-config (self-update) leaves a TRUSTED Codex group the user sh
   assert.equal(r.code, 0, r.stderr);
   assert.equal(readFileSync(hooksJson(home), "utf8"), before, "native shared group: hooks.json untouched");
   assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+}));
+
+// Main's binary-form gate, trusted, but the binary has since moved: Codex runs nothing (exit 127, on_failure
+// Continue), so keeping it would leave Codex ungated for good. The silent re-wire replaces it and says to trust.
+test("install --no-config (self-update) re-wires main's TRUSTED binary-form Codex gate whose binary is gone", () => withHome((home) => {
+  installCodex(home);
+  const gone = join(home, "moved-away", "cagis");
+  const cmd = `CAGIS_SOURCE=codex ${JSON.stringify(gone)} hook approval`;
+  writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: cmd, timeout: 30 }] }] } }, null, 2) + "\n");
+  writeFileSync(join(home, ".codex", "config.toml"), `model = "o4"\n\n[hooks.state."${hooksJson(home)}:pre_tool_use:0:0"]\ntrusted_hash = "sha256:trusted-by-user"\n`);
+  const before = codexDetect(home);
+  assert.equal(before.governed, false, JSON.stringify(before));
+  assert.ok(before.problems.some((p) => p.includes(`the cagis binary ${gone} no longer exists`)), JSON.stringify(before.problems));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  const after = readFileSync(hooksJson(home), "utf8");
+  assert.doesNotMatch(after, /CAGIS_SOURCE=codex/, "the dead gate was replaced");
+  assert.match(after, /hook approval --agent codex/);
+  assert.doesNotMatch(r.stdout, /left the CAGIS hooks you trusted as they are/);
+  assert.equal(codexDetect(home).needsTrust, true, JSON.stringify(codexDetect(home)));
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"], "remembered");
 }));
 
 test("install --codex (explicit, the user is there) does update main's trusted gate, and says to re-trust it", () => withHome((home) => {

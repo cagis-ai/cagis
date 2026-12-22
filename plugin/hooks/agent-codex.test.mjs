@@ -399,6 +399,37 @@ test("detect: a wired + trusted gate whose node, cagis-bin.mjs or cagis binary n
   assert.equal(det(home, managed).governed, true, "a PATH-relative binary is not checked");
 }));
 
+// Main's installer wrote the gate behind a `CAGIS_SOURCE=codex` assignment. The shell still runs the word after it,
+// so a moved binary (exit 127) or a deleted entry point (exit 1) leaves a trusted gate Codex counts as failed and
+// continues past (on_failure Continue): detect must see through the assignment, not report it governed.
+test("detect: main's CAGIS_SOURCE=codex gate whose binary or entry point is gone is NOT governed", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const goneBin = join(home, ".local", "bin", "cagis");
+  const goneEntry = join(home, ".cagis", "cli", "cagis-bin.mjs");
+  for (const [command, what] of [
+    [`CAGIS_SOURCE=codex ${JSON.stringify(goneBin)} hook approval`, `the cagis binary ${goneBin} no longer exists`],
+    [`CAGIS_SOURCE=codex node ${JSON.stringify(goneEntry)} hook approval`, `its entry point ${goneEntry} no longer exists`],
+    [`CAGIS_SOURCE=codex FOO_BAR=1 ${JSON.stringify(goneBin)} hook approval`, `the cagis binary ${goneBin} no longer exists`],
+  ]) {
+    writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command, timeout: 30 }] }] } }));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"']]));
+    const d = det(home, managed);
+    assert.equal(d.governed, false, `${command}: ${JSON.stringify(d)}`);
+    assert.ok(d.problems.some((p) => p.includes(what)), JSON.stringify(d.problems));
+  }
+  // The same forms whose runtime and entry exist stay governed; a $HOME-relative entry is left to the shell.
+  for (const command of [
+    `CAGIS_SOURCE=codex ${JSON.stringify(process.execPath)} ${JSON.stringify(join(CLI, "cagis-bin.mjs"))} hook approval`,
+    `CAGIS_SOURCE=codex node ${JSON.stringify(join(CLI, "cagis-bin.mjs"))} hook approval`,
+    OLD_GROUP.hooks[0].command,
+  ]) {
+    writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command, timeout: 30 }] }] } }));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"']]));
+    assert.equal(det(home, managed).governed, true, command);
+  }
+}));
+
 test("detect: a trust hash CAGIS made stale by re-wiring → needs RE-trust (Codex shows the hook as modified)", () => withHome((home, managed) => {
   installCodex(home);
   const hp = join(home, ".codex", "hooks.json");
