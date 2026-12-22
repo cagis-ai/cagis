@@ -149,7 +149,7 @@ Your own CAGIS server serves the installer — there is no central download host
 terminal and it prompts for the URL and token instead. It fetches the `cagis` runtime from the same
 server (`<url>/downloads`, SHA-256 verified: a version-matched Node bundle, or a compiled binary if you
 publish one), installs the governance hooks for Claude Code, wires the Codex adapter when Codex is
-installed (skip with `--no-codex`), self-verifies against `/v1/capabilities`, registers the endpoint, and
+installed (`--no-codex` skips adding it; a Codex CAGIS already wired stays wired until `cagis unwire codex`), self-verifies against `/v1/capabilities`, registers the endpoint, and
 prints a green **governed** line. Flags: `--url <api-base>`, `--token <t>`, `--no-codex`,
 `--agent <id>` (or `--agent=<id>`; repeatable — wire another agent, see [Supported agents](#supported-agents)),
 `--all-agents` (every supported agent installed on the machine), `--dry-run`. `install.sh` hands the token to
@@ -199,7 +199,9 @@ cagis unwire cursor                        # remove CAGIS's hooks from one agent
 
 `cagis install --codex` is the same as `--agent codex`. With the one-command installer, pass the same
 flags after `sh -s --`, e.g. `… | sh -s -- --url https://<your-cagis-host>/api --token cagis_YOUR_TOKEN --agent cursor`;
-it wires Codex by default when Codex is installed (`--no-codex` skips it).
+it wires Codex by default when Codex is installed. `--no-codex` skips adding it, but does not unwire a Codex
+CAGIS already wired: wired agents are remembered and re-wired on every install, so run `cagis unwire codex` to
+remove it.
 
 - An agent is wired only if it is installed on this machine. Otherwise `cagis install --agent <id>`
   prints a "not found — skipped" line (`--all-agents` skips it quietly).

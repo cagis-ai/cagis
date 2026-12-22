@@ -56,7 +56,8 @@ them (needs a terminal). Wired agents are remembered and re-wired by every updat
 
   --token <t>          your CAGIS agent token (Dashboard → My Agent → Generate token)
   --url <u>            your CAGIS server URL, e.g. https://<host>/api (required; prompted for in a terminal)
-  --no-codex           don't wire OpenAI Codex
+  --no-codex           don't add OpenAI Codex. A Codex CAGIS already wired stays wired (it is
+                       remembered); `cagis unwire codex` removes it
   --agent <id>         also wire this agent; also --agent=<id> (repeatable; ids below)
   --all-agents         wire every supported agent that is installed on this machine (beta ones too)
   --dry-run            print the plan; download nothing, change nothing
@@ -238,7 +239,7 @@ dry_plan() {
   [ "$WANT_CODEX" = 1 ] && _agents="$_agents + Codex (if installed)"
   [ "$WANT_ALL" = 1 ] && _agents="$_agents + every supported agent that is installed (--all-agents)"
   [ -n "$AGENTS" ] && _agents="$_agents + $AGENTS"
-  [ "$_agents" = "Claude Code" ] && _agents="Claude Code only (--no-codex)"
+  [ "$_agents" = "Claude Code" ] && _agents="Claude Code (--no-codex: Codex is not added; an agent CAGIS already wired stays wired — \`cagis unwire codex\` removes it)"
   say "  agents  : $_agents"
   say "  url     : ${URL:-(not set - pass --url)}"
   if [ -n "$TOKEN" ]; then say "  token   : $(printf '%s' "$TOKEN" | cut -c1-8)… (passed via CAGIS_INSTALL_TOKEN env, not argv)"

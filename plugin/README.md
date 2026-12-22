@@ -7,7 +7,8 @@ curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-c
 ```
 
 That runs [`install.sh`](install.sh): stages the `cagis` CLI, wires Claude Code (terminal +
-desktop) and — unless `--no-codex` — OpenAI Codex if it is installed, sets + verifies your token, and
+desktop) and — unless `--no-codex`, which skips adding it (a Codex CAGIS already wired stays wired until
+`cagis unwire codex`) — OpenAI Codex if it is installed, sets + verifies your token, and
 registers the endpoint. `--agent <id>` (repeatable) and `--all-agents` wire other agents too: see
 [Other agents](#other-agents). Uses a compiled binary if your server publishes one (see [BINARY.md](BINARY.md));
 otherwise it runs on Node.js 22.6 or newer. Admins/MDM: pass `--token`/`--url` for a fully

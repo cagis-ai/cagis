@@ -14,7 +14,8 @@ registers this laptop — nothing to hand-edit:
 curl -fsSL https://<your-cagis-host>/install.sh | sh -s -- --url https://<your-cagis-host>/api --token cagis_xxxxxxxx
 ```
 
-Add `--no-codex` if you don't use Codex. Using another agent too? Add `--agent <id>` for each one
+Add `--no-codex` if you don't use Codex (it skips adding Codex; if CAGIS already wired Codex on this laptop,
+`cagis unwire codex` removes it). Using another agent too? Add `--agent <id>` for each one
 (e.g. `--agent cursor`), or `--all-agents` for every supported agent on this laptop; later,
 `cagis install --agent <id>` does the same. The ids, and which agents are still in beta (built from the
 vendor's documentation, not yet tested against the live agent), are in the

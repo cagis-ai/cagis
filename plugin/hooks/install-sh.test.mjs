@@ -60,8 +60,16 @@ test("install.sh --dry-run lists the agents it would wire", { skip: !shAvailable
   assert.match(def.stdout, /agents\s*: Claude Code \+ Codex \(if installed\)/);
   const many = run(["--token", "t", "--dry-run", "--no-codex", "--all-agents", "--agent", "codex"], { fake: false });
   assert.match(many.stdout, /agents\s*: Claude Code \+ every supported agent that is installed \(--all-agents\) \+ codex/);
+  // Was "Claude Code only (--no-codex)": false on a machine where CAGIS already wired Codex — install re-wires every
+  // remembered agent, so --no-codex only stops ADDING Codex.
   const none = run(["--token", "t", "--dry-run", "--no-codex"], { fake: false });
-  assert.match(none.stdout, /agents\s*: Claude Code only \(--no-codex\)/);
+  assert.match(none.stdout, /agents\s*: Claude Code \(--no-codex: Codex is not added; an agent CAGIS already wired stays wired — `cagis unwire codex` removes it\)/);
+});
+
+test("install.sh --help: --no-codex does not unwire a Codex CAGIS already wired, and says how to", { skip: !shAvailable }, () => {
+  const r = run(["--help"]);
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /--no-codex\s+don't add OpenAI Codex\. A Codex CAGIS already wired stays wired \(it is\n\s+remembered\); `cagis unwire codex` removes it/);
 });
 
 test("install.sh --help documents --agent and --all-agents", { skip: !shAvailable }, () => {

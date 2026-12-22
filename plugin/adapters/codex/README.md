@@ -39,7 +39,8 @@ legacy name).
 cagis install --agent codex     # --codex is the same thing
 ```
 
-`curl …/install.sh | sh` also passes `--codex` unless you add `--no-codex`. Codex is stable; the other
+`curl …/install.sh | sh` also passes `--codex` unless you add `--no-codex`. `--no-codex` only skips adding
+Codex: a Codex that CAGIS already wired is remembered and re-wired, so remove it with `cagis unwire codex`. Codex is stable; the other
 agents CAGIS supports are listed in the [support matrix](../../../README.md#supported-agents).
 
 What the installer does:
