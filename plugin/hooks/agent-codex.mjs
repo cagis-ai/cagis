@@ -126,6 +126,12 @@ function render(hook, result) {
     if (typeof r.redactedText === "string") return json({ decision: "block", reason: r.redactedText.trim() ? r.redactedText : WITHHELD, ...context });
     return notice ? json(context) : passThrough();
   }
+  // SessionStart: a notice for the user (a CAGIS install left Codex ungoverned) is a systemMessage — a warning Codex
+  // shows the user; plain stdout would become model context. No notice: nothing.
+  if (hook === "inventory") {
+    const notice = str(r.notice).trim();
+    return notice ? json({ systemMessage: notice }) : passThrough();
+  }
   return passThrough();
 }
 

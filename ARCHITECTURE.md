@@ -238,7 +238,11 @@ governance can't simply be switched off. Endpoints keep an offline fallback
 (`plugin/hooks/policy.json`). For other agents, `cagis hook inventory --agent <id>` (wired to the
 agent's session-start event where it has one, and what `cagis sync --agent <id>` runs) does the
 agent-neutral part only: signed self-update, the capability and DLP-policy caches, and a minimal
-inventory report. It never touches `~/.claude`.
+inventory report. It never touches `~/.claude`. Self-update re-wires with a detached
+`cagis install --no-config` whose output nobody sees, so an install whose output no terminal
+showed keeps what it would have told the user (an agent that needs its hooks trusted, a wiring
+that failed) in `~/.cagis/pending-notices.json`. The next SessionStart that can show the user a
+message (Claude Code, or Codex) shows the ones still true as a `systemMessage`, then clears them.
 
 ## Inventory
 

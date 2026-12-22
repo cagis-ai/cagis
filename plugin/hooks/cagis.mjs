@@ -22,6 +22,7 @@ import { applyOtelDirect, otelEnabled } from "./cagis-otel-lib.mjs";
 import claudeAdapter, { claudeHookCommand } from "./agent-claude.mjs";
 import { ADAPTERS, AGENT_IDS, getAdapter } from "./agent-registry.mjs";
 import { capturesCmd } from "./cagis-capture.mjs";
+import { saveNotices } from "./notices.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -50,10 +51,13 @@ const flagVal = (args, name) => { const i = args.indexOf(name); const v = args[i
 // A requested wiring that failed leaves that agent UNGOVERNED: say why on stderr and make the whole command
 // exit non-zero (install keeps going so the rest of the machine is still set up; configCmd's final exit and a
 // natural exit both honour process.exitCode).
-function wiringFailed(label, e) {
-  console.error(`\n✖ Could not wire ${label}: ${String(e?.message || e)}`);
+// → the notice (notices.mjs) for a run whose output nobody watched.
+function wiringFailed(label, e, id) {
+  const why = String(e?.message || e);
+  console.error(`\n✖ Could not wire ${label}: ${why}`);
   console.error(`  ${label} is NOT governed by CAGIS until this is fixed — then re-run \`cagis install\`.`);
   process.exitCode = 1;
+  return { agent: id, kind: "failed", text: `Could not wire ${label}: ${why} — ${label} is NOT governed by CAGIS until this is fixed; then re-run \`cagis install\`.` };
 }
 
 // Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through.
@@ -162,7 +166,8 @@ async function install(args = []) {
 
   // Register the hooks in settings.json — the part that actually governs CLI + desktop. A failure here means
   // the machine is NOT governed: say so loudly and finish with a non-zero exit (configuration still runs).
-  try { writeSettingsHooks(wiredBin); } catch (e) { wiringFailed("Claude Code", e); }
+  const notices = []; // what this run tells the user about an agent left ungoverned (kept for the next session if unseen)
+  try { writeSettingsHooks(wiredBin); } catch (e) { notices.push(wiringFailed("Claude Code", e, "claude-code")); }
 
   // Pin the self-update verifier key (bootstraps signed auto-update; no-op/fail-closed if no real key ships).
   try { pinUpdateKey(); } catch { /* best-effort — auto-update simply stays inactive */ }
@@ -174,8 +179,11 @@ async function install(args = []) {
   const flags = agentFlags(args);
   for (const err of flags.errors) installError(err);
   const persisted = persistedAgents(loadJson(join(CAGIS, "config.json"), {}));
-  const wired = wireAgents({ ...flags, persisted, discovered: agentsWiredOnMachine(), cliDir: cli, binaryPath: wiredBin });
+  const wired = wireAgents({ ...flags, persisted, discovered: agentsWiredOnMachine(), cliDir: cli, binaryPath: wiredBin, notices });
   rememberAgents(wired);
+  // No terminal showed this run's output (self-update's detached re-wire, MDM): keep its notices for the next
+  // SessionStart to show (cagis-inventory). A run a person watched — or one with nothing to say — clears them.
+  saveNotices(HOME, process.stderr.isTTY ? [] : notices);
 
   const cfg = loadJson(join(CAGIS, "config.json"), {});
   // Inline token (from install.sh / MDM) → configure non-interactively and verify, even if a
@@ -274,7 +282,7 @@ function keepsTrustedWiring(a, why, ctx) {
 // a failed wiring is remembered so the next install retries it). Claude Code is wired by writeSettingsHooks.
 // `adapters` / `home`: test seams, as for agentsWiredOnMachine.
 // `discovered`: agentsWiredOnMachine() — wired by an earlier CAGIS, not remembered yet.
-export function wireAgents({ requested = [], all = false, persisted = [], discovered = [], cliDir, binaryPath = null, adapters = ADAPTERS, home = HOME }) {
+export function wireAgents({ requested = [], all = false, persisted = [], discovered = [], cliDir, binaryPath = null, adapters = ADAPTERS, home = HOME, notices = [] }) {
   const plan = new Map(); // id → "requested" | "persisted" | "discovered" | "all" (strongest reason wins: first added)
   for (const id of requested) if (!plan.has(id)) plan.set(id, "requested");
   for (const id of persisted) if (!plan.has(id)) plan.set(id, "persisted");
@@ -299,7 +307,9 @@ export function wireAgents({ requested = [], all = false, persisted = [], discov
     const skip = () => { if (why !== "all") console.log(`\n${a.label} was not found on this machine — skipped (install it, then re-run \`cagis install --agent ${id}\`).`); };
     if (!installed) { skip(); continue; }
     if (keepsTrustedWiring(a, why, { home, cliDir, binaryPath })) {
-      console.log(`\n${a.label}: left the CAGIS hooks you trusted as they are — updating them now would make ${a.label} skip the CAGIS gate until you trust them again. To update them, run \`cagis install --agent ${id}\`, then trust the CAGIS hooks in ${a.label} (/hooks).`);
+      const text = `${a.label}: left the CAGIS hooks you trusted as they are — updating them now would make ${a.label} skip the CAGIS gate until you trust them again. To update them, run \`cagis install --agent ${id}\`, then trust the CAGIS hooks in ${a.label} (/hooks).`;
+      console.log(`\n${text}`);
+      notices.push({ agent: id, kind: "kept-trusted", text });
       continue;
     }
     try {
@@ -310,11 +320,15 @@ export function wireAgents({ requested = [], all = false, persisted = [], discov
       for (const w of r.warnings || []) console.log(`  ⚠ ${w}`);
       for (const s of r.nextSteps || []) console.log(`  ${s}`);
       // Also on stderr: a hook the agent will not run until the user trusts it is a governance gap.
-      if (r.needsTrust === true) console.error(`\n⚠ ${a.label} does not run the CAGIS hooks until you trust them in ${a.label} (/hooks) — until then it is NOT governed.`);
+      if (r.needsTrust === true) {
+        const text = `${a.label} does not run the CAGIS hooks until you trust them in ${a.label} (/hooks) — until then it is NOT governed.`;
+        console.error(`\n⚠ ${text}`);
+        notices.push({ agent: id, kind: "needs-trust", text });
+      }
     } catch (e) {
       if (e?.code === "CAGIS_AGENT_NOT_INSTALLED") { skip(); continue; }
       attempted.push(id);
-      wiringFailed(a.label, e);
+      notices.push(wiringFailed(a.label, e, id));
     }
   }
   if (all && !attempted.length) console.log("\n--all-agents: no other supported agent is installed on this machine.");

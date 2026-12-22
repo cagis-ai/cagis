@@ -371,6 +371,53 @@ test("install never overwrites a corrupt ~/.cagis/config.json to remember agents
   assert.equal(readFileSync(configPath(home), "utf8"), '{ "token": "cagis_t", oops');
 }));
 
+// ---- notices a re-wire nobody watched (self-update's detached `install --no-config`) -------------------------
+// Self-update re-runs `install --no-config` detached, with its output discarded: "Codex does not run the CAGIS hooks
+// until you trust them" went nowhere. An install whose output no terminal showed keeps those notices in
+// ~/.cagis/pending-notices.json; the next SessionStart (Claude Code, or Codex) shows the ones still true — as a
+// systemMessage, the user-facing field — and clears them.
+const NOTICES = (home) => join(home, ".cagis", "pending-notices.json");
+const trustAllCodex = (home) => {
+  const hooks = readJson(hooksJson(home)).hooks;
+  const keys = [];
+  for (const [event, groups] of Object.entries(hooks)) {
+    const label = event.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+    groups.forEach((g, gi) => g.hooks.forEach((_h, hi) => keys.push(`${hooksJson(home)}:${label}:${gi}:${hi}`)));
+  }
+  writeFileSync(join(home, ".codex", "config.toml"), 'model = "o4"\n' + keys.map((k, i) => `\n[hooks.state."${k}"]\ntrusted_hash = "sha256:t${i}"\n`).join(""));
+};
+test("a needs-trust notice from an unwatched install is shown at the next SessionStart (Claude Code, then Codex) while it is true, once", () => withHome((home) => {
+  installCodex(home);
+  const r = cli(["install", "--codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  const saved = readJson(NOTICES(home));
+  assert.deepEqual(saved.map((n) => [n.agent, n.kind]), [["codex", "needs-trust"]]);
+  assert.match(saved[0].text, /Codex does not run the CAGIS hooks until you trust them in Codex \(\/hooks\)/);
+  // Claude Code's SessionStart: one JSON object; the user-facing systemMessage names the agent and the step.
+  const claude = cli(["hook", "inventory"], home);
+  assert.equal(claude.code, 0, claude.stderr);
+  const msg = JSON.parse(claude.stdout).systemMessage;
+  assert.match(msg, /^CAGIS: .*Codex does not run the CAGIS hooks until you trust them in Codex \(\/hooks\)/);
+  assert.equal(existsSync(NOTICES(home)), false, "shown once");
+  assert.equal(JSON.parse(cli(["hook", "inventory"], home).stdout).systemMessage, undefined, "nothing pending: no message");
+  // Codex's own SessionStart shows it too (systemMessage: a warning Codex shows the user).
+  cli(["install", "--codex", "--no-config"], home);
+  const codex = cli(["hook", "inventory", "--agent", "codex"], home);
+  assert.match(JSON.parse(codex.stdout).systemMessage, /trust them in Codex \(\/hooks\)/);
+  assert.equal(existsSync(NOTICES(home)), false);
+  // A notice that is no longer true (the user trusted the hooks since) is dropped, not shown.
+  cli(["install", "--codex", "--no-config"], home);
+  assert.equal(existsSync(NOTICES(home)), true);
+  trustAllCodex(home);
+  assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+  assert.equal(cli(["hook", "inventory", "--agent", "codex"], home).stdout, "");
+  assert.equal(existsSync(NOTICES(home)), false);
+  // An install with nothing to report clears what an earlier one left.
+  writeFileSync(NOTICES(home), JSON.stringify([{ agent: "codex", kind: "needs-trust", text: "old" }]));
+  cli(["install", "--no-config"], home);
+  assert.equal(existsSync(NOTICES(home)), false);
+}));
+
 // ---- planned adapters, in-process -----------------------------------------------------------------------
 // The real registry ships no planned adapter today, but the install paths for one stay (future agents): a
 // synthetic plannedAdapter is injected into wireAgents / agentsWiredOnMachine (cagis.mjs), never a real id.

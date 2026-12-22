@@ -21,8 +21,9 @@ import { createHash } from "node:crypto";
 import { writeDlpPolicy, writeCapabilities, readCapabilities, capEnabled, writeCustomDetectors, writeEmailAllowlist } from "./vault.mjs";
 import { missingManagedHooks, hookSkewNotice, selfHeal } from "./cagis.mjs";
 import { runSelfUpdate } from "./cagis-selfupdate.mjs";
-import { parseArgs, noOpAnswer } from "./hook-io.mjs";
-import { resolveAgent } from "./agent-registry.mjs";
+import { parseArgs, noOpAnswer, isRendered } from "./hook-io.mjs";
+import { resolveAgent, ADAPTERS } from "./agent-registry.mjs";
+import { pendingNoticeText, clearNotices } from "./notices.mjs";
 
 // Everything main() needs from the environment, read at call time. NOTE: the inventory endpoint is
 // `inventoryUrl`, never a binding named `URL` — that would shadow the global URL constructor, breaking
@@ -322,13 +323,35 @@ function main(args = [], deps = {}) {
   if (!adapter) return undefined;
   const ctx = loadConfig();
   if (id !== "claude-code") {
-    const answer = noOpAnswer(adapter, "inventory"); // never throws; null → print nothing
+    let answer = noOpAnswer(adapter, "inventory"); // never throws; null → print nothing
+    // A notice an unwatched `cagis install` left (notices.mjs): shown if this agent can show the user one (its
+    // render answers { notice } with something other than its no-op), then cleared; else kept for another session.
+    const pending = noticeText(ctx.home, deps);
+    if (!pending) safe(() => clearNotices(ctx.home));
+    else {
+      let shown = null;
+      try { shown = adapter.render("inventory", { notice: `CAGIS: ${pending}` }); } catch { shown = null; }
+      if (isRendered(shown) && shown.stdout !== (answer?.stdout ?? "")) { answer = shown; safe(() => clearNotices(ctx.home)); }
+    }
     if (answer?.stdout) safe(() => process.stdout.write(answer.stdout));
     if (answer?.stderr) safe(() => process.stderr.write(answer.stderr));
     return agentNeutralSync(ctx, adapter, deps);
   }
   claudeSync(ctx, deps);
   return undefined;
+}
+
+// The pending install notices still true (notices.mjs), "" when none or unreadable.
+function noticeText(home, deps) {
+  try { return pendingNoticeText(home, deps.adapters || ADAPTERS); } catch { return ""; }
+}
+// Claude Code's SessionStart answer: the hook-skew notice for the model (additionalContext) and pending install notices
+// for the user (systemMessage). Nothing to say → nothing printed, the bytes Claude Code has always got.
+function claudeSessionStart(skew, pending) {
+  const out = {};
+  if (pending) out.systemMessage = `CAGIS: ${pending}`;
+  if (skew) out.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: skew };
+  if (Object.keys(out).length) process.stdout.write(JSON.stringify(out));
 }
 
 // Claude Code: collect local AI assets, then sync capabilities / telemetry / permissions / inventory / DLP
@@ -410,6 +433,8 @@ function claudeSync(ctx, deps) {
 
   safe(() => stageCli(HOME)); // make `cagis` available on PATH (so config/status work without a bootstrap)
 
+  let pending = noticeText(HOME, deps); // shown with the skew notice below (one JSON answer), else on its own
+  safe(() => clearNotices(HOME));
   if (ctx.token) {
     // pull+verify a signed update if a key is pinned, else nudge that one's available
     safe(() => { trySelfUpdate(ctx, { noKey: () => versionCheck(ctx), deps }).catch(() => {}); });
@@ -424,7 +449,8 @@ function claudeSync(ctx, deps) {
       if (!healed.ranFromPlugin) {
         const wiredHooks = readJson(join(HOME, ".claude", "settings.json"))?.hooks || {};
         const notice = hookSkewNotice(missingManagedHooks(wiredHooks));
-        if (notice) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: notice } }));
+        claudeSessionStart(notice, pending);
+        pending = "";
       }
     });
 
@@ -449,19 +475,18 @@ function claudeSync(ctx, deps) {
     // ~/.cagis/config.json). Don't fail silently — guide the user. additionalContext surfaces it
     // to the assistant every unconfigured session; the macOS notification fires once.
     safe(() => notConfiguredNudge(HOME));
-    safe(() => process.stdout.write(JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
-        additionalContext: "The CAGIS plugin is installed but NOT configured — no agent token is set. " +
+    safe(() => {
+      claudeSessionStart("The CAGIS plugin is installed but NOT configured — no agent token is set. " +
           "Tell the user to configure it one of these ways: (a) run `cagis config` in their terminal " +
           "(prompts for the server URL + agent token and verifies it), or (b) re-run the install from " +
           "/plugin and fill the prompted token + URL fields, or (c) write ~/.cagis/config.json as " +
           "{\"token\":\"cagis_…\",\"apiBase\":\"https://…/cagis/api\"}. The agent token comes from the " +
           "CAGIS dashboard → My Agent → Generate token. Until configured, approval gating, DLP, audit " +
-          "and inventory are all inactive.",
-      },
-    })));
+          "and inventory are all inactive.", pending);
+      pending = "";
+    });
   }
+  if (pending) safe(() => claudeSessionStart(null, pending)); // not printed above (self-healed, or that step threw)
 }
 
 // Export only — never self-executes. cagis-bin.mjs is the sole entrypoint and runs this as
