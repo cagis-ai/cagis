@@ -20,7 +20,7 @@
 //                best-effort hooks) — merged (the user's entries and keys stay), both validated before either is
 //                written, backed up once, written atomically 0600. Copilot rejects a WHOLE file for a structural
 //                error, so nothing optional ever shares the gate's file.
-//   unwire       removes only the CAGIS entries from those two files.
+//   unwire       removes only the CAGIS entries from those two files (a file left with nothing in it is removed).
 //   detect       installed = `copilot` on PATH or its config/state under ~/.copilot; governed = a CAGIS preToolUse
 //                gate for Copilot covering bash that Copilot will run (root-owned policy.d file, or a user hooks
 //                file / inline settings hooks not switched off by settings or managed policy), whose runtime exists.
@@ -532,13 +532,28 @@ function readForWire(path) {
   return { raw, before };
 }
 
-// Write each changed target (in order), backing its original up ONCE to <file>.pre-cagis.bak.
+// A file that holds nothing but CAGIS entries (what CAGIS itself wrote: "version" and "hooks" only, every entry ours)
+// — nothing of the user's to keep a backup of.
+function cagisOnly(raw) {
+  const obj = parseJsonSafe(raw.replace(/^\uFEFF/, ""), null);
+  if (!isPlainObject(obj) || !isPlainObject(obj.hooks) || !Object.keys(obj).every((k) => k === "version" || k === "hooks")) return false;
+  return Object.values(obj.hooks).every((list) => Array.isArray(list) && list.every(isOurs));
+}
+
+// Write each changed target (in order) — or remove it (t.remove: unwire left nothing in it) — backing its original
+// up ONCE to <file>.pre-cagis.bak, unless only CAGIS wrote it.
 function commit(targets, hooksDir) {
-  if (targets.some((t) => t.changed)) mkdirSync(hooksDir, { recursive: true });
+  if (targets.some((t) => t.changed && !t.remove)) mkdirSync(hooksDir, { recursive: true });
   for (const t of targets) {
     if (!t.changed) continue;
-    if (t.raw !== null && !existsSync(t.path + ".pre-cagis.bak")) copyFileSync(t.path, t.path + ".pre-cagis.bak");
-    writeAtomic(t.path, t.text);
+    if (t.raw !== null && !cagisOnly(t.raw) && !existsSync(t.path + ".pre-cagis.bak")) copyFileSync(t.path, t.path + ".pre-cagis.bak");
+    if (t.remove) removeFile(t.path);
+    else writeAtomic(t.path, t.text);
+  }
+}
+function removeFile(path) {
+  try { rmSync(path, { force: true }); } catch (e) {
+    throw new Error(`could not remove ${path} (${e?.code || e?.message || e}) — left as it is.`);
   }
 }
 
@@ -693,8 +708,9 @@ function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, 
 }
 
 // Remove every CAGIS entry (any event, any form) from cagis-gate.json and cagis.json; everything else stays. Never
-// creates a file; writes a file only when something was removed from it (backup once). Throws, writing nothing to
-// EITHER, when one of them is not a JSON object.
+// creates a file; writes a file only when something was removed from it (backup once, unless only CAGIS wrote it),
+// and removes it when nothing is left in it (no hooks, no key but "version"): both are CAGIS's own files. Throws,
+// writing nothing to EITHER, when one of them is not a JSON object.
 function unwire({ home = homedir(), env = process.env, platform = process.platform } = {}) {
   const paths = copilotPaths({ home, env, platform });
   const targets = [paths.gateFile, paths.file].map((path) => ({ path, raw: readExisting(path) })).filter((t) => !isBlank(t.raw));
@@ -716,6 +732,7 @@ function unwire({ home = homedir(), env = process.env, platform = process.platfo
     removed += n;
     t.changed = n > 0;
     t.text = JSON.stringify({ ...t.obj, hooks }, null, 2) + "\n";
+    t.remove = !Object.keys(hooks).length && Object.keys(t.obj).every((k) => k === "version" || k === "hooks");
   }
   commit(targets, paths.hooksDir);
   const files = targets.filter((t) => t.changed).map((t) => t.path);

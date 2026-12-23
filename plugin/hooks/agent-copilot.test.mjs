@@ -801,7 +801,8 @@ test("unwire: removes only CAGIS entries (any form) from BOTH files, keeps the u
     assert.equal(r.changed, true);
     assert.equal(r.removed, 6, "the gate + inventory, prompt, output, usage, session-end");
     assert.deepEqual(r.files, [gateFile(home), hooksFile(home)]);
-    assert.deepEqual(readJson(gateFile(home)), { version: 1, hooks: {} });
+    assert.equal(existsSync(gateFile(home)), false, "CAGIS's own gate file, left with nothing in it, is removed");
+    assert.equal(existsSync(gateFile(home) + ".pre-cagis.bak"), false, "…and not backed up: only CAGIS wrote it");
     assert.deepEqual(readJson(hooksFile(home)), { version: 1, "x-owner": "me", hooks: { preToolUse: [{ type: "command", bash: "./mine.sh" }], weird: "not-an-array" } });
     const again = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
     assert.deepEqual([again.changed, again.removed, again.files], [false, 0, []]);
@@ -817,6 +818,49 @@ test("unwire: removes only CAGIS entries (any form) from BOTH files, keeps the u
     const r = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
     assert.deepEqual([r.removed, r.files], [1, [hooksFile(home)]]);
     assert.equal(existsSync(gateFile(home)), false);
+    assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), [], "emptied, so removed; no backup of a CAGIS-only file");
+  });
+});
+
+// cagis-gate.json and cagis.json are CAGIS's own files. Unwire used to rewrite them as {"version":1,"hooks":{}} and back
+// each up first, leaving four CAGIS files where the user had none. A file unwire leaves with no hooks is removed, and a
+// file holding only CAGIS entries is never backed up (wire or unwire): nothing of the user's is in it.
+test("wire + unwire round trip: ~/.copilot/hooks is byte-identical to before (no emptied CAGIS files, no backups of them)", () => {
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    const dir = join(home, ".copilot", "hooks");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "mine.json"), '{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"./hi.sh"}]}}');
+    const snapshot = () => Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+    const before = snapshot();
+    copilot.wire(ctx(home, managedDir));
+    // A re-wire that changes the command (another cli dir) does not back up a file only CAGIS wrote.
+    const again = copilot.wire(ctx(home, managedDir, { cliDir: join(home, "other-cli") }));
+    assert.deepEqual([again.changed, again.backups, again.backup], [true, [], null]);
+    const r = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    assert.deepEqual([r.changed, r.removed, r.files], [true, 6, [gateFile(home), hooksFile(home)]]);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(copilot.unwire({ home, env: NO_PATH, platform: "linux" }).changed, false, "idempotent");
+  });
+  withHome((home, managedDir) => { // no hooks folder at all before: none of CAGIS's files is left in it
+    installCopilot(home);
+    copilot.wire(ctx(home, managedDir));
+    copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), []);
+  });
+});
+
+test("unwire: a CAGIS file it cannot remove (read-only hooks folder) is a clear error, the file left as it is", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    copilot.wire(ctx(home, managedDir));
+    const dir = join(home, ".copilot", "hooks");
+    const gate = readFileSync(gateFile(home), "utf8");
+    chmodSync(dir, 0o500);
+    try {
+      assert.throws(() => copilot.unwire({ home, env: NO_PATH, platform: "linux" }), /could not remove .*cagis-gate\.json \(EACCES\) — left as it is/);
+      assert.equal(readFileSync(gateFile(home), "utf8"), gate);
+    } finally { chmodSync(dir, 0o700); }
   });
 });
 
