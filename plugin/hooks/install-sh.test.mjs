@@ -4,7 +4,7 @@
 // so nothing is downloaded and no real install runs; HOME is a throwaway directory.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -114,3 +114,32 @@ test("install.sh --help lists every --agent id under its registry status (stable
   assert.match(help, /beta = built from vendor documentation, not yet tested against the live agent/);
   assert.match(help, /--agent=<id>/);
 });
+
+// No controlling terminal — MDM, CI, cloud-init, `ssh` without -t, a `curl … | sh -s -- --token …` from a job. The
+// TTY probe opened /dev/tty with a redirection on `:`, a SPECIAL builtin: when the open fails, a POSIX shell such as
+// dash (/bin/sh on Debian / Ubuntu) exits there — status 2, not a word on stdout or stderr, nothing installed (bash,
+// sh on macOS, carries on). Run detached (setsid: no controlling terminal) under every POSIX shell on PATH.
+const SHELLS = ["sh", "dash", "bash"].filter((sh) => spawnSync(sh, ["-c", "exit 0"]).status === 0);
+function runNoTty(shell, args) {
+  const home = mkdtempSync(join(tmpdir(), "cagis-install-sh-notty-"));
+  const bin = join(home, "fake-cagis");
+  writeFileSync(bin, '#!/bin/sh\nprintf "ARGV:"; for a in "$@"; do printf " [%s]" "$a"; done; printf "\\n"\n');
+  chmodSync(bin, 0o755);
+  return new Promise((resolve) => {
+    const ch = spawn(shell, [SCRIPT, ...args], { env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, CAGIS_BIN: bin }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    ch.stdout.on("data", (d) => (stdout += d));
+    ch.stderr.on("data", (d) => (stderr += d));
+    ch.on("close", (code) => { rmSync(home, { recursive: true, force: true }); resolve({ code, stdout, stderr }); });
+  });
+}
+for (const shell of SHELLS) {
+  test(`install.sh under ${shell} with no controlling terminal: an install proceeds, and a missing token is a clear error`, { skip: process.platform === "win32" }, async () => {
+    const ok = await runNoTty(shell, ["--token", "cagis_tok", "--url", "https://h.example/api"]);
+    assert.equal(ok.code, 0, JSON.stringify(ok));
+    assert.equal(argvOf(ok.stdout), "[install] [--codex] [--url] [https://h.example/api]");
+    const none = await runNoTty(shell, ["--url", "https://h.example/api"]);
+    assert.equal(none.code, 1, JSON.stringify(none));
+    assert.match(none.stderr, /no agent token — re-run in a terminal to be prompted, or pass --token/);
+  });
+}
