@@ -528,6 +528,21 @@ test("classifyClaude: on Windows the gate's imports are followed as Windows path
   assert.match(gone.problems.join("\n"), /C:\\cagis\\cli\\lib\\b\.mjs, a module it loads, no longer exists/);
 });
 
+// realpath() is a hint: one that throws, or answers nothing usable, keeps the path as written (never a false alarm).
+test("classifyClaude: a realpath() that throws or returns no path keeps the module path as written", () => {
+  const entry = "/cagis/cli/cagis-bin.mjs";
+  const settings = { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `node ${entry} hook approval` }] }] } };
+  const files = { [entry]: 'import "./lib/a.mjs";\n', "/cagis/cli/lib/a.mjs": "export {};\n" };
+  const stat = (p) => (p in files ? { isFile: true, size: 1, readable: true } : null);
+  const readText = (p) => files[p];
+  for (const realpath of [() => { throw new Error("ELOOP"); }, () => "", () => 7, () => null]) {
+    const c = classifyClaude({ installed: true, settings, exists: () => true, stat, readText, realpath, platform: "linux" });
+    assert.deepEqual([c.governed, c.problems], [true, []], String(realpath));
+  }
+  const gone = classifyClaude({ installed: true, settings, exists: () => true, stat: (p) => (p.endsWith("a.mjs") ? null : stat(p)), readText, realpath: () => "", platform: "linux" });
+  assert.match(gone.problems.join("\n"), /\/cagis\/cli\/lib\/a\.mjs, a module it loads, no longer exists/);
+});
+
 test("claude-code detect: a corrupt settings.json is reported as a problem", () => {
   const d = claude.detect({ home: H, ...fs({ [SETTINGS]: "{corrupt" }) });
   assert.match(d.problems.join("\n"), /settings\.json is not valid JSON/);

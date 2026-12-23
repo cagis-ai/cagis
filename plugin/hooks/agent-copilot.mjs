@@ -500,10 +500,12 @@ export function mergeCopilotHooks(before, plan) {
 
 // ---- filesystem ------------------------------------------------------------------------------------
 
+const fsWhy = (e) => e?.code || e?.message || e; // what a failed fs call says, for an error message
+
 function readExisting(path) {
   try { return readFileSync(path, "utf8"); } catch (e) {
     if (e?.code === "ENOENT") return null;
-    throw new Error(`cannot read ${path} (${e?.code || e?.message || e}) — left untouched.`);
+    throw new Error(`cannot read ${path} (${fsWhy(e)}) — left untouched.`);
   }
 }
 const isBlank = (raw) => raw === null || raw.replace(/^\uFEFF/, "").trim() === "";
@@ -516,7 +518,7 @@ function writeAtomic(path, text) {
     renameSync(tmp, path);
   } catch (e) {
     try { rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
-    throw new Error(`could not write ${path} (${e?.code || e?.message || e}) — left untouched.`);
+    throw new Error(`could not write ${path} (${fsWhy(e)}) — left untouched.`);
   }
 }
 
@@ -558,7 +560,7 @@ function commit(targets, hooksDir) {
 }
 function removeFile(path) {
   try { rmSync(path, { force: true }); } catch (e) {
-    throw new Error(`could not remove ${path} (${e?.code || e?.message || e}) — left as it is.`);
+    throw new Error(`could not remove ${path} (${fsWhy(e)}) — left as it is.`);
   }
 }
 

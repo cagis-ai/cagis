@@ -430,6 +430,35 @@ test("detect: main's CAGIS_SOURCE=codex gate whose binary or entry point is gone
   }
 }));
 
+// On Windows Codex runs `commandWindows` when there is one (cmd.exe: no VAR=value prefix to see through), else
+// `command`; either way a gate whose runtime or entry point is gone is not governed.
+test("detect (Windows): a gate whose commandWindows / command runtime or entry point is gone is NOT governed", () => {
+  const home = "C:\\Users\\u";
+  const hp = "C:\\Users\\u\\.codex\\hooks.json";
+  const cfg = "C:\\Users\\u\\.codex\\config.toml";
+  const node = "C:\\node\\node.exe";
+  const entry = "C:\\Users\\u\\.cagis\\cli\\cagis-bin.mjs";
+  const run = (handler, present) => {
+    const files = {
+      [hp]: JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", timeout: 30, ...handler }] }] } }),
+      [cfg]: `[hooks.state.'${codexHookKey(hp, "PreToolUse", 0, 0)}']\ntrusted_hash = "a"\n`, // a literal key: no TOML escapes in a Windows path
+    };
+    return codex.detect({ home, env: { PATH: "" }, platform: "win32", managedDir: "C:\\PD\\Codex", readText: (p) => files[p] ?? null, exists: (p) => p in files || p === home + "\\.codex" || present.includes(p) });
+  };
+  const win = `"${node}" "${entry}" hook approval --agent codex`;
+  for (const [handler, present, governed, what] of [
+    [{ command: "/usr/bin/true", commandWindows: win }, [node, entry], true, null],
+    [{ command: "/usr/bin/true", commandWindows: win }, [entry], false, `its node runtime ${node} no longer exists`],
+    [{ command: "/usr/bin/true", commandWindows: win }, [node], false, `its entry point ${entry} no longer exists`],
+    [{ command: win }, [node], false, `its entry point ${entry} no longer exists`], // no commandWindows: command
+    [{ command: win, commandWindows: "" }, [node, entry], true, null], // a blank commandWindows is no command
+  ]) {
+    const d = run(handler, present);
+    assert.equal(d.governed, governed, `${JSON.stringify(handler)} ${JSON.stringify(d)}`);
+    if (what) assert.ok(d.problems.some((p) => p.includes(what)), JSON.stringify(d.problems));
+  }
+});
+
 test("detect: a trust hash CAGIS made stale by re-wiring → needs RE-trust (Codex shows the hook as modified)", () => withHome((home, managed) => {
   installCodex(home);
   const hp = join(home, ".codex", "hooks.json");

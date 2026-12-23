@@ -243,6 +243,11 @@ test("a fetch that throws synchronously is a missed beacon too; a marker removed
   const v = await run([], prompt("p-vanish"), { now: at(0), fetch: vanish });
   assert.deepEqual([beacons(v), v.stdout], [1, ""]);
   assert.equal(beacons(await run([], prompt("p-vanish"), { now: at(1_000) })), 1);
+  // The same on a beacon that LANDED: advancing the marker has nothing to touch — no crash, and the next prompt sends.
+  const landedVanish = async () => { rmSync(dir, { recursive: true, force: true }); return { ok: true, status: 204 }; };
+  const lv = await run([], prompt("p-landed-vanish"), { now: at(0), fetch: landedVanish });
+  assert.deepEqual([beacons(lv), lv.stdout], [1, ""]);
+  assert.equal(beacons(await run([], prompt("p-landed-vanish"), { now: at(1_000) })), 1);
 });
 
 // The marker is written before the request leaves the process, and the request only leaves once the event loop runs —

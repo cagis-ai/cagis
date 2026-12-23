@@ -393,10 +393,20 @@ test("custom detectors: past the scan's time budget, a detector's unscanned rest
     assert.deepEqual(out.hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2, action: "redact" }, { detector: "codename", category: "secret", count: 1, action: "tokenize" }]);
     setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.equal(processOutput(s, { internal_email: "block" }).block, true);
+    // Every output action counts the unscanned rest as a hit: mask / redact / tokenize (rewrites) and log (a count).
+    for (const [mailAct, codeAct] of [["mask", "redact"], ["log", "log"], ["tokenize", "mask"]]) {
+      setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+      assert.deepEqual(processOutput(s, { internal_email: mailAct, codename: codeAct }).hits.filter((h) => h.detector !== "email"),
+        [{ detector: "internal_email", category: "pii", count: 2, action: mailAct }, { detector: "codename", category: "secret", count: 1, action: codeAct }], `${mailAct} / ${codeAct}`);
+    }
     setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.deepEqual(redact(s).hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
     setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.deepEqual(tokenizeSecrets(s).hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
+    // An empty match under the v flag (unicodeSets) steps over a surrogate pair as the u flag does.
+    setCustomDetectors([]);
+    const astral = "a\u{1F600}b";
+    assert.deepEqual(customDetectorMatches(astral, { id: "v", category: "pii", rx: /(?:)/v, custom: true }).matches, [...astral.matchAll(/(?:)/gv)].map((m) => [m.index, m[0]]));
     // A clock that never advances: everything is scanned, nothing is invented.
     setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, now: () => 0 });
     assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"), [{ detector: "internal_email", category: "pii", count: 2 }]);
