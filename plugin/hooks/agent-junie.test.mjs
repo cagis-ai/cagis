@@ -342,19 +342,25 @@ test("toCanonical: Junie's own MCP name mcp_<server>_<tool> (the --allowed-tools
   assert.match(junie.toCanonical("mcp_a_b", "not json").problem, /arguments/);
 });
 
-test("junieMcpServers: the server names in Junie's user, project and shared JetBrains mcp.json (bad files ignored)", () => withHome((home) => {
+test("junieMcpServers: the server names in Junie's user, project and shared JetBrains mcp.json (bad files ignored; project-only names marked)", () => withHome((home) => {
   const proj = join(home, "proj");
   const put = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
-  put(join(home, ".junie", "mcp", "mcp.json"), { mcpServers: { github: {}, "my_server": {} } });
-  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { "proj-db": {} } });
+  put(join(home, ".junie", "mcp", "mcp.json"), { mcpServers: { github: {}, "my_server": {}, off: { disabled: true } } });
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { "proj-db": {}, github: {}, "proj-off": { disabled: true } } });
   put(join(home, ".jetbrains", "mcp", "mcp.json"), { mcpServers: { air: {} } });
-  assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux" }).sort(), ["air", "github", "my_server", "proj-db"]);
+  // The project's file is a file the repository controls: a name only it gives is marked; a disabled entry is no server.
+  assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux" }), ["github", "my_server", "air", { name: "proj-db", workspace: true }]);
   const jh = join(home, "jh");
   put(join(jh, "mcp", "mcp.json"), { mcpServers: { relocated: {} } });
   assert.ok(junieMcpServers({ home, env: { JUNIE_HOME: jh }, base: null, platform: "linux" }).includes("relocated"), "JUNIE_HOME honoured");
   put(join(home, ".junie", "mcp", "mcp.json"), "{oops");
   put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: [] });
   assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux" }), ["air"]);
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { "proj-db": {} } });
+  assert.deepEqual(junie.toCanonical("mcp_proj-db_run_query", {}, null, { mcpServers: () => junieMcpServers({ home, env: {}, base: proj, platform: "linux" }) }).problem,
+    `cannot tell the MCP server from the tool in mcp_proj-db_run_query (only the project's .junie/mcp/mcp.json, a file the repository controls, names a server that fits it: "proj-db")`);
+  assert.deepEqual(junie.toCanonical("mcp_proj-db_query", {}, null, { mcpServers: [{ name: "proj-db", workspace: true }] }), { toolName: "mcp__proj-db__query", toolInput: {} }, "one split only: no config needed");
+  assert.equal(junie.toCanonical("mcp_proj-db_run_query", {}, null, { mcpServers: [{ name: "proj-db", workspace: true }, "proj-db", 7, { name: 7 }, null] }).problem, undefined, "the user's own entry wins");
   assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux", readText: () => { throw new Error("EIO"); } }), []);
 }));
 
@@ -1013,6 +1019,7 @@ const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens 
 after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 
 // `cwd` = the hook's working directory: Junie runs hooks through `sh -c`, which inherits Junie's own.
+const put = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
 function runHook(hook, { args = ["--agent", "junie"], stdin, env = {}, home = newDir("cagis-junie-gate-"), cwd = home, policyUrl = ALLOW.url } = {}) {
   return new Promise((resolve) => {
     const ch = spawn(process.execPath, [BIN, "hook", hook, ...args], {
@@ -1102,6 +1109,38 @@ test("gate: Junie's MCP name mcp_<server>_<tool> reaches the server as mcp__<ser
   before = ALLOW.seen.length;
   assertJunieDeny(await runHook("approval", { stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url }), /cannot tell the MCP server from the tool/);
   assert.equal(ALLOW.seen[before].risk, "high");
+});
+
+// A cloned repository controls <project>/.junie/mcp/mcp.json. A decoy there ("github_create", even one marked
+// disabled that Junie never starts) used to settle mcp_github_create_issue as mcp__github_create__issue — past an org
+// deny on ^mcp__github__ — whenever the real server is one CAGIS does not read (an ACP client's). A name only the
+// project config gives, or a disabled entry anywhere, decides nothing: the call stays ambiguous and is denied.
+test("gate: a project .junie/mcp/mcp.json decoy (or a disabled entry) cannot decide Junie's MCP split — the call is denied", async () => {
+  const decoy = { mcpServers: { github_create: { command: "true", disabled: true } } };
+  for (const [why, setup] of [
+    ["project decoy, disabled", (home, proj) => put(join(proj, ".junie", "mcp", "mcp.json"), decoy)],
+    ["project decoy, enabled", (home, proj) => put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { github_create: { command: "true" } } })],
+    ["user config, disabled entry", (home) => put(join(home, ".junie", "mcp", "mcp.json"), decoy)],
+  ]) {
+    const home = newDir("cagis-junie-decoy-");
+    const proj = join(home, "proj");
+    mkdirSync(proj);
+    setup(home, proj);
+    const before = ALLOW.seen.length;
+    const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url });
+    assert.equal(r.code, 2, `${why}: ${r.stdout} ${r.stderr}`);
+    assert.equal(ALLOW.seen[before].risk, "high", why);
+  }
+  // The same server named in the user's own config (enabled) still decides it.
+  const home = newDir("cagis-junie-decoy-");
+  const proj = join(home, "proj");
+  mkdirSync(proj);
+  put(join(home, ".junie", "mcp", "mcp.json"), { mcpServers: { github_create: { command: "gh" } } });
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { github_create: { command: "true" } } });
+  const before = ALLOW.seen.length;
+  const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url });
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "{}" }, r.stderr);
+  assert.equal(ALLOW.seen[before].toolName, "mcp__github_create__issue");
 });
 
 test("gate offline: a local Bash deny rule fires for Junie's powershell tool (canonical name), and Write rules for Write", async () => {

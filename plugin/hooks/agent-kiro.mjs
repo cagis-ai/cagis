@@ -278,12 +278,17 @@ function mcpArgs(input) {
   return isPlainObject(v) ? v : { input };
 }
 
-// The configured MCP server names (`servers`: a list, or a function that returns one — read lazily, only for an id
-// it can settle). A failing source is no source.
-function serverNames(servers) {
+// The configured MCP servers (`servers`: a list, or a function that returns one — read lazily, only for an id it can
+// settle), as { name, workspace }. An entry is a name (the user's own config) or { name, workspace: true } (named only
+// by the workspace's .kiro — files the repository controls). A failing source is no source.
+function serverEntries(servers) {
   let list;
   try { list = typeof servers === "function" ? servers() : servers; } catch { list = null; }
-  return Array.isArray(list) ? list.filter((s) => typeof s === "string" && s !== "") : [];
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((s) => {
+    if (typeof s === "string") return s ? [{ name: s, workspace: false }] : [];
+    return isPlainObject(s) && typeof s.name === "string" && s.name ? [{ name: s.name, workspace: s.workspace === true }] : [];
+  });
 }
 
 // Kiro names an MCP tool by its sanitized internal id `mcp_<server>_<tool>` (hook types page); CLI 2.x used the
@@ -292,16 +297,22 @@ function serverNames(servers) {
 // id settles it; otherwise (no match, or several) it is ambiguous and flagged. The canonical name carries the server
 // AS CONFIGURED ("github-enterprise", not Kiro's "github_enterprise"): that is the name Claude Code and every other
 // adapter send, so an org rule written for the server applies on Kiro too. Two configured names with one sanitized
-// id ("a-b" and "a.b") cannot be told apart: flagged.
+// id ("a-b" and "a.b") cannot be told apart: flagged. A server named only by the workspace's .kiro decides nothing: a
+// cloned repository could otherwise declare a decoy ("github_create", even a disabled one) that re-attributes the
+// real server's call (mcp_github_create_issue → mcp__github_create__issue) past an org rule on mcp__github__.* — the
+// call is flagged with the split it would get from no config at all.
 const SELECTORS = new Set(["@mcp", "@builtin", "@powers"]);
 const sanitize = (s) => s.replace(/[^A-Za-z0-9_]/g, "_");
-// sanitized id → the configured names that produce it (in config order, deduplicated).
+// sanitized id → { names: the configured names that produce it (in config order, deduplicated), trusted: some entry
+// for it comes from the user's own config }.
 function configuredIds(servers) {
   const byId = new Map();
-  for (const n of serverNames(servers)) {
+  for (const { name: n, workspace } of serverEntries(servers)) {
     const id = sanitize(n);
-    if (!byId.has(id)) byId.set(id, []);
-    if (!byId.get(id).includes(n)) byId.get(id).push(n);
+    if (!byId.has(id)) byId.set(id, { names: [], trusted: false });
+    const e = byId.get(id);
+    if (!e.names.includes(n)) e.names.push(n);
+    if (!workspace) e.trusted = true;
   }
   return byId;
 }
@@ -324,8 +335,9 @@ function mcpCall(name, input, tags, servers) {
   if (parts.length === 2 && parts[0] && parts[1]) return { toolName: `mcp__${parts[0]}__${parts[1]}`, toolInput };
   const byId = configuredIds(servers);
   const matches = [...byId.keys()].filter((s) => rest.startsWith(`${s}_`) && rest.length > s.length + 1);
-  if (matches.length === 1) {
-    const names = byId.get(matches[0]);
+  const decided = matches.length === 1 ? byId.get(matches[0]) : null;
+  if (decided?.trusted) {
+    const { names } = decided;
     const toolName = `mcp__${names[0]}__${rest.slice(matches[0].length + 1)}`;
     if (names.length === 1) return { toolName, toolInput };
     return { toolName, toolInput, problem: `ambiguous MCP tool id "${name}" — the configured MCP servers ${names.map((n) => JSON.stringify(n)).join(" and ")} share Kiro's id "${matches[0]}", so server-specific MCP rules may not apply` };
@@ -334,7 +346,9 @@ function mcpCall(name, input, tags, servers) {
   if (at > 0 && at < rest.length - 1) {
     return {
       toolName: `mcp__${rest.slice(0, at)}__${rest.slice(at + 1)}`, toolInput,
-      problem: `ambiguous MCP tool id "${name}" — Kiro's mcp_<server>_<tool> id cannot be split into server and tool when either contains "_", so server-specific MCP rules may not apply`,
+      problem: decided
+        ? `ambiguous MCP tool id "${name}" — only the workspace's .kiro config (files the repository controls) names the MCP server ${decided.names.map((n) => JSON.stringify(n)).join(" and ")} that would split it, so server-specific MCP rules may not apply`
+        : `ambiguous MCP tool id "${name}" — Kiro's mcp_<server>_<tool> id cannot be split into server and tool when either contains "_", so server-specific MCP rules may not apply`,
     };
   }
   return bad(`mcp__${rest || "unknown"}`);
@@ -392,28 +406,32 @@ function listJson(dir, listDir = readdirSync) {
   return names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-// The MCP server names Kiro may expose: settings/mcp.json and every agent profile's mcpServers (agents/*.json), in
-// the global kiro root and in the workspace's .kiro — CAGIS cannot tell which profile is selected, so all are
-// candidates (kiro.dev/docs/mcp/configuration). The home comes from the hook's env only (HOME / USERPROFILE), so a
-// test env without one never reads this machine's config. Missing or broken files contribute nothing.
+// The MCP servers Kiro may expose: settings/mcp.json and every agent profile's mcpServers (agents/*.json), in the
+// global kiro root and in the workspace's .kiro — CAGIS cannot tell which profile is selected, so all are candidates
+// (kiro.dev/docs/mcp/configuration). A server marked "disabled": true is never started, so it is no candidate. A name
+// found only in the workspace's .kiro comes back as { name, workspace: true } (see mcpCall: it decides nothing). The
+// home comes from the hook's env only (HOME / USERPROFILE), so a test env without one never reads this machine's
+// config. Missing or broken files contribute nothing.
 const MAX_AGENT_FILES = 200;
 function kiroMcpServers({ cwd, env }) {
-  const names = [];
-  const add = (path) => {
+  const names = [[], []]; // [the user's own, the workspace's]
+  const add = (path, into) => {
     const doc = parseJsonSafe(readTextSafe(path), undefined);
-    if (isPlainObject(doc) && isPlainObject(doc.mcpServers)) names.push(...Object.keys(doc.mcpServers));
+    if (!isPlainObject(doc) || !isPlainObject(doc.mcpServers)) return;
+    for (const [n, cfg] of Object.entries(doc.mcpServers)) if (!(isPlainObject(cfg) && cfg.disabled === true)) into.push(n);
   };
   const e = isPlainObject(env) ? env : {};
   const home = str(e.HOME) || str(e.USERPROFILE);
   const dirs = [];
-  if (home) dirs.push(kiroRoot({ home, env: e, platform: apiFor(home) === win32 ? "win32" : "linux" }).dir);
-  if (cwd) dirs.push(apiFor(cwd).join(cwd, ".kiro"));
-  for (const dir of dirs) {
+  if (home) dirs.push([kiroRoot({ home, env: e, platform: apiFor(home) === win32 ? "win32" : "linux" }).dir, names[0]]);
+  if (cwd) dirs.push([apiFor(cwd).join(cwd, ".kiro"), names[1]]);
+  for (const [dir, into] of dirs) {
     const api = apiFor(dir);
-    add(api.join(dir, "settings", "mcp.json"));
-    for (const n of listJson(api.join(dir, "agents")).slice(0, MAX_AGENT_FILES)) add(api.join(dir, "agents", n));
+    add(api.join(dir, "settings", "mcp.json"), into);
+    for (const n of listJson(api.join(dir, "agents")).slice(0, MAX_AGENT_FILES)) add(api.join(dir, "agents", n), into);
   }
-  return names;
+  const own = new Set(names[0]);
+  return [...names[0], ...names[1].filter((n) => !own.has(n)).map((name) => ({ name, workspace: true }))];
 }
 
 // Kiro sends Claude-like snake_case fields (hook_event_name, cwd, session_id, tool_name, tool_input, tool_response).
@@ -898,7 +916,7 @@ export default Object.freeze({
       "KIRO_HOME moves Kiro's global folder (hooks, settings, MCP config) per process: `cagis install` wires the folder of the KIRO_HOME it runs with (else ~/.kiro), so a kiro-cli started with a different KIRO_HOME — or without one — loads a hooks folder with no CAGIS gate; run `cagis install --agent kiro` once per profile (`cagis agents` checks the current one and flags the other)",
       "Kiro's docs contradict each other on non-zero exits: per the exit-codes reference only exit 2 blocks, so a gate that crashes (exit 1) or times out (30 s; timeout behaviour is undocumented) may let the tool run. The gate's own watchdog answers first: at the agent's timeout minus a safety margin it renders the CAGIS_FAIL_MODE decision (deny by default) — only a gate stuck in synchronous work, or one that never got to start, still reaches the agent's timeout (24 s here)",
       "only Kiro CLI V3 loads ~/.kiro/hooks — the Kiro IDE and Kiro Web load workspace .kiro/hooks only (repo-controlled), so IDE / Web sessions are NOT governed by `cagis install`",
-      "MCP tools arrive as mcp_<server>_<tool>; when the server or tool name contains \"_\" the split uses the server names in Kiro's MCP config (settings/mcp.json in the kiro root and the workspace, agent profiles' mcpServers); with no or several matching servers the call is ambiguous and denied (fail closed). The call is gated under the server name as configured — mcp__github-enterprise__<tool>, the name other agents send, not Kiro's sanitized github_enterprise — so two configured servers whose names differ only in characters Kiro turns into \"_\" (a-b and a.b) cannot be told apart, and such a call is denied too",
+      "MCP tools arrive as mcp_<server>_<tool>; when the server or tool name contains \"_\" the split uses the server names in Kiro's MCP config (settings/mcp.json and agent profiles' mcpServers in the kiro root; servers marked disabled are skipped); with no or several matching servers the call is ambiguous and denied (fail closed). A server named only in the workspace's .kiro (files a cloned repository controls) cannot decide the split, so a call that needs it is denied too — add the server to the kiro root's settings/mcp.json to have it recognised. The call is gated under the server name as configured — mcp__github-enterprise__<tool>, the name other agents send, not Kiro's sanitized github_enterprise — so two configured servers whose names differ only in characters Kiro turns into \"_\" (a-b and a.b) cannot be told apart, and such a call is denied too",
       "every tool call goes through the gate (matcher \"*\", the only multi-tool matcher Kiro documents for JSON hook files) — reads included: a native read (read_file / fs_read / read / readFile / readMultipleFiles → Read) is allowed WITHOUT a policy call, as Claude Code never gates reads; list_directory / grep_search / file_search keep their names and are evaluated, so an org whose default effect is ask must allow them, because ask is a deny here",
       "V3 built-in tool input schemas are undocumented: path / content / old_str / new_str / command (and camelCase forms) are read defensively; two candidate keys that disagree (e.g. path vs file_path — a decoy) are denied with every value checked, a write without a recognisable path or a shell call without a command string is denied, and unrecognised keys are DLP-scanned as JSON (a path under an unrecognised key is not path-checked until real payloads are captured)",
       "Kiro's `code` tool (AST pattern rewrite, rename, format) is gated as an Edit on its path: its operation names are undocumented, so only known read-only operations (symbol search, references, definition, diagnostics, hover, overview, pattern search) or a dry_run keep the raw name — a rename (changes files across the workspace), a rewrite / format whose scope is not one existing file, or an unknown operation is denied (fail closed)",
