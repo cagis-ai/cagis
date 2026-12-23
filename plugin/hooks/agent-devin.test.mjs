@@ -768,6 +768,24 @@ test("wire: a null hooks value is replaced; a symlinked config is written THROUG
   assert.equal(cagisHandlers(parseJsonc(readFileSync(real, "utf8")).value).length, 6);
 });
 
+// Devin's config can hold MCP server env / headers (tokens). Wire kept an existing file's mode as it was, so a
+// world-writable 0666 config stayed writable by anyone — and anyone could then rewrite CAGIS's hooks in it. The
+// rewritten file keeps the user's read bits but loses group / world write (0666 → 0644, 0640 stays, 0600 stays),
+// for unwire too; the backup is 0600.
+test("wire / unwire: an existing config loses group and world write (0666 → 0644); 0640 and 0600 are kept", { skip: process.platform === "win32" }, () => {
+  for (const [before, after] of [[0o666, 0o644], [0o662, 0o640], [0o640, 0o640], [0o600, 0o600], [0o644, 0o644]]) {
+    const a = devinHome();
+    writeFileSync(a.config, '{"theme_mode": "dark"}');
+    chmodSync(a.config, before);
+    devin.wire(a.ctx);
+    assert.equal(statSync(a.config).mode & 0o777, after, `wire ${before.toString(8)}`);
+    assert.equal(statSync(a.config + ".pre-cagis.bak").mode & 0o777, 0o600);
+    chmodSync(a.config, before);
+    devin.unwire(a.ctx);
+    assert.equal(statSync(a.config).mode & 0o777, after, `unwire ${before.toString(8)}`);
+  }
+});
+
 test("wire: keeps the node already wired while it exists (re-wire under another node is a no-op), then moves on", () => {
   const { ctx, nodeA, nodeB, read } = devinHome();
   devin.wire(ctx);
