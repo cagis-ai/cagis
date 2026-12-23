@@ -551,6 +551,27 @@ test("commands: absolute runtime + --agent copilot, POSIX-quoted (bash) / call o
   assert.deepEqual(win.preToolUse[0], { type: "command", matcher: COPILOT_MATCHERS.approval, powershell: '& "C:\\cagis\\cagis.exe" hook approval --agent copilot', timeoutSec: 60 });
 });
 
+// PowerShell reads the typographic double quotes U+201C, U+201D and U+201E as double quotes (language spec,
+// double-quote-character): one in a path ends the "…" string early, so C:\Users\O<U+201C>Brien\... would run something
+// else (or nothing) and the gate would not start. Such a path is refused like "$" and "`"; single quotes of either
+// kind are literal inside "…", and POSIX single-quoting is unaffected.
+test("commands: a Windows path with a typographic double quote (U+201C, U+201D, U+201E) is refused; typographic single quotes are fine", () => {
+  for (const q of ["\u201c", "\u201d", "\u201e"]) {
+    const user = `O${q}Brien`;
+    for (const opts of [
+      { cliDir: `C:\\Users\\${user}\\.cagis\\cli`, nodePath: "C:\\node\\node.exe" },
+      { cliDir: "C:\\cagis\\cli", nodePath: `C:\\Users\\${user}\\node.exe` },
+      { binaryPath: `C:\\Users\\${user}\\cagis.exe` },
+    ]) {
+      assert.throws(() => copilotCommand("approval", { ...opts, platform: "win32" }), (e) => e instanceof TypeError && /PowerShell/.test(e.message) && e.message.includes(`U+${q.codePointAt(0).toString(16).toUpperCase()}`), JSON.stringify(opts));
+    }
+    assert.equal(copilotCommand("approval", { binaryPath: `/home/${user}/cagis`, platform: "linux" }), `'/home/${user}/cagis' hook approval --agent copilot`);
+  }
+  for (const user of ["O\u2018Brien", "O\u2019Brien", "O\u201aBrien", "O\u201bBrien", "O'Brien"]) {
+    assert.equal(copilotCommand("usage", { binaryPath: `C:\\Users\\${user}\\cagis.exe`, platform: "win32" }), `& "C:\\Users\\${user}\\cagis.exe" hook usage --agent copilot`);
+  }
+});
+
 test("copilotPaths: ~/.copilot by default, $COPILOT_HOME when set (blank ignored)", () => {
   assert.deepEqual(copilotPaths({ home: "/h", env: {}, platform: "linux" }), { dir: "/h/.copilot", hooksDir: "/h/.copilot/hooks", gateFile: "/h/.copilot/hooks/cagis-gate.json", file: "/h/.copilot/hooks/cagis.json", settings: "/h/.copilot/settings.json", config: "/h/.copilot/config.json" });
   assert.equal(copilotPaths({ home: "/h", env: { COPILOT_HOME: "/data/cp" }, platform: "linux" }).file, "/data/cp/hooks/cagis.json");

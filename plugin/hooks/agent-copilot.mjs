@@ -413,11 +413,16 @@ export const COPILOT_MATCHERS = Object.freeze({
 });
 
 // The command Copilot runs for one CAGIS hook. POSIX entries go in `bash`; Windows entries in `powershell`, which
-// needs the call operator to run a quoted path — and must not contain $ or ` (expanded inside double quotes).
+// needs the call operator to run a quoted path — and must not contain $ or ` (expanded inside double quotes), nor
+// a typographic double quote U+201C / U+201D / U+201E, which PowerShell reads as a double quote: it would end the
+// "…" path early (an ASCII " is refused by hookCommandLine).
+const PS_DQ = /[\u201C\u201D\u201E]/;
 export function copilotCommand(hook, { cliDir, binaryPath = null, nodePath = process.execPath, platform = process.platform } = {}) {
   const line = hookCommandLine({ hook, agentId: ID, cliDir, binaryPath, nodePath, platform });
   if (platform !== "win32") return line;
   if (/[$`]/.test(line)) throw new TypeError(`copilotCommand: a path containing "$" or "\`" cannot be used in a PowerShell hook command (PowerShell expands it inside double quotes): ${line}`);
+  const dq = line.match(PS_DQ);
+  if (dq) throw new TypeError(`copilotCommand: a path containing the typographic double quote U+${dq[0].codePointAt(0).toString(16).toUpperCase()} cannot be used in a PowerShell hook command (PowerShell reads it as a double quote and would end the quoted path early) — install node and the CAGIS CLI under paths without it: ${line}`);
   return `& ${line}`;
 }
 
