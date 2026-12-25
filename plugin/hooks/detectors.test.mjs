@@ -341,13 +341,14 @@ test("custom detectors: ordinary quadratic admin patterns on a 128 KB token stay
 });
 
 // Windowed, the matches are the regex's own whenever a match and the context it reads (\b, a lookbehind, a lookahead,
-// ^ in multiline) fit in the margin — here a 16-character chunk and margin over inputs up to ≈ 15 windows long.
+// ^ in multiline) fit in the margin — here a 16-character chunk and margin over inputs up to ≈ 15 windows long (the
+// exact path is switched off: exactLimit 0).
 const WIN_ALPHABET = ["EMP-", "123", "4", "id:", "secret", "SECRET", "x", "xx", "ab", "c", "a", " ", "\n", AT + "ac.me", "q", "é", "_"];
 const WIN_PATTERNS = [["\\bEMP-\\d{3}\\b", "g"], ["(?<=id:)\\d{2,4}", "g"], ["x{0,3}", "g"], ["\\w{0,4}secret\\w{0,2}", "gi"], ["[^\\s" + AT + "]{1,5}" + AT + "ac\\.me", "g"],
   ["(?:ab|a)(?=c)", "gu"], ["^EMP", "gm"], ["(?:)", "g"], ["q$", "g"], ["EMP", "gy"]];
 test("custom detectors: the windowed scan returns exactly the regex's matches when a match and its context fit the margin", () => {
   const rnd = seeded(0xc057);
-  setCustomDetectors([], { chunk: 16, margin: 16, now: () => 0 });
+  setCustomDetectors([], { exactLimit: 0, chunk: 16, margin: 16, now: () => 0 });
   try {
     for (const [pattern, flags] of WIN_PATTERNS) {
       const d = { id: "c", category: "pii", rx: new RegExp(pattern, flags), custom: true };
@@ -361,7 +362,8 @@ test("custom detectors: the windowed scan returns exactly the regex's matches wh
         assert.deepEqual(customDetectorMatches(s, d), { matches: viaRegex(s, d), overrun: false }, `${pattern} ${JSON.stringify(s)}`);
       }
     }
-    // A match longer than the margin is cut at its window's edge — still a hit, never lost.
+    // A match longer than the margin that a prefix of it also matches (x+) is cut at the slice's edge into hits that
+    // cover it. (One that needs a terminator past the slice is lost instead: the margin is the bound, see below.)
     const long = { id: "c", category: "pii", rx: /x+/g, custom: true };
     const cut = customDetectorMatches("x".repeat(100), long).matches;
     assert.equal(cut.map(([, m]) => m).join(""), "x".repeat(100));
@@ -377,41 +379,239 @@ test("custom detectors: past the scan's time budget, a detector's unscanned rest
   const mail = "bob" + AT + "acme.com";
   const s = `${mail} ${"a".repeat(300)} ${mail}`; // the second address sits past the budget
   try {
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     // internal_email: 2 windows scanned (1 address found), then out of budget → 1 + 1; codename: no budget left → 1.
     assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"),
       [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
     const d = { id: "c", category: "pii", rx: /projectx/gi, custom: true };
-    setCustomDetectors([], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.deepEqual(customDetectorMatches("projectx " + "z".repeat(300), d), { matches: [[0, "projectx"]], overrun: true });
     // The prompt surface blocks on it (secret baseline, or an explicit block); output redacts what it reached.
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.equal(processPrompt(s).block, true, "codename (secret) was not scanned: its block applies");
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     const out = processOutput(s, { internal_email: "redact" });
     assert.ok(out.text.startsWith("[REDACTED:internal_email] "), out.text.slice(0, 40));
     assert.deepEqual(out.hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2, action: "redact" }, { detector: "codename", category: "secret", count: 1, action: "tokenize" }]);
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.equal(processOutput(s, { internal_email: "block" }).block, true);
     // Every output action counts the unscanned rest as a hit: mask / redact / tokenize (rewrites) and log (a count).
     for (const [mailAct, codeAct] of [["mask", "redact"], ["log", "log"], ["tokenize", "mask"]]) {
-      setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+      setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
       assert.deepEqual(processOutput(s, { internal_email: mailAct, codename: codeAct }).hits.filter((h) => h.detector !== "email"),
         [{ detector: "internal_email", category: "pii", count: 2, action: mailAct }, { detector: "codename", category: "secret", count: 1, action: codeAct }], `${mailAct} / ${codeAct}`);
     }
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.deepEqual(redact(s).hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
     assert.deepEqual(tokenizeSecrets(s).hits.filter((h) => h.detector !== "email"), [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
-    // An empty match under the v flag (unicodeSets) steps over a surrogate pair as the u flag does.
-    setCustomDetectors([]);
+    // An empty match under the v flag (unicodeSets) steps over a surrogate pair as the u flag does (windowed scan).
+    setCustomDetectors([], { exactLimit: 0 });
     const astral = "a\u{1F600}b";
     assert.deepEqual(customDetectorMatches(astral, { id: "v", category: "pii", rx: /(?:)/v, custom: true }).matches, [...astral.matchAll(/(?:)/gv)].map((m) => [m.index, m[0]]));
     // A clock that never advances: everything is scanned, nothing is invented.
-    setCustomDetectors([INTERNAL, CODENAME], { chunk: 64, margin: 16, now: () => 0 });
+    setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, now: () => 0 });
     assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"), [{ detector: "internal_email", category: "pii", count: 2 }]);
-    // The hooks pass the list only: the defaults are back (one window, the real clock).
+    // A budget already spent when a detector starts: none of its input is scanned, not even one on the exact path — one
+    // hit, and its rewrite leaves the text as it is (here the clock reads 120 for internal_email, 180 for codename).
+    setCustomDetectors([], { now: () => 1 });
+    assert.deepEqual(customDetectorMatches("projectx", { id: "c", category: "pii", rx: /projectx/g, custom: true }, { deadline: 0 }), { matches: [], overrun: true });
+    setCustomDetectors([INTERNAL, CODENAME], { budgetMs: 100, now: tickingClock(60) });
+    const late = processOutput(`${mail} projectx`, { internal_email: "redact" });
+    assert.equal(late.text, "[REDACTED:internal_email] projectx");
+    assert.deepEqual(find(late.hits, "codename"), { detector: "codename", category: "secret", count: 1, action: "tokenize" });
+    // The hooks pass the list only: the defaults are back (the exact path, the real clock).
     setCustomDetectors([INTERNAL]);
     assert.deepEqual(scanText(`x ${mail}`).filter((h) => h.detector === "internal_email"), [{ detector: "internal_email", category: "pii", count: 1 }]);
+  } finally { setCustomDetectors([]); }
+});
+
+// ---- long matches across window edges ---------------------------------------------------------------------------
+// The windows used to own 4096 starts and see only 256 characters past them, so a match that needed more was LOST, not
+// cut: a 1.5 KB PEM certificate (a lazy `[\s\S]+?-----END CERTIFICATE-----`) that began less than its own length before
+// a window's edge could not be ended by the window that owned its start, and the next window did not own that start.
+// Contract now: an input of up to EXACT_LIMIT characters gets the plain regex (every surface, any pattern); above it, a
+// match up to MARGIN characters long (with the context its pattern reads) is never lost, wherever it sits relative to a
+// window's edge, as long as nothing before it made the regex read farther than MARGIN (a longer match).
+const EXACT_LIMIT = 32 * 1024;
+const MARGIN = 8 * 1024;
+const CERT_PATTERN = "-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----";
+const CERT_DET = { id: "cert", name: "Certificate", category: "secret", pattern: CERT_PATTERN, flags: "g" };
+const pem = (n) => "-----BEGIN CERTIFICATE-----\n" + "MIIB".padEnd(n - 54, "A") + "\n-----END CERTIFICATE-----"; // n characters
+const filler = (n, unit = "x ") => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+
+// Every surface, with the defaults the hooks use (setCustomDetectors(list) only): the certificate is found once, and
+// every rewrite replaces exactly it.
+function assertCertCaught(s, cert, label) {
+  const at = s.indexOf(cert);
+  const swap = (v) => s.slice(0, at) + v + s.slice(at + cert.length);
+  assert.ok(at >= 0, label);
+  assert.equal(find(scanText(s), "cert")?.count, 1, `scanText ${label}`);
+  const r = redact(s);
+  assert.equal(r.text, swap("[REDACTED:cert]"), `redact ${label}`);
+  assert.equal(find(r.hits, "cert")?.count, 1, `redact hits ${label}`);
+  for (const [action, value] of [["mask", maskValue(cert)], ["redact", "[REDACTED:cert]"], ["tokenize", tokenFor(cert)], ["log", cert], ["block", cert]]) {
+    const out = processOutput(s, { cert: action });
+    assert.equal(out.text, swap(value), `processOutput ${action} ${label}`);
+    assert.deepEqual(find(out.hits, "cert"), { detector: "cert", category: "secret", count: 1, action }, `processOutput ${action} ${label}`);
+    assert.equal(out.block, action === "block", `processOutput ${action} block ${label}`);
+  }
+  assert.equal(processOutput(s).map[tokenFor(cert)], cert, `the secret baseline tokenizes it ${label}`);
+  const p = processPrompt(s);
+  assert.equal(p.block, true, `processPrompt ${label}`);
+  assert.deepEqual(find(p.hits, "cert"), { detector: "cert", category: "secret", count: 1, action: "blocked" }, label);
+  assert.deepEqual(find(processPrompt(s, { cert: "log" }).hits, "cert"), { detector: "cert", category: "secret", count: 1, action: "logged" }, label);
+  const t = tokenizeSecrets(s);
+  assert.equal(t.text, swap(tokenFor(cert)), `tokenizeSecrets ${label}`);
+  assert.equal(t.map[tokenFor(cert)], cert, label);
+}
+
+test("custom detectors: a PEM certificate is caught on every surface wherever it sits (it was lost across a window's edge)", () => {
+  setCustomDetectors([CERT_DET]);
+  try {
+    // The reported repro: a 1.5 KB certificate at offsets 0..8000 of a 7.5-15 KB input (lost at 3000 / 3900 / 4090 / 8000).
+    for (const at of [0, 1000, 2600, 3000, 3900, 4090, 8000]) {
+      const cert = pem(1554);
+      assertCertCaught("x ".repeat(at / 2) + cert + " y".repeat(3000), cert, `repro at ${at}`);
+    }
+    // Above EXACT_LIMIT (the windowed scan): certificates up to MARGIN long, at offsets around every edge a window could
+    // have — powers of two, the exact limit, the margin, the input's end.
+    for (const len of [1554, 6000, MARGIN]) {
+      const cert = pem(len);
+      const total = EXACT_LIMIT + 2 * MARGIN + len;
+      for (const at of [0, 1, 1023, 1024, 1025, 2999, 3000, 4095, 4096, 4097, MARGIN - 1, MARGIN, MARGIN + 1, EXACT_LIMIT - len, EXACT_LIMIT - len + 1,
+        EXACT_LIMIT - 1, EXACT_LIMIT, EXACT_LIMIT + 1, total - len - 1, total - len]) {
+        assertCertCaught(filler(at) + cert + filler(total - len - at, " y"), cert, `${len} chars at ${at} of ${total}`);
+      }
+    }
+  } finally { setCustomDetectors([]); }
+});
+
+// The seeded differential, with long matches: a lazy terminator, a fixed {n,} length, a lookahead and a lookbehind that
+// read past the old 256-character margin, several of them in one input. Scaled down through the test seam (exactLimit
+// 48, margin 12, chunk 5) so that ≈ 2000 random inputs per pattern cross many window edges: up to exactLimit the result
+// is the regex's own, whatever the match lengths; above it, it is the regex's own while every match is at most `margin`
+// long, and before the first longer one when there is one (a longer match may be lost or cut, and the scan resumes inside it).
+const LONG_ALPHABET = ["<<", ">>", "<", ">", "K", "Q", "B", "E", "a", "bcd", "efghij", "klmnopqrstu", " ", "\n", "-", "é", "\u{1F600}"];
+const LONG_PATTERNS = [["<<[\\s\\S]+?>>", "g"], ["[a-z]{6,}", "g"], ["K(?=[a-z ]{10})", "g"], ["(?<=[a-z]{9})Q", "g"], ["\\bB[a-z]{4,}E\\b", "gi"], ["<<[^<>]*>>", "gu"],
+  ["(?:<<|K)[\\s\\S]{0,11}?(?:>>|Q)", "gv"], ["[a-z]{0,13}", "g"]];
+test("custom detectors: long matches straddling window edges — exact up to exactLimit, never lost up to the margin above it", () => {
+  const seam = { exactLimit: 48, margin: 12, chunk: 5, now: () => 0 };
+  const rnd = seeded(0x10c4);
+  setCustomDetectors([], seam);
+  try {
+    for (const [pattern, flags] of LONG_PATTERNS) {
+      const d = { id: "c", category: "pii", rx: new RegExp(pattern, flags), custom: true };
+      const check = (s) => {
+        const want = viaRegex(s, d);
+        const got = customDetectorMatches(s, d);
+        assert.equal(got.overrun, false);
+        const label = `${pattern} ${JSON.stringify(s)}`;
+        if (s.length <= seam.exactLimit) return assert.deepEqual(got.matches, want, `exact: ${label}`);
+        // The first match longer than the margin, in the regex's result or the window's (an attempt that reads past its
+        // slice can match the truncated text: `\bB[a-z]{4,}E\b` ending at the slice's edge) — none: identical.
+        const firstLong = (ms) => ms.find(([, m]) => m.length > seam.margin)?.[0] ?? Infinity;
+        const cut = Math.min(firstLong(want), firstLong(got.matches));
+        if (cut === Infinity) return assert.deepEqual(got.matches, want, `every match within the margin: ${label}`);
+        const before = (ms) => ms.filter(([i, m]) => i + m.length <= cut);
+        assert.deepEqual(before(got.matches), before(want), `before the first match longer than the margin: ${label}`);
+      };
+      // Straddlers placed at every offset of inputs one shorter than, equal to and one longer than exactLimit, and longer.
+      for (const len of [seam.exactLimit - 1, seam.exactLimit, seam.exactLimit + 1, 3 * seam.exactLimit]) {
+        for (const unit of ["<<" + "a".repeat(8) + ">>", "<<" + "b".repeat(30) + ">>", "K" + "a".repeat(10), "a".repeat(9) + "Q", "B" + "cd".repeat(4) + "E", "a".repeat(12), "a".repeat(20)]) {
+          for (let at = 0; at + unit.length <= len; at++) check(filler(at, " -") + unit + filler(len - at - unit.length, "- "));
+        }
+      }
+      // Several straddlers in one input, at random.
+      for (let n = 0; n < 2000; n++) {
+        let s = "";
+        const parts = Math.floor(rnd() * 60);
+        for (let i = 0; i < parts; i++) s += LONG_ALPHABET[Math.floor(rnd() * LONG_ALPHABET.length)];
+        check(s);
+      }
+    }
+  } finally { setCustomDetectors([]); }
+});
+
+// The same with the real limits (the hooks' defaults, a clock that never runs out): straddlers at the exact limit's edge
+// and above it, several per input.
+test("custom detectors: with the real limits, long straddlers are the regex's own matches (exact limit ±1, several per input)", () => {
+  setCustomDetectors([], { now: () => 0 });
+  try {
+    const blob = (n) => "QUJD".repeat(Math.ceil(n / 4)).slice(0, n); // a base64-looking secret
+    const pad = (n) => filler(n, ". "); // no character of the blob's class
+    const cases = [
+      [CERT_PATTERN, "g", (n) => pem(n)],
+      ["[A-Za-z0-9+/]{400,}={0,2}", "g", (n) => blob(n)],
+      ["secret-header(?=[\\s\\S]{1,8000}?secret-footer)", "g", (n) => "secret-header" + filler(n - 26, ". ") + "secret-footer"],
+    ];
+    for (const [pattern, flags, make] of cases) {
+      const d = { id: "c", category: "secret", rx: new RegExp(pattern, flags), custom: true };
+      const same = (s, label) => assert.deepEqual(customDetectorMatches(s, d), { matches: viaRegex(s, d), overrun: false }, `${pattern}: ${label}`);
+      // Up to the exact limit, even a match longer than the margin (here 20 000 characters) is the regex's own.
+      for (const total of [EXACT_LIMIT - 1, EXACT_LIMIT]) {
+        for (const at of [0, 1, 4095, 4096, 8191, total - 20000]) same(pad(at) + make(20000) + pad(total - 20000 - at), `20000 at ${at} of ${total}`);
+      }
+      // Just above it, and well above it: matches up to the margin, alone and several in one input.
+      for (const total of [EXACT_LIMIT + 1, 3 * EXACT_LIMIT]) {
+        for (const len of [1500, 6000, MARGIN]) {
+          for (const at of [0, 1, 1023, 1024, 4095, 4096, MARGIN - 1, MARGIN, EXACT_LIMIT - len, total - len - 1, total - len]) {
+            same(pad(at) + make(len) + pad(total - len - at), `${len} at ${at} of ${total}`);
+          }
+          let s = "";
+          for (let k = 0; s.length + len + 2000 < total; k++) s += pad(700 + 997 * k % 1500) + make(len);
+          same(s + pad(total - s.length), `several of ${len} in ${total}`);
+        }
+      }
+    }
+  } finally { setCustomDetectors([]); }
+});
+
+// Every surface, up to EXACT_LIMIT, rewrites and counts exactly as the plain regex does (String.prototype.replace /
+// matchAll), whatever the pattern — matches far longer than the margin, empty matches, a sticky pattern, the u flag.
+const EXACT_ALPHABET = ["<<", ">>", "a", "bcd", "klmnopqrstu", " ", "\n", "-", "é", "\u{1F600}"];
+const EXACT_PATTERNS = [["<<[\\s\\S]+?>>", "g"], ["[a-z]{6,}", "g"], ["(?:)", "g"], ["-*", "gu"], ["^\\s*<<", "gm"], ["<<", "gy"], ["[^<>]{20000,}", "g"], ["(?<=a)b|b(?=c)", "gi"]];
+test("custom detectors: up to EXACT_LIMIT every surface gives exactly the plain regex's result, whatever the pattern", () => {
+  const rnd = seeded(0xe4ac7);
+  setCustomDetectors([], { now: () => 0 });
+  const inputs = [EXACT_LIMIT, EXACT_LIMIT - 1].flatMap((n) => [filler(n, "a "), "<<" + filler(n - 4, "klm ") + ">>", filler(n - 25000, "-") + filler(25000, "bcd")]);
+  for (let k = 0; k < 150; k++) {
+    let s = "";
+    const parts = Math.floor(rnd() * 40);
+    for (let i = 0; i < parts; i++) s += EXACT_ALPHABET[Math.floor(rnd() * EXACT_ALPHABET.length)];
+    inputs.push(s);
+  }
+  try {
+    for (const s of inputs) assert.deepEqual(scanText(s), [], "the inputs carry no built-in match");
+    for (const [pattern, flags] of EXACT_PATTERNS) {
+      setCustomDetectors([{ id: "c", name: "c", category: "secret", pattern, flags }], { now: () => 0 });
+      for (const s of inputs) {
+        const label = `${pattern} ${JSON.stringify(s.slice(0, 40))}… (${s.length})`;
+        const rx = () => new RegExp(pattern, flags);
+        const n = [...s.matchAll(rx())].length;
+        assert.equal(find(scanText(s), "c")?.count, n || undefined, `scanText ${label}`);
+        assert.equal(redact(s).text, s.replace(rx(), "[REDACTED:c]"), `redact ${label}`);
+        assert.equal(processOutput(s, { c: "mask" }).text, s.replace(rx(), (m) => maskValue(m)), `mask ${label}`);
+        assert.equal(processOutput(s, { c: "redact" }).text, s.replace(rx(), "[REDACTED:c]"), `processOutput redact ${label}`);
+        assert.equal(processOutput(s, { c: "tokenize" }).text, s.replace(rx(), (m) => tokenFor(m)), `tokenize ${label}`);
+        assert.equal(find(processOutput(s, { c: "log" }).hits, "c")?.count, n || undefined, `log ${label}`);
+        assert.equal(processOutput(s, { c: "block" }).block, n > 0, `block ${label}`);
+        assert.equal(processPrompt(s).block, n > 0, `processPrompt ${label}`);
+        assert.equal(tokenizeSecrets(s).text, s.replace(rx(), (m) => tokenFor(m)), `tokenizeSecrets ${label}`);
+      }
+    }
+  } finally { setCustomDetectors([]); }
+});
+
+// The exact limit is what the realistic quadratic admin patterns can afford: on a worst-case 32 KB token (one long run of
+// their own character class) each takes ≈ 0.4-0.8 s, so four of them stay far inside the smallest gate deadline (24 s).
+test("custom detectors: four quadratic admin patterns on a worst-case token at the exact limit stay far inside the gate deadline", () => {
+  setCustomDetectors([...QUADRATIC_CUSTOM, { id: "internal_host", name: "Internal host", category: "pii", pattern: "[a-z0-9.-]+\\.internal\\.acme\\.com", flags: "i" }]);
+  try {
+    const s = "a".repeat(EXACT_LIMIT);
+    const t0 = performance.now();
+    scanText(s);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 8000, `scanning a ${EXACT_LIMIT}-character token with 4 quadratic custom detectors took ${Math.round(ms)} ms`);
   } finally { setCustomDetectors([]); }
 });

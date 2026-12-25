@@ -234,3 +234,28 @@ test("[claude-code] an email-style custom detector on a 260 KB token: the gate d
   assert.equal(ALLOW.seen.length, before + 1, "evaluated by the server");
   assert.ok(ms < 15000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
 });
+
+// A certificate rule (a lazy `[\s\S]+?-----END CERTIFICATE-----`) on content longer than the custom scan's exact limit
+// (32 KB): the windowed scan used to LOSE a certificate that began less than its own length before a window's edge, and
+// the gate sent the server no DLP hit for it. Wherever it sits, the server now sees it — and the gate still decides
+// well before its deadline.
+test("[claude-code] a certificate custom detector on a Write longer than the exact limit: the server sees the hit wherever the certificate sits", async () => {
+  const home = newHome();
+  mkdirSync(join(home, ".cagis"), { recursive: true });
+  const custom = [{ id: "cert", name: "Certificate", category: "secret", pattern: "-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----", flags: "g" }];
+  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify(custom));
+  const cert = "-----BEGIN CERTIFICATE-----\n" + "MIIB".padEnd(1500, "A") + "\n-----END CERTIFICATE-----";
+  for (const at of [3000, 40000]) {
+    const content = "x ".repeat(at / 2) + cert + " y".repeat(16000);
+    assert.ok(content.length > 32 * 1024);
+    const before = ALLOW.seen.length;
+    const t0 = Date.now();
+    const r = await gate("claude-code", { home, stdin: { ...SHELL["claude-code"](), tool_name: "Write", tool_input: { file_path: "/w/chain.pem", content } } });
+    const ms = Date.now() - t0;
+    assert.equal(claudeAnswer(r), "allow", `the server's answer (${ms} ms): ${show(r).slice(0, 400)}`);
+    assert.equal(ALLOW.seen.length, before + 1, "evaluated by the server");
+    const { dlp } = JSON.parse(ALLOW.seen[before]);
+    assert.deepEqual((dlp || []).find((h) => h.detector === "cert"), { detector: "cert", category: "secret", count: 1 }, `certificate at ${at}: ${JSON.stringify(dlp)}`);
+    assert.ok(ms < 15000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
+  }
+});
