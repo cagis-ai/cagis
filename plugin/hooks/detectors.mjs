@@ -390,28 +390,61 @@ function scanCustom(s, d, budget, from, resume) {
   }
 }
 
+// Edits found on the text a scan was cut on, mapped into the text as the rewrites made since have left it. `edits`:
+// [start, end, replacement], in order and not overlapping; `log`: one such list per rewrite since, each in the text it
+// was made on. A position inside a later rewrite moves to that rewrite's start (an edit's start) or end (an edit's
+// end), so an edit a later rewrite overlaps grows to cover it — its replacement then stands for both, and nothing of
+// the match is left to show (a later mask keeps the edges of what it masks) — and edits that come to overlap merge.
+function remapEdits(edits, log) {
+  let spans = edits;
+  for (const pass of log) {
+    let k = 0, delta = 0;
+    const at = (p, end) => { // positions come in order, so the walk over `pass` goes on where it stopped
+      for (; k < pass.length; k++) {
+        const [st, en, v] = pass[k];
+        if (p >= en && p > st) { delta += v.length - (en - st); continue; } // wholly before p
+        if (p > st) return st + delta + (end ? v.length : 0); // inside it
+        break;
+      }
+      return p + delta;
+    };
+    const out = [];
+    for (const [i, j, v] of spans) {
+      const e = [at(i, false), at(j, true), v];
+      const prev = out[out.length - 1];
+      if (prev && e[0] < prev[1]) { prev[1] = Math.max(prev[1], e[1]); prev[2] += v; } else out.push(e);
+    }
+    spans = out;
+  }
+  return spans;
+}
+
 // The custom detectors `ds` over one input `s`, in order (beginScan first). Each scan gets its fair share of the time
-// (above); one its share cuts short resumes once every detector has had its turn — where it stopped, in the text as
-// the scans after it rewrote it — in what is left of this input's part of the time. `use(d, matches)` gets each part
-// of d's matches as it is found and returns how to rewrite them (match → replacement) or null to leave the text as it
-// is; `done(d, overrun)` runs for each detector, in order, once every scan has ended. → the text, rewritten.
+// (above). One its share cuts short resumes once every detector has had its turn, in what is left of this input's part
+// of the time: from where it stopped, on the text it was cut on — a later detector's rewrite cannot hide a match from
+// it — and each match it then finds is rewritten in the text as the later detectors left it (remapEdits). `use(d,
+// matches)` gets each part of d's matches as it is found and returns how to rewrite them (match → replacement) or null
+// to leave the text as it is; `done(d, overrun)` runs for each detector, in order, once every scan has ended. → the
+// text, rewritten.
 function customScans(s, ds, budget, use, done) {
-  const runs = ds.map((d) => ({ d, q: 0, cut: false }));
+  // text / log: a scan waiting to resume — the text it was cut on, and every rewrite made since (its own included)
+  const runs = ds.map((d) => ({ d, q: 0, cut: false, text: null, log: null }));
+  const rewrite = (edits) => {
+    if (!edits.length) return;
+    let out = "", last = 0;
+    for (const [i, j, v] of edits) { out += s.slice(last, i) + v; last = j; }
+    s = out + s.slice(last);
+    for (const r of runs) r.log?.push(edits);
+  };
   const run = (r, resume) => {
-    const { matches, overrun, q } = scanCustom(s, r.d, budget, r.q, resume);
-    Object.assign(r, { q, cut: overrun });
+    const { matches, overrun, q } = scanCustom(resume ? r.text : s, r.d, budget, r.q, resume);
+    const log = r.log;
+    Object.assign(r, { q, cut: overrun }, resume ? { log: null } : overrun ? { text: s, log: [] } : {});
     const fn = use(r.d, matches);
     if (!fn) return;
-    const waiting = runs.filter((o) => o.cut).map((o) => [o, o.q]); // where each scan to resume stopped, before this rewrite
-    let out = "", last = 0;
-    for (const [i, m] of matches) {
-      const v = fn(m);
-      out += s.slice(last, i) + v;
-      last = i + m.length;
-      if (v === m) continue; // nothing moved
-      for (const [o, at] of waiting) if (at >= last) o.q += v.length - m.length; else if (at > i) o.q = out.length; // inside: after it
-    }
-    s = out + s.slice(last);
+    let edits = [];
+    for (const [i, m] of matches) { const v = fn(m); if (v !== m) edits.push([i, i + m.length, v]); } // (a match left as it was moves nothing)
+    rewrite(resume ? remapEdits(edits, log) : edits);
   };
   for (const r of runs) run(r, false);
   const cut = runs.filter((r) => r.cut);
@@ -420,7 +453,7 @@ function customScans(s, ds, budget, use, done) {
     for (const r of cut) run(r, true);
   }
   for (const r of runs) {
-    if (r.cut) noteOverrun(budget, r.d, Math.max(0, s.length - r.q));
+    if (r.cut) noteOverrun(budget, r.d, Math.max(0, r.text.length - r.q));
     done(r.d, r.cut);
   }
   return s;

@@ -779,19 +779,59 @@ test("custom detectors: a slow detector listed first resumes in the time the che
     assert.equal(redact(s, ["pii"]).text, X100);
     set(oneA("x"), sticky("y", "a+"), sticky("z", "a+"));
     assert.deepEqual(countsOf(tokenizeSecrets(s).hits), { x: 100, y: 1, z: 1 });
-    // It resumes where it stopped in the text as the scans after it rewrote it: y rewrote x's first 50 replacements
-    // (600 characters) into 25 of its own (300) — x goes on at 300, not 600 — or a run of them and the next "a" with it.
+    // It resumes on the text it was cut on, and its rewrites land in the text as the scans after it rewrote it: y rewrote
+    // x's first 50 replacements (600 characters) into 25 of its own (300) — x's next ones go at 300, not 600.
     set(oneA("x"), sticky("y", "\\[REDACTED:x\\]\\[REDACTED:x\\]"), sticky("z", "a+"));
     assert.equal(processOutput(s, { x: "redact", y: "redact", z: "log" }).text, "[REDACTED:y]".repeat(25) + "[REDACTED:x]".repeat(50));
+    // y's match took x's replacements AND the first "a" x had not reached: x's replacement of that "a" covers y's
+    // rewrite (it was "[REDACTED:y]" — and, masked, "[RED***]a": the "a" left to show through y's mask).
     set(oneA("x"), sticky("y", "(?:\\[REDACTED:x\\])+a"), sticky("z", "a+"));
-    assert.equal(processOutput(s, { x: "redact", y: "redact", z: "log" }).text, "[REDACTED:y]" + "[REDACTED:x]".repeat(49));
+    assert.equal(processOutput(s, { x: "redact", y: "redact", z: "log" }).text, "[REDACTED:x]".repeat(50));
     set(oneA("x"), sticky("y", "(?:\\[REDACTED:x\\])+a"), sticky("z", "a+"));
-    assert.equal(processOutput(s, { x: "redact", y: "mask", z: "log" }).text, "[RED***]a" + "[REDACTED:x]".repeat(49));
+    assert.equal(processOutput(s, { x: "redact", y: "mask", z: "log" }).text, "[REDACTED:x]".repeat(50));
     // A match left as it was moves nothing (y is a secret rule, and redact rewrites PII only): x goes on at 600.
     set(oneA("x"), { ...sticky("y", "(?:\\[REDACTED:x\\])+a"), category: "secret" }, sticky("z", "a+"));
     const r = redact(s, ["pii"]);
     assert.equal(r.text, X100);
     assert.deepEqual(countsOf(r.hits), { x: 100, y: 1 });
+  } finally { setCustomDetectors([]); }
+});
+
+// 2abef0f regression: a cut scan resumed on the text as the LATER detectors had rewritten it. When one of them rewrote a
+// match of the cut detector in the part it had not reached yet, the resumed scan could not see that match, and since it
+// then finished it was no longer counted as overrun either: a `block` rule's count fell to 0 and the leaf went to the
+// model rewritten instead of suppressed (and its hit and overrun line never reached the server or the log). A resumed
+// scan now goes on on the text it was cut on. x (block, listed first) is cut at its 50 ms share before it reaches
+// "db-prod-7"; y, a cheap sticky rule after it, rewrites everything up to the host — x's match included.
+test("custom detectors: a resumed scan still finds a match a later detector rewrote in its unscanned rest (its block applied no more)", () => {
+  const s = "a".repeat(60) + " db-prod-7.internal.acme.com now";
+  const x = { id: "x", name: "prod db", category: "pii", pattern: "db-prod-\\w+", flags: "g" }; // one attempt (1 ms) per character
+  const y = (category = "pii") => ({ id: "y", name: "host", category, pattern: "[^.]*\\.internal\\.acme\\.com", flags: "gy" }); // one attempt
+  const z = { id: "z", name: "never", category: "pii", pattern: "zzz", flags: "gy" };
+  const set = (...ds) => setCustomDetectors(ds, { budgetMs: 150, minScanMs: 0, now: tickingClock(1) });
+  try {
+    for (const action of ["redact", "mask", "tokenize"]) {
+      set(x, y(), z);
+      const budget = scanBudget();
+      const out = processOutput(s, { x: "block", y: action, z: "log" }, "tokenize", budget);
+      assert.equal(out.block, true, `y ${action}: x's block applies`);
+      assert.deepEqual(countsOf(out.hits), { x: 1, y: 1 }, `y ${action}`);
+      assert.deepEqual(budget.overruns, [], `y ${action}: x finished`);
+    }
+    // A rewriting x: its match lies inside y's rewrite, so x's replacement covers that rewrite — nothing of x's match is
+    // left to show, even through y's mask (which keeps the edges of what it masks).
+    for (const action of ["redact", "mask", "tokenize"]) {
+      set(x, y(), z);
+      const out = processOutput(s, { x: "redact", y: action, z: "log" });
+      assert.equal(out.text, "[REDACTED:x] now", `y ${action}`);
+      assert.deepEqual(countsOf(out.hits), { x: 1, y: 1 }, `y ${action}`);
+    }
+    set(x, y(), z);
+    assert.deepEqual(countsOf(redact(s, ["pii"]).hits), { x: 1, y: 1 });
+    set(x, y("secret"), z);
+    const t = tokenizeSecrets(s);
+    assert.deepEqual(countsOf(t.hits), { x: 1, y: 1 });
+    assert.equal(t.text, tokenFor(s.slice(0, s.indexOf(" now"))) + " now", "x is PII here: counted, not rewritten");
   } finally { setCustomDetectors([]); }
 });
 
