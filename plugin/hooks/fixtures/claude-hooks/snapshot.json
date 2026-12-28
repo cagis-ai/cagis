@@ -286,7 +286,7 @@
           "action": "blocked",
           "dlp": [
             {
-              "count": 20,
+              "count": 1,
               "detector": "acme_internal_token"
             }
           ],
@@ -304,6 +304,13 @@
         "path": "/v1/session/beacon"
       }
     ]
+  },
+  "prompt/custom-detector-no-match": {
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stdout": "",
+    "stderr": "",
+    "code": 0,
+    "posts": []
   },
   "prompt/capabilities-off": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -632,6 +639,123 @@
         "path": "/v1/dlp/event"
       }
     ]
+  },
+  "output/custom-detector-tokenize": {
+    "sha256": "3c05d1930850d8aa0875874d26dd51fbdc5f6b68488a1062d750a09fc70722a9",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"stdout\":\"id CGS_<token> ok\\n\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false},\"additionalContext\":\"CAGIS DLP detected a secret in this tool output (acme_internal_token×1→tokenize). Do not repeat, store or send it. CAGIS asked Claude Code to replace each match in the output you read; if a raw value is still visible here, that replacement was not applied.\"}}",
+    "stderr": "",
+    "code": 0,
+    "posts": [
+      {
+        "body": {
+          "action": "tokenize",
+          "dlp": [
+            {
+              "count": 1,
+              "detector": "acme_internal_token"
+            }
+          ],
+          "source": "output:Bash"
+        },
+        "method": "POST",
+        "path": "/v1/dlp/event"
+      }
+    ]
+  },
+  "output/custom-detector-mask": {
+    "sha256": "34b3321cc0dc32de711995a7d04f7d2b7ea44c07d49cde39b8634ced39e7de5d",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"stdout\":\"id ACME***56 ok\\n\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false},\"additionalContext\":\"CAGIS DLP detected a secret in this tool output (acme_internal_token×1→mask). Do not repeat, store or send it. CAGIS asked Claude Code to replace each match in the output you read; if a raw value is still visible here, that replacement was not applied.\"}}",
+    "stderr": "",
+    "code": 0,
+    "posts": [
+      {
+        "body": {
+          "action": "mask",
+          "dlp": [
+            {
+              "count": 1,
+              "detector": "acme_internal_token"
+            }
+          ],
+          "source": "output:Bash"
+        },
+        "method": "POST",
+        "path": "/v1/dlp/event"
+      }
+    ]
+  },
+  "output/custom-detector-redact": {
+    "sha256": "3e8e4ceba71146a709db8fb0def22d74edde603a1d1517193d44fedb50d9fb1f",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"stdout\":\"id [REDACTED:acme_internal_token] ok\\n\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false},\"additionalContext\":\"CAGIS DLP detected a secret in this tool output (acme_internal_token×1→redact). Do not repeat, store or send it. CAGIS asked Claude Code to replace each match in the output you read; if a raw value is still visible here, that replacement was not applied.\"}}",
+    "stderr": "",
+    "code": 0,
+    "posts": [
+      {
+        "body": {
+          "action": "redact",
+          "dlp": [
+            {
+              "count": 1,
+              "detector": "acme_internal_token"
+            }
+          ],
+          "source": "output:Bash"
+        },
+        "method": "POST",
+        "path": "/v1/dlp/event"
+      }
+    ]
+  },
+  "output/custom-detector-log": {
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stdout": "",
+    "stderr": "",
+    "code": 0,
+    "posts": [
+      {
+        "body": {
+          "action": "log",
+          "dlp": [
+            {
+              "count": 1,
+              "detector": "acme_internal_token"
+            }
+          ],
+          "source": "output:Bash"
+        },
+        "method": "POST",
+        "path": "/v1/dlp/event"
+      }
+    ]
+  },
+  "output/custom-detector-block": {
+    "sha256": "7993c57dbcc8f638ca4bbd68d46687951405c4c0d5454e4f9b4180a1344470b1",
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"updatedToolOutput\":{\"stdout\":\"[CAGIS DLP: tool output suppressed — contained acme_internal_token]\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false},\"additionalContext\":\"CAGIS DLP detected a secret in this tool output (acme_internal_token×1→block). Do not repeat, store or send it. CAGIS asked Claude Code to replace the output field(s) containing it with a placeholder; if a raw value is still visible here, that replacement was not applied.\"}}",
+    "stderr": "",
+    "code": 0,
+    "posts": [
+      {
+        "body": {
+          "action": "block",
+          "dlp": [
+            {
+              "count": 1,
+              "detector": "acme_internal_token"
+            }
+          ],
+          "source": "output:Bash"
+        },
+        "method": "POST",
+        "path": "/v1/dlp/event"
+      }
+    ]
+  },
+  "output/custom-detector-no-match": {
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "stdout": "",
+    "stderr": "",
+    "code": 0,
+    "posts": []
   },
   "output/missing-tool-name": {
     "sha256": "effcf0ccd42204bc19e862d3a0a72bc34834d5c7965c75da544952a15e0d1c94",
