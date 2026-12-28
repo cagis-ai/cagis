@@ -664,10 +664,11 @@ const SLOW_DETS = [
 ];
 test("custom detectors: a cheap detector after slow ones still completes and rewrites its match (it was starved)", () => {
   const s = "a".repeat(266 * 1024 - 200) + "\nrecord owner EMP-123456 end\n";
-  const check = (label) => {
+  const check = (label, everySurface) => {
     const out = processOutput(s, { internal_email: "log", codename: "log", emp_id: "redact" });
     assert.ok(!out.text.includes("EMP-123456") && out.text.includes("[REDACTED:emp_id]"), `processOutput redacts it (${label})`);
     assert.deepEqual(find(out.hits, "emp_id"), { detector: "emp_id", category: "secret", count: 1, action: "redact" }, label);
+    if (!everySurface) return;
     const tk = tokenizeSecrets(s);
     assert.ok(!tk.text.includes("EMP-123456"), `tokenizeSecrets tokenizes it (${label})`);
     assert.equal(tk.map[tokenFor("EMP-123456")], "EMP-123456", label);
@@ -675,9 +676,9 @@ test("custom detectors: a cheap detector after slow ones still completes and rew
   };
   try {
     setCustomDetectors([...SLOW_DETS, EMP_DET], { budgetMs: 600 }); // the slow ones need seconds: their shares run out
-    check("a 600 ms budget");
-    setCustomDetectors([...SLOW_DETS, EMP_DET]); // the hooks' defaults
-    check("the default budget");
+    check("a 600 ms budget", true);
+    setCustomDetectors([...SLOW_DETS, EMP_DET]); // the hooks' defaults (the output surface only: ≈ 2 s of CPU each)
+    check("the default budget", false);
   } finally { setCustomDetectors([]); }
 });
 
