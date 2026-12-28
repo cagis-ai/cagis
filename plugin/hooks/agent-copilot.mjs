@@ -29,7 +29,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, renameSync, rmSync, copyFileSync, chmodSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { win32, posix } from "node:path";
+import { win32, posix, dirname, basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
@@ -559,25 +559,111 @@ function cagisWritten(e, event) {
   return false;
 }
 
+// Does VALID JSON text repeat a key inside one object? JSON.parse keeps the LAST value, so an earlier one (a user's
+// entry under a second "sessionStart") is invisible to every check made on the parsed object.
+function hasDuplicateKeys(text) {
+  const stack = []; // per open container: the keys seen (object) or null (array)
+  let key = false; // is the next string an object key?
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (key && top) {
+        const k = JSON.parse(text.slice(i, j + 1));
+        if (top.has(k)) return true;
+        top.add(k);
+        key = false;
+      }
+      i = j;
+    } else if (c === "{") { stack.push(new Set()); key = true; }
+    else if (c === "[") { stack.push(null); key = false; }
+    else if (c === "}" || c === "]") { stack.pop(); key = false; }
+    else if (c === ",") key = Boolean(stack[stack.length - 1]);
+  }
+  return false;
+}
+
 // A file that holds nothing but what CAGIS itself writes ("version": 1 and "hooks" only, every entry exactly one of
-// CAGIS's) — nothing of the user's to keep a backup of. Anything else is backed up once before it is rewritten or
-// removed: a few hundred bytes of clutter cost less than a user's entry lost.
+// CAGIS's, no key repeated) — nothing of the user's to keep a backup of. Anything else is backed up before it is
+// rewritten or removed: a few hundred bytes of clutter cost less than a user's entry lost.
 function cagisOnly(raw) {
-  const obj = parseJsonSafe(raw.replace(/^\uFEFF/, ""), null);
+  const text = raw.replace(/^\uFEFF/, "");
+  const obj = parseJsonSafe(text, null);
   if (!isPlainObject(obj) || !isPlainObject(obj.hooks) || obj.version !== 1 || !Object.keys(obj).every((k) => k === "version" || k === "hooks")) return false;
+  if (hasDuplicateKeys(text)) return false;
   return Object.entries(obj.hooks).every(([event, list]) => Array.isArray(list) && list.every((e) => cagisWritten(e, event)));
 }
 
-// Write each changed target (in order) — or remove it (t.remove: unwire left nothing in it) — backing its original
-// up ONCE to <file>.pre-cagis.bak, unless only CAGIS wrote it.
+// What a rewrite drops of the user's: the entries the strip removes (isOurs, in an event list) that are not exactly
+// one CAGIS writes — [{ event, e }]. null when that cannot be listed: a repeated key hides values the parse lost.
+function strippedUserEntries(raw) {
+  const text = raw.replace(/^\uFEFF/, "");
+  const obj = parseJsonSafe(text, null);
+  if (!isPlainObject(obj) || hasDuplicateKeys(text)) return null;
+  const out = [];
+  for (const [event, list] of Object.entries(isPlainObject(obj.hooks) ? obj.hooks : {})) {
+    if (Array.isArray(list)) for (const e of list) if (isOurs(e) && !cagisWritten(e, event)) out.push({ event, e });
+  }
+  return out;
+}
+
+// The backups of `path` that exist: <file>.pre-cagis.bak, then <file>.pre-cagis.<n>.bak in order of n.
+function backupsOf(path) {
+  const dir = dirname(path);
+  const prefix = `${basename(path)}.pre-cagis.`;
+  const order = (name) => {
+    if (!name.startsWith(prefix)) return null;
+    const rest = name.slice(prefix.length);
+    if (rest === "bak") return 1;
+    const m = rest.match(/^(\d+)\.bak$/);
+    return m ? Number(m[1]) : null;
+  };
+  let names = [];
+  try { names = readdirSync(dir); } catch { return []; }
+  return names.map((n) => [n, order(n)]).filter(([, o]) => o !== null).sort(([, a], [, b]) => a - b).map(([n]) => join(dir, n));
+}
+function backupHolds(bak, event, e) {
+  let obj = null;
+  try { obj = parseJsonSafe(readFileSync(bak, "utf8").replace(/^\uFEFF/, ""), null); } catch { return false; }
+  const list = isPlainObject(obj) && isPlainObject(obj.hooks) ? obj.hooks[event] : null;
+  return Array.isArray(list) && list.some((x) => isDeepStrictEqual(x, e));
+}
+
+// Back up the file about to be rewritten / removed (raw: its text). The original goes to <file>.pre-cagis.bak ONCE,
+// never overwritten. A later rewrite that drops something of the user's that no backup holds yet — an entry the strip
+// removes that is not exactly one CAGIS writes (a `CAGIS_SOURCE=…` command, a script under ~/.cagis/cli), or a value a
+// repeated key hides — keeps the file in the next free <file>.pre-cagis.<n>.bak (n = 2, 3, …): no rewrite removes a
+// user's entry with no copy anywhere. One that drops nothing of the user's adds no backup. → the path written, or null.
+function backUp(path, raw) {
+  const first = `${path}.pre-cagis.bak`;
+  if (!existsSync(first)) { copyFileSync(path, first); return first; }
+  const backups = backupsOf(path);
+  if (backups.some((b) => { try { return readFileSync(b, "utf8") === raw; } catch { return false; } })) return null; // kept as it is
+  const lost = strippedUserEntries(raw);
+  if (lost && lost.every(({ event, e }) => backups.some((b) => backupHolds(b, event, e)))) return null;
+  let n = 2;
+  while (existsSync(`${path}.pre-cagis.${n}.bak`)) n++;
+  copyFileSync(path, `${path}.pre-cagis.${n}.bak`);
+  return `${path}.pre-cagis.${n}.bak`;
+}
+
+// Write each changed target (in order) — or remove it (t.remove: unwire left nothing in it) — backing it up first
+// (backUp), unless only CAGIS wrote it. → the numbered backups written ([] usually).
 function commit(targets, hooksDir) {
   if (targets.some((t) => t.changed && !t.remove)) mkdirSync(hooksDir, { recursive: true });
+  const numbered = [];
   for (const t of targets) {
     if (!t.changed) continue;
-    if (t.raw !== null && !cagisOnly(t.raw) && !existsSync(t.path + ".pre-cagis.bak")) copyFileSync(t.path, t.path + ".pre-cagis.bak");
+    if (t.raw !== null && !cagisOnly(t.raw)) {
+      const b = backUp(t.path, t.raw);
+      if (b && b !== `${t.path}.pre-cagis.bak`) numbered.push(b);
+    }
     if (t.remove) removeFile(t.path);
     else writeAtomic(t.path, t.text);
   }
+  return numbered;
 }
 function removeFile(path) {
   try { rmSync(path, { force: true }); } catch (e) {
@@ -686,7 +772,8 @@ function managedPolicy(io, m) {
 // Wire CAGIS into Copilot's user hooks: cagis-gate.json (the gate) and cagis.json (the rest). Throws, writing
 // nothing, when Copilot is not installed (code CAGIS_AGENT_NOT_INSTALLED) or EITHER existing file is unreadable /
 // not JSON / one Copilot would reject. Writes a file only when its merged text differs (backing the original up
-// ONCE), the gate first. Node mode keeps the node CAGIS already wired while it still runs (see stableNodePath).
+// ONCE, and a later user entry it strips again — see backUp), the gate first. Node mode keeps the node CAGIS already
+// wired while it still runs (see stableNodePath).
 function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, platform = process.platform, nodePath = process.execPath, exists = existsSync, managedDir, readText, listDir } = {}) {
   const paths = copilotPaths({ home, env, platform });
   if (!copilotInstalled({ home, env, platform, exists }).installed) throw notInstalled(paths);
@@ -701,8 +788,8 @@ function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, 
     t.text = JSON.stringify(t.file, null, 2) + "\n";
     t.changed = t.raw !== t.text;
   }
-  commit(targets, paths.hooksDir);
-  const backups = targets.map((t) => t.path + ".pre-cagis.bak").filter((b) => existsSync(b));
+  const numbered = commit(targets, paths.hooksDir);
+  const backups = [...targets.map((t) => t.path + ".pre-cagis.bak").filter((b) => existsSync(b)), ...numbered];
 
   const io = fsReaders({ readText, listDir });
   const warnings = [];

@@ -935,6 +935,75 @@ test("unwire / re-wire: a user entry the classifier calls CAGIS's is still backe
   }
 });
 
+// 99b3940 follow-up: the first rewrite backs up a user entry the strip removes, but the backup was taken only ONCE per
+// file, so a user entry added after it (another `CAGIS_SOURCE=…` command, a script under ~/.cagis/cli) was stripped by
+// the next re-wire or unwire and kept nowhere. A later rewrite that drops such an entry, not already in a backup, now
+// keeps the file in the next free <file>.pre-cagis.<n>.bak; one that drops nothing of the user's adds no backup.
+test("re-wire / unwire: a user entry added after the first backup is kept in a new numbered backup before it is stripped", () => {
+  const audit1 = { type: "command", bash: "CAGIS_SOURCE=ci /usr/local/bin/audit-one", timeoutSec: 5 };
+  const audit2 = { type: "command", bash: "sh ~/.cagis/cli/../audit-two.sh", timeoutSec: 5 };
+  const add = (file, event, entry) => { const o = readJson(file); o.hooks[event] = [...o.hooks[event], entry]; writeFileSync(file, JSON.stringify(o, null, 2) + "\n"); };
+  const holds = (p, event, entry) => existsSync(p) && (readJson(p).hooks[event] || []).some((e) => JSON.stringify(e) === JSON.stringify(entry));
+  const baks = (home) => readdirSync(join(home, ".copilot", "hooks")).filter((f) => f.endsWith(".bak")).sort();
+  for (const last of ["rewire", "unwire"]) {
+    withHome((home, managedDir) => {
+      installCopilot(home);
+      const file = hooksFile(home);
+      copilot.wire(ctx(home, managedDir));
+      add(file, "sessionStart", audit1);
+      copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-2") }));
+      assert.ok(holds(`${file}.pre-cagis.bak`, "sessionStart", audit1), "round 1: the first backup holds audit-one");
+      const first = readFileSync(`${file}.pre-cagis.bak`, "utf8");
+      add(file, "sessionEnd", audit2);
+      const r = last === "rewire" ? copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-3") })) : copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+      assert.ok(!holds(file, "sessionEnd", audit2), `${last}: audit-two is stripped from the file…`);
+      assert.ok(holds(`${file}.pre-cagis.2.bak`, "sessionEnd", audit2), `${last}: …and kept in a second backup`);
+      assert.equal(readFileSync(`${file}.pre-cagis.bak`, "utf8"), first, "the first backup is never overwritten");
+      if (last === "rewire") assert.deepEqual(r.backups, [`${file}.pre-cagis.bak`, `${file}.pre-cagis.2.bak`]);
+      assert.deepEqual(baks(home), ["cagis.json.pre-cagis.2.bak", "cagis.json.pre-cagis.bak"], "the gate file held only CAGIS's entry: no backup");
+      // Nothing of the user's left to drop: later rewrites add no backup, and one that would drop an entry already kept
+      // in a backup adds none either.
+      if (last === "rewire") {
+        copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-4") }));
+        add(file, "sessionEnd", audit2);
+        copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-5") }));
+        copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+        assert.deepEqual(baks(home), ["cagis.json.pre-cagis.2.bak", "cagis.json.pre-cagis.bak"]);
+      }
+    });
+  }
+  // A file with only the user's own entries (kept by every rewrite) is backed up once, however often it is re-wired.
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    copilot.wire(ctx(home, managedDir));
+    add(hooksFile(home), "sessionStart", { type: "command", bash: "./mine.sh" });
+    for (const d of ["a", "b", "c"]) copilot.wire(ctx(home, managedDir, { cliDir: join(home, d) }));
+    copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    assert.deepEqual(baks(home), ["cagis.json.pre-cagis.bak"]);
+  });
+});
+
+// JSON.parse keeps the LAST of two duplicate keys, so a file whose earlier "sessionStart" held the user's entry read as
+// CAGIS-only and unwire removed it with no backup. A file with a duplicate key is never CAGIS-only, and when a backup
+// already exists it is kept again (as it was: what was hidden cannot be listed entry by entry).
+test("unwire: a duplicate key hiding a user entry is backed up, not removed as CAGIS-only", () => {
+  const dup = '"sessionStart": [ { "type": "command", "bash": "/usr/local/bin/dup-start", "timeoutSec": 5 } ],';
+  for (const earlier of [false, true]) {
+    withHome((home, managedDir) => {
+      installCopilot(home);
+      copilot.wire(ctx(home, managedDir));
+      const file = hooksFile(home);
+      if (earlier) writeFileSync(`${file}.pre-cagis.bak`, "an earlier backup");
+      const raw = readFileSync(file, "utf8").replace('"hooks": {', `"hooks": {\n    ${dup}`);
+      writeFileSync(file, raw);
+      copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+      const kept = earlier ? `${file}.pre-cagis.2.bak` : `${file}.pre-cagis.bak`;
+      assert.equal(existsSync(kept) && readFileSync(kept, "utf8"), raw, `earlier backup ${earlier}: the file is kept as it was`);
+      if (earlier) assert.equal(readFileSync(`${file}.pre-cagis.bak`, "utf8"), "an earlier backup");
+    });
+  }
+});
+
 test("unwire: a CAGIS file it cannot remove (read-only hooks folder) is a clear error, the file left as it is", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
   withHome((home, managedDir) => {
     installCopilot(home);
