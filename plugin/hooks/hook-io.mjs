@@ -88,6 +88,16 @@ export function exitNoOp(adapter, hook, ev, io) {
   return writeAndExit(noOpAnswer(adapter, hook, ev) || { stdout: "", stderr: "", exitCode: 0 }, io);
 }
 
+// Wait for a hook's best-effort reports together, for at most `ms`: resolves true once every one settled (a rejection
+// counts — never thrown), false when the grace ran out first; whatever is still pending is abandoned when the hook
+// exits. The timer is cleared on settling but never unref'd: the hook must still be running to answer at the grace.
+export function settleWithin(promises, ms) {
+  let timer;
+  const grace = new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  const all = Promise.allSettled(promises).then(() => true);
+  return Promise.race([all, grace]).finally(() => clearTimeout(timer));
+}
+
 // Quote one path for a hook command line. POSIX: single quotes (no $, `, \ or ! expansion inside),
 // with embedded ' written as '\''. Windows (cmd.exe / PowerShell): double quotes — a Windows path can
 // never legally contain ", so one that does is refused rather than emitted half-quoted. Control

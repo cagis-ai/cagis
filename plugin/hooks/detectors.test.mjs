@@ -712,12 +712,12 @@ test("custom detectors: past the budget a scan still gets its floor, until the h
   } finally { setCustomDetectors([]); }
 });
 
-// A budget the caller makes for several scans (the output hook: one per string leaf of a tool result) is split fairly
-// across all of them — each scan used to get a fresh budget, so N leaves could take N budgets.
+// A budget the caller makes for several scans (the output hook: one per string leaf of a tool result) is split across
+// all of them in proportion to their length — each scan used to get a fresh budget, so N leaves could take N budgets.
 test("custom detectors: a caller's budget for several scans is shared fairly across them", () => {
   try {
     setCustomDetectors([oneA("x")], { budgetMs: 90, minScanMs: 0, now: tickingClock(1) });
-    const budget = scanBudget(90, 3);
+    const budget = scanBudget(90, 3 * 1000);
     const counts = [1, 2, 3].map(() => countsOf(scanText("a".repeat(1000), budget)).x);
     for (const n of counts) assert.ok(n >= 25 && n <= 35, JSON.stringify(counts));
     // Every surface takes the caller's budget; this one is spent: one overrun hit each, nothing rewritten.
@@ -727,6 +727,17 @@ test("custom detectors: a caller's budget for several scans is shared fairly acr
     assert.equal(find(processPrompt(s, { x: "block" }, budget).hits, "x").count, 1);
     assert.equal(redact(s, ["pii"], budget).text, s);
     assert.equal(find(tokenizeSecrets(s, budget).hits, "x").count, 1);
+    // A long input and a short one: the long one gets most of the time, in either order (the size is what is left).
+    for (const order of [[1000, 100], [100, 1000]]) {
+      setCustomDetectors([oneA("x")], { budgetMs: 100, minScanMs: 0, now: tickingClock(1) });
+      const shared = scanBudget(100, 1100);
+      const [first, second] = order.map((n) => countsOf(scanText("a".repeat(n), shared)).x);
+      const [long, short] = order[0] === 1000 ? [first, second] : [second, first];
+      assert.ok(long >= 80 && short >= 5 && short <= 12, JSON.stringify({ order, long, short }));
+    }
+    // A caller that counted fewer characters than it scans: the scan gets the rest of the time, not nothing.
+    setCustomDetectors([oneA("x")], { budgetMs: 50, minScanMs: 0, now: tickingClock(1) });
+    assert.ok(countsOf(scanText("a".repeat(1000), scanBudget(50, 10))).x >= 40);
   } finally { setCustomDetectors([]); }
 });
 
@@ -735,7 +746,7 @@ test("custom detectors: a caller's budget for several scans is shared fairly acr
 test("custom detectors: overruns are listed on the budget per detector (name and counts, never a value)", () => {
   try {
     setCustomDetectors([oneA("x"), oneA("y", "b")], { budgetMs: 20, minScanMs: 0, now: tickingClock(1) });
-    const budget = scanBudget(20, 2);
+    const budget = scanBudget(20, 2 * 100);
     scanText("a".repeat(100), budget);
     scanText("a".repeat(100), budget);
     assert.deepEqual(budget.overruns.map((o) => Object.keys(o).sort()), [["detector", "name", "scans", "unscanned"], ["detector", "name", "scans", "unscanned"]]);
@@ -760,7 +771,7 @@ test("custom detectors: an attempt that runs past its share is charged to its ow
   const leaf = "user pass ".repeat(410) + "EMP-123456"; // ≈ 4 KB: on the exact path
   try {
     setCustomDetectors([{ id: "quartic", name: "Quartic", category: "pii", pattern: ".*user.*pass.*=.*", flags: "gi" }, EMP_DET]);
-    const budget = scanBudget(1000, 20);
+    const budget = scanBudget(1000, 20 * leaf.length);
     const t0 = performance.now();
     const out = Array.from({ length: 20 }, () => processOutput(leaf, { quartic: "log", emp_id: "redact" }, "tokenize", budget).text);
     const ms = performance.now() - t0;

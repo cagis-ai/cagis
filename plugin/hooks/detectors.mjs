@@ -211,8 +211,9 @@ function validMatches(s, d, budget) {
 //     for a quartic one (`.*user.*pass.*=.*`) over 9 KB — ≈ 7 s over 16 KB, ≈ 1 min over 32 KB.
 //   • time: the custom detectors share a budget (scanBudget) — of one scan, or of several scans the caller makes (the
 //     output hook: every string leaf of one tool result). Each detector's scan of one input gets a FAIR SHARE of the time
-//     left: (time left) / (scans left), so a share one does not use rolls forward to the scans after it, and slow
-//     detectors cannot spend the time of a cheap one. The clock is read when a scan starts and after every attempt; the
+//     left: (time left) × (this input's part of the characters left to scan) / (detectors left on it), so a share one
+//     does not use rolls forward to the detectors and inputs after it, and slow detectors cannot spend the time of a
+//     cheap one. The clock is read when a scan starts and after every attempt; the
 //     scan stops before an attempt that its slowest attempt so far says would end past its share. An attempt already
 //     running cannot be stopped, so a scan can end past its share by one attempt: that excess is charged to the SAME
 //     detector, whose next scans shrink by it (or are skipped) until it is paid. Past the budget's end each scan still
@@ -245,18 +246,22 @@ export function setCustomDetectors(list, opts = {}) {
 }
 const allDetectors = () => [...DETECTORS, ...CUSTOM];
 
-// The time budget of the custom detectors of `scans` scans (1: one scanText / redact / processOutput / processPrompt /
-// tokenizeSecrets call; the output hook passes its number of string leaves) — pass the same object to each of them. A
-// scan made without one gets its own. `overruns`: [{ detector, name, scans, unscanned }], per detector, what its scans
-// could not finish (see above).
-export function scanBudget(ms = CUSTOM_OPTS.budgetMs, scans = 1) {
+// The time budget of the custom detectors of one or more scans — pass the same object to each scanText / redact /
+// processOutput / processPrompt / tokenizeSecrets call it covers. `size`: the characters those scans will cover in all
+// (the output hook: the length of every string leaf of one result), so each input gets a part of the time in
+// proportion to its length; 0 (the default) — a budget for one scan. A scan made without a budget gets its own.
+// `overruns`: [{ detector, name, scans, unscanned }], per detector, what its scans could not finish (see above).
+export function scanBudget(ms = CUSTOM_OPTS.budgetMs, size = 0) {
   const t = CUSTOM_OPTS.now();
-  return { end: t + ms, stop: t + 1.5 * ms, scans: Math.max(1, scans), left: 0, per: 0, debt: new Map(), overruns: [] };
+  return { end: t + ms, stop: t + 1.5 * ms, size: Math.max(0, size), w: 0, left: 0, debt: new Map(), overruns: [] };
 }
-// One scan begins, with `k` custom detectors to run: its detectors' scans and every later scan's count as scans left.
-function beginScan(budget, k) {
-  budget.scans = Math.max(0, budget.scans - 1);
-  budget.left = budget.per = k;
+// One scan of `s` begins, with `k` custom detectors to run: the previous scan's characters are spent, this one's are
+// its part of the size left (a caller that counted fewer characters than it scans gives the rest to this scan).
+function beginScan(budget, s, k) {
+  budget.size = Math.max(0, budget.size - budget.w);
+  budget.w = Math.max(1, s.length);
+  budget.size = Math.max(budget.size, budget.w);
+  budget.left = k;
   return budget;
 }
 function noteOverrun(budget, d, unscanned) {
@@ -269,7 +274,8 @@ function noteOverrun(budget, d, unscanned) {
 export function customDetectorMatches(s, d, budget = scanBudget()) {
   const { exactLimit, margin, chunk, minScanMs, now } = CUSTOM_OPTS;
   const t0 = now();
-  const share = Math.max(minScanMs, (budget.end - t0) / Math.max(1, budget.left + budget.scans * budget.per));
+  const part = budget.w ? budget.w / budget.size : 1; // this input's part of the time left (1: called on its own)
+  const share = Math.max(minScanMs, ((budget.end - t0) * part) / Math.max(1, budget.left));
   budget.left = Math.max(0, budget.left - 1);
   const owed = budget.debt.get(d) || 0;
   budget.debt.set(d, Math.max(0, owed - share));
@@ -312,7 +318,7 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
 export function scanText(text, budget = scanBudget()) {
   const s = String(text || "");
   const out = [];
-  beginScan(budget, CUSTOM.length);
+  beginScan(budget, s, CUSTOM.length);
   for (const d of allDetectors()) {
     const { found, overrun } = validMatches(s, d, budget);
     const count = found.length + (overrun ? 1 : 0);
@@ -327,7 +333,7 @@ export function scanText(text, budget = scanBudget()) {
 export function redact(text, redactCategories = ["secret"], budget = scanBudget()) {
   let s = String(text || "");
   const hits = [];
-  beginScan(budget, CUSTOM.length);
+  beginScan(budget, s, CUSTOM.length);
   for (const d of allDetectors()) {
     let count = 0;
     const r = replaceMatches(s, d, (m) => {
@@ -366,7 +372,7 @@ export function processOutput(text, overrides = {}, secretBaseline = "tokenize",
   const map = {};
   let block = false;
   const actionOf = (d) => overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
-  beginScan(budget, CUSTOM.filter((d) => actionOf(d) !== "allow").length);
+  beginScan(budget, s, CUSTOM.filter((d) => actionOf(d) !== "allow").length);
   for (const d of allDetectors()) {
     const action = actionOf(d);
     if (action === "allow") continue;
@@ -388,7 +394,7 @@ export function processPrompt(text, overrides = {}, budget = scanBudget()) {
   const hits = [];
   let block = false;
   const actionOf = (d) => overrides[d.id] || (d.category === "secret" ? "block" : "log");
-  beginScan(budget, CUSTOM.filter((d) => actionOf(d) !== "allow").length);
+  beginScan(budget, s, CUSTOM.filter((d) => actionOf(d) !== "allow").length);
   for (const d of allDetectors()) {
     const action = actionOf(d);
     if (action === "allow") continue;
@@ -408,7 +414,7 @@ export function tokenizeSecrets(text, budget = scanBudget()) {
   let s = String(text || "");
   const hits = [];
   const map = {};
-  beginScan(budget, CUSTOM.length);
+  beginScan(budget, s, CUSTOM.length);
   for (const d of allDetectors()) {
     let count = 0;
     const r = replaceMatches(s, d, (m) => {
