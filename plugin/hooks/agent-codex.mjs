@@ -196,7 +196,8 @@ function missingRuntime(handler, platform, exists) {
 // The CAGIS approval gates in one source's PreToolUse groups → { gate (the one that governs Bash) | null, problems }.
 // `whyDead(handler)`: why that gate cannot start, else null. Codex runs every gate that covers Bash, so the first one
 // that CAN start governs (a dead one next to it is reported, not a reason to skip the source); when none can, the
-// first one is returned and the caller reports why it is dead.
+// first one is returned and the caller reports why it is dead. apply_patch / MCP coverage counts only gates that can
+// start, so a dead gate that is the only one on them is reported as that gap, not as removable clutter.
 function gateIn(events, label, whyDead) {
   const groups = isPlainObject(events) && Array.isArray(events.PreToolUse) ? events.PreToolUse : [];
   const gates = [];
@@ -213,15 +214,33 @@ function gateIn(events, label, whyDead) {
     else if (gates.length) problems.push(`${label}: the CAGIS gate does not cover Bash (matcher ${JSON.stringify(sync[0].group.matcher ?? "")}); re-run \`cagis install --codex\``);
     return { gate, problems };
   }
-  if (whyDead(gate.handler) === null) {
-    for (const x of bash) {
+  // Coverage counts only the gates that can start: a dead gate's matcher gates nothing (Codex counts it as a failed
+  // hook run; before 0.173 the tool then runs). When even the gate on Bash cannot start, the caller reports that and
+  // the notes below judge the wiring as written.
+  const gateLive = whyDead(gate.handler) === null;
+  const counted = gateLive ? sync.filter((x) => whyDead(x.handler) === null) : sync;
+  const covers = (name) => counted.some((x) => codexMatcherCovers(x.group.matcher, name));
+  const deadOn = (name) => (gateLive ? sync.find((x) => whyDead(x.handler) !== null && codexMatcherCovers(x.group.matcher, name)) : undefined);
+  if (gateLive) {
+    // A dead extra gate whose every tool a working gate also covers is clutter: name it for removal. One that is the
+    // only gate on apply_patch or MCP is reported below as that gap instead.
+    const TOOLS = [["Bash", "Bash"], ["apply_patch", "apply_patch"], [SAMPLE_MCP, "MCP tools"]];
+    for (const x of sync) {
       const why = x === gate ? null : whyDead(x.handler);
-      if (why) problems.push(`${label}: another CAGIS gate on Bash cannot start (${why}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`);
+      if (!why) continue;
+      const on = TOOLS.filter(([name]) => codexMatcherCovers(x.group.matcher, name));
+      if (on.some(([name]) => !covers(name))) continue;
+      const what = on.length ? `on ${on.map(([, l]) => l).join(", ").replace(/, ([^,]*)$/, " and $1")}` : `(matcher ${JSON.stringify(x.group.matcher ?? "")})`;
+      problems.push(`${label}: another CAGIS gate ${what} cannot start (${why}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`);
     }
   }
-  const covers = (name) => sync.some((x) => codexMatcherCovers(x.group.matcher, name));
-  if (!covers("apply_patch")) problems.push(`${label}: apply_patch (file edits) is not gated — re-run \`cagis install --codex\``);
-  if (!covers(SAMPLE_MCP)) problems.push(`${label}: MCP tools are not gated — re-run \`cagis install --codex\``);
+  for (const [name, gap, pronoun] of [["apply_patch", "apply_patch (file edits) is", "it"], [SAMPLE_MCP, "MCP tools are", "them"]]) {
+    if (covers(name)) continue;
+    const dead = deadOn(name);
+    problems.push(dead
+      ? `${label}: ${gap} not gated — the only CAGIS gate on ${pronoun} cannot start (${whyDead(dead.handler)}), so Codex counts it as a failed hook run (before 0.173 the tool runs ungated); re-run \`cagis install --codex\``
+      : `${label}: ${gap} not gated — re-run \`cagis install --codex\``);
+  }
   const command = `${str(gate.handler.command)} ${str(gate.handler.commandWindows)}`;
   if (/CAGIS_SOURCE=|claude-approval-hook-v2\.mjs/.test(command) || !/--agent[\s=]codex\b/.test(command)) {
     problems.push(`${label}: old CAGIS wiring (CAGIS_SOURCE=codex) — re-run \`cagis install --codex\` to update it`);

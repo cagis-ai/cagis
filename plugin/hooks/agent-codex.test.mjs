@@ -462,6 +462,43 @@ test("detect: a dead extra gate next to a working, trusted gate on Bash is gover
   assert.ok(d.problems.some((p) => p.includes(`${goneBin} no longer exists`)), JSON.stringify(d.problems));
 }));
 
+// c65173c follow-up: apply_patch / MCP coverage was credited to EVERY sync gate, including one that cannot start.
+// A: the current gate on ^(Bash|apply_patch|mcp__.*)$ whose node was upgraded away, plus main's legacy gate on ^Bash$
+//    (a bare `node` and a $HOME path: always taken as live). Codex runs the legacy gate on Bash, but on apply_patch
+//    and MCP only the dead one: a failed hook run, and before 0.173 the tool runs ungated. detect read it as fully
+//    governed and called the dead gate removable clutter.
+// B: a live gate hand-narrowed to ^Bash$ plus a dead gate on ^(apply_patch|mcp__.*)$: no problem was reported at all.
+test("detect: apply_patch / MCP coverage counts only gates that can start; a dead sole gate is named, not called removable", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const goneNode = join(home, "Cellar", "node", "21.0.0", "bin", "node");
+  const dead = codexHookPlan((h) => codexCommand(h, { cliDir: CLI, nodePath: goneNode, platform: "linux" })).PreToolUse[0];
+  const detectWith = (pre) => {
+    const hooks = { ...PLAN, PreToolUse: pre };
+    writeFileSync(hp, JSON.stringify({ hooks }));
+    const entries = [];
+    for (const [event, groups] of Object.entries(hooks)) groups.forEach((g, gi) => g.hooks.forEach((_, hi) => entries.push([event, gi, hi, `trusted_hash = "t-${event}-${gi}-${hi}"`])));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, entries));
+    return det(home, managed);
+  };
+  const gone = `its node runtime ${goneNode} no longer exists`;
+  for (const [name, pre] of [["A", [dead, OLD_GROUP]], ["A reversed", [OLD_GROUP, dead]], ["B", [{ ...PLAN.PreToolUse[0], matcher: "^Bash$" }, { ...dead, matcher: "^(apply_patch|mcp__.*)$" }]]]) {
+    const d = detectWith(pre);
+    const why = `${name}: ${JSON.stringify(d.problems)}`;
+    assert.equal(d.governed, true, `${why} — a gate that starts still gates Bash`);
+    assert.equal(d.needsTrust, false, why);
+    assert.ok(d.problems.some((p) => p.startsWith("hooks.json: apply_patch (file edits) is not gated — the only CAGIS gate on it cannot start") && p.includes(gone) && /re-run `cagis install --codex`/.test(p)), why);
+    assert.ok(d.problems.some((p) => p.startsWith("hooks.json: MCP tools are not gated — the only CAGIS gate on them cannot start") && p.includes(gone)), why);
+    assert.ok(!d.problems.some((p) => /to remove it/.test(p)), `${why} — the only gate on apply_patch / MCP is not clutter`);
+  }
+  // A dead gate whose every tool is also gated by one that starts is still the removable extra it was.
+  const d = detectWith([PLAN.PreToolUse[0], dead]);
+  assert.deepEqual(d.problems, [`hooks.json: another CAGIS gate on Bash, apply_patch and MCP tools cannot start (${gone}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`]);
+  // …and one on a tool CAGIS does not wire is named by its matcher.
+  const other = detectWith([PLAN.PreToolUse[0], { ...dead, matcher: "^view_image$" }]);
+  assert.deepEqual(other.problems, [`hooks.json: another CAGIS gate (matcher "^view_image$") cannot start (${gone}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`]);
+}));
+
 // On Windows Codex runs `commandWindows` when there is one (cmd.exe: no VAR=value prefix to see through), else
 // `command`; either way a gate whose runtime or entry point is gone is not governed.
 test("detect (Windows): a gate whose commandWindows / command runtime or entry point is gone is NOT governed", () => {
