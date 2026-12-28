@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches, setCustomDetectors, customDetectorMatches } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches, setCustomDetectors, customDetectorMatches, scanBudget } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -371,7 +371,9 @@ test("custom detectors: the windowed scan returns exactly the regex's matches wh
   } finally { setCustomDetectors([]); }
 });
 
-// The time budget, with an injected clock: each reading advances it 40 ms; 100 ms are allowed.
+// The time budget, with an injected clock: each reading advances it 40 ms; 100 ms are allowed (the hard stop: 150 ms
+// after the budget is made). The clock is read when the budget is made, when a detector's scan starts and after each
+// attempt; a scan stops before an attempt that its slowest attempt so far says would end past its fair share.
 const tickingClock = (step = 40) => { let t = 0; return () => (t += step); };
 const INTERNAL = { id: "internal_email", name: "Internal email", category: "pii", pattern: "[a-z]+" + AT + "acme\\.com", flags: "i" };
 const CODENAME = { id: "codename", name: "Codename", category: "secret", pattern: "projectx", flags: "i" };
@@ -380,7 +382,8 @@ test("custom detectors: past the scan's time budget, a detector's unscanned rest
   const s = `${mail} ${"a".repeat(300)} ${mail}`; // the second address sits past the budget
   try {
     setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, budgetMs: 100, now: tickingClock() });
-    // internal_email: 2 windows scanned (1 address found), then out of budget → 1 + 1; codename: no budget left → 1.
+    // internal_email: one 40 ms attempt (the first address) fills its 30 ms share → 1 + 1; codename: its 10 ms floor
+    // allows one attempt, which finds nothing → 1.
     assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"),
       [{ detector: "internal_email", category: "pii", count: 2 }, { detector: "codename", category: "secret", count: 1 }]);
     const d = { id: "c", category: "pii", rx: /projectx/gi, custom: true };
@@ -412,10 +415,11 @@ test("custom detectors: past the scan's time budget, a detector's unscanned rest
     // A clock that never advances: everything is scanned, nothing is invented.
     setCustomDetectors([INTERNAL, CODENAME], { exactLimit: 0, chunk: 64, margin: 16, now: () => 0 });
     assert.deepEqual(scanText(s).filter((h) => h.detector === "internal_email" || h.detector === "codename"), [{ detector: "internal_email", category: "pii", count: 2 }]);
-    // A budget already spent when a detector starts: none of its input is scanned, not even one on the exact path — one
-    // hit, and its rewrite leaves the text as it is (here the clock reads 120 for internal_email, 180 for codename).
+    // A budget past its hard stop when a detector starts: none of its input is scanned, not even one on the exact path —
+    // one hit, and its rewrite leaves the text as it is (here the hard stop is at 210: internal_email starts at 120 and
+    // makes one attempt, codename starts at 240).
     setCustomDetectors([], { now: () => 1 });
-    assert.deepEqual(customDetectorMatches("projectx", { id: "c", category: "pii", rx: /projectx/g, custom: true }, { deadline: 0 }), { matches: [], overrun: true });
+    assert.deepEqual(customDetectorMatches("projectx", { id: "c", category: "pii", rx: /projectx/g, custom: true }, scanBudget(0)), { matches: [], overrun: true });
     setCustomDetectors([INTERNAL, CODENAME], { budgetMs: 100, now: tickingClock(60) });
     const late = processOutput(`${mail} projectx`, { internal_email: "redact" });
     assert.equal(late.text, "[REDACTED:internal_email] projectx");
@@ -644,5 +648,124 @@ test("custom detectors: an input on the exact path is checked against the budget
     const ms = performance.now() - t0;
     assert.deepEqual(find(hits, "pw_assign"), { detector: "pw_assign", category: "secret", count: 1 });
     assert.ok(ms < 2000, `scanning ${s.length} characters with a 200 ms budget took ${Math.round(ms)} ms`);
+  } finally { setCustomDetectors([]); }
+});
+
+// ---- fair shares: a detector's slowness costs only itself ------------------------------------------------------
+// The custom detectors of a scan shared ONE deadline, first come first served, so slow detectors could spend all of it
+// before a cheap one ran: on a 266 KB token two realistic quadratic rules (≈ 2-3 s each) used the whole 3 s, and a cheap
+// rule after them (`\bEMP-\d{6}\b`, ≈ 10 ms) only counted one overrun hit — processOutput, tokenizeSecrets and redact all
+// left the employee id in the text. Each detector's scan now gets a fair share of the time left (time left / scans
+// left), so one whose own scan is cheap completes, whatever the others cost.
+const EMP_DET = { id: "emp_id", name: "Employee id", category: "secret", pattern: "\\bEMP-\\d{6}\\b", flags: "g" };
+const SLOW_DETS = [
+  { id: "internal_email", name: "Internal email", category: "pii", pattern: "[A-Za-z0-9._%+-]+" + AT + "acme\\.com", flags: "g" },
+  { id: "codename", name: "Codename", category: "pii", pattern: "\\w*codename\\w*", flags: "g" },
+];
+test("custom detectors: a cheap detector after slow ones still completes and rewrites its match (it was starved)", () => {
+  const s = "a".repeat(266 * 1024 - 200) + "\nrecord owner EMP-123456 end\n";
+  const check = (label) => {
+    const out = processOutput(s, { internal_email: "log", codename: "log", emp_id: "redact" });
+    assert.ok(!out.text.includes("EMP-123456") && out.text.includes("[REDACTED:emp_id]"), `processOutput redacts it (${label})`);
+    assert.deepEqual(find(out.hits, "emp_id"), { detector: "emp_id", category: "secret", count: 1, action: "redact" }, label);
+    const tk = tokenizeSecrets(s);
+    assert.ok(!tk.text.includes("EMP-123456"), `tokenizeSecrets tokenizes it (${label})`);
+    assert.equal(tk.map[tokenFor("EMP-123456")], "EMP-123456", label);
+    assert.ok(!redact(s).text.includes("EMP-123456"), `redact redacts it (${label})`);
+  };
+  try {
+    setCustomDetectors([...SLOW_DETS, EMP_DET], { budgetMs: 600 }); // the slow ones need seconds: their shares run out
+    check("a 600 ms budget");
+    setCustomDetectors([...SLOW_DETS, EMP_DET]); // the hooks' defaults
+    check("the default budget");
+  } finally { setCustomDetectors([]); }
+});
+
+const oneA = (id, pattern = "a") => ({ id, name: `rule ${id}`, category: "pii", pattern, flags: "g" }); // `a`: one attempt per character, each a match
+const countsOf = (hits) => Object.fromEntries(hits.filter((h) => h.detector.length === 1).map((h) => [h.detector, h.count]));
+test("custom detectors: a scan's detectors share its budget fairly, and time one does not use rolls forward", () => {
+  const s = "a".repeat(1000); // ≈ 1000 attempts (clock readings) each
+  try {
+    // Every clock reading advances 1 ms, 90 ms are allowed: each detector gets about a third (it was: the first took all).
+    setCustomDetectors([oneA("x"), oneA("y"), oneA("z")], { budgetMs: 90, minScanMs: 0, now: tickingClock(1) });
+    const c = countsOf(scanText(s));
+    for (const id of ["x", "y", "z"]) assert.ok(c[id] >= 25 && c[id] <= 35, JSON.stringify(c));
+    // `a+` covers the input with one match and finishes after two attempts: its share goes to the two after it.
+    setCustomDetectors([oneA("w", "a+"), oneA("y"), oneA("z")], { budgetMs: 90, minScanMs: 0, now: tickingClock(1) });
+    const c2 = countsOf(scanText(s));
+    assert.equal(c2.w, 1, JSON.stringify(c2));
+    for (const id of ["y", "z"]) assert.ok(c2[id] >= 38 && c2[id] <= 48, JSON.stringify(c2));
+  } finally { setCustomDetectors([]); }
+});
+
+// Past the budget's end a detector's scan still gets a floor of its own (minScanMs), so a cheap one is not left out by an
+// attempt that ran long before it; past 1.5 × the budget nothing runs any more (the hard stop).
+test("custom detectors: past the budget a scan still gets its floor, until the hard stop at 1.5 × the budget", () => {
+  try {
+    // 10 ms budget (hard stop 15 ms after it starts), 3 ms floor, 1 ms per reading, six detectors (fair share < 2 ms):
+    // x, y and z get their floors, v starts at the budget's end and still gets its floor, u starts after it and gets
+    // what is left before the stop, t starts past the stop and gets nothing.
+    setCustomDetectors(["x", "y", "z", "v", "u", "t"].map((id) => oneA(id)), { budgetMs: 10, minScanMs: 3, now: tickingClock(1) });
+    const c = countsOf(scanText("a".repeat(1000)));
+    for (const id of ["x", "y", "z", "v", "u"]) assert.ok(c[id] >= 2, `${id} scanned something: ${JSON.stringify(c)}`);
+    assert.equal(c.t, 1, `past the hard stop: nothing scanned, one overrun hit: ${JSON.stringify(c)}`);
+  } finally { setCustomDetectors([]); }
+});
+
+// A budget the caller makes for several scans (the output hook: one per string leaf of a tool result) is split fairly
+// across all of them — each scan used to get a fresh budget, so N leaves could take N budgets.
+test("custom detectors: a caller's budget for several scans is shared fairly across them", () => {
+  try {
+    setCustomDetectors([oneA("x")], { budgetMs: 90, minScanMs: 0, now: tickingClock(1) });
+    const budget = scanBudget(90, 3);
+    const counts = [1, 2, 3].map(() => countsOf(scanText("a".repeat(1000), budget)).x);
+    for (const n of counts) assert.ok(n >= 25 && n <= 35, JSON.stringify(counts));
+    // Every surface takes the caller's budget; this one is spent: one overrun hit each, nothing rewritten.
+    const s = "a".repeat(50);
+    assert.equal(find(processOutput(s, { x: "redact" }, "tokenize", budget).hits, "x").count, 1);
+    assert.equal(processOutput(s, { x: "redact" }, "tokenize", budget).text, s);
+    assert.equal(find(processPrompt(s, { x: "block" }, budget).hits, "x").count, 1);
+    assert.equal(redact(s, ["pii"], budget).text, s);
+    assert.equal(find(tokenizeSecrets(s, budget).hits, "x").count, 1);
+  } finally { setCustomDetectors([]); }
+});
+
+// What a scan could not finish is visible: the budget lists, per detector, the scans it cut and the characters left
+// unscanned — metadata only, for the hook to log at warn; never a matched value.
+test("custom detectors: overruns are listed on the budget per detector (name and counts, never a value)", () => {
+  try {
+    setCustomDetectors([oneA("x"), oneA("y", "b")], { budgetMs: 20, minScanMs: 0, now: tickingClock(1) });
+    const budget = scanBudget(20, 2);
+    scanText("a".repeat(100), budget);
+    scanText("a".repeat(100), budget);
+    assert.deepEqual(budget.overruns.map((o) => Object.keys(o).sort()), [["detector", "name", "scans", "unscanned"], ["detector", "name", "scans", "unscanned"]]);
+    const x = budget.overruns.find((o) => o.detector === "x");
+    assert.equal(x.name, "rule x");
+    assert.equal(x.scans, 2);
+    assert.ok(x.unscanned > 100 && x.unscanned < 200, JSON.stringify(x));
+    assert.ok(!JSON.stringify(budget.overruns).includes("aaaa"));
+    // A scan that completes adds nothing.
+    setCustomDetectors([oneA("x")], { now: () => 0 });
+    const free = scanBudget();
+    scanText("a".repeat(100), free);
+    assert.deepEqual(free.overruns, []);
+  } finally { setCustomDetectors([]); }
+});
+
+// A single attempt longer than its scan's share (a quartic `.*user.*pass.*=.*`: ≈ 0.1 s per attempt over 4 KB) cannot be
+// interrupted; the time it runs past the share is charged to that detector's own next scans, which shrink or are
+// skipped until it is paid. So across the 20 leaves of a tool result the cheap detector after it still gets its share
+// in every leaf. (Charged to nobody, those attempts ran past the hard stop and the last leaves got nothing.)
+test("custom detectors: an attempt that runs past its share is charged to its own detector, not to the ones after it", () => {
+  const leaf = "user pass ".repeat(410) + "EMP-123456"; // ≈ 4 KB: on the exact path
+  try {
+    setCustomDetectors([{ id: "quartic", name: "Quartic", category: "pii", pattern: ".*user.*pass.*=.*", flags: "gi" }, EMP_DET]);
+    const budget = scanBudget(1000, 20);
+    const t0 = performance.now();
+    const out = Array.from({ length: 20 }, () => processOutput(leaf, { quartic: "log", emp_id: "redact" }, "tokenize", budget).text);
+    const ms = performance.now() - t0;
+    assert.deepEqual(out.map((t) => t.includes("EMP-123456")), Array(20).fill(false), "the employee id is redacted in every leaf");
+    assert.ok(ms < 3000, `${Math.round(ms)} ms`);
+    assert.ok(budget.overruns.find((o) => o.detector === "quartic").scans >= 10, "the quartic detector itself is cut");
   } finally { setCustomDetectors([]); }
 });

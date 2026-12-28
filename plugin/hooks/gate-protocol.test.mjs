@@ -257,6 +257,16 @@ test("[claude-code] a cubic custom detector on a 16 KB Bash command: the gate de
   const { dlp } = JSON.parse(ALLOW.seen[before]);
   assert.deepEqual((dlp || []).find((h) => h.detector === "pw_assign"), { detector: "pw_assign", category: "secret", count: 1 }, JSON.stringify(dlp));
   assert.ok(ms < 12000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
+  // The scan it could not finish is logged at warn: the detector's id and name, never the command.
+  const lines = readFileSync(join(home, ".cagis", "logs", "cagis.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const cut = lines.filter((l) => l.event === "dlp.scan_overrun");
+  assert.equal(cut.length, 1, JSON.stringify(lines.map((l) => l.event)));
+  assert.equal(cut[0].level, "warn");
+  assert.equal(cut[0].surface, "gate");
+  assert.equal(cut[0].sessionId, SHELL["claude-code"]().session_id);
+  assert.deepEqual(cut[0].detectors.map(({ detector, name, scans }) => ({ detector, name, scans })), [{ detector: "pw_assign", name: "Password assignment", scans: 1 }]);
+  assert.ok(cut[0].detectors[0].unscanned > 0 && cut[0].detectors[0].unscanned < command.length, JSON.stringify(cut[0]));
+  assert.ok(!JSON.stringify(lines).includes("password password"), "no part of the command is logged");
 });
 
 // A certificate rule (a lazy `[\s\S]+?-----END CERTIFICATE-----`) on content longer than the custom scan's exact limit

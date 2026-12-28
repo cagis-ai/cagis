@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { scanText, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
+import { scanText, scanBudget, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
 import { readVault, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { tagAction, scanChains, recordAction } from "./chains.mjs";
 import { scanThreats, worstThreatRisk } from "./threats.mjs";
@@ -140,6 +140,16 @@ function scannableText(toolName, input) {
     case "Task": return `${input.description || ""}\n${input.prompt || ""}`;
     default: return safeJson(input); // mcp__* and anything else: scan the whole input
   }
+}
+
+// scanText, with what its custom detectors could not finish in their time shares (a slow admin pattern: its unscanned
+// rest counted one more hit) logged at warn — each detector's id and name, the scans cut and the characters left
+// unscanned; never a value.
+function scanLogged(text, sessionId) {
+  const budget = scanBudget();
+  const hits = scanText(text, budget);
+  if (budget.overruns.length) log("warn", "dlp.scan_overrun", { surface: "gate", sessionId, detectors: budget.overruns });
+  return hits;
 }
 
 // Reversible tokenization: replace any CGS_ tokens in the tool input with the real values
@@ -260,7 +270,7 @@ async function decide(ev, source, st, label) {
   // Action-level DLP: scan the tool input LOCALLY for PII/secrets (built-in + org custom). Only match
   // metadata (detector + count, never the value) is sent on / logged.
   setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
-  const dlpHits = scanText(scannableText(toolName, scanInput));
+  const dlpHits = scanLogged(scannableText(toolName, scanInput), ev.sessionId);
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
   const nSec = dlpSecrets.length;
   st.ctx.dlp = dlpHits.length;
@@ -373,7 +383,7 @@ function allowRead(ev, st) {
   const { subject, risk } = describe(ev.toolName, ev.toolInput);
   st.ctx = { tool: ev.toolName, risk, dlp: 0, offline: false };
   setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
-  const hits = scanText(scannableText(ev.toolName, ev.toolInput));
+  const hits = scanLogged(scannableText(ev.toolName, ev.toolInput), ev.sessionId);
   st.ctx.dlp = hits.length;
   const tags = tagAction({ subject, toolName: ev.toolName, dlpSecret: hits.some((h) => h.category === "secret") });
   if (ev.reviewOnly !== true) recordAction(ev.sessionId, tags); // a review-only call never executes: no trail
