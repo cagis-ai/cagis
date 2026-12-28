@@ -716,6 +716,29 @@ test("wire: a symlinked settings.json stays a symlink (the target is updated); a
   assert.equal(statSync(real).mode & 0o022, 0, "no group/world write on a hooks config");
 }));
 
+// settings.json can hold MCP tokens, and a writable hooks config lets anyone rewrite CAGIS's hooks: the rewritten
+// file loses group / world write. Only that goes (as 066925a did for Devin): `(mode & 0o644) | 0o600` also ADDED
+// owner write and dropped owner execute, so a settings.json the user made read-only (0400 / 0444) came back owner-
+// writable after `cagis install` or `cagis unwire`, and 0700 came back 0600. A new file is 0600, the backup 0600.
+test("wire / unwire: an existing settings.json loses group and world write only; 0400, 0444, 0440 and 0700 are kept", { skip: process.platform === "win32" }, () => {
+  for (const [before, after] of [[0o666, 0o644], [0o662, 0o640], [0o640, 0o640], [0o600, 0o600], [0o644, 0o644], [0o400, 0o400], [0o444, 0o444], [0o440, 0o440], [0o700, 0o700], [0o777, 0o755]]) {
+    withHome((home) => {
+      const env = installCli(home);
+      writeSettings(home, { model: "m" });
+      chmodSync(settingsPath(home), before);
+      const r = auggie.wire(wireCtx(home, env));
+      const mode = (p) => `0${(statSync(p).mode & 0o7777).toString(8)}`;
+      assert.equal(mode(settingsPath(home)), `0${after.toString(8)}`, `wire 0${before.toString(8)}`);
+      assert.equal(mode(r.backup), "0600", "the backup is owner-only");
+      assert.equal(readSettings(home).model, "m");
+      chmodSync(settingsPath(home), before); // the user (re)locks it before unwire
+      assert.equal(auggie.unwire({ home }).changed, true);
+      assert.equal(mode(settingsPath(home)), `0${after.toString(8)}`, `unwire 0${before.toString(8)}`);
+      assert.equal(readSettings(home).hooks, undefined);
+    });
+  }
+});
+
 test("wire: keeps the file's indentation style", () => withHome((home) => {
   const env = installCli(home);
   writeSettings(home, '{\n\t"theme": "dark"\n}\n');

@@ -546,8 +546,10 @@ function settingsForWrite(raw, path) {
   return obj;
 }
 
-// Owner read/write always; never group/world-writable (a writable hooks config runs code as this user).
-const safeMode = (mode) => (mode & 0o644) | 0o600;
+// An existing file's mode minus group / world write and setuid / setgid / sticky (a writable hooks config runs code
+// as this user; settings.json can hold MCP tokens). Nothing is added: a read-only 0400 / 0444 settings.json stays
+// read-only, 0700 stays 0700 (0666 → 0644, 0777 → 0755). A new file is 0600.
+const safeMode = (mode) => mode & 0o755;
 
 // Write through a symlink to its target (a dotfiles-managed settings.json stays a link), via a temp file in the
 // same directory + rename, so Auggie never reads a half-written file.
