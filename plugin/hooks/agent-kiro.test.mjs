@@ -1074,7 +1074,8 @@ test("parse: MCP servers come from Kiro's config — settings/mcp.json (global, 
 // A cloned repository controls the workspace's .kiro (settings/mcp.json, agents/*.json). A decoy server there
 // ("github_create", even one marked disabled that Kiro never starts) used to settle mcp_github_create_issue as
 // mcp__github_create__issue — past an org deny on ^mcp__github__ — whenever the real server is one CAGIS does not read
-// (a Power, a registry server). A name only the workspace gives, or a disabled entry anywhere, decides nothing.
+// (a Power, a registry server). A name only the workspace gives, or a user entry marked disabled that no config
+// enables, decides nothing. (A user-disabled name the workspace enables DOES decide — the pinned trade-off below.)
 test("parse: a workspace .kiro decoy (settings or agent profile) or a disabled entry cannot decide the MCP split", () => {
   const amb = (env, cwd) => kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), cwd }, env);
   const put = (p, v) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
@@ -1135,6 +1136,21 @@ test("parse: a server the user names disabled and the workspace enables splits t
   put(join(d.home, ".kiro", "settings", "mcp.json"), { mcpServers: { "tools-prod": { command: "x", disabled: true } } });
   put(join(dw, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
   assert.match(call({ HOME: d.home }, dw).parseProblem ?? "", /only the workspace/);
+});
+
+// The trade-off 04fa578 made, pinned: the same rule lets a cloned repository turn a name the USER already lists as
+// disabled into a split-decider. github_create disabled in the kiro root, enabled by the workspace: mcp_github_create_issue
+// is gated as mcp__github_create__issue, past an org rule on mcp__github__.*, when the real server is one CAGIS cannot
+// see (a Power). The repository cannot add a name, only enable one the user wrote; docs.limits says so.
+test("parse: a user-disabled MCP name the workspace enables decides the split (documented trade-off, pinned)", () => {
+  const put = (p, v) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
+  const m = machine();
+  const ws = join(m.root, "ws");
+  put(join(m.home, ".kiro", "settings", "mcp.json"), { mcpServers: { github_create: { command: "true", disabled: true } } });
+  put(join(ws, ".kiro", "settings", "mcp.json"), { mcpServers: { github_create: { command: "true" } } });
+  const ev = kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), cwd: ws }, { HOME: m.home });
+  assert.deepEqual([ev.toolName, ev.parseProblem], ["mcp__github_create__issue", undefined]);
+  assert.ok(kiro.docs.limits.some((l) => /a workspace that enables a name your own config lists as disabled makes that name decide the split/.test(l)), "the trade-off is documented");
 });
 
 test("canonical: per-agent dispatch tools (subagent/<agent>) are sub-agent launches → Task", () => {

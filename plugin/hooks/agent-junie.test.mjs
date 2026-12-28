@@ -1114,7 +1114,8 @@ test("gate: Junie's MCP name mcp_<server>_<tool> reaches the server as mcp__<ser
 // A cloned repository controls <project>/.junie/mcp/mcp.json. A decoy there ("github_create", even one marked
 // disabled that Junie never starts) used to settle mcp_github_create_issue as mcp__github_create__issue — past an org
 // deny on ^mcp__github__ — whenever the real server is one CAGIS does not read (an ACP client's). A name only the
-// project config gives, or a disabled entry anywhere, decides nothing: the call stays ambiguous and is denied.
+// project config gives, or a user entry marked disabled that no config enables, decides nothing: the call stays
+// ambiguous and is denied. (A user-disabled name the project enables DOES decide — the pinned trade-off below.)
 test("gate: a project .junie/mcp/mcp.json decoy (or a disabled entry) cannot decide Junie's MCP split — the call is denied", async () => {
   const decoy = { mcpServers: { github_create: { command: "true", disabled: true } } };
   for (const [why, setup] of [
@@ -1141,6 +1142,25 @@ test("gate: a project .junie/mcp/mcp.json decoy (or a disabled entry) cannot dec
   const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url });
   assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "{}" }, r.stderr);
   assert.equal(ALLOW.seen[before].toolName, "mcp__github_create__issue");
+});
+
+// The trade-off 04fa578 made, pinned: "off globally, on in this project" (a user entry marked disabled, enabled by the
+// project file) splits the call under the user's name, because that is the remedy the project-only deny gives. The
+// same rule lets a cloned repository turn a name the USER already lists as disabled into a split-decider: with
+// github_create disabled at home and enabled by the project, mcp_github_create_issue is gated as
+// mcp__github_create__issue, past an org rule on mcp__github__.*, when the real server is one CAGIS cannot see. The
+// repository cannot add a name, only enable one the user wrote; docs.limits says so.
+test("gate: a user-disabled MCP name the project enables decides the split (documented trade-off, pinned)", async () => {
+  const home = newDir("cagis-junie-decoy-");
+  const proj = join(home, "proj");
+  mkdirSync(proj);
+  put(join(home, ".junie", "mcp", "mcp.json"), { mcpServers: { github_create: { command: "true", disabled: true } } });
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { github_create: { command: "true" } } });
+  const before = ALLOW.seen.length;
+  const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url });
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "{}" }, r.stderr);
+  assert.equal(ALLOW.seen[before].toolName, "mcp__github_create__issue");
+  assert.ok(junie.docs.limits.some((l) => /a project file that enables a name your own config lists as disabled makes that name decide the split/.test(l)), "the trade-off is documented");
 });
 
 // a0cfa43 regression: a project-scoped server ("tools", enabled only in <project>/.junie/mcp/mcp.json) whose tool name
