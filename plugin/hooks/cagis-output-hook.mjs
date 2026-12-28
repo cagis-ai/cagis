@@ -108,7 +108,7 @@ function mapLeaves(value, f) {
 // array position stays the tool's own), so Claude Code accepts the result as that tool's output. A leaf
 // with a policy=block match becomes a placeholder. Hits are merged to one entry per detector+action. The custom
 // detectors share one time budget across all the leaves (`overruns`: what they could not finish, for the log).
-function rewriteValue(value, policy, baseline, ms = SCAN_BUDGET_MS) {
+function rewriteValue(value, policy, baseline, ms) {
   let size = 0;
   mapLeaves(value, (s) => { size += Math.max(1, s.length); return s; });
   const budget = scanBudget(ms, size);

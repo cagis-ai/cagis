@@ -373,7 +373,7 @@ test("custom detectors: the windowed scan returns exactly the regex's matches wh
 
 // The time budget, with an injected clock: each reading advances it 40 ms; 100 ms are allowed (the hard stop: 150 ms
 // after the budget is made). The clock is read when the budget is made, when a detector's scan starts and after each
-// attempt; a scan stops before an attempt that its slowest attempt so far says would end past its fair share.
+// attempt; a scan stops at its first attempt that would start past its time (its fair share plus its balance).
 const tickingClock = (step = 40) => { let t = 0; return () => (t += step); };
 const INTERNAL = { id: "internal_email", name: "Internal email", category: "pii", pattern: "[a-z]+" + AT + "acme\\.com", flags: "i" };
 const CODENAME = { id: "codename", name: "Codename", category: "secret", pattern: "projectx", flags: "i" };
@@ -702,13 +702,11 @@ test("custom detectors: a scan's detectors share its budget fairly, and time one
 // attempt that ran long before it; past 1.5 × the budget nothing runs any more (the hard stop).
 test("custom detectors: past the budget a scan still gets its floor, until the hard stop at 1.5 × the budget", () => {
   try {
-    // 10 ms budget (hard stop 15 ms after it starts), 3 ms floor, 1 ms per reading, six detectors (fair share < 2 ms):
-    // x, y and z get their floors, v starts at the budget's end and still gets its floor, u starts after it and gets
-    // what is left before the stop, t starts past the stop and gets nothing.
-    setCustomDetectors(["x", "y", "z", "v", "u", "t"].map((id) => oneA(id)), { budgetMs: 10, minScanMs: 3, now: tickingClock(1) });
-    const c = countsOf(scanText("a".repeat(1000)));
-    for (const id of ["x", "y", "z", "v", "u"]) assert.ok(c[id] >= 2, `${id} scanned something: ${JSON.stringify(c)}`);
-    assert.equal(c.t, 1, `past the hard stop: nothing scanned, one overrun hit: ${JSON.stringify(c)}`);
+    // 10 ms budget made at 1 (its end at 11, the hard stop at 16), 3 ms floor, 1 ms per reading, five detectors (fair
+    // share < 2 ms): x, y and z get their floors — 3 attempts, 3 matches + the overrun hit; z runs past the end — v
+    // starts past the end (at 14) and gets what is left before the stop (2 attempts), u starts past the stop: nothing.
+    setCustomDetectors(["x", "y", "z", "v", "u"].map((id) => oneA(id)), { budgetMs: 10, minScanMs: 3, now: tickingClock(1) });
+    assert.deepEqual(countsOf(scanText("a".repeat(1000))), { x: 4, y: 4, z: 4, v: 3, u: 1 });
   } finally { setCustomDetectors([]); }
 });
 
@@ -764,8 +762,8 @@ test("custom detectors: overruns are listed on the budget per detector (name and
 });
 
 // A single attempt longer than its scan's share (a quartic `.*user.*pass.*=.*`: ≈ 0.1 s per attempt over 4 KB) cannot be
-// interrupted; the time it runs past the share is charged to that detector's own next scans, which shrink or are
-// skipped until it is paid. So across the 20 leaves of a tool result the cheap detector after it still gets its share
+// interrupted; the time it runs past the share is owed by that detector (its balance): its own next scans shrink or
+// are skipped until it is paid. So across the 20 leaves of a tool result the cheap detector after it still gets its share
 // in every leaf. (Charged to nobody, those attempts ran past the hard stop and the last leaves got nothing.)
 test("custom detectors: an attempt that runs past its share is charged to its own detector, not to the ones after it", () => {
   const leaf = "user pass ".repeat(410) + "EMP-123456"; // ≈ 4 KB: on the exact path
@@ -778,5 +776,35 @@ test("custom detectors: an attempt that runs past its share is charged to its ow
     assert.deepEqual(out.map((t) => t.includes("EMP-123456")), Array(20).fill(false), "the employee id is redacted in every leaf");
     assert.ok(ms < 3000, `${Math.round(ms)} ms`);
     assert.ok(budget.overruns.find((o) => o.detector === "quartic").scans >= 10, "the quartic detector itself is cut");
+  } finally { setCustomDetectors([]); }
+});
+
+// A pause in the middle of one attempt (the process descheduled under load, a GC) made the scan predict that every
+// later attempt would take as long, and give up the rest of its share: under CPU contention a cheap detector was cut
+// with most of its time left (seen in the full suite under coverage). A scan now stops only once its time is used.
+test("custom detectors: one attempt slowed by a pause does not make a cheap detector give up the time it has left", () => {
+  const pausingClock = (pauseAt, pauseMs) => { let t = 0, n = 0; return () => (t += ++n === pauseAt ? pauseMs : 1); };
+  try {
+    // 101 attempts of 1 ms and one paused 40 ms: ≈ 142 ms, inside the 150 ms budget.
+    setCustomDetectors([oneA("x")], { budgetMs: 150, minScanMs: 0, now: pausingClock(10, 40) });
+    const budget = scanBudget();
+    assert.deepEqual(countsOf(scanText("a".repeat(100), budget)), { x: 100 });
+    assert.deepEqual(budget.overruns, []);
+  } finally { setCustomDetectors([]); }
+});
+
+// Time a detector leaves unused stays its own. With one budget over a result's leaves, a cheap detector's unused shares
+// went back into the pool, which the slow detectors then spent; at the last leaf its share was as small as theirs, and
+// under load its scan could need more — it was cut there and its match left as it was. Its unused time is now a
+// credit it can spend on a later input (up to the hard stop); time it runs over is owed the same way.
+test("custom detectors: time a cheap detector leaves unused stays its own, for an input where it needs more than its share", () => {
+  try {
+    setCustomDetectors([oneA("x"), { id: "w", name: "rule w", category: "pii", pattern: "a+", flags: "g" }], { budgetMs: 100, minScanMs: 0, now: tickingClock(1) });
+    const leaves = ["a".repeat(100), "a".repeat(100), "a".repeat(100), "b".repeat(30) + "a".repeat(70)];
+    const budget = scanBudget(100, 400);
+    const outs = leaves.map((s) => processOutput(s, { x: "log", w: "redact" }, "tokenize", budget));
+    // The last leaf: w needs ≈ 32 ms there, its share is ≈ 21 ms, and it left ≈ 60 ms unused on the first three.
+    assert.equal(outs[3].text, "b".repeat(30) + "[REDACTED:w]");
+    assert.deepEqual(budget.overruns.map((o) => o.detector), ["x"]);
   } finally { setCustomDetectors([]); }
 });

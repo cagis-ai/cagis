@@ -334,7 +334,7 @@ test("a broken ~/.cagis/config.json at import is swallowed (hook still runs, def
 let aggMod; // the single aggregate hook instance, imported lazily on the first run() (so it loads LAST).
 // `args` (e.g. ["--agent","codex"]) selects another agent's renderer; its bytes go through hook-io's
 // writeAndExit, so they are captured from an injected io sink (agentOut) rather than process.stdout.
-async function run(payload, { policy = null, caps = null, custom = null, failFetch = false, args = [] } = {}) {
+async function run(payload, { policy = null, caps = null, custom = null, failFetch = false, args = [], scanMs } = {}) {
   // Import the aggregate instance ONCE — env consts were pinned at the top, and runMain restores them
   // after each of its cases, so this freezes the intended token/tokenize/URLs. It loads after every
   // runMain ?n= instance (run() cases are defined last), making it the coverage-reported instance.
@@ -375,7 +375,7 @@ async function run(payload, { policy = null, caps = null, custom = null, failFet
     exit: (c) => { exitCode = c; },
   };
   try {
-    try { await aggMod.main(args, args.length ? { io } : {}); } // Claude path: process.stdout, as in production
+    try { await aggMod.main(args, { ...(args.length ? { io } : {}), ...(scanMs !== undefined ? { scanMs } : {}) }); } // Claude path: process.stdout, as in production
     catch (e) { if (e && e.__exit !== undefined) exitCode = e.__exit; else throw e; }
   } finally {
     globalThis.fetch = saved.fetch; process.exit = saved.exit; process.stdout.write = saved.write;
@@ -685,4 +685,13 @@ test("codex: a structured (non-MCP) result → the redacted structure as JSON te
   const reason = JSON.parse(r.agentOut).reason;
   assert.deepEqual(Object.keys(JSON.parse(reason)), ["stdout", "stderr", "interrupted"]);
   assert.ok(!reason.includes(AWS));
+});
+
+test("a custom detector cut short by its time share (a 1 ms budget): its unscanned rest is left as it is and still counts one hit", async () => {
+  const text = "a".repeat(32 * 1024) + " codename-x";
+  const r = await run(JSON.stringify({ tool_name: "mcp__fs__read", tool_response: { content: [{ type: "text", text }] } }),
+    { custom: [{ id: "codename", name: "Codename", category: "pii", pattern: "\\w*codename\\w*", flags: "g" }], policy: { codename: "redact" }, scanMs: 1 });
+  assert.deepEqual([r.exitCode, r.out], [0, ""], "nothing rewritten: the match sits in the unscanned rest");
+  const dlp = r.calls.filter((c) => String(c.url).endsWith("/v1/dlp/event")).map((c) => JSON.parse(c.opts.body));
+  assert.deepEqual(dlp.map((b) => [b.action, b.dlp]), [["redact", [{ detector: "codename", count: 1 }]]]);
 });

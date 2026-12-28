@@ -213,15 +213,18 @@ function validMatches(s, d, budget) {
 //     output hook: every string leaf of one tool result). Each detector's scan of one input gets a FAIR SHARE of the time
 //     left: (time left) × (this input's part of the characters left to scan) / (detectors left on it), so a share one
 //     does not use rolls forward to the detectors and inputs after it, and slow detectors cannot spend the time of a
-//     cheap one. The clock is read when a scan starts and after every attempt; the
-//     scan stops before an attempt that its slowest attempt so far says would end past its share. An attempt already
-//     running cannot be stopped, so a scan can end past its share by one attempt: that excess is charged to the SAME
-//     detector, whose next scans shrink by it (or are skipped) until it is paid. Past the budget's end each scan still
-//     gets a floor of its own (`minScanMs`, 10 ms — what a cheap detector needs for ≈ 250 KB) until the hard stop at
-//     1.5 × the budget, after which nothing runs. So a scan takes at most 1.5 × its budget plus one attempt, and a
-//     detector whose own scan fits its share — or its floor — completes, whatever the others cost. The one exception is
-//     an attempt longer than a share inside the same scan (a quartic pattern, above): it delays the scans after it, which
-//     still get their floors up to the hard stop.
+//     cheap one. The clock is read when a scan starts and after every attempt, and the scan stops at its first attempt
+//     that would start past its time. Each detector also keeps a BALANCE across the scans of one budget: + the part of
+//     its shares it left unused, − the time it ran over (an attempt already running cannot be stopped, so a scan can
+//     end past its time by one attempt). Its next scans get their share plus that balance: a cheap detector can spend
+//     what it saved where it needs more than its share (late in a long result, or slowed by CPU contention — a cheap
+//     scan's time is wall time too), and a slow one pays its overrun back by shrinking or skipped scans. Past the
+//     budget's end each scan still gets a floor of its own (`minScanMs`, 10 ms — what a cheap detector needs for
+//     ≈ 250 KB; the floor earns no credit) until the hard stop at 1.5 × the budget, after which nothing runs. So the
+//     scans of one budget take at most 1.5 × the budget plus one attempt, and a detector whose own scan fits its share
+//     — or its floor, or what it saved — completes, whatever the others cost. The one exception is an attempt longer
+//     than a share inside the same scan (a quartic pattern, above): it delays the scans after it, which still get their
+//     floors and savings up to the hard stop.
 //   • a scan that stops early leaves the detector's rest unscanned and counts it as one more hit, so that detector's own
 //     action applies (toward ask / deny / block). A rewriting action (mask, redact, tokenize) rewrites only what was
 //     scanned and leaves the unscanned rest as it is — no worse than before these bounds, when the hook outlived the
@@ -253,7 +256,7 @@ const allDetectors = () => [...DETECTORS, ...CUSTOM];
 // `overruns`: [{ detector, name, scans, unscanned }], per detector, what its scans could not finish (see above).
 export function scanBudget(ms = CUSTOM_OPTS.budgetMs, size = 0) {
   const t = CUSTOM_OPTS.now();
-  return { end: t + ms, stop: t + 1.5 * ms, size: Math.max(0, size), w: 0, left: 0, debt: new Map(), overruns: [] };
+  return { end: t + ms, stop: t + 1.5 * ms, size: Math.max(0, size), w: 0, left: 0, balance: new Map(), overruns: [] };
 }
 // One scan of `s` begins, with `k` custom detectors to run: the previous scan's characters are spent, this one's are
 // its part of the size left (a caller that counted fewer characters than it scans gives the rest to this scan).
@@ -275,15 +278,13 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
   const { exactLimit, margin, chunk, minScanMs, now } = CUSTOM_OPTS;
   const t0 = now();
   const part = budget.w ? budget.w / budget.size : 1; // this input's part of the time left (1: called on its own)
-  const share = Math.max(minScanMs, ((budget.end - t0) * part) / Math.max(1, budget.left));
+  const fair = Math.max(0, ((budget.end - t0) * part) / Math.max(1, budget.left)); // 0 past the budget's end
   budget.left = Math.max(0, budget.left - 1);
-  const owed = budget.debt.get(d) || 0;
-  budget.debt.set(d, Math.max(0, owed - share));
-  const end = Math.min(t0 + share - owed, budget.stop); // no attempt starts at or past it
-  let t = t0, slowest = 0;
+  const balance = budget.balance.get(d) || 0; // this detector's earlier scans: + time they left unused, − time they ran over
+  const end = Math.min(t0 + Math.max(minScanMs, fair) + balance, budget.stop); // no attempt starts at or past it
+  let t = t0;
   const finish = (matches, overrun, q) => {
-    const excess = t - Math.max(t0, end); // the last attempt ran past `end`: the same detector pays for it later
-    if (excess > 0) budget.debt.set(d, budget.debt.get(d) + excess);
+    budget.balance.set(d, balance + fair - (t - t0)); // the floor earns no credit; an attempt that ran past `end` is owed
     if (overrun) noteOverrun(budget, d, Math.max(0, s.length - q));
     return { matches, overrun };
   };
@@ -297,12 +298,10 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
     const from = exact ? 0 : Math.max(0, q - margin);
     const slice = exact ? s : s.slice(from, q + chunk + margin); // every start below q + chunk sees `margin` characters on each side
     for (const stop = exact ? s.length + 1 : Math.min(q + chunk, s.length + 1); q < stop;) {
-      if (t + slowest >= end) return finish(out, true, q);
+      if (t >= end) return finish(out, true, q);
       rx.lastIndex = q - from;
       const hit = rx.test(slice); // a sticky match: [q, rx.lastIndex)
-      const t1 = now();
-      if (t1 - t > slowest) slowest = t1 - t;
-      t = t1;
+      t = now();
       if (hit) {
         const m = slice.slice(q - from, rx.lastIndex);
         out.push([q, m]);
