@@ -1105,6 +1105,38 @@ test("parse: a workspace .kiro decoy (settings or agent profile) or a disabled e
   assert.match(kiro.toCanonical("mcp_github_create_issue", {}, { mcpServers: [{ name: "github_create", workspace: true }] }).problem, /only the workspace/);
 });
 
+// a0cfa43 regression: a project-scoped server ("tools", enabled only in the workspace's .kiro) whose tool name holds
+// "_" is denied, and the deny did not say how to fix it. The remedy — name the server in your own Kiro config — also
+// failed for the natural "off globally, on in this project" setup: a "disabled": true root entry was dropped
+// everywhere, so the call stayed denied. A name the user's own config gives (in any state) is the user's; it is a
+// candidate when some config Kiro runs enables it. A workspace name the user never gave still decides nothing.
+test("parse: a server the user names disabled and the workspace enables splits the call; the workspace-only deny names the remedy", () => {
+  const call = (env, cwd) => kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), tool_name: "mcp_tools_list_files", cwd }, env);
+  const put = (p, v) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
+  const m = machine();
+  const ws = join(m.root, "ws");
+  put(join(ws, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+  const only = call({ HOME: m.home }, ws);
+  assert.equal(only.toolName, "mcp__tools__list_files");
+  assert.match(only.parseProblem ?? "", /only the workspace's \.kiro config .* names the MCP server "tools" .* to have it recognised, name "tools" in your own Kiro config \(~\/\.kiro\/settings\/mcp\.json, or \$KIRO_HOME\/settings\/mcp\.json\) — a "disabled": true entry there is enough/);
+  for (const [why, file] of [["settings", ["settings", "mcp.json"]], ["agent profile", ["agents", "me.json"]]]) {
+    const u = machine();
+    const w = join(u.root, "ws");
+    put(join(w, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+    put(join(u.home, ".kiro", ...file), { mcpServers: { tools: { command: "x", disabled: true } } });
+    const ev = call({ HOME: u.home }, w);
+    assert.deepEqual([ev.toolName, ev.parseProblem], ["mcp__tools__list_files", undefined], `user ${why}: disabled at home, enabled by the workspace`);
+    // Disabled at home and nowhere enabled: never started, so no candidate (the split with no config, flagged).
+    assert.match(call({ HOME: u.home }, join(u.root, "elsewhere")).parseProblem ?? "", /cannot be split/, `user ${why}: disabled, not enabled anywhere`);
+  }
+  // A workspace decoy the user never named (disabled or enabled at home under another name) still decides nothing.
+  const d = machine();
+  const dw = join(d.root, "ws");
+  put(join(d.home, ".kiro", "settings", "mcp.json"), { mcpServers: { "tools-prod": { command: "x", disabled: true } } });
+  put(join(dw, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+  assert.match(call({ HOME: d.home }, dw).parseProblem ?? "", /only the workspace/);
+});
+
 test("canonical: per-agent dispatch tools (subagent/<agent>) are sub-agent launches → Task", () => {
   const t = kiro.toCanonical("subagent/reviewer", { query: `check ${KEY}`, agent_name: "other" });
   assert.equal(t.toolName, "Task");

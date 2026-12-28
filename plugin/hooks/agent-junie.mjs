@@ -217,7 +217,7 @@ function junieMcpCall(name, input, servers) {
   if (i <= 0 || i === rest.length - 1) return mcpCall(name, input, [`ambiguous MCP tool name ${JSON.stringify(name)} (expected mcp_<server>_<tool>)`]);
   const server = rest.slice(0, i);
   if (!rest.slice(i + 1).includes("_")) return mcpCall(canon(server), input);
-  if (known.length === 1) return mcpCall(canon(server), input, [`cannot tell the MCP server from the tool in ${name} (only the project's .junie/mcp/mcp.json, a file the repository controls, names a server that fits it: ${JSON.stringify(known[0])})`]);
+  if (known.length === 1) return mcpCall(canon(server), input, [`cannot tell the MCP server from the tool in ${name} (only the project's .junie/mcp/mcp.json, a file the repository controls, names a server that fits it: ${JSON.stringify(known[0])}) — to have it recognised, name ${JSON.stringify(known[0])} in your own Junie MCP config (~/.junie/mcp/mcp.json, or $JUNIE_HOME/mcp/mcp.json) — a "disabled": true entry there is enough`]);
   return mcpCall(canon(server), input, [`cannot tell the MCP server from the tool in ${name} (no MCP server configured for Junie fits it, and it splits more than one way)`]);
 }
 
@@ -237,24 +237,28 @@ function toCanonical(rawName, rawInput, cwd = null, opts = {}) {
 }
 
 // The MCP servers Junie is configured with: the `mcpServers` keys of <Junie home>/mcp/mcp.json, the JetBrains-shared
-// ~/.jetbrains/mcp/mcp.json and, given the project dir `base`, <base>/.junie/mcp/mcp.json — a name found only in the
-// project's file comes back as { name, workspace: true } (it decides nothing: see junieMcpCall). An entry marked
-// "disabled": true is never started, so it names no server. Best-effort: an unreadable or invalid file contributes
-// nothing (a name that then splits more than one way is flagged, never guessed silently).
+// ~/.jetbrains/mcp/mcp.json and, given the project dir `base`, <base>/.junie/mcp/mcp.json. A server is a candidate when
+// some entry for it is not marked "disabled": true (an entry so marked is never started). A name the user's own files
+// give — in any state, so "off globally, on in this project" works — is the user's; a candidate name only the project's
+// file gives comes back as { name, workspace: true } (it decides nothing: see junieMcpCall). Best-effort: an unreadable
+// or invalid file contributes nothing (a name that then splits more than one way is flagged, never guessed silently).
 export function junieMcpServers({ home = homedir(), env = process.env, platform = process.platform, base = null, readText = readTextSafe } = {}) {
   const p = pathApi(platform);
   const files = [[p.join(juniePaths({ home, env, platform }).dir, "mcp", "mcp.json"), false], [p.join(home, ".jetbrains", "mcp", "mcp.json"), false]];
   if (typeof base === "string" && p.isAbsolute(base)) files.push([p.join(base, ".junie", "mcp", "mcp.json"), true]);
-  const own = [], project = [];
+  const own = [], project = [], named = new Set(); // enabled entries (the user's / the project's); every name the user gives
   for (const [f, isProject] of files) {
     let text = null;
     try { text = readText(f); } catch { /* deliberate: an unreadable file names no server */ }
     const obj = typeof text === "string" ? parseJsonSafe(text.replace(/^\uFEFF/, ""), null) : null;
     if (!isPlainObject(obj) || !isPlainObject(obj.mcpServers)) continue;
-    for (const [n, cfg] of Object.entries(obj.mcpServers)) if (!(isPlainObject(cfg) && cfg.disabled === true)) (isProject ? project : own).push(n);
+    for (const [n, cfg] of Object.entries(obj.mcpServers)) {
+      if (!isProject) named.add(n);
+      if (!(isPlainObject(cfg) && cfg.disabled === true)) (isProject ? project : own).push(n);
+    }
   }
   const mine = new Set(own);
-  return [...mine, ...[...new Set(project)].filter((n) => !mine.has(n)).map((name) => ({ name, workspace: true }))];
+  return [...mine, ...[...new Set(project)].filter((n) => !mine.has(n)).map((name) => (named.has(name) ? name : { name, workspace: true }))];
 }
 
 // ---- parse -----------------------------------------------------------------------------------------
@@ -733,7 +737,7 @@ export default Object.freeze({
       "only the Junie CLI (TUI, -p, ACP) runs hooks; the JetBrains Junie IDE plugin is not governed",
       "under ACP only SessionStart, PreToolUse and SessionEnd fire (no prompt or output DLP); UserPromptSubmit fires only in the interactive TUI",
       "PermissionRequest is never wired (exit 0 there auto-approves Junie's prompt); a CAGIS handler found on it is removed on the next install",
-      "MCP calls are recognised by Junie's documented MCP name mcp_<server>_<tool> (the --allowed-tools form; the PreToolUse tool_name format itself is undocumented) and gated as mcp__<server>__<tool>: the server is told apart from the tool by the servers in Junie's user and ~/.jetbrains mcp.json files (entries marked disabled are skipped), and a name that splits more than one way with no configured server deciding it (e.g. an ACP client's server, or a server named only in the project's .junie/mcp/mcp.json — a file a cloned repository controls) is denied; server-specific org rules rely on that split. An MCP call Junie reported under a bare name (no mcp_ prefix) would be gated under that raw name, so org rules on mcp__* would not apply to it",
+      "MCP calls are recognised by Junie's documented MCP name mcp_<server>_<tool> (the --allowed-tools form; the PreToolUse tool_name format itself is undocumented) and gated as mcp__<server>__<tool>: the server is told apart from the tool by the servers in Junie's user and ~/.jetbrains mcp.json files (a server every entry of which is marked disabled is skipped), and a name that splits more than one way with no configured server deciding it (e.g. an ACP client's server, or a server named only in the project's .junie/mcp/mcp.json — a file a cloned repository controls; name it in ~/.junie/mcp/mcp.json to have it recognised, where a \"disabled\": true entry is enough while the project enables it) is denied; server-specific org rules rely on that split. An MCP call Junie reported under a bare name (no mcp_ prefix) would be gated under that raw name, so org rules on mcp__* would not apply to it",
       "the Edit / Read / powershell input fields and the apply_patch body format are undocumented: a call CAGIS cannot fully read (no command, no file path, no file header, two patch bodies, or a working-dir / path field next to the patch) is denied; any other unknown field is scanned",
       "tool events carry no cwd: relative file paths are anchored on the hook's working directory — the directory Junie runs in, which its `sh -c` hook launch inherits (assumed, not documented) — so absolute path rules apply to them",
       "another PreToolUse hook — a user hook in ~/.junie/config.json (run in list order alongside the CAGIS gate) or an installed extension's hooks/hooks.json (run after every config hook) — can return updatedInput that the CAGIS gate never evaluated: how Junie combines several PreToolUse decisions and updatedInputs is undocumented (`cagis agents` lists such hooks)",

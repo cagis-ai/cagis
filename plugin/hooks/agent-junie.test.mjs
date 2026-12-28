@@ -358,7 +358,7 @@ test("junieMcpServers: the server names in Junie's user, project and shared JetB
   assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux" }), ["air"]);
   put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { "proj-db": {} } });
   assert.deepEqual(junie.toCanonical("mcp_proj-db_run_query", {}, null, { mcpServers: () => junieMcpServers({ home, env: {}, base: proj, platform: "linux" }) }).problem,
-    `cannot tell the MCP server from the tool in mcp_proj-db_run_query (only the project's .junie/mcp/mcp.json, a file the repository controls, names a server that fits it: "proj-db")`);
+    `cannot tell the MCP server from the tool in mcp_proj-db_run_query (only the project's .junie/mcp/mcp.json, a file the repository controls, names a server that fits it: "proj-db") — to have it recognised, name "proj-db" in your own Junie MCP config (~/.junie/mcp/mcp.json, or $JUNIE_HOME/mcp/mcp.json) — a "disabled": true entry there is enough`);
   assert.deepEqual(junie.toCanonical("mcp_proj-db_query", {}, null, { mcpServers: [{ name: "proj-db", workspace: true }] }), { toolName: "mcp__proj-db__query", toolInput: {} }, "one split only: no config needed");
   assert.equal(junie.toCanonical("mcp_proj-db_run_query", {}, null, { mcpServers: [{ name: "proj-db", workspace: true }, "proj-db", 7, { name: 7 }, null] }).problem, undefined, "the user's own entry wins");
   assert.deepEqual(junieMcpServers({ home, env: {}, base: proj, platform: "linux", readText: () => { throw new Error("EIO"); } }), []);
@@ -1141,6 +1141,39 @@ test("gate: a project .junie/mcp/mcp.json decoy (or a disabled entry) cannot dec
   const r = await runHook("approval", { home, cwd: proj, stdin: fixture("pre-tool-use-mcp-junie-name"), policyUrl: ALLOW.url });
   assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "{}" }, r.stderr);
   assert.equal(ALLOW.seen[before].toolName, "mcp__github_create__issue");
+});
+
+// a0cfa43 regression: a project-scoped server ("tools", enabled only in <project>/.junie/mcp/mcp.json) whose tool name
+// holds "_" is denied, and the deny did not say how to fix it. The remedy — name the server in your own Junie MCP config
+// — also failed for "off globally, on in this project": a "disabled": true user entry was dropped everywhere. A name the
+// user's own config gives (in any state) is the user's; it is a candidate when some config Junie runs enables it. A
+// project name the user never gave still decides nothing.
+test("junieMcpServers / gate: a server the user names disabled and the project enables splits the call; the project-only deny names the remedy", async () => {
+  const servers = (home, proj) => () => junieMcpServers({ home, env: {}, base: proj, platform: "linux" });
+  const home = newDir("cagis-junie-split-");
+  const proj = join(home, "proj");
+  put(join(proj, ".junie", "mcp", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+  assert.equal(junie.toCanonical("mcp_tools_list_files", {}, null, { mcpServers: servers(home, proj) }).problem,
+    `cannot tell the MCP server from the tool in mcp_tools_list_files (only the project's .junie/mcp/mcp.json, a file the repository controls, names a server that fits it: "tools") — to have it recognised, name "tools" in your own Junie MCP config (~/.junie/mcp/mcp.json, or $JUNIE_HOME/mcp/mcp.json) — a "disabled": true entry there is enough`);
+  for (const at of [join(home, ".junie", "mcp", "mcp.json"), join(home, ".jetbrains", "mcp", "mcp.json")]) {
+    const h = newDir("cagis-junie-split-");
+    const p = join(h, "proj");
+    put(join(p, ".junie", "mcp", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+    put(at.replace(home, h), { mcpServers: { tools: { command: "x", disabled: true } } });
+    assert.deepEqual(junieMcpServers({ home: h, env: {}, base: p, platform: "linux" }), ["tools"], "the user's name, enabled by the project");
+    assert.deepEqual(junie.toCanonical("mcp_tools_list_files", {}, null, { mcpServers: servers(h, p) }), { toolName: "mcp__tools__list_files", toolInput: {} });
+    assert.deepEqual(junieMcpServers({ home: h, env: {}, base: join(h, "elsewhere"), platform: "linux" }), [], "disabled and enabled nowhere: no candidate");
+  }
+  // End to end: the real gate allows it through to the server under the user's split.
+  const h = newDir("cagis-junie-split-");
+  const p = join(h, "proj");
+  mkdirSync(p);
+  put(join(h, ".junie", "mcp", "mcp.json"), { mcpServers: { tools: { command: "x", disabled: true } } });
+  put(join(p, ".junie", "mcp", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+  const before = ALLOW.seen.length;
+  const r = await runHook("approval", { home: h, cwd: p, stdin: { ...fixture("pre-tool-use-mcp-junie-name"), tool_name: "mcp_tools_list_files" }, policyUrl: ALLOW.url });
+  assert.deepEqual({ code: r.code, stdout: r.stdout }, { code: 0, stdout: "{}" }, r.stderr);
+  assert.equal(ALLOW.seen[before].toolName, "mcp__tools__list_files");
 });
 
 test("gate offline: a local Bash deny rule fires for Junie's powershell tool (canonical name), and Write rules for Write", async () => {
