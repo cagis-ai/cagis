@@ -192,8 +192,8 @@ function validMatches(s, d, budget) {
 // is bounded. On every input the regex is tried where its own scan would try it — each start in turn, resuming at the
 // end of a match, stepping over a surrogate pair under u / v, past an empty match as matchAll does — ONE sticky attempt
 // at a time, and the clock is read before each attempt:
-//   • an input of up to `exactLimit` (8 KB) characters: every attempt sees the whole input, so the matches are exactly
-//     the regex's own (matchAll's), whatever the pattern.
+//   • an input of up to `exactLimit` (32 KB) characters (`steepLimit`, 8 KB, for a pattern steeper than quadratic per
+//     attempt, below): every attempt sees the whole input, so the matches are exactly the regex's own (matchAll's).
 //   • a longer input: each attempt sees a slice of the input that shows it at least `margin` (8 KB) characters before
 //     and after its start (a window of `chunk` starts shares one slice). An attempt decides as on the whole input unless
 //     it reads farther than that, so the matches are exactly the regex's up to the first attempt that decides otherwise.
@@ -205,10 +205,13 @@ function validMatches(s, d, budget) {
 //     match the truncated text instead (`\w+E\b` at the slice's end); and from there on the scan, resuming elsewhere than
 //     the regex's, can report extra, shifted or fewer matches until the two meet again. Cost: linear — up to ≈ margin +
 //     chunk / 2 characters read per character of input by a quadratic pattern (≈ 1.6-2.9 s for one 260 KB token).
-//   • the exact limit equals the margin so that no attempt, on either path, reads more than ≈ margin + chunk (9 KB)
-//     past its start. One attempt is what the clock cannot interrupt, and its cost grows with what it reads: on a
-//     worst-case line, ≈ 4-8 ms for a cubic pattern (`.*password.*=.*`) over 9 KB — 50-60 ms over 32 KB — and ≈ 1.3 s
-//     for a quartic one (`.*user.*pass.*=.*`) over 9 KB — ≈ 7 s over 16 KB, ≈ 1 min over 32 KB.
+//   • one attempt is what the clock cannot interrupt, and its cost grows with what it reads, as ≈ length^attemptDegree
+//     (the unbounded quantifiers and backreferences it can try every length with). On a worst-case line: a degree-1
+//     pattern (`\w*codename\w*`, `.*confidential.*`, a lazy `[\s\S]+?-----END …-----`) < 0.1 ms over 32 KB; degree 2
+//     (`.*password.*=.*`, `.*a.*b`) ≈ 4-40 ms over 9 KB, ≈ 50-450 ms over 32 KB; degree 3 (`.*user.*pass.*=.*`) ≈ 1.3 s
+//     over 9 KB — ≈ 7 s over 16 KB, ≈ 1 min over 32 KB. So a pattern of degree ≤ 2 (every realistic admin rule) is exact
+//     up to 32 KB, and a steeper one only up to the margin (8 KB): none of its attempts, on either path, reads more than
+//     ≈ margin + chunk (9 KB) past its start.
 //   • time: the custom detectors share a budget (scanBudget) — of one scan, or of several scans the caller makes (the
 //     output hook: every string leaf of one tool result). Each detector's scan of one input gets a FAIR SHARE of the time
 //     left: (time left) × (this input's part of the characters left to scan) / (detectors left on it), so a share one
@@ -234,10 +237,10 @@ function validMatches(s, d, budget) {
 //     cut, characters unscanned — never a value) for the hook to log at warn.
 // Not bounded: a pattern that backtracks catastrophically (`(a+)+b`) within ONE attempt — that needs a worker with a
 // hard time limit, or the server rejecting such patterns when the admin saves them.
-const CUSTOM_DEFAULTS = Object.freeze({ exactLimit: 8 * 1024, margin: 8 * 1024, chunk: 1024, budgetMs: 3000, minScanMs: 10, now: () => performance.now() });
+const CUSTOM_DEFAULTS = Object.freeze({ exactLimit: 32 * 1024, steepLimit: 8 * 1024, margin: 8 * 1024, chunk: 1024, budgetMs: 3000, minScanMs: 10, now: () => performance.now() });
 let CUSTOM = [];
 let CUSTOM_OPTS = CUSTOM_DEFAULTS;
-// `opts` ({ exactLimit, margin, chunk, budgetMs, minScanMs, now }) is a test seam: every hook passes the list only, which
+// `opts` ({ exactLimit, steepLimit, margin, chunk, budgetMs, minScanMs, now }) is a test seam: every hook passes the list only, which
 // restores the defaults.
 export function setCustomDetectors(list, opts = {}) {
   CUSTOM = [];
@@ -249,6 +252,53 @@ export function setCustomDetectors(list, opts = {}) {
   }
 }
 const allDetectors = () => [...DETECTORS, ...CUSTOM];
+
+// How the cost of ONE attempt of a pattern grows with the text it can read: the number of quantifiers in it that can
+// repeat without a small bound (`*`, `+`, `{n,}`, `{n,m}` with m > 256) and of backreferences — each can try every
+// length of that text, so an attempt costs up to ≈ length^degree. A quantifier that ends the pattern or one of its
+// top-level alternatives does not count (it takes what is left and cannot fail); a group repeated more than once with
+// one inside is Infinity (nested repetition: exponential). Over-counting only makes a pattern's exact limit smaller.
+export function attemptDegree(source, flags = "") {
+  const u = /[uv]/.test(flags);
+  const frames = [0]; // per open group: the degree inside it
+  let group = 0; // the degree inside the group that just closed (the atom a quantifier would repeat), else 0
+  for (let i = 0; i < source.length;) {
+    const c = source[i];
+    let max = 0, end = i + 1; // a quantifier at i: its largest count, and where it ends
+    if (c === "*" || c === "+") max = Infinity;
+    else if (c === "?") max = 1;
+    else if (c === "{") {
+      const q = /^\{(\d+)(,(\d*))?\}/.exec(source.slice(i, i + 40));
+      if (q) { max = q[2] === undefined ? +q[1] : q[3] === "" ? Infinity : +q[3]; end = i + q[0].length; }
+    }
+    if (max) {
+      if (source[end] === "?") end++; // lazy
+      if (group && max > 1) return Infinity;
+      const trailing = end === source.length || (source[end] === "|" && frames.length === 1);
+      if (max > 256 && !trailing) frames[frames.length - 1]++;
+      group = 0;
+      i = end;
+      continue;
+    }
+    group = 0;
+    if (c === "\\") {
+      const e = source[i + 1] || "";
+      if (/[1-9]/.test(e) || (e === "k" && source[i + 2] === "<")) frames[frames.length - 1]++; // a backreference
+      i += 2;
+      if ((u && /[pPu]/.test(e) && source[i] === "{") || (e === "k" && source[i] === "<")) i = source.indexOf(e === "k" ? ">" : "}", i) + 1 || source.length;
+    } else if (c === "[") { // a class: nothing in it is a quantifier (under v, classes nest)
+      let depth = 1;
+      for (i++; i < source.length && depth; i++) {
+        if (source[i] === "\\") i++;
+        else if (source[i] === "]") depth--;
+        else if (source[i] === "[" && flags.includes("v")) depth++;
+      }
+    } else if (c === "(") { frames.push(0); i++; if (source[i] === "?") i++; } // `(?:` `(?=` `(?<name>`: the `?` is no quantifier
+    else if (c === ")") { group = frames.length > 1 ? frames.pop() : 0; frames[frames.length - 1] += group; i++; }
+    else i++;
+  }
+  return frames.reduce((a, b) => a + b, 0);
+}
 
 // The time budget of the custom detectors of one or more scans — pass the same object to each scanText / redact /
 // processOutput / processPrompt / tokenizeSecrets call it covers. `size`: the characters those scans will cover in all
@@ -278,7 +328,7 @@ function noteOverrun(budget, d, unscanned) {
 // Every match of custom detector `d` in `s`, as bounded above, within its share of `budget` → { matches: [[index, text],
 // …], overrun } — overrun: the scan stopped before all of `s` was scanned (`matches` then holds what was found so far).
 export function customDetectorMatches(s, d, budget = scanBudget()) {
-  const { exactLimit, margin, chunk, minScanMs, now } = CUSTOM_OPTS;
+  const { exactLimit, steepLimit, margin, chunk, minScanMs, now } = CUSTOM_OPTS;
   const t0 = now();
   const part = budget.w ? budget.w / budget.size : 1; // this input's part of the time left (1: called on its own)
   const fair = Math.max(0, ((budget.end - t0) * part) / Math.max(1, budget.left)); // 0 past the budget's end
@@ -300,7 +350,8 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
   const sticky = d.rx.sticky; // the regex's own scan ends at its first miss
   const rx = new RegExp(d.rx.source, sticky ? flags : flags + "y"); // test() = one attempt, at lastIndex
   const unicode = rx.unicode || rx.unicodeSets === true; // a failed attempt steps over a whole surrogate pair
-  const exact = s.length <= exactLimit; // every attempt sees the whole input: the regex's own scan
+  const limit = attemptDegree(d.rx.source, d.rx.flags) <= 2 ? exactLimit : Math.min(exactLimit, steepLimit);
+  const exact = s.length <= limit; // every attempt sees the whole input: the regex's own scan
   const out = [];
   for (let q = 0; ;) { // q: the start the regex's own scan tries next (the end of the input too: an empty match fits)
     const from = exact ? 0 : Math.max(0, q - margin);

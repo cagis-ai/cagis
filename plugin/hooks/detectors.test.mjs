@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches, setCustomDetectors, customDetectorMatches, scanBudget } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches, setCustomDetectors, customDetectorMatches, scanBudget, attemptDegree } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -434,12 +434,14 @@ test("custom detectors: past the scan's time budget, a detector's unscanned rest
 // The windows used to own 4096 starts and see only 256 characters past them, so a match that needed more was LOST, not
 // cut: a 1.5 KB PEM certificate (a lazy `[\s\S]+?-----END CERTIFICATE-----`) that began less than its own length before
 // a window's edge could not be ended by the window that owned its start, and the next window did not own that start.
-// Contract now: an input of up to EXACT_LIMIT characters gets the regex's own matches (every surface, any pattern); above
-// it, a match up to MARGIN characters long (with the context its pattern reads) is never lost, wherever it sits relative
-// to a window's edge, as long as nothing before it made the regex read farther than MARGIN (a longer match). The exact
-// limit was 32 KB; it is the margin now, so that no single attempt — which the budget cannot interrupt — reads more than
-// the windowed scan lets one read (a quartic pattern costs ≈ 1 min per attempt over 32 KB, ≈ 1.3 s over 9 KB).
-const EXACT_LIMIT = 8 * 1024;
+// Contract now: an input of up to EXACT_LIMIT characters gets the regex's own matches (every surface, any pattern whose
+// single attempt costs at most ≈ length² — attemptDegree ≤ 2; a steeper one: up to STEEP_LIMIT, so that none of its
+// attempts, which the budget cannot interrupt, reads more than the windowed scan lets one read — a quartic pattern costs
+// ≈ 1 min per attempt over 32 KB, ≈ 1.3 s over 9 KB); above it, a match up to MARGIN characters long (with the context
+// its pattern reads) is never lost, wherever it sits relative to a window's edge, as long as nothing before it made the
+// regex read farther than MARGIN (a longer match).
+const EXACT_LIMIT = 32 * 1024;
+const STEEP_LIMIT = 8 * 1024;
 const MARGIN = 8 * 1024;
 const CERT_PATTERN = "-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----";
 const CERT_DET = { id: "cert", name: "Certificate", category: "secret", pattern: CERT_PATTERN, flags: "g" };
@@ -559,8 +561,9 @@ test("custom detectors: with the real limits, long straddlers are the regex's ow
         for (const at of [0, 1, 1023, 1024, total - 6001, total - 6000]) same(pad(at) + make(6000) + pad(total - 6000 - at), `6000 at ${at} of ${total}`);
         same(make(total), `all ${total}`);
       }
-      // Just above it, above the old 32 KB limit, and well above it: matches up to the margin, alone and several in one input.
-      for (const total of [EXACT_LIMIT + 1, 32 * 1024 + 1, 96 * 1024]) {
+      // Just above the steep limit (still exact here), just above the exact limit, and well above it: matches up to the
+      // margin, alone and several in one input.
+      for (const total of [STEEP_LIMIT + 1, EXACT_LIMIT + 1, 96 * 1024]) {
         for (const len of [1500, 6000, MARGIN]) {
           for (const at of [0, 1, 1023, 1024, 4095, 4096, MARGIN - 1, MARGIN, EXACT_LIMIT - len, total - len - 1, total - len].filter((x) => x >= 0 && x + len <= total)) {
             same(pad(at) + make(len) + pad(total - len - at), `${len} at ${at} of ${total}`);
@@ -572,6 +575,55 @@ test("custom detectors: with the real limits, long straddlers are the regex's ow
       }
     }
   } finally { setCustomDetectors([]); }
+});
+
+// 23d7f7a regression: lowering the exact limit from 32 KB to 8 KB (so that a quartic pattern's single attempt reads
+// ≈ 9 KB, not 32 KB) windowed EVERY pattern's 8-32 KB inputs, and a match longer than the margin there was lost or cut
+// with no signal — a 10 KB certificate in a 20 KB tool output was not seen at all (no hit, left in the clear), and
+// `.*confidential.*` on a 12 KB line redacted 9 KB and left the rest. The exact limit is 32 KB again for a pattern
+// whose single attempt costs at most ≈ length² (attemptDegree ≤ 2: every realistic admin rule), and 8 KB only for a
+// steeper one, whose attempt over 32 KB could take a minute.
+test("custom detectors: a match longer than the margin in an 8-32 KB input is the regex's own again (it was lost or cut)", () => {
+  try {
+    setCustomDetectors([CERT_DET]);
+    for (const [len, total] of [[10 * 1024, 20 * 1024], [MARGIN + 1, EXACT_LIMIT], [EXACT_LIMIT - 4000, EXACT_LIMIT]]) {
+      const cert = pem(len);
+      for (const at of [0, 1, 1023, 4096, total - len].filter((x) => x + len <= total)) {
+        assertCertCaught(filler(at) + cert + filler(total - len - at, " y"), cert, `${len} chars at ${at} of ${total}`);
+      }
+    }
+    setCustomDetectors([{ id: "conf", name: "Confidential", category: "secret", pattern: ".*confidential.*", flags: "gi" }]);
+    for (const n of [12 * 1024, EXACT_LIMIT - 20]) {
+      const line = "CONFIDENTIAL: " + "q".repeat(n - 14);
+      const s = "intro\n" + line + "\nnext";
+      const out = processOutput(s, { conf: "redact" });
+      assert.equal(out.text, "intro\n[REDACTED:conf]\nnext", `the whole ${n}-character line is redacted`);
+      assert.deepEqual(find(out.hits, "conf"), { detector: "conf", category: "secret", count: 1, action: "redact" });
+      assert.equal(tokenizeSecrets(s).map[tokenFor(line)], line);
+    }
+    // A steeper pattern keeps the 8 KB limit (seam: exact limit 48, steep limit 12, margin 4): the same 20-character
+    // match is the regex's own for a degree-2 pattern, and windowed — lost past the margin — for a degree-3 one.
+    setCustomDetectors([], { exactLimit: 48, steepLimit: 12, margin: 4, chunk: 2, now: () => 0 });
+    const s = "xx<<" + "a".repeat(16) + ">>yy";
+    assert.deepEqual(customDetectorMatches(s, { id: "c", category: "pii", rx: /<<.*a[\s\S]+?>>/g, custom: true }), { matches: [[2, s.slice(2, 22)]], overrun: false });
+    assert.deepEqual(customDetectorMatches(s, { id: "c", category: "pii", rx: /<<.*a.*a[\s\S]+?>>/g, custom: true }), { matches: [], overrun: false });
+  } finally { setCustomDetectors([]); }
+});
+
+// How the cost of one attempt grows with what it reads: a quantifier that can repeat without a small bound, or a
+// backreference, can try every length of it — except one that ends the pattern (or a top-level alternative), which
+// takes what is left and cannot fail. A repeated group with one inside is unbounded (nested: exponential).
+test("attemptDegree: counts the unbounded quantifiers and backreferences one attempt can try every length of", () => {
+  for (const [source, flags, want] of [
+    ["projectx", "gi", 0], ["\\bEMP-\\d{6}\\b", "g", 0], ["(?:\\d{1,3}\\.){3}\\d{1,3}", "g", 0], ["[.*+?{}()|\\]]x", "g", 0], ["\\*\\+\\{2,\\}x", "g", 0],
+    ["a{,5}b", "g", 0], ["x{2}y{0,256}z", "g", 0], ["a.*|b.*", "g", 0], ["[a-z]{6,}", "g", 0], ["(?:)", "g", 0], ["-*", "gu", 0],
+    ["\\w*codename\\w*", "g", 1], [".*confidential.*", "gi", 1], ["[A-Za-z0-9._%+-]+@acme\\.com", "g", 1], [CERT_PATTERN, "g", 1],
+    ["secret-header(?=[\\s\\S]{1,8000}?secret-footer)", "g", 1], ["x{2,}y", "g", 1], ["(a.*|b)c", "g", 1], [".*$", "gm", 1], ["\\p{L}+x", "gu", 1],
+    ["[A-Za-z0-9+/]{400,}={0,2}", "g", 1], ["(?<name>\\w)\\k<name>", "g", 1], ["[[a]--[b]]+x", "gv", 1], ["[[a]*]", "g", 1],
+    [".*password.*=.*", "gi", 2], ["(\\w+)\\1x", "g", 2], [".*a.*b", "g", 2], ["(?=.*x).*y", "g", 2],
+    [".*user.*pass.*=.*", "gi", 3], ["(\\w+)\\1+x", "g", 3],
+    ["(a+)+b", "g", Infinity], ["(?:\\w+\\s?)*$", "g", Infinity], ["(?:a.*){2}b", "g", Infinity], ["([a-z]+\\.)+com", "gi", Infinity],
+  ]) assert.equal(attemptDegree(source, flags), want, `/${source}/${flags}`);
 });
 
 // Every surface, up to EXACT_LIMIT, rewrites and counts exactly as the plain regex does (String.prototype.replace /
@@ -610,13 +662,14 @@ test("custom detectors: up to EXACT_LIMIT every surface gives exactly the plain 
   } finally { setCustomDetectors([]); }
 });
 
-// Realistic quadratic admin patterns on a worst-case token (one long run of their own character class): at the exact
-// limit each takes ≈ 30-50 ms, and windowed at the old 32 KB limit ≈ 0.2-0.3 s (it was ≈ 0.4-0.8 s as one plain regex),
-// so four of them stay far inside the smallest gate deadline (24 s).
-test("custom detectors: four quadratic admin patterns on a worst-case token at the exact limit and at 32 KB stay far inside the gate deadline", () => {
+// Realistic quadratic admin patterns on a worst-case token (one long run of their own character class): at 8 KB each
+// takes ≈ 30-50 ms, and at the 32 KB exact limit ≈ 0.4-0.8 s (exact again: their attempts cost ≈ length each; windowed
+// they took ≈ 0.2-0.3 s), and the shared budget bounds them all — four of them stay far inside the smallest gate
+// deadline (24 s).
+test("custom detectors: four quadratic admin patterns on a worst-case token at 8 KB and at the 32 KB exact limit stay far inside the gate deadline", () => {
   setCustomDetectors([...QUADRATIC_CUSTOM, { id: "internal_host", name: "Internal host", category: "pii", pattern: "[a-z0-9.-]+\\.internal\\.acme\\.com", flags: "i" }]);
   try {
-    for (const n of [EXACT_LIMIT, 32 * 1024]) {
+    for (const n of [STEEP_LIMIT, EXACT_LIMIT]) {
       const s = "a".repeat(n);
       const t0 = performance.now();
       scanText(s);
