@@ -254,9 +254,11 @@ const allDetectors = () => [...DETECTORS, ...CUSTOM];
 // (the output hook: the length of every string leaf of one result), so each input gets a part of the time in
 // proportion to its length; 0 (the default) — a budget for one scan. A scan made without a budget gets its own.
 // `overruns`: [{ detector, name, scans, unscanned }], per detector, what its scans could not finish (see above).
+// A non-finite ms or size (NaN, ±Infinity) counts as 0: a budget the caller got wrong fails closed, as a negative one does.
 export function scanBudget(ms = CUSTOM_OPTS.budgetMs, size = 0) {
   const t = CUSTOM_OPTS.now();
-  return { end: t + ms, stop: t + 1.5 * ms, size: Math.max(0, size), w: 0, left: 0, balance: new Map(), overruns: [] };
+  const m = Number.isFinite(ms) ? ms : 0;
+  return { end: t + m, stop: t + 1.5 * m, size: Number.isFinite(size) ? Math.max(0, size) : 0, w: 0, left: 0, balance: new Map(), overruns: [] };
 }
 // One scan of `s` begins, with `k` custom detectors to run: the previous scan's characters are spent, this one's are
 // its part of the size left (a caller that counted fewer characters than it scans gives the rest to this scan).
@@ -298,7 +300,7 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
     const from = exact ? 0 : Math.max(0, q - margin);
     const slice = exact ? s : s.slice(from, q + chunk + margin); // every start below q + chunk sees `margin` characters on each side
     for (const stop = exact ? s.length + 1 : Math.min(q + chunk, s.length + 1); q < stop;) {
-      if (t >= end) return finish(out, true, q);
+      if (!(t < end)) return finish(out, true, q); // (not `t >= end`: a NaN clock reading or end stops the scan — fails closed)
       rx.lastIndex = q - from;
       const hit = rx.test(slice); // a sticky match: [q, rx.lastIndex)
       t = now();

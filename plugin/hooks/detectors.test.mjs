@@ -794,6 +794,34 @@ test("custom detectors: one attempt slowed by a pause does not make a cheap dete
   } finally { setCustomDetectors([]); }
 });
 
+// The time arithmetic failed OPEN on NaN: a NaN budget (ms or size) or a NaN clock reading made the scan's end NaN,
+// `t >= end` was then always false, and the scan ran with no time bound and no overrun — while a negative or zero budget
+// failed closed (+1). No hook computes a NaN budget today; a future computed one (from an env deadline, say) would have
+// silently removed the bound. Now a bad number fails closed like a negative one: nothing is scanned, one more hit. (A
+// NaN size counts as 0 — a budget for one scan — so that scan is bounded by its 50 ms, here after a few dozen attempts.)
+test("custom detectors: a NaN budget or clock fails closed (nothing scanned, one more hit), as a negative budget does", () => {
+  const d = { id: "c", name: "c", category: "secret", rx: /projectx/gi, custom: true };
+  const s = "projectx " + "z".repeat(300);
+  try {
+    for (const [label, opts, budget, scanned] of [
+      ["scanBudget(NaN)", { now: tickingClock(1) }, () => scanBudget(NaN), 0],
+      ["scanBudget(50, NaN)", { now: tickingClock(1) }, () => scanBudget(50, NaN), 56], // 49 attempts: the first matches 8 characters
+      ["scanBudget(Infinity)", { now: tickingClock(1) }, () => scanBudget(Infinity), 0],
+      ["a NaN clock", { now: () => NaN }, () => scanBudget(), 0],
+      ["scanBudget(-5)", { now: tickingClock(1) }, () => scanBudget(-5), 0],
+    ]) {
+      setCustomDetectors([], opts);
+      const b = budget();
+      assert.deepEqual(customDetectorMatches(s, d, b), { matches: scanned ? [[0, "projectx"]] : [], overrun: true }, label);
+      assert.equal(b.overruns[0]?.unscanned, s.length - scanned, label);
+      setCustomDetectors([{ id: "c", name: "c", category: "secret", pattern: "projectx", flags: "gi" }], opts);
+      assert.equal(processPrompt(s, {}, budget()).block, true, `${label}: the unscanned rest still blocks`);
+      // Through a surface (the size weighs the input's share): the scan is bounded — what it found plus one more hit.
+      assert.equal(find(scanText(s, budget()), "c")?.count, scanned ? 2 : 1, `${label}: scanText`);
+    }
+  } finally { setCustomDetectors([]); }
+});
+
 // Time a detector leaves unused stays its own. With one budget over a result's leaves, a cheap detector's unused shares
 // went back into the pool, which the slow detectors then spent; at the last leaf its share was as small as theirs, and
 // under load its scan could need more — it was cut there and its match left as it was. Its unused time is now a
