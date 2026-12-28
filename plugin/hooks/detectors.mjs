@@ -284,9 +284,10 @@ const allDetectors = () => [...DETECTORS, ...CUSTOM];
 //   • a quantifier that ends the pattern or one of its top-level alternatives does not count: it takes what is left and
 //     cannot fail.
 //   • a repeated group: any repetition of an unbounded one inside, or an unbounded repetition of one with a repetition
-//     of any length inside (one its next literal does not end: `(?:.{0,9}x)*`) or an alternation whose alternatives can
-//     start alike (all but plain literal strings with distinct first characters: `(?:\s|\n)*`, `(a|aa)+`), backtracks
-//     exponentially — Infinity; a bounded count multiplies `mult` by what the group costs per repeat.
+//     of any length inside (one its next literal does not end: `(?:.{0,9}x)*`) or an alternation, at any depth inside,
+//     whose alternatives can start alike (all but plain literal strings with distinct first characters: `(?:\s|\n)*`,
+//     `(a|aa)+`, `(?:(?:a|aa)c)+`), backtracks exponentially — Infinity; a bounded count multiplies `mult` by what the
+//     group costs per repeat.
 // It over-counts — every factor multiplies, alternatives' too — and errs in both directions at a cost: a pattern it
 // over-counts gets a smaller exact limit, where a match longer than the margin can be lost (see the scan above); one it
 // under-counted would have one attempt read a whole input at a cost the clock cannot interrupt. → { degree, mult }.
@@ -407,7 +408,8 @@ function estimateCost(source, flags) {
         g.ambiguous = firsts.includes(null) || new Set(firsts).size < firsts.length;
       }
       const p = frames[frames.length - 1];
-      p.degree += g.degree; p.mult *= g.mult; p.ended = Math.max(p.ended, g.ended); p.rep ||= g.rep;
+      p.degree += g.degree; p.mult *= g.mult; p.ended = Math.max(p.ended, g.ended);
+      p.rep ||= g.rep || Boolean(g.ambiguous); // an ambiguous alternation is a choice, as a repetition is: `(?:(?:a|aa))+`
       atom = { group: g };
       i++;
     } else if (c === "|") { f.bars.push(i); atom = null; i++; }
