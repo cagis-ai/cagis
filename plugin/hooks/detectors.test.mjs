@@ -430,10 +430,12 @@ test("custom detectors: past the scan's time budget, a detector's unscanned rest
 // The windows used to own 4096 starts and see only 256 characters past them, so a match that needed more was LOST, not
 // cut: a 1.5 KB PEM certificate (a lazy `[\s\S]+?-----END CERTIFICATE-----`) that began less than its own length before
 // a window's edge could not be ended by the window that owned its start, and the next window did not own that start.
-// Contract now: an input of up to EXACT_LIMIT characters gets the plain regex (every surface, any pattern); above it, a
-// match up to MARGIN characters long (with the context its pattern reads) is never lost, wherever it sits relative to a
-// window's edge, as long as nothing before it made the regex read farther than MARGIN (a longer match).
-const EXACT_LIMIT = 32 * 1024;
+// Contract now: an input of up to EXACT_LIMIT characters gets the regex's own matches (every surface, any pattern); above
+// it, a match up to MARGIN characters long (with the context its pattern reads) is never lost, wherever it sits relative
+// to a window's edge, as long as nothing before it made the regex read farther than MARGIN (a longer match). The exact
+// limit was 32 KB; it is the margin now, so that no single attempt — which the budget cannot interrupt — reads more than
+// the windowed scan lets one read (a quartic pattern costs ≈ 1 min per attempt over 32 KB, ≈ 1.3 s over 9 KB).
+const EXACT_LIMIT = 8 * 1024;
 const MARGIN = 8 * 1024;
 const CERT_PATTERN = "-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----";
 const CERT_DET = { id: "cert", name: "Certificate", category: "secret", pattern: CERT_PATTERN, flags: "g" };
@@ -548,14 +550,15 @@ test("custom detectors: with the real limits, long straddlers are the regex's ow
     for (const [pattern, flags, make] of cases) {
       const d = { id: "c", category: "secret", rx: new RegExp(pattern, flags), custom: true };
       const same = (s, label) => assert.deepEqual(customDetectorMatches(s, d), { matches: viaRegex(s, d), overrun: false }, `${pattern}: ${label}`);
-      // Up to the exact limit, even a match longer than the margin (here 20 000 characters) is the regex's own.
+      // Up to the exact limit, a match of most of the input (6000 characters), or of all of it, is the regex's own.
       for (const total of [EXACT_LIMIT - 1, EXACT_LIMIT]) {
-        for (const at of [0, 1, 4095, 4096, 8191, total - 20000]) same(pad(at) + make(20000) + pad(total - 20000 - at), `20000 at ${at} of ${total}`);
+        for (const at of [0, 1, 1023, 1024, total - 6001, total - 6000]) same(pad(at) + make(6000) + pad(total - 6000 - at), `6000 at ${at} of ${total}`);
+        same(make(total), `all ${total}`);
       }
-      // Just above it, and well above it: matches up to the margin, alone and several in one input.
-      for (const total of [EXACT_LIMIT + 1, 3 * EXACT_LIMIT]) {
+      // Just above it, above the old 32 KB limit, and well above it: matches up to the margin, alone and several in one input.
+      for (const total of [EXACT_LIMIT + 1, 32 * 1024 + 1, 96 * 1024]) {
         for (const len of [1500, 6000, MARGIN]) {
-          for (const at of [0, 1, 1023, 1024, 4095, 4096, MARGIN - 1, MARGIN, EXACT_LIMIT - len, total - len - 1, total - len]) {
+          for (const at of [0, 1, 1023, 1024, 4095, 4096, MARGIN - 1, MARGIN, EXACT_LIMIT - len, total - len - 1, total - len].filter((x) => x >= 0 && x + len <= total)) {
             same(pad(at) + make(len) + pad(total - len - at), `${len} at ${at} of ${total}`);
           }
           let s = "";
@@ -568,13 +571,13 @@ test("custom detectors: with the real limits, long straddlers are the regex's ow
 });
 
 // Every surface, up to EXACT_LIMIT, rewrites and counts exactly as the plain regex does (String.prototype.replace /
-// matchAll), whatever the pattern — matches far longer than the margin, empty matches, a sticky pattern, the u flag.
+// matchAll), whatever the pattern — matches as long as the input, empty matches, a sticky pattern, the u flag.
 const EXACT_ALPHABET = ["<<", ">>", "a", "bcd", "klmnopqrstu", " ", "\n", "-", "é", "\u{1F600}"];
-const EXACT_PATTERNS = [["<<[\\s\\S]+?>>", "g"], ["[a-z]{6,}", "g"], ["(?:)", "g"], ["-*", "gu"], ["^\\s*<<", "gm"], ["<<", "gy"], ["[^<>]{20000,}", "g"], ["(?<=a)b|b(?=c)", "gi"]];
+const EXACT_PATTERNS = [["<<[\\s\\S]+?>>", "g"], ["[a-z]{6,}", "g"], ["(?:)", "g"], ["-*", "gu"], ["^\\s*<<", "gm"], ["<<", "gy"], ["[^<>]{6000,}", "g"], ["(?<=a)b|b(?=c)", "gi"]];
 test("custom detectors: up to EXACT_LIMIT every surface gives exactly the plain regex's result, whatever the pattern", () => {
   const rnd = seeded(0xe4ac7);
   setCustomDetectors([], { now: () => 0 });
-  const inputs = [EXACT_LIMIT, EXACT_LIMIT - 1].flatMap((n) => [filler(n, "a "), "<<" + filler(n - 4, "klm ") + ">>", filler(n - 25000, "-") + filler(25000, "bcd")]);
+  const inputs = [EXACT_LIMIT, EXACT_LIMIT - 1].flatMap((n) => [filler(n, "a "), "<<" + filler(n - 4, "klm ") + ">>", filler(n - 7000, "-") + filler(7000, "bcd")]);
   for (let k = 0; k < 150; k++) {
     let s = "";
     const parts = Math.floor(rnd() * 40);
@@ -603,15 +606,43 @@ test("custom detectors: up to EXACT_LIMIT every surface gives exactly the plain 
   } finally { setCustomDetectors([]); }
 });
 
-// The exact limit is what the realistic quadratic admin patterns can afford: on a worst-case 32 KB token (one long run of
-// their own character class) each takes ≈ 0.4-0.8 s, so four of them stay far inside the smallest gate deadline (24 s).
-test("custom detectors: four quadratic admin patterns on a worst-case token at the exact limit stay far inside the gate deadline", () => {
+// Realistic quadratic admin patterns on a worst-case token (one long run of their own character class): at the exact
+// limit each takes ≈ 30-50 ms, and windowed at the old 32 KB limit ≈ 0.2-0.3 s (it was ≈ 0.4-0.8 s as one plain regex),
+// so four of them stay far inside the smallest gate deadline (24 s).
+test("custom detectors: four quadratic admin patterns on a worst-case token at the exact limit and at 32 KB stay far inside the gate deadline", () => {
   setCustomDetectors([...QUADRATIC_CUSTOM, { id: "internal_host", name: "Internal host", category: "pii", pattern: "[a-z0-9.-]+\\.internal\\.acme\\.com", flags: "i" }]);
   try {
-    const s = "a".repeat(EXACT_LIMIT);
+    for (const n of [EXACT_LIMIT, 32 * 1024]) {
+      const s = "a".repeat(n);
+      const t0 = performance.now();
+      scanText(s);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 8000, `scanning a ${n}-character token with 4 quadratic custom detectors took ${Math.round(ms)} ms`);
+    }
+  } finally { setCustomDetectors([]); }
+});
+
+// The exact path used to be ONE plain matchAll call, and a budget check before it cannot interrupt it: a polynomial admin
+// pattern such as `.*password.*=.*` (cubic on one long line of "password"s with no "=") took ≈ 7 s on 8 KB and ≈ 1 min on
+// 16 KB, past the gate's deadline. Every path now tries the regex one sticky attempt per start and reads the clock before
+// each attempt, so only one attempt is out of the budget's reach.
+test("custom detectors: an input on the exact path is checked against the budget between attempts (one matchAll call ran unbounded)", () => {
+  const d = { id: "c", category: "secret", rx: /projectx/gi, custom: true };
+  try {
+    // Every clock reading advances 1 ms and 10 ms are allowed: a short exact-path input is cut after a few attempts,
+    // with what they found.
+    setCustomDetectors([], { budgetMs: 10, now: tickingClock(1) });
+    const r = customDetectorMatches("projectx " + "z".repeat(200), d);
+    assert.equal(r.overrun, true);
+    assert.deepEqual(r.matches, [[0, "projectx"]]);
+    // A real polynomial pattern on a worst-case 8 KB line: the scan returns within its budget plus one attempt, and the
+    // rest it did not reach is one more hit, so the detector's action applies.
+    setCustomDetectors([{ id: "pw_assign", name: "Password assignment", category: "secret", pattern: ".*password.*=.*", flags: "gi" }], { budgetMs: 200 });
+    const s = "password ".repeat(Math.ceil((8 * 1024) / 9)).slice(0, 8 * 1024);
     const t0 = performance.now();
-    scanText(s);
+    const hits = scanText(s);
     const ms = performance.now() - t0;
-    assert.ok(ms < 8000, `scanning a ${EXACT_LIMIT}-character token with 4 quadratic custom detectors took ${Math.round(ms)} ms`);
+    assert.deepEqual(find(hits, "pw_assign"), { detector: "pw_assign", category: "secret", count: 1 });
+    assert.ok(ms < 2000, `scanning ${s.length} characters with a 200 ms budget took ${Math.round(ms)} ms`);
   } finally { setCustomDetectors([]); }
 });

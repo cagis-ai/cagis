@@ -189,29 +189,34 @@ function validMatches(s, d, budget) {
 // `[A-Za-z0-9._%+-]+@acme\.com`, `.*confidential.*`, `\w*codename\w*`, a dotted internal-host rule
 // `[a-z0-9.-]+\.internal\.acme\.com`: ≈ 0.4-0.8 s per 32 KB token, 25-50 s per 260 KB — past Claude Code's 30 s hook
 // timeout, where it runs the tool; the watchdog, a timer, cannot pre-empt a synchronous regex). So a custom pattern
-// is bounded:
-//   • an input of up to `exactLimit` (32 KB) characters gets the plain regex: exactly its matches, whatever the pattern.
-//   • a longer input is scanned in windows. The regex is tried where its own scan would try it — each start in turn,
-//     resuming at the end of a match — one sticky attempt at a time (so no attempt is spent on a start the next window
-//     owns), on a slice of the input that shows it at least `margin` (8 KB) characters before and after each start; a
-//     window owns `chunk` starts. An attempt decides as on the whole input unless it reads farther than that, so the
-//     matches are exactly the regex's up to the first attempt that decides otherwise. In particular a match up to 8 KB
-//     long, with what its pattern reads around it (a lookaround, `\b`, `$`) — a PEM certificate or key block — is never
-//     lost or changed, wherever it sits relative to a window's edge, unless an earlier attempt already decided
-//     otherwise. Past the margin: a longer match is LOST when the pattern needs text beyond the slice to end it (a lazy
-//     `[\s\S]+?-----END …-----`, a fixed `{n,}` length, a long lookahead), or CUT at the slice's edge when a prefix of
-//     it also matches (`x+`); an attempt that needs more than the slice to fail can match the truncated text instead
-//     (`\w+E\b` at the slice's end); and from there on the scan, resuming elsewhere than the regex's, can report extra,
-//     shifted or fewer matches until the two meet again. Cost: linear — up to ≈ margin + chunk / 2 characters read per
-//     character of input by a quadratic pattern (≈ 1.6-2.9 s for one 260 KB token).
-//   • the custom detectors of one scan share a time budget, checked before each detector and between windows. Past it,
-//     a detector's rest is left unscanned and counted as one more hit, so that detector's own action applies (toward
-//     ask / deny / block). A rewriting action (mask, redact, tokenize) rewrites only what was scanned and leaves the
-//     unscanned rest as it is — no worse than before these bounds, when the hook outlived the agent's timeout and the
-//     agent went on without its answer (Claude Code runs the tool, keeps the tool output and the prompt as they were).
-// Not bounded: a pattern that backtracks catastrophically (`(a+)+b`) within one attempt or one exact-path call — that
-// needs a worker with a hard time limit, or the server rejecting such patterns when the admin saves them.
-const CUSTOM_DEFAULTS = Object.freeze({ exactLimit: 32 * 1024, margin: 8 * 1024, chunk: 1024, budgetMs: 3000, now: () => performance.now() });
+// is bounded. On every input the regex is tried where its own scan would try it — each start in turn, resuming at the
+// end of a match, stepping over a surrogate pair under u / v, past an empty match as matchAll does — ONE sticky attempt
+// at a time, and the clock is read before each attempt:
+//   • an input of up to `exactLimit` (8 KB) characters: every attempt sees the whole input, so the matches are exactly
+//     the regex's own (matchAll's), whatever the pattern.
+//   • a longer input: each attempt sees a slice of the input that shows it at least `margin` (8 KB) characters before
+//     and after its start (a window of `chunk` starts shares one slice). An attempt decides as on the whole input unless
+//     it reads farther than that, so the matches are exactly the regex's up to the first attempt that decides otherwise.
+//     In particular a match up to 8 KB long, with what its pattern reads around it (a lookaround, `\b`, `$`) — a PEM
+//     certificate or key block — is never lost or changed, wherever it sits relative to a window's edge, unless an
+//     earlier attempt already decided otherwise. Past the margin: a longer match is LOST when the pattern needs text
+//     beyond the slice to end it (a lazy `[\s\S]+?-----END …-----`, a fixed `{n,}` length, a long lookahead), or CUT at
+//     the slice's edge when a prefix of it also matches (`x+`); an attempt that needs more than the slice to fail can
+//     match the truncated text instead (`\w+E\b` at the slice's end); and from there on the scan, resuming elsewhere than
+//     the regex's, can report extra, shifted or fewer matches until the two meet again. Cost: linear — up to ≈ margin +
+//     chunk / 2 characters read per character of input by a quadratic pattern (≈ 1.6-2.9 s for one 260 KB token).
+//   • the exact limit equals the margin so that no attempt, on either path, reads more than ≈ margin + chunk (9 KB)
+//     past its start. One attempt is what the clock cannot interrupt, and its cost grows with what it reads: on a
+//     worst-case line, ≈ 4-8 ms for a cubic pattern (`.*password.*=.*`) over 9 KB — 50-60 ms over 32 KB — and ≈ 1.3 s
+//     for a quartic one (`.*user.*pass.*=.*`) over 9 KB — ≈ 7 s over 16 KB, ≈ 1 min over 32 KB.
+//   • the custom detectors of one scan share a time budget, read before every attempt. Past it, a detector's rest is
+//     left unscanned and counted as one more hit, so that detector's own action applies (toward ask / deny / block). A
+//     rewriting action (mask, redact, tokenize) rewrites only what was scanned and leaves the unscanned rest as it is —
+//     no worse than before these bounds, when the hook outlived the agent's timeout and the agent went on without its
+//     answer (Claude Code runs the tool, keeps the tool output and the prompt as they were).
+// Not bounded: a pattern that backtracks catastrophically (`(a+)+b`) within ONE attempt — that needs a worker with a
+// hard time limit, or the server rejecting such patterns when the admin saves them.
+const CUSTOM_DEFAULTS = Object.freeze({ exactLimit: 8 * 1024, margin: 8 * 1024, chunk: 1024, budgetMs: 3000, now: () => performance.now() });
 let CUSTOM = [];
 let CUSTOM_OPTS = CUSTOM_DEFAULTS;
 // `opts` ({ exactLimit, margin, chunk, budgetMs, now }) is a test seam: every hook passes the list only, which restores
@@ -233,27 +238,26 @@ const customBudget = () => ({ deadline: CUSTOM_OPTS.now() + CUSTOM_OPTS.budgetMs
 // — overrun: the budget ran out before all of `s` was scanned (`matches` then holds what was found so far).
 export function customDetectorMatches(s, d, budget = customBudget()) {
   const { exactLimit, margin, chunk, now } = CUSTOM_OPTS;
-  if (now() > budget.deadline) return { matches: [], overrun: true };
   const flags = d.rx.flags.replace("g", "");
-  if (s.length <= exactLimit) return { matches: [...s.matchAll(new RegExp(d.rx.source, flags + "g"))].map((m) => [m.index, m[0]]), overrun: false };
   const sticky = d.rx.sticky; // the regex's own scan ends at its first miss
-  const rx = new RegExp(d.rx.source, sticky ? flags : flags + "y"); // exec = one attempt, at lastIndex
+  const rx = new RegExp(d.rx.source, sticky ? flags : flags + "y"); // test() = one attempt, at lastIndex
   const unicode = rx.unicode || rx.unicodeSets === true; // a failed attempt steps over a whole surrogate pair
+  const exact = s.length <= exactLimit; // every attempt sees the whole input: the regex's own scan
   const out = [];
   for (let q = 0; ;) { // q: the start the regex's own scan tries next (the end of the input too: an empty match fits)
-    const from = Math.max(0, q - margin);
-    const slice = s.slice(from, q + chunk + margin); // every start below q + chunk sees `margin` characters on each side
-    for (const stop = Math.min(q + chunk, s.length + 1); q < stop;) {
+    const from = exact ? 0 : Math.max(0, q - margin);
+    const slice = exact ? s : s.slice(from, q + chunk + margin); // every start below q + chunk sees `margin` characters on each side
+    for (const stop = exact ? s.length + 1 : Math.min(q + chunk, s.length + 1); q < stop;) {
+      if (now() > budget.deadline) return { matches: out, overrun: true };
       rx.lastIndex = q - from;
-      const m = rx.exec(slice);
-      if (m) {
-        out.push([q, m[0]]);
-        if (m[0]) { q += m[0].length; continue; }
+      if (rx.test(slice)) { // a sticky match: [q, end)
+        const m = slice.slice(q - from, rx.lastIndex);
+        out.push([q, m]);
+        if (m) { q += m.length; continue; }
       } else if (sticky) return { matches: out, overrun: false };
       q += unicode && s.codePointAt(q) > 0xffff ? 2 : 1;
     }
     if (q > s.length) return { matches: out, overrun: false };
-    if (now() > budget.deadline) return { matches: out, overrun: true };
   }
 }
 
