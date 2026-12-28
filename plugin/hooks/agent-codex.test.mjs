@@ -430,6 +430,38 @@ test("detect: main's CAGIS_SOURCE=codex gate whose binary or entry point is gone
   }
 }));
 
+// ae83043 regression: detect checked only the FIRST gate covering Bash. A dead legacy gate (a hand edit, a dotfile
+// merge) in front of a working, trusted current gate made the whole source read as ungoverned although the second
+// gate starts and gates every tool — and `install --no-config` (self-update) then re-wired it, which needs re-trust in
+// Codex /hooks, so a governed machine went ungoverned after a silent update. Any gate covering Bash that can start
+// governs; a dead extra gate is reported, in either order.
+test("detect: a dead extra gate next to a working, trusted gate on Bash is governed, and the dead one is named", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const goneBin = join(home, ".cagis", "bin", "cagis-moved");
+  const dead = { type: "command", command: `CAGIS_SOURCE=codex ${JSON.stringify(goneBin)} hook approval`, timeout: 30 };
+  for (const deadFirst of [true, false]) {
+    const hooks = structuredClone(PLAN);
+    const bash = hooks.PreToolUse.findIndex((g) => /Bash/.test(g.matcher || ""));
+    if (deadFirst) hooks.PreToolUse[bash].hooks.unshift(dead); else hooks.PreToolUse[bash].hooks.push(dead);
+    writeFileSync(hp, JSON.stringify({ hooks }));
+    const entries = [];
+    for (const [event, groups] of Object.entries(hooks)) groups.forEach((g, gi) => g.hooks.forEach((_, hi) => entries.push([event, gi, hi, `trusted_hash = "t-${event}-${gi}-${hi}"`])));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, entries));
+    const d = det(home, managed);
+    assert.equal(d.governed, true, `deadFirst=${deadFirst}: ${JSON.stringify(d.problems)}`);
+    assert.equal(d.needsTrust, false);
+    assert.ok(d.problems.some((p) => p.includes(`the cagis binary ${goneBin} no longer exists`) && /re-run `cagis install --codex`/.test(p)), JSON.stringify(d.problems));
+    assert.ok(!d.problems.some((p) => /old CAGIS wiring/.test(p)), "the working gate is the current form: " + JSON.stringify(d.problems));
+  }
+  // Every gate on Bash dead: still not governed, as before.
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [dead, { ...dead, command: dead.command.replace("cagis-moved", "cagis-gone") }] }] } }));
+  writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"'], ["PreToolUse", 0, 1, 'trusted_hash = "b"']]));
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.ok(d.problems.some((p) => p.includes(`${goneBin} no longer exists`)), JSON.stringify(d.problems));
+}));
+
 // On Windows Codex runs `commandWindows` when there is one (cmd.exe: no VAR=value prefix to see through), else
 // `command`; either way a gate whose runtime or entry point is gone is not governed.
 test("detect (Windows): a gate whose commandWindows / command runtime or entry point is gone is NOT governed", () => {

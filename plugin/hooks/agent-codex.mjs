@@ -194,7 +194,10 @@ function missingRuntime(handler, platform, exists) {
 }
 
 // The CAGIS approval gates in one source's PreToolUse groups → { gate (the one that governs Bash) | null, problems }.
-function gateIn(events, label) {
+// `whyDead(handler)`: why that gate cannot start, else null. Codex runs every gate that covers Bash, so the first one
+// that CAN start governs (a dead one next to it is reported, not a reason to skip the source); when none can, the
+// first one is returned and the caller reports why it is dead.
+function gateIn(events, label, whyDead = () => null) {
   const groups = isPlainObject(events) && Array.isArray(events.PreToolUse) ? events.PreToolUse : [];
   const gates = [];
   groups.forEach((group, g) => {
@@ -202,12 +205,19 @@ function gateIn(events, label) {
     handlers.forEach((handler, h) => { if (isGate(handler)) gates.push({ group, handler, g, h }); });
   });
   const sync = gates.filter((x) => x.handler.async !== true);
-  const gate = sync.find((x) => codexMatcherCovers(x.group.matcher, "Bash")) || null;
+  const bash = sync.filter((x) => codexMatcherCovers(x.group.matcher, "Bash"));
+  const gate = bash.find((x) => whyDead(x.handler) === null) || bash[0] || null;
   const problems = [];
   if (!gate) {
     if (gates.length && !sync.length) problems.push(`${label}: the CAGIS gate is async — Codex cannot block with it; re-run \`cagis install --codex\``);
     else if (gates.length) problems.push(`${label}: the CAGIS gate does not cover Bash (matcher ${JSON.stringify(sync[0].group.matcher ?? "")}); re-run \`cagis install --codex\``);
     return { gate, problems };
+  }
+  if (whyDead(gate.handler) === null) {
+    for (const x of bash) {
+      const why = x === gate ? null : whyDead(x.handler);
+      if (why) problems.push(`${label}: another CAGIS gate on Bash cannot start (${why}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`);
+    }
   }
   const covers = (name) => sync.some((x) => codexMatcherCovers(x.group.matcher, name));
   if (!covers("apply_patch")) problems.push(`${label}: apply_patch (file edits) is not gated — re-run \`cagis install --codex\``);
@@ -265,7 +275,7 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
   for (const s of sources) {
     problems.push(...s.problems);
     if (!s.events) continue;
-    const { gate, problems: notes } = gateIn(s.events, s.label);
+    const { gate, problems: notes } = gateIn(s.events, s.label, (h) => missingRuntime(h, platform, exists));
     if (!gate) { problems.push(...notes); continue; }
     wired = wired || s;
     const gone = missingRuntime(gate.handler, platform, exists);
