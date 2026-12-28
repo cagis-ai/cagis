@@ -835,6 +835,31 @@ test("custom detectors: a resumed scan still finds a match a later detector rewr
   } finally { setCustomDetectors([]); }
 });
 
+// 2abef0f regression: a resumed scan spent the time the cheap scans left on its input, and that time used to roll forward
+// to the LATER inputs of the same budget (the output hook's later leaves): a cheap rule on leaf 2 was then cut where it
+// used to finish, and its match there was left raw — its result depended on how slow another rule was on leaf 1. A cut
+// scan now resumes only on the budget's last input, where the time it uses would go unused. Leaf 1: x (sticky `a`, one
+// attempt per character there) is cut at its share. Leaf 2: b (redact, sticky `b`) needs one attempt per character.
+test("custom detectors: a scan cut on one input does not resume in the time a later input of the same budget needs", () => {
+  const sticky = (id, pattern, category = "pii") => ({ id, name: `rule ${id}`, category, pattern, flags: "gy" });
+  const leaves = ["a".repeat(100), "b".repeat(100)];
+  try {
+    setCustomDetectors([sticky("x", "a"), sticky("b", "b"), sticky("z", "q")], { budgetMs: 200, minScanMs: 0, now: tickingClock(1) });
+    const budget = scanBudget(200, 200);
+    const [one, two] = leaves.map((s) => processOutput(s, { x: "log", b: "redact", z: "log" }, "tokenize", budget));
+    assert.equal(two.text, "[REDACTED:b]".repeat(100), "b finishes leaf 2 and rewrites every match there");
+    assert.deepEqual(countsOf(two.hits), { b: 100 });
+    // x stays cut on leaf 1 (not the budget's last input): its rest is one more hit, as before 2abef0f.
+    assert.ok(countsOf(one.hits).x > 1 && countsOf(one.hits).x < 100, JSON.stringify(one.hits));
+    assert.deepEqual(budget.overruns.map((o) => [o.detector, o.scans]), [["x", 1]]);
+    // On a budget's last input — or a budget for one input — the cut scan still resumes (the 2abef0f case).
+    setCustomDetectors([sticky("x", "a"), sticky("b", "b"), sticky("z", "q")], { budgetMs: 150, minScanMs: 0, now: tickingClock(1) });
+    const single = scanBudget();
+    assert.deepEqual(countsOf(processOutput(leaves[0], { x: "log", b: "log", z: "log" }, "tokenize", single).hits), { x: 100 });
+    assert.deepEqual(single.overruns, []);
+  } finally { setCustomDetectors([]); }
+});
+
 // Past the budget's end a detector's scan still gets a floor of its own (minScanMs), so a cheap one is not left out by an
 // attempt that ran long before it; past 1.5 × the budget nothing runs any more (the hard stop).
 test("custom detectors: past the budget a scan still gets its floor, until the hard stop at 1.5 × the budget", () => {

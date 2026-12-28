@@ -222,11 +222,14 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 //     scans of one budget take at most 1.5 × the budget plus one attempt, and a detector whose own scan fits its share
 //     — or its floor, or what it saved — completes, whatever the others cost. The one exception is an attempt longer
 //     than a share inside the same scan (degree 3, above: ≈ 1.3 s): it delays the scans after it, which still get their
-//     floors and savings up to the hard stop. A share is a guarantee, not a cap: a scan its share cuts short RESUMES,
-//     once every detector has had its turn on the input, where it stopped (in the text as the scans after it rewrote
-//     it), in what is left of the input's part of the time — so the time the cheap detectors after a slow one leave
-//     goes to it rather than unused. (That part is fixed at the input's first scan: (time left) × (its part of the
-//     characters left); a resumed scan earns no credit and gets no floor.)
+//     floors and savings up to the hard stop. On the budget's last input (the only one of a budget for one scan) a
+//     share is a guarantee, not a cap: a scan its share cuts short RESUMES, once every detector has had its turn on the
+//     input, where it stopped, in what is left of the input's part of the time — so the time the cheap detectors after
+//     a slow one leave goes to it rather than unused. It resumes on the text it was cut on, so a later detector's
+//     rewrite cannot hide a match from it, and its rewrites land in the text as the later ones left it (a match a later
+//     rewrite overlaps is rewritten together with it). On an earlier input that time rolls forward to the later inputs
+//     instead, so no scan of them is cut where it would have finished. (The input's part is fixed at its first scan:
+//     (time left) × (its part of the characters left); a resumed scan earns no credit and gets no floor.)
 //   • a scan that stops early leaves the detector's rest unscanned and counts it as one more hit, so that detector's own
 //     action applies (toward ask / deny / block). A rewriting action (mask, redact, tokenize) rewrites only what was
 //     scanned and leaves the unscanned rest as it is — no worse than before these bounds, when the hook outlived the
@@ -321,10 +324,12 @@ export function scanBudget(ms = CUSTOM_OPTS.budgetMs, size = 0) {
   return { end: t + m, stop: t + 1.5 * m, size: Number.isFinite(size) ? Math.max(0, size) : 0, w: 0, left: 0, balance: new Map(), overruns: [], input: null, last: t };
 }
 // One scan of `s` begins, with `k` custom detectors to run: the previous scan's characters are spent, this one's are
-// its part of the size left (a caller that counted fewer characters than it scans gives the rest to this scan).
+// its part of the size left (a caller that counted fewer characters than it scans gives the rest to this scan, which is
+// then its last). `final`: no characters the caller counted are left after this scan's — the budget's last input.
 function beginScan(budget, s, k) {
   budget.size = Math.max(0, budget.size - budget.w);
   budget.w = Math.max(1, s.length);
+  budget.final = budget.size <= budget.w;
   budget.size = Math.max(budget.size, budget.w);
   budget.left = k;
   budget.input = null; // this input's part of the time: set by its first scan
@@ -420,9 +425,11 @@ function remapEdits(edits, log) {
 }
 
 // The custom detectors `ds` over one input `s`, in order (beginScan first). Each scan gets its fair share of the time
-// (above). One its share cuts short resumes once every detector has had its turn, in what is left of this input's part
-// of the time: from where it stopped, on the text it was cut on — a later detector's rewrite cannot hide a match from
-// it — and each match it then finds is rewritten in the text as the later detectors left it (remapEdits). `use(d,
+// (above). On the budget's last input, one its share cuts short resumes once every detector has had its turn, in what
+// is left of this input's part of the time — time nothing else of this budget would get (on an earlier input it rolls
+// forward to the later ones, and a resumed scan spending it could cut a scan there that finished before): from where
+// it stopped, on the text it was cut on — a later detector's rewrite cannot hide a match from it — and each match it
+// then finds is rewritten in the text as the later detectors left it (remapEdits). `use(d,
 // matches)` gets each part of d's matches as it is found and returns how to rewrite them (match → replacement) or null
 // to leave the text as it is; `done(d, overrun)` runs for each detector, in order, once every scan has ended. → the
 // text, rewritten.
@@ -448,7 +455,7 @@ function customScans(s, ds, budget, use, done) {
   };
   for (const r of runs) run(r, false);
   const cut = runs.filter((r) => r.cut);
-  if (cut.length && budget.input.time - (budget.last - budget.input.t1) > 0 && budget.last < budget.stop) { // time is left
+  if (cut.length && budget.final && budget.input.time - (budget.last - budget.input.t1) > 0 && budget.last < budget.stop) { // time is left
     budget.left = cut.length;
     for (const r of cut) run(r, true);
   }
