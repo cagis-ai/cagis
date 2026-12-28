@@ -221,7 +221,7 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 //     scan's share or floor is) until the hard stop at 1.5 × the budget, after which nothing runs. So the
 //     scans of one budget take at most 1.5 × the budget plus one attempt, and a detector whose own scan fits its share
 //     — or its floor, or what it saved — completes, whatever the others cost. The one exception is an attempt longer
-//     than a share inside the same scan (a quartic pattern, above): it delays the scans after it, which still get their
+//     than a share inside the same scan (degree 3, above: ≈ 1.3 s): it delays the scans after it, which still get their
 //     floors and savings up to the hard stop. A share is a guarantee, not a cap: a scan its share cuts short RESUMES,
 //     once every detector has had its turn on the input, where it stopped (in the text as the scans after it rewrote
 //     it), in what is left of the input's part of the time — so the time the cheap detectors after a slow one leave
@@ -233,8 +233,12 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 //     agent's timeout and the agent went on without its answer (Claude Code runs the tool, keeps the tool output and the
 //     prompt as they were). The budget lists what each detector could not finish (`overruns`: detector id and name, scans
 //     cut, characters unscanned — never a value) for the hook to log at warn.
-// Not bounded: a pattern that backtracks catastrophically (`(a+)+b`) within ONE attempt — that needs a worker with a
-// hard time limit, or the server rejecting such patterns when the admin saves them.
+// Not bounded: ONE attempt of a pattern of degree 4 or more — ≈ 1 s over 3 KB and ≈ 80 s over the 9 KB a windowed
+// attempt reads, for `.*user.*pass.*word.*=.*` on a worst-case line (degree 5: ≈ 1.2 s over 3 KB) — or of a nested
+// repetition (`(a+)+b`, attemptDegree Infinity), which backtracks exponentially in a few dozen characters. The clock
+// cannot interrupt it, so it holds the hook past the agent's timeout (the gate's watchdog, a timer, cannot fire either).
+// That needs a worker with a hard time limit, or the server rejecting such patterns (attemptDegree ≥ 4) when the admin
+// saves them.
 const CUSTOM_DEFAULTS = Object.freeze({ exactLimit: 32 * 1024, steepLimit: 8 * 1024, margin: 8 * 1024, chunk: 1024, budgetMs: 3000, minScanMs: 10, now: () => performance.now() });
 let CUSTOM = [];
 let CUSTOM_OPTS = CUSTOM_DEFAULTS;

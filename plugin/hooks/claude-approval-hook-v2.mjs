@@ -477,8 +477,9 @@ function safeResolve(args, payload, adapters) {
 // (detectors.mjs matches its backtracking-prone built-in detectors in linear time, and runs an admin's custom
 // patterns one attempt at a time — on the whole input up to 32 KB (8 KB for a pattern whose attempt costs more than
 // ≈ length²), over bounded windows beyond — within fair shares of
-// a 3 s budget: at most 4.5 s plus one attempt); its reason states the real run time. A custom pattern that backtracks
-// catastrophically within one attempt is not bounded by this (see detectors.mjs).
+// a 3 s budget: at most 4.5 s plus one attempt); its reason states the real run time. That one attempt is not bounded
+// for a custom pattern of polynomial degree 4 or more (≈ 80 s over a 9 KB window) or with nested repetition
+// (exponential): it holds the gate past this deadline, and the agent's own timeout decides (see detectors.mjs).
 const DEFAULT_GATE_TIMEOUT_MS = 30000;
 function gateDeadlineMs(timeoutMs, env = process.env) {
   const t = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GATE_TIMEOUT_MS;
