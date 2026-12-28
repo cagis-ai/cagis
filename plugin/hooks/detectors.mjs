@@ -284,9 +284,9 @@ const allDetectors = () => [...DETECTORS, ...CUSTOM];
 //   • a quantifier that ends the pattern or one of its top-level alternatives does not count: it takes what is left and
 //     cannot fail.
 //   • a repeated group: any repetition of an unbounded one inside, or an unbounded repetition of one with a repetition
-//     of any length inside or an alternation whose alternatives can start alike (all but plain literal strings with
-//     distinct first characters: `(?:\s|\n)*`, `(a|aa)+`), backtracks exponentially — Infinity; a bounded count
-//     multiplies `mult` by what the group costs per repeat.
+//     of any length inside (one its next literal does not end: `(?:.{0,9}x)*`) or an alternation whose alternatives can
+//     start alike (all but plain literal strings with distinct first characters: `(?:\s|\n)*`, `(a|aa)+`), backtracks
+//     exponentially — Infinity; a bounded count multiplies `mult` by what the group costs per repeat.
 // It over-counts — every factor multiplies, alternatives' too — and errs in both directions at a cost: a pattern it
 // over-counts gets a smaller exact limit, where a match longer than the margin can be lost (see the scan above); one it
 // under-counted would have one attempt read a whole input at a cost the clock cannot interrupt. → { degree, mult }.
@@ -351,15 +351,17 @@ function estimateCost(source, flags) {
     if (q) {
       const bounded = q.max <= 256;
       const counts = bounded ? q.max - q.min + 1 : Infinity;
+      const trailing = q.end === source.length || (source[q.end] === "|" && frames.length === 1);
+      const ended = !trailing && counts > 1 && atom.one !== undefined && !f.free && endedByLiteral(source, q.end, atom.one, flags);
       if (q.max > 1) {
-        f.rep = true;
         const g = atom.group;
         if (g && (g.degree > 0 || g.ended === Infinity || (!bounded && (g.rep || g.ambiguous)))) return STEEPEST;
         if (g && bounded) f.mult *= (g.mult * Math.max(1, g.ended) * (g.ambiguous ? g.alts : 1)) ** (q.max - 1);
       }
-      const trailing = q.end === source.length || (source[q.end] === "|" && frames.length === 1);
+      // a choice of counts the next literal does not settle (`(?:a?a)+`, `(?:.{0,9}x)*`; not `(?:\d{1,3}\.)+`, `\d{3}`)
+      if (counts > 1 && !ended) f.rep = true;
       if (!trailing && counts > 1) {
-        if (atom.one !== undefined && !f.free && endedByLiteral(source, q.end, atom.one, flags)) f.ended = Math.max(f.ended, counts);
+        if (ended) f.ended = Math.max(f.ended, counts);
         else if (counts === Infinity) f.degree++;
         else f.mult *= counts;
       }

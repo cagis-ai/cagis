@@ -659,7 +659,7 @@ test("attemptCost: a bounded repetition multiplies one attempt's cost; a repetit
     [PEM3, "g", 3, 1], [".*user.*pass.*=.*", "gi", 3, 1],
     ["(?:\\s|\\n)*x", "g", Infinity, 1], ["password(?:\\s|\\n)*[:=]", "gi", Infinity, 1], ["(a|aa)+", "g", Infinity, 1], ["(?:.{0,9}x)*", "g", Infinity, 1],
     ["(?:a|A)+b", "gi", Infinity, 1], ["(?:ab|cd|)+e", "g", Infinity, 1], ["(a+)+b", "g", Infinity, 1], ["(a+b", "g", Infinity, 1],
-    ["(?:s|\u017f)+x", "gi", Infinity, 1], ["(?:s|\u017f)+x", "g", 1, 1], ["(?:\\.a|\\-b)+x", "g", 1, 1], ["(?:a|ab){2}c", "g", 0, 2],
+    ["(?:\\d{1,3}\\.)+x", "g", 1, 3], ["(?:\\d{3}-)+\\d{4}", "g", 1, 1], ["(?:x{1,3})+y", "g", Infinity, 1], ["(?:a?a)+b", "g", Infinity, 1], ["(?:a?b)+c", "g", 1, 2], ["(?:s|\u017f)+x", "gi", Infinity, 1], ["(?:s|\u017f)+x", "g", 1, 1], ["(?:\\.a|\\-b)+x", "g", 1, 1], ["(?:a|ab){2}c", "g", 0, 2],
     // ended by its next literal or not: an escape that stands for itself, one that does not, an optional literal, a
     // non-ASCII one, a lookbehind or modifier group (nothing counts as ended there), an atom that is no pattern alone
     ["\\x41+B", "g", 1, 1], ["\\u0041+B", "g", 1, 1], ["\\cJ+x", "g", 1, 1], ["[a-z]+-?x", "g", 1, 2], ["[a-z]+\u00e9", "g", 1, 1],
