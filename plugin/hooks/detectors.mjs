@@ -199,13 +199,17 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 //     match the truncated text instead (`\w+E\b` at the slice's end); and from there on the scan, resuming elsewhere than
 //     the regex's, can report extra, shifted or fewer matches until the two meet again. Cost: linear — up to ≈ margin +
 //     chunk / 2 characters read per character of input by a quadratic pattern (≈ 1.6-2.9 s for one 260 KB token).
-//   • one attempt is what the clock cannot interrupt, and its cost grows with what it reads, as ≈ length^attemptDegree
-//     (the unbounded quantifiers and backreferences it can try every length with). On a worst-case line: a degree-1
-//     pattern (`\w*codename\w*`, `.*confidential.*`, a lazy `[\s\S]+?-----END …-----`) < 0.1 ms over 32 KB; degree 2
-//     (`.*password.*=.*`, `.*a.*b`) ≈ 4-40 ms over 9 KB, ≈ 50-450 ms over 32 KB; degree 3 (`.*user.*pass.*=.*`) ≈ 1.3 s
-//     over 9 KB — ≈ 7 s over 16 KB, ≈ 1 min over 32 KB. So a pattern of degree ≤ 2 (every realistic admin rule) is exact
-//     up to 32 KB, and a steeper one only up to the margin (8 KB): none of its attempts, on either path, reads more than
-//     ≈ margin + chunk (9 KB) past its start.
+//   • one attempt is what the clock cannot interrupt, and its cost grows with what it reads (`length`), as
+//     ≈ mult × length^degree (attemptCost: the unbounded quantifiers and backreferences it can try every length with,
+//     times the counts its small bounded ones can try). On a worst-case line: a degree-1 pattern (`\w*codename\w*`,
+//     `.*confidential.*`, a lazy `[\s\S]+?-----END …-----`, an armor rule whose header class its next literal ends)
+//     < 0.1 ms over 32 KB; degree 2 (`.*password.*=.*`, `.*a.*b`) ≈ 4-40 ms over 9 KB, ≈ 50-450 ms over 32 KB — but
+//     `.*[:=].{0,256}[:=].*;` (degree 2, × 257) ≈ 8.5 s over 8 KB and ≈ 2 min over 32 KB; degree 3 ≈ 1.3 s over 9 KB
+//     for `.*user.*pass.*=.*`, yet ≈ 1.5 min over 8 KB for `.*[:=].*[:=].*;` on a line of ':'. So a pattern whose
+//     estimate at the input's length is no higher than a plain quadratic one's at 32 KB (every realistic admin rule of
+//     degree ≤ 2 with no large bounded factor) is exact up to 32 KB; a costlier one only up to the steep limit (8 KB),
+//     and windowed past it, where none of its attempts reads more than ≈ margin + chunk (9 KB) past its start. That
+//     bounds what one attempt reads, not what it costs (below).
 //   • time: the custom detectors share a budget (scanBudget) — of one scan, or of several scans the caller makes (the
 //     output hook: every string leaf of one tool result). Each detector's scan of one input gets a FAIR SHARE of the time
 //     left: (time left) × (this input's part of the characters left to scan) / (detectors left on it), so a share one
@@ -221,8 +225,8 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 //     scan's share or floor is) until the hard stop at 1.5 × the budget, after which nothing runs. So the
 //     scans of one budget take at most 1.5 × the budget plus one attempt, and a detector whose own scan fits its share
 //     — or its floor, or what it saved — completes, whatever the others cost. The one exception is an attempt longer
-//     than a share inside the same scan (degree 3, above: ≈ 1.3 s): it delays the scans after it, which still get their
-//     floors and savings up to the hard stop. On the budget's last input (the only one of a budget for one scan) a
+//     than a share inside the same scan (degree 3, or a large bounded factor, above): it delays the scans after it, which
+//     still get their floors and savings up to the hard stop. On the budget's last input (the only one of a budget for one scan) a
 //     share is a guarantee, not a cap: a scan its share cuts short RESUMES, once every detector has had its turn on the
 //     input, where it stopped, in what is left of the input's part of the time — so the time the cheap detectors after
 //     a slow one leave goes to it rather than unused. It resumes on the text it was cut on, so a later detector's
@@ -236,12 +240,16 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 //     agent's timeout and the agent went on without its answer (Claude Code runs the tool, keeps the tool output and the
 //     prompt as they were). The budget lists what each detector could not finish (`overruns`: detector id and name, scans
 //     cut, characters unscanned — never a value) for the hook to log at warn.
-// Not bounded: ONE attempt of a pattern of degree 4 or more — ≈ 1 s over 3 KB and ≈ 80 s over the 9 KB a windowed
-// attempt reads, for `.*user.*pass.*word.*=.*` on a worst-case line (degree 5: ≈ 1.2 s over 3 KB) — or of a nested
-// repetition (`(a+)+b`, attemptDegree Infinity), which backtracks exponentially in a few dozen characters. The clock
-// cannot interrupt it, so it holds the hook past the agent's timeout (the gate's watchdog, a timer, cannot fire either).
-// That needs a worker with a hard time limit, or the server rejecting such patterns (attemptDegree ≥ 4) when the admin
-// saves them.
+// Not bounded: ONE attempt of a pattern of degree 3 or more, or of degree 2 with a large bounded factor, over the 8-9 KB
+// the steep limit or a window lets it read — `.*[:=].*[:=].*;` (degree 3) on a line of ':' ≈ 1.4 s over 2 KB, ≈ 12 s
+// over 4 KB, ≈ 1.5 min over 8 KB; `.*[:=].{0,256}[:=].*;` ≈ 8.5 s over 8 KB and ≈ 11 s over the 9 KB a windowed attempt
+// reads (each hook answers in ≈ 11 s, inside the agents' timeouts only because the first attempt is the last its budget
+// allows); `.*user.*pass.*word.*=.*` (degree 5) ≈ 1.2 s over 3 KB — nor of an exponential pattern (attemptDegree
+// Infinity): a nested repetition (`(a+)+b`) or a repeated alternation whose alternatives overlap
+// (`password(?:\s|\n)*[:=]`: ≈ 50 ms at 24 newlines, doubling with each more — a heredoc of 75 characters holds the hook
+// past any timeout), which no limit on what it reads bounds. The clock cannot interrupt an attempt, so it holds the hook
+// past the agent's timeout (the gate's watchdog, a timer, cannot fire either). That needs a worker with a hard time
+// limit, or the server rejecting such patterns when the admin saves them (attemptDegree ≥ 3 — and exponential ones).
 const CUSTOM_DEFAULTS = Object.freeze({ exactLimit: 32 * 1024, steepLimit: 8 * 1024, margin: 8 * 1024, chunk: 1024, budgetMs: 3000, minScanMs: 10, now: () => performance.now() });
 let CUSTOM = [];
 let CUSTOM_OPTS = CUSTOM_DEFAULTS;
@@ -258,59 +266,156 @@ export function setCustomDetectors(list, opts = {}) {
 }
 const allDetectors = () => [...DETECTORS, ...CUSTOM];
 
-// How the cost of ONE attempt of a pattern grows with the text it can read: the number of quantifiers in it that can
-// repeat without a small bound (`*`, `+`, `{n,}`, `{n,m}` with m > 256) and of backreferences — each can try every
-// length of that text, so an attempt costs up to ≈ length^degree. A quantifier that ends the pattern or one of its
-// top-level alternatives does not count (it takes what is left and cannot fail); a group repeated more than once with
-// one inside is Infinity (nested repetition: exponential). Over-counting only makes a pattern's exact limit smaller.
-export function attemptDegree(source, flags = "") {
+// How the cost of ONE attempt of a pattern grows with the text it can read (`length`): ≈ mult × length^degree.
+//   • a quantifier that can repeat without a small bound (`*`, `+`, `{n,}`, `{n,m}` with m > 256) can try every length of
+//     that text: degree + 1. One with a small bound (`{n,m}` with m ≤ 256, `?`) tries its m − n + 1 counts: mult × that.
+//   • unless what it repeats is one character (a class, an escape, `.`, a literal) and the literal text right after it
+//     holds a character that one cannot match (`[A-Z ]+ BLOCK-----`: '-'; `[^"]*"`; `\w+@`): then only one count can go
+//     on to the rest of the pattern (every other fails at that literal), so it adds a pass over the text but multiplies
+//     nothing — as a backreference does (one compare of a captured text). All of those add one to the degree at most
+//     (when one is unbounded), else a factor of their largest count. (Not inside a lookbehind, which V8 matches
+//     backwards, or a modifier group: there every repetition counts.)
+//   • a quantifier that ends the pattern or one of its top-level alternatives does not count: it takes what is left and
+//     cannot fail.
+//   • a repeated group: any repetition of an unbounded one inside, or an unbounded repetition of one with a repetition
+//     of any length inside or an alternation whose alternatives can start alike (all but plain literal strings with
+//     distinct first characters: `(?:\s|\n)*`, `(a|aa)+`), backtracks exponentially — Infinity; a bounded count
+//     multiplies `mult` by what the group costs per repeat.
+// It over-counts — every factor multiplies, alternatives' too — and errs in both directions at a cost: a pattern it
+// over-counts gets a smaller exact limit, where a match longer than the margin can be lost (see the scan above); one it
+// under-counted would have one attempt read a whole input at a cost the clock cannot interrupt. → { degree, mult }.
+const COSTS = new Map();
+const LITERAL = /[^\\^$.|?*+()[\]{}]/; // a character that stands for itself outside a class
+const PLAIN = /^(?:[^\\^$.|?*+()[\]{}]|\\[^A-Za-z0-9])+$/; // a plain literal string
+function quantifierAt(source, i) { // → { min, max, end } for a quantifier at i, else null
+  const c = source[i];
+  let min = 0, max = 1, end = i + 1;
+  if (c === "*") max = Infinity;
+  else if (c === "+") { min = 1; max = Infinity; }
+  else if (c === "{") {
+    const q = /^\{(\d+)(,(\d*))?\}/.exec(source.slice(i, i + 40));
+    if (!q) return null;
+    min = +q[1]; max = q[2] === undefined ? min : q[3] === "" ? Infinity : +q[3]; end = i + q[0].length;
+  } else if (c !== "?") return null;
+  return { min, max, end: source[end] === "?" ? end + 1 : end }; // (a lazy one)
+}
+// The escape at i (source[i] === "\\") → its end, and whether it is a backreference.
+function escapeAt(source, i, u) {
+  const e = source.charAt(i + 1);
+  if (/[1-9]/.test(e)) return { end: i + 2, backref: true };
+  // `\k<name>` ends at its ">" (an unclosed `\k<` — no named group, no u — is a plain "k<", but counts as one)
+  if (e === "k" && source[i + 2] === "<") { const k = source.indexOf(">", i + 3); return { end: k < 0 ? i + 2 : k + 1, backref: true }; }
+  const brace = (u && /[pPu]/.test(e) && source[i + 2] === "{") ? source.indexOf("}", i + 3) : -1; // `\p{…}` `\u{…}` (u / v)
+  if (brace >= 0) return { end: brace + 1, backref: false };
+  const fixed = { x: /^[0-9A-Fa-f]{2}/, u: /^[0-9A-Fa-f]{4}/, c: /^[A-Za-z]/ }[e]?.exec(source.slice(i + 2, i + 6));
+  return { end: i + 2 + (fixed ? fixed[0].length : 0), backref: false };
+}
+// Whether the literal text that starts at j (past group ends that are not repeated) holds a character `one` (a
+// one-character atom's source) cannot match — one no case folding reaches: ASCII, and no letter under i.
+function endedByLiteral(source, j, one, flags) {
+  let rx;
+  try { rx = new RegExp(one, flags.replace(/[gy]/g, "")); } catch { return false; }
+  while (source[j] === ")" && !quantifierAt(source, j + 1)) j++;
+  for (;;) {
+    let c, next;
+    if (source[j] === "\\" && j + 1 < source.length && !/[A-Za-z0-9]/.test(source[j + 1])) { c = source[j + 1]; next = j + 2; }
+    else if (j < source.length && LITERAL.test(source[j])) { c = source[j]; next = j + 1; }
+    else return false;
+    if (quantifierAt(source, next)) return false; // optional or repeated: nothing after it is certain
+    if (c.charCodeAt(0) < 128 && !(flags.includes("i") && /[A-Za-z]/.test(c)) && !rx.test(c)) return true;
+    j = next;
+  }
+}
+const STEEPEST = Object.freeze({ degree: Infinity, mult: 1 });
+export function attemptCost(source, flags = "") {
+  const key = `${flags}/${source}`;
+  if (!COSTS.has(key)) COSTS.set(key, Object.freeze(estimateCost(String(source), String(flags))));
+  return { ...COSTS.get(key) };
+}
+function estimateCost(source, flags) {
   const u = /[uv]/.test(flags);
-  const frames = [0]; // per open group: the degree inside it
-  let group = 0; // the degree inside the group that just closed (the atom a quantifier would repeat), else 0
+  // per open group: degree / mult as above; ended — the largest count of a repetition its next literal ends, or of a
+  // backreference (Infinity); rep — a repetition inside; bars — its top-level `|`s; free — no repetition counts as ended
+  const frames = [{ degree: 0, mult: 1, ended: 0, rep: false, bars: [], free: false, start: 0 }];
+  let atom = null; // what a quantifier at i would repeat: { one: source } (one character), { group }, or {} (other)
   for (let i = 0; i < source.length;) {
     const c = source[i];
-    let max = 0, end = i + 1; // a quantifier at i: its largest count, and where it ends
-    if (c === "*" || c === "+") max = Infinity;
-    else if (c === "?") max = 1;
-    else if (c === "{") {
-      const q = /^\{(\d+)(,(\d*))?\}/.exec(source.slice(i, i + 40));
-      if (q) { max = q[2] === undefined ? +q[1] : q[3] === "" ? Infinity : +q[3]; end = i + q[0].length; }
-    }
-    if (max) {
-      if (source[end] === "?") end++; // lazy
-      if (group && max > 1) return Infinity;
-      const trailing = end === source.length || (source[end] === "|" && frames.length === 1);
-      if (max > 256 && !trailing) frames[frames.length - 1]++;
-      group = 0;
-      i = end;
+    const f = frames[frames.length - 1];
+    const q = atom && quantifierAt(source, i);
+    if (q) {
+      const bounded = q.max <= 256;
+      const counts = bounded ? q.max - q.min + 1 : Infinity;
+      if (q.max > 1) {
+        f.rep = true;
+        const g = atom.group;
+        if (g && (g.degree > 0 || g.ended === Infinity || (!bounded && (g.rep || g.ambiguous)))) return STEEPEST;
+        if (g && bounded) f.mult *= (g.mult * Math.max(1, g.ended) * (g.ambiguous ? g.alts : 1)) ** (q.max - 1);
+      }
+      const trailing = q.end === source.length || (source[q.end] === "|" && frames.length === 1);
+      if (!trailing && counts > 1) {
+        if (atom.one !== undefined && !f.free && endedByLiteral(source, q.end, atom.one, flags)) f.ended = Math.max(f.ended, counts);
+        else if (counts === Infinity) f.degree++;
+        else f.mult *= counts;
+      }
+      atom = null;
+      i = q.end;
       continue;
     }
-    group = 0;
     if (c === "\\") {
-      const e = source.charAt(i + 1);
-      if (/[1-9]/.test(e) || (e === "k" && source[i + 2] === "<")) frames[frames.length - 1]++; // a backreference
-      i += 2;
-      // `\p{…}` `\u{…}` (u / v) and `\k<name>` end at their brace; an unclosed `\k<` (no named group, no u) is a plain "k<"
-      const close = (u && /[pPu]/.test(e) && source[i] === "{") || (e === "k" && source[i] === "<") ? source.indexOf(e === "k" ? ">" : "}", i) : -1;
-      if (close >= 0) i = close + 1;
+      const e = escapeAt(source, i, u);
+      if (e.backref) f.ended = Infinity;
+      atom = e.backref ? {} : { one: source.slice(i, e.end) };
+      i = e.end;
     } else if (c === "[") { // a class: nothing in it is a quantifier (under v, classes nest)
+      const at = i;
       let depth = 1;
       for (i++; i < source.length && depth; i++) {
         if (source[i] === "\\") i++;
         else if (source[i] === "]") depth--;
         else if (source[i] === "[" && flags.includes("v")) depth++;
       }
-    } else if (c === "(") { frames.push(0); i++; if (source[i] === "?") i++; } // `(?:` `(?=` `(?<name>`: the `?` is no quantifier
-    else if (c === ")") { // (an unmatched one is no valid pattern: the steepest)
-      if (frames.length === 1) return Infinity;
-      group = frames.pop();
-      frames[frames.length - 1] += group;
+      atom = { one: source.slice(at, i) };
+    } else if (c === "(") { // `(?:` `(?=` `(?!` `(?<=` `(?<!` `(?<name>` `(?i:` (a modifier group)
+      let j = i + 1, free = f.free;
+      if (source[j] === "?") {
+        const mod = /^[a-zA-Z-]+:/.exec(source.slice(j + 1, j + 16));
+        if (source[j + 1] === "<" && /[=!]/.test(source[j + 2] || "")) { free = true; j += 3; }
+        else if (source[j + 1] === "<") { const k = source.indexOf(">", j); j = k < 0 ? j + 2 : k + 1; }
+        else if (mod) { free = true; j += 1 + mod[0].length; }
+        else j += 2;
+      }
+      frames.push({ degree: 0, mult: 1, ended: 0, rep: false, bars: [], free, start: j });
+      atom = null;
+      i = j;
+    } else if (c === ")") { // (an unmatched one is no valid pattern: the steepest)
+      if (frames.length === 1) return STEEPEST;
+      const g = frames.pop();
+      if (g.bars.length) {
+        const alts = [...g.bars, i].map((b, k) => source.slice(k ? g.bars[k - 1] + 1 : g.start, b));
+        const first = (a) => (PLAIN.test(a) && !g.free ? (a[0] === "\\" ? a[1] : a[0]) : null);
+        // (under i, a non-ASCII first character may fold to another one — `ſ` matches 's' — so it counts as alike)
+        const firsts = alts.map(first).map((x) => (x && flags.includes("i") ? (x.charCodeAt(0) < 128 ? x.toLowerCase() : null) : x));
+        g.alts = alts.length;
+        g.ambiguous = firsts.includes(null) || new Set(firsts).size < firsts.length;
+      }
+      const p = frames[frames.length - 1];
+      p.degree += g.degree; p.mult *= g.mult; p.ended = Math.max(p.ended, g.ended); p.rep ||= g.rep;
+      atom = { group: g };
       i++;
+    } else if (c === "|") { f.bars.push(i); atom = null; i++; }
+    else if (c === "^" || c === "$") { atom = {}; i++; }
+    else { // `.` or a literal (under u / v an astral one is one atom)
+      const n = u && /[\uD800-\uDBFF]/.test(c) && /[\uDC00-\uDFFF]/.test(source[i + 1] || "") ? 2 : 1;
+      atom = { one: source.slice(i, i + n) };
+      i += n;
     }
-    else i++;
   }
-  return frames.reduce((a, b) => a + b, 0);
+  if (frames.length > 1) return STEEPEST; // an unclosed group: no valid pattern either
+  const f = frames[0];
+  return f.ended === Infinity ? { degree: f.degree + 1, mult: f.mult } : { degree: f.degree, mult: f.mult * Math.max(1, f.ended) };
 }
+// The degree of attemptCost: how one attempt's cost grows with what it reads (Infinity: exponentially).
+export const attemptDegree = (source, flags = "") => attemptCost(source, flags).degree;
 
 // The time budget of the custom detectors of one or more scans — pass the same object to each scanText / redact /
 // processOutput / processPrompt / tokenizeSecrets call it covers. `size`: the characters those scans will cover in all
@@ -347,6 +452,16 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
   if (overrun) noteOverrun(budget, d, Math.max(0, s.length - q));
   return { matches, overrun };
 }
+// Whether a custom detector's attempts read the whole of an input of n characters: up to the steep limit always; up to
+// the exact limit when attemptCost puts one attempt there no higher than a plain quadratic pattern's at the exact limit
+// (one `.*` before a literal and one after it: the certificate rule, `.*password.*=.*`).
+function exactFits(rx, n) {
+  const { exactLimit, steepLimit } = CUSTOM_OPTS;
+  if (n <= Math.min(exactLimit, steepLimit)) return true;
+  if (n > exactLimit) return false;
+  const { degree, mult } = attemptCost(rx.source, rx.flags);
+  return mult * n ** degree <= exactLimit ** 2; // (Infinity, or NaN: no)
+}
 // One scan of `s` by custom detector `d`, from `from` (where the regex's own scan tries next) → { matches, overrun, q }:
 // q — where it stopped (overrun) or ended. `resume`: it goes on from where its share cut it short (customScans).
 function scanCustom(s, d, budget, from, resume) {
@@ -373,8 +488,7 @@ function scanCustom(s, d, budget, from, resume) {
   const sticky = d.rx.sticky; // the regex's own scan ends at its first miss
   const rx = new RegExp(d.rx.source, sticky ? flags : flags + "y"); // test() = one attempt, at lastIndex
   const unicode = rx.unicode || rx.unicodeSets === true; // a failed attempt steps over a whole surrogate pair
-  const limit = attemptDegree(d.rx.source, d.rx.flags) <= 2 ? exactLimit : Math.min(exactLimit, steepLimit);
-  const exact = s.length <= limit; // every attempt sees the whole input: the regex's own scan
+  const exact = exactFits(d.rx, s.length); // every attempt sees the whole input: the regex's own scan
   const out = [];
   for (let q = from; ;) { // q: the start the regex's own scan tries next (the end of the input too: an empty match fits)
     const from = exact ? 0 : Math.max(0, q - margin);

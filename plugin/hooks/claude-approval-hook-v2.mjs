@@ -475,11 +475,13 @@ function safeResolve(args, payload, adapters) {
 // It is a timer: it bounds WAITING (stdin, the policy call), not synchronous work. A CPU-bound stretch (a local
 // scan) delays it until that stretch ends, so the local scans must stay far inside the deadline themselves
 // (detectors.mjs matches its backtracking-prone built-in detectors in linear time, and runs an admin's custom
-// patterns one attempt at a time — on the whole input up to 32 KB (8 KB for a pattern whose attempt costs more than
-// ≈ length²), over bounded windows beyond — within fair shares of
+// patterns one attempt at a time — on the whole input up to 32 KB (8 KB for a pattern whose estimated attempt cost at
+// the input's length is above a plain quadratic one's at 32 KB), over bounded windows beyond — within fair shares of
 // a 3 s budget: at most 4.5 s plus one attempt); its reason states the real run time. That one attempt is not bounded
-// for a custom pattern of polynomial degree 4 or more (≈ 80 s over a 9 KB window) or with nested repetition
-// (exponential): it holds the gate past this deadline, and the agent's own timeout decides (see detectors.mjs).
+// for a custom pattern of polynomial degree 3 or more (`.*[:=].*[:=].*;` ≈ 1.5 min over 8 KB of ':'), of degree 2
+// with a large bounded factor (`.*[:=].{0,256}[:=].*;` ≈ 11 s over a 9 KB window), or exponential (nested
+// repetition, a repeated alternation whose alternatives overlap: `password(?:\s|\n)*[:=]` on a heredoc of 75
+// characters): it holds the gate past this deadline, and the agent's own timeout decides (see detectors.mjs).
 const DEFAULT_GATE_TIMEOUT_MS = 30000;
 function gateDeadlineMs(timeoutMs, env = process.env) {
   const t = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GATE_TIMEOUT_MS;
