@@ -771,9 +771,10 @@ test("wire: a null hooks value is replaced; a symlinked config is written THROUG
 // Devin's config can hold MCP server env / headers (tokens). Wire kept an existing file's mode as it was, so a
 // world-writable 0666 config stayed writable by anyone — and anyone could then rewrite CAGIS's hooks in it. The
 // rewritten file keeps the user's read bits but loses group / world write (0666 → 0644, 0640 stays, 0600 stays),
-// for unwire too; the backup is 0600.
-test("wire / unwire: an existing config loses group and world write (0666 → 0644); 0640 and 0600 are kept", { skip: process.platform === "win32" }, () => {
-  for (const [before, after] of [[0o666, 0o644], [0o662, 0o640], [0o640, 0o640], [0o600, 0o600], [0o644, 0o644]]) {
+// for unwire too; the backup is 0600. Only group / world write goes: a config the user made read-only (0400, 0444)
+// stays read-only, and an owner execute bit stays (d96e8eb's `| 0o600` turned 0400 into 0600 and 0444 into 0644).
+test("wire / unwire: an existing config loses group and world write (0666 → 0644); 0640, 0600, 0400 and 0444 are kept", { skip: process.platform === "win32" }, () => {
+  for (const [before, after] of [[0o666, 0o644], [0o662, 0o640], [0o640, 0o640], [0o600, 0o600], [0o644, 0o644], [0o400, 0o400], [0o444, 0o444], [0o700, 0o700], [0o777, 0o755]]) {
     const a = devinHome();
     writeFileSync(a.config, '{"theme_mode": "dark"}');
     chmodSync(a.config, before);

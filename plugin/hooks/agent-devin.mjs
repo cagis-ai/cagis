@@ -766,13 +766,14 @@ function loadConfig(raw, path, fix) {
 }
 
 // Write `text` atomically (temp file + rename in the same directory), through a symlink to its target, keeping
-// an existing file's read bits but never group / world write (0666 → 0644: the config can hold MCP tokens, and a
-// writable one lets anyone rewrite the hooks); a new file is 0600.
+// an existing file's mode minus group / world write (0666 → 0644: the config can hold MCP tokens, and a writable
+// one lets anyone rewrite the hooks). Nothing is added: a read-only 0400 / 0444 config stays read-only. A new
+// file is 0600.
 function atomicWrite(path, text) {
   let target = path;
   try { target = realpathSync(path); } catch { /* not there yet */ }
   let mode = 0o600;
-  try { mode = (statSync(target).mode & 0o644) | 0o600; } catch { /* new file */ }
+  try { mode = statSync(target).mode & 0o755; } catch { /* new file */ }
   const api = /^[A-Za-z]:[\\/]|^\\\\/.test(target) ? win32 : posix;
   const tmp = api.join(api.dirname(target), `.${api.basename(target)}.cagis-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
   try {
