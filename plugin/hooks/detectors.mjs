@@ -220,7 +220,8 @@ function validMatches(s, d, budget) {
 //     what it saved where it needs more than its share (late in a long result, or slowed by CPU contention — a cheap
 //     scan's time is wall time too), and a slow one pays its overrun back by shrinking or skipped scans. Past the
 //     budget's end each scan still gets a floor of its own (`minScanMs`, 10 ms — what a cheap detector needs for
-//     ≈ 250 KB; the floor earns no credit) until the hard stop at 1.5 × the budget, after which nothing runs. So the
+//     ≈ 250 KB on an idle machine; the floor earns no credit, and time used inside it is not owed — only time past a
+//     scan's share or floor is) until the hard stop at 1.5 × the budget, after which nothing runs. So the
 //     scans of one budget take at most 1.5 × the budget plus one attempt, and a detector whose own scan fits its share
 //     — or its floor, or what it saved — completes, whatever the others cost. The one exception is an attempt longer
 //     than a share inside the same scan (a quartic pattern, above): it delays the scans after it, which still get their
@@ -283,10 +284,15 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
   const fair = Math.max(0, ((budget.end - t0) * part) / Math.max(1, budget.left)); // 0 past the budget's end
   budget.left = Math.max(0, budget.left - 1);
   const balance = budget.balance.get(d) || 0; // this detector's earlier scans: + time they left unused, − time they ran over
-  const end = Math.min(t0 + Math.max(minScanMs, fair) + balance, budget.stop); // no attempt starts at or past it
+  const allowance = Math.max(minScanMs, fair); // its share, or the floor
+  const end = Math.min(t0 + allowance + balance, budget.stop); // no attempt starts at or past it
   let t = t0;
   const finish = (matches, overrun, q) => {
-    budget.balance.set(d, balance + fair - (t - t0)); // the floor earns no credit; an attempt that ran past `end` is owed
+    // Credit only what it left of its fair share (the floor earns none); owe only what it ran past its allowance (an
+    // attempt that ran past `end`, or credit it spent). Time used inside the floor is neither: each scan past the
+    // budget's end has a floor of its own.
+    const used = t - t0;
+    budget.balance.set(d, balance + (used <= fair ? fair - used : -Math.max(0, used - allowance)));
     if (overrun) noteOverrun(budget, d, Math.max(0, s.length - q));
     return { matches, overrun };
   };

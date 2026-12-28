@@ -822,6 +822,38 @@ test("custom detectors: a NaN budget or clock fails closed (nothing scanned, one
   } finally { setCustomDetectors([]); }
 });
 
+// 3aec968 regression: the balance charged ALL the time a scan spent inside its floor as debt (balance + fair − used, with
+// fair = 0 past the budget's end). That turned the per-scan floor into ONE 10 ms allowance shared by every scan after the
+// end: a cheap rule that reached the end with no credit was cut on the later leaves of a result, and a match in the last
+// leaf was left raw. Now only the time a scan runs past its allowance (its share, or the floor) is owed, and only what it
+// left of its fair share is credited.
+test("custom detectors: past the budget's end every scan gets a floor of its own — time used inside the floor is not owed", () => {
+  let t = 0;
+  try {
+    setCustomDetectors([], { budgetMs: 100, minScanMs: 10, now: () => (t += 1) });
+    const d = { id: "c", name: "c", category: "pii", rx: /a/g, custom: true };
+    const budget = scanBudget(); // made at 1: its end at 101, the hard stop at 151
+    t = 101; // past the end: every scan gets the 10 ms floor; one of "aaa" needs 4 attempts (4 ms)
+    const runs = Array.from({ length: 8 }, () => customDetectorMatches("aaa", d, budget));
+    assert.deepEqual(runs.map((r) => [r.matches.length, r.overrun]), Array(8).fill([3, false]));
+    assert.deepEqual(budget.overruns, []);
+    // A scan cut at its floor ran nothing past it: the next scan has its own floor again.
+    t = 0;
+    const cut = scanBudget();
+    t = 101;
+    assert.deepEqual(customDetectorMatches("a".repeat(20), d, cut).matches.length, 10, "20 attempts against a 10 ms floor");
+    assert.deepEqual(customDetectorMatches("aaa", d, cut).overrun, false);
+    // An attempt that runs past the floor (a 30 ms pause inside the second one) is owed: the next scan is cut at once.
+    let n = 0;
+    setCustomDetectors([], { budgetMs: 100, minScanMs: 10, now: () => (t += ++n === 4 ? 30 : 1) });
+    t = 0;
+    const owed = scanBudget();
+    t = 101;
+    assert.deepEqual(customDetectorMatches("aaa", d, owed), { matches: [[0, "a"], [1, "a"]], overrun: true });
+    assert.deepEqual(customDetectorMatches("aaa", d, owed), { matches: [], overrun: true });
+  } finally { setCustomDetectors([]); }
+});
+
 // Time a detector leaves unused stays its own. With one budget over a result's leaves, a cheap detector's unused shares
 // went back into the pool, which the slow detectors then spent; at the last leaf its share was as small as theirs, and
 // under load its scan could need more — it was cut there and its match left as it was. Its unused time is now a
