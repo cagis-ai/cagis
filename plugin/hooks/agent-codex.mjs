@@ -197,7 +197,7 @@ function missingRuntime(handler, platform, exists) {
 // `whyDead(handler)`: why that gate cannot start, else null. Codex runs every gate that covers Bash, so the first one
 // that CAN start governs (a dead one next to it is reported, not a reason to skip the source); when none can, the
 // first one is returned and the caller reports why it is dead.
-function gateIn(events, label, whyDead = () => null) {
+function gateIn(events, label, whyDead) {
   const groups = isPlainObject(events) && Array.isArray(events.PreToolUse) ? events.PreToolUse : [];
   const gates = [];
   groups.forEach((group, g) => {
