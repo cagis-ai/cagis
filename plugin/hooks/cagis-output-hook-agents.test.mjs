@@ -298,6 +298,25 @@ test("claude-code: an API that never answers: the failure, DLP and injection rep
   } finally { hang.closeAllConnections(); hang.close(); }
 });
 
+// 181baf6 regression: the tool-failure report was STARTED before the synchronous custom-detector scan (up to 6 s, hard
+// stop 9 s): postJson armed its 4 s abort, fetch had not opened the connection, and the scan held the event loop. A scan
+// over about 4 s let the expired abort fire first, so the report was dropped against an API that answers at once —
+// exactly for a failing tool with a large output (a failing test run). The report now goes out after the scan.
+test("claude-code: a failed tool whose output scan runs past 4 s still lands its tool-failure report on a healthy API", async () => {
+  const seen = [];
+  const ok = createServer((req, res) => { seen.push(req.url); req.resume(); req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end("{}"); }); });
+  await new Promise((r) => ok.listen(0, "127.0.0.1", r));
+  try {
+    const custom = [{ id: "pw_assign", name: "Password assignment", category: "pii", pattern: ".*password.*=.*", flags: "g" }]; // cubic on this line: the scan takes its whole budget
+    const stdout = "password ".repeat(30000);
+    const payload = { session_id: "fail-s1", cwd: "/w", hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "npm test" }, tool_response: { stdout, stderr: "", interrupted: false, isImage: false, is_error: true } };
+    const r = await spawnOutputHook(payload, { files: { "custom-detectors.json": custom }, env: { CAGIS_TOKEN: "t", CAGIS_API_BASE: `http://127.0.0.1:${ok.address().port}` } });
+    assert.equal(r.code, 0);
+    assert.ok(r.ms > 4500, `the scan ran past the report's 4 s abort (${r.ms} ms)`);
+    assert.ok(seen.includes("/v1/tool-outcome"), `the tool-failure report landed: ${JSON.stringify(seen)}`);
+  } finally { ok.closeAllConnections(); ok.close(); }
+});
+
 // In process (so the branch counts toward coverage): a custom detector cut short by its time share — here a 1 ms budget —
 // is logged at warn with its id and name, never the text; its unscanned rest is left as it is (the documented residual).
 test("claude-code: a custom detector cut short by its time share is logged at warn, by id and name only", async () => {
