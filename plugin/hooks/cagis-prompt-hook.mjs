@@ -144,11 +144,11 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   // gates a tool — a stripped hook — is detectable). Gated on the gate capability and on a session id the
   // agent sent itself, and on an event that carries a prompt (Antigravity's PreInvocation runs before EVERY model
   // call; one without the user's input is not a prompt). Sent on the session's first prompt, then at most every
-  // BEACON_INTERVAL_MS (beaconDue). Started now (it overlaps the scan) and given a short grace before exit:
-  // process.exit would kill the request in flight.
+  // BEACON_INTERVAL_MS (beaconDue). Started AFTER the synchronous scans, with the reports (postJson arms its 4 s
+  // abort at once, and a scan of up to 1.5 × its budget plus one attempt would fire it before the request was written),
+  // and given a short grace before exit: process.exit would kill the request in flight.
   const hasPrompt = typeof ev.prompt === "string" && ev.prompt !== "";
   const due = gateOn && hasPrompt && TOKEN && !isAnonSessionId(ev.sessionId) ? beaconDue(agent, ev.sessionId, now()) : null;
-  const beacon = due ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const prompt = hasPrompt ? ev.prompt : "";
 
   // Every report goes out at once, not awaited in turn; they get REPORT_GRACE_MS together before the answer.
@@ -181,6 +181,7 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
     }
   }
   const worstInj = topInjection(injFindings);
+  const beacon = due ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const injBlock = INJECTION_BLOCK && worstInj && (worstInj.severity === "high" || worstInj.severity === "critical");
 
   // DLP block takes precedence (a leaked secret is the more urgent stop), then opt-in injection block.
