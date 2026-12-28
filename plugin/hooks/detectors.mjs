@@ -186,8 +186,14 @@ const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m
 // is bounded. On every input the regex is tried where its own scan would try it — each start in turn, resuming at the
 // end of a match, stepping over a surrogate pair under u / v, past an empty match as matchAll does — ONE sticky attempt
 // at a time, and the clock is read before each attempt:
-//   • an input of up to `exactLimit` (32 KB) characters (`steepLimit`, 8 KB, for a pattern steeper than quadratic per
-//     attempt, below): every attempt sees the whole input, so the matches are exactly the regex's own (matchAll's).
+//   • an input of up to `exactLimit` (32 KB) characters (`steepLimit`, 8 KB, for a pattern costlier than quadratic per
+//     attempt, below): every attempt sees the whole input, so the matches are exactly the regex's own (matchAll's) —
+//     unless the input is longer than 8 KB and the scan's rate (after 256 characters) shows that its time cannot cover
+//     the rest so: an exact attempt of a quadratic pattern reads the whole rest of the input, ≈ 2-3.5 × what a windowed
+//     one reads over 32 KB, so under a shared budget (six rules over a two-block tool result) exact scans were cut where
+//     windowed ones finish, and a rewriting rule's match was left raw. Such a scan goes on WINDOWED from where it is, as
+//     a longer input does (next): a match up to 8 KB is still the regex's own; a longer one beyond that point can be
+//     lost (no hit) where the exact scan would have been cut (+1, below) — what a scan its time can finish never risks.
 //   • a longer input: each attempt sees a slice of the input that shows it at least `margin` (8 KB) characters before
 //     and after its start (a window of `chunk` starts shares one slice). An attempt decides as on the whole input unless
 //     it reads farther than that, so the matches are exactly the regex's up to the first attempt that decides otherwise.
@@ -462,6 +468,8 @@ function exactFits(rx, n) {
   const { degree, mult } = attemptCost(rx.source, rx.flags);
   return mult * n ** degree <= exactLimit ** 2; // (Infinity, or NaN: no)
 }
+// The characters an exact scan above the steep limit goes through before its rate decides whether it can finish so.
+const SWITCH_AFTER = 256;
 // One scan of `s` by custom detector `d`, from `from` (where the regex's own scan tries next) → { matches, overrun, q }:
 // q — where it stopped (overrun) or ended. `resume`: it goes on from where its share cut it short (customScans).
 function scanCustom(s, d, budget, from, resume) {
@@ -488,13 +496,19 @@ function scanCustom(s, d, budget, from, resume) {
   const sticky = d.rx.sticky; // the regex's own scan ends at its first miss
   const rx = new RegExp(d.rx.source, sticky ? flags : flags + "y"); // test() = one attempt, at lastIndex
   const unicode = rx.unicode || rx.unicodeSets === true; // a failed attempt steps over a whole surrogate pair
-  const exact = exactFits(d.rx, s.length); // every attempt sees the whole input: the regex's own scan
+  let exact = exactFits(d.rx, s.length); // every attempt sees the whole input: the regex's own scan
+  // An input above the steep limit is exact by choice, not need: once its rate shows that the rest cannot be scanned so
+  // in the time left, it goes on windowed from where it is (an attempt then reads ≤ chunk + margin, not the rest of the
+  // input) — so a scan its share could finish windowed is not cut for being exact.
+  const windowable = exact && s.length > Math.min(steepLimit, exactLimit);
+  const q0 = from;
   const out = [];
   for (let q = from; ;) { // q: the start the regex's own scan tries next (the end of the input too: an empty match fits)
     const from = exact ? 0 : Math.max(0, q - margin);
     const slice = exact ? s : s.slice(from, q + chunk + margin); // every start below q + chunk sees `margin` characters on each side
     for (const stop = exact ? s.length + 1 : Math.min(q + chunk, s.length + 1); q < stop;) {
       if (!(t < end)) return finish(out, true, q); // (not `t >= end`: a NaN clock reading or end stops the scan — fails closed)
+      if (exact && windowable && q - q0 >= SWITCH_AFTER && ((t - t0) / (q - q0)) * (s.length - q) > end - t) { exact = false; break; }
       rx.lastIndex = q - from;
       const hit = rx.test(slice); // a sticky match: [q, rx.lastIndex)
       t = now();

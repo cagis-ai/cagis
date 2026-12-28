@@ -1176,3 +1176,61 @@ test("custom detectors: time a cheap detector leaves unused stays its own, for a
     assert.deepEqual(budget.overruns.map((o) => o.detector), ["x"]);
   } finally { setCustomDetectors([]); }
 });
+
+// 42a9735 regression: making every quadratic rule exact up to 32 KB multiplied the work of one scan of an 8-32 KB input
+// (each attempt reads the whole of it, not a 9 KB window) by ≈ 2-3.5, so under the same budget more scans were cut — and a
+// rewriting rule's match was left raw where the windowed scan used to rewrite it: an MCP result of two 32 KB hex blocks,
+// the six ordinary rules of the header, the output hook's 6 s: the confidential line reached the model. An exact scan
+// that its share cannot finish now goes on windowed from where it is, once its rate shows it (an exact attempt reads to
+// the end of the input, a windowed one ≤ 9 KB past its start). The clock: each attempt of these rules costs what it
+// reads (all six are quadratic on one long token), 1.3 ns per character — an exact scan of a 32 KB block ≈ 0.7 s, a
+// windowed one ≈ 0.37 s, a share ≈ 0.5 s.
+const HEADER_RULES = [
+  ["internal_email", "[A-Za-z0-9._%+-]+" + AT + "acme\\.com", "g"], ["codename", "\\w*codename\\w*", "gi"], ["confidential", ".*confidential.*", "gi"],
+  ["internal_host", "[a-z0-9.-]+\\.internal\\.acme\\.com", "g"], ["internal_host2", "[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.corp\\.acme\\.net", "g"], ["codename2", "\\w*projectx\\w*", "gi"],
+].map(([id, pattern, flags]) => ({ id, name: id, category: "pii", pattern, flags }));
+function hexBlocks(n) {
+  let x = 777;
+  const hex = (len) => { let h = ""; while (h.length < len) { x = (x * 1103515245 + 12345) & 0x7fffffff; h += (x >>> 8).toString(16); } return h.slice(0, len); };
+  return Array.from({ length: n }, () => hex(32 * 1024 - 80));
+}
+function readingClock(rules, nsPerChar) { // → { now, restore, c }: a custom attempt costs what it reads
+  const sources = new Set(rules.map((d) => d.pattern));
+  const test = RegExp.prototype.test;
+  const c = { t: 0, most: 0 };
+  RegExp.prototype.test = function (str) {
+    if (sources.has(this.source)) { c.t += (str.length - this.lastIndex) * nsPerChar / 1e6; c.most = Math.max(c.most, str.length); }
+    return test.call(this, str);
+  };
+  return { now: () => c.t, restore: () => { RegExp.prototype.test = test; }, c };
+}
+test("custom detectors: two 32 KB hex blocks, the six header rules, the output hook's 6 s: the confidential line is redacted, no rule is cut", () => {
+  const line = "\nthis line is confidential: merger with initech closes friday";
+  const [a, b] = hexBlocks(2);
+  const leaves = [a, b + line];
+  const policy = Object.fromEntries(HEADER_RULES.map((d) => [d.id, d.id === "confidential" ? "redact" : "log"]));
+  const clock = readingClock(HEADER_RULES, 1.3);
+  try {
+    setCustomDetectors(HEADER_RULES, { now: clock.now });
+    const budget = scanBudget(6000, leaves.reduce((n, s) => n + s.length, 0)); // as the output hook does
+    const outs = leaves.map((s) => processOutput(s, policy, "tokenize", budget));
+    assert.ok(!outs[1].text.includes("merger with initech"), `the confidential line is redacted (cut: ${JSON.stringify(budget.overruns)})`);
+    assert.ok(outs[1].text === b + "\n[REDACTED:confidential]" && outs[0].text === a, "and nothing else is rewritten");
+    assert.deepEqual(budget.overruns, [], "no rule was cut");
+    assert.ok(clock.c.t < 6000, `the scans took ${Math.round(clock.c.t)} ms of the 6 s`);
+  } finally { clock.restore(); setCustomDetectors([]); }
+});
+
+// A scan whose share covers its exact cost stays exact: a 10 KB certificate in a 20 KB input (longer than the margin, so
+// a window would lose it) is found by attempts that see the whole input, with five slow rules sharing the budget.
+test("custom detectors: an exact scan its share can finish stays exact (a match longer than the margin is still found)", () => {
+  const rules = [...HEADER_RULES.slice(0, 5), CERT_DET];
+  const cert = pem(10 * 1024);
+  const s = filler(4000) + cert + filler(20 * 1024 - 4000 - cert.length, " y");
+  const clock = readingClock([CERT_DET], 0.1); // the certificate rule's attempts: cheap (each fails at its first character)
+  try {
+    setCustomDetectors(rules, { now: clock.now });
+    assert.equal(find(scanText(s), "cert")?.count, 1);
+    assert.equal(clock.c.most, s.length, "its attempts saw the whole input");
+  } finally { clock.restore(); setCustomDetectors([]); }
+});
