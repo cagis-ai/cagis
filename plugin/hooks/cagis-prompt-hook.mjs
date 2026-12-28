@@ -22,11 +22,11 @@ import { readFileSync, statSync, writeFileSync, utimesSync, mkdirSync, readdirSy
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { processPrompt, scanBudget, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
+import { processPrompt, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
 import { scanInjection, topInjection } from "./injection.mjs";
 import { readDlpPolicy, readCapabilities, capEnabled, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { log } from "./log.mjs";
-import { readStdin, writeAndExit, isRendered, exitNoOp, settleWithin } from "./hook-io.mjs";
+import { readStdin, writeAndExit, isRendered, exitNoOp } from "./hook-io.mjs";
 import { isAnonSessionId } from "./adapter-kit.mjs";
 import { resolveHookEvent } from "./agent-registry.mjs";
 
@@ -41,14 +41,6 @@ const BEACON_URL = process.env.CAGIS_BEACON_URL || (BASE && `${BASE}/v1/session/
 const TOKEN = process.env.CAGIS_TOKEN || CFG.token || "";
 const INJECTION_BLOCK = process.env.CAGIS_INJECTION_BLOCK === "1"; // opt-in: hard-block high-severity prompt injection
 const BEACON_GRACE_MS = 300; // how long a prompt may wait for its session beacon (see main)
-// Time. The smallest UserPromptSubmit timeout an adapter wires is 15 s, and a hook the agent times out does NOT block
-// the prompt. So the decision is due DECIDE_BY_MS after the hook starts: the custom detectors get what is left of it
-// after the reports' grace (a scan takes at most 1.5 × its budget plus one attempt), at most SCAN_BUDGET_MS; the
-// reports go out together and get REPORT_GRACE_MS in all (each is still aborted after 4 s; what has not landed is
-// dropped); then the beacon its BEACON_GRACE_MS. ≈ 8.3 s plus one attempt at worst.
-const DECIDE_BY_MS = 8000;
-const SCAN_BUDGET_MS = 3000;
-const REPORT_GRACE_MS = 2000;
 // The server needs the beacon now and then, not per prompt: it counts a session "active" when seen in the last 15
 // minutes, flags one silent after 5 with no gate decision, and every gate decision refreshes it too.
 const BEACON_INTERVAL_MS = 5 * 60_000;
@@ -126,10 +118,8 @@ async function postJson(url, body) {
 const report = (agent, hits, action) => postJson(DLP_URL, { source: "prompt", action, dlp: hits.map((h) => ({ detector: h.detector, count: h.count })), agent });
 const reportInjection = (agent, findings) => postJson(SECURITY_URL, { surface: "prompt", findings: findings.map((f) => ({ id: f.id, severity: f.severity, count: 1 })), agent });
 
-// `args` = what follows `hook prompt` (cagis-bin passes them). The second parameter is a test seam only (`now`: the
-// beacon markers' clock; `scanMs` / `decideByMs`: the custom scan's budget and the decision's deadline).
-async function main(args = [], { stdin = process.stdin, io, adapters, now = Date.now, scanMs = SCAN_BUDGET_MS, decideByMs = DECIDE_BY_MS } = {}) {
-  const started = performance.now();
+// `args` = what follows `hook prompt` (cagis-bin passes them). The second parameter is a test seam only.
+async function main(args = [], { stdin = process.stdin, io, adapters, now = Date.now } = {}) {
   let payload, unreadable = false;
   try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { payload = {}; unreadable = true; }
   const h = resolveHookEvent({ hook: "prompt", cap: "prompt", args, payload, adapters });
@@ -144,29 +134,23 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   // gates a tool — a stripped hook — is detectable). Gated on the gate capability and on a session id the
   // agent sent itself, and on an event that carries a prompt (Antigravity's PreInvocation runs before EVERY model
   // call; one without the user's input is not a prompt). Sent on the session's first prompt, then at most every
-  // BEACON_INTERVAL_MS (beaconDue). Started AFTER the synchronous scans, with the reports (postJson arms its 4 s
-  // abort at once, and a scan of up to 1.5 × its budget plus one attempt would fire it before the request was written),
-  // and given a short grace before exit: process.exit would kill the request in flight.
+  // BEACON_INTERVAL_MS (beaconDue). Started now (it overlaps the scan) and given a short grace before exit:
+  // process.exit would kill the request in flight.
   const hasPrompt = typeof ev.prompt === "string" && ev.prompt !== "";
   const due = gateOn && hasPrompt && TOKEN && !isAnonSessionId(ev.sessionId) ? beaconDue(agent, ev.sessionId, now()) : null;
+  const beacon = due ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const prompt = hasPrompt ? ev.prompt : "";
-
-  // Every report goes out at once, not awaited in turn; they get REPORT_GRACE_MS together before the answer.
-  const pending = [];
 
   // --- DLP ---
   let dlpBlock = false, dlpBlocked = [];
   if (dlpOn) {
     setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
-    const budget = scanBudget(Math.max(0, Math.min(scanMs, (decideByMs - (performance.now() - started) - REPORT_GRACE_MS) / 1.5)));
-    const { hits, block } = processPrompt(prompt, readDlpPolicy(), budget);
-    // A custom detector cut short by its time share: its rest was left unscanned and counted one more hit. Metadata only.
-    if (budget.overruns.length) log("warn", "dlp.scan_overrun", { surface: "prompt", agent, sessionId: ev.sessionId, detectors: budget.overruns });
+    const { hits, block } = processPrompt(prompt, readDlpPolicy());
     dlpBlock = block;
     if (hits.length) {
       const groups = {};
       for (const h of hits) (groups[h.action] = groups[h.action] || []).push(h);
-      for (const [action, hs] of Object.entries(groups)) pending.push(report(agent, hs, action));
+      for (const [action, hs] of Object.entries(groups)) await report(agent, hs, action);
       dlpBlocked = hits.filter((h) => h.action === "blocked").map((h) => h.detector);
     }
   }
@@ -176,12 +160,11 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   if (gateOn) {
     injFindings = scanInjection(prompt);
     if (injFindings.length) {
-      pending.push(reportInjection(agent, injFindings));
+      await reportInjection(agent, injFindings);
       log("warn", "injection.prompt", { agent, sessionId: ev.sessionId, rules: injFindings.map((f) => f.id) }); // metadata only
     }
   }
   const worstInj = topInjection(injFindings);
-  const beacon = due ? postJson(BEACON_URL, { sessionId: ev.sessionId, cwd: ev.cwd ?? undefined, source: agent }) : null;
   const injBlock = INJECTION_BLOCK && worstInj && (worstInj.severity === "high" || worstInj.severity === "critical");
 
   // DLP block takes precedence (a leaked secret is the more urgent stop), then opt-in injection block.
@@ -192,7 +175,6 @@ async function main(args = [], { stdin = process.stdin, io, adapters, now = Date
   } else if (injBlock) {
     result = { block: true, reason: `CAGIS blocked this prompt — it looks like a prompt-injection / jailbreak attempt (${worstInj.id}). If this is legitimate, rephrase without instruction-override language.` };
   }
-  await settleWithin(pending, REPORT_GRACE_MS);
   // The beacon gets a short bounded grace, not its 4 s fetch timeout: a slow or unreachable server must not stall
   // the user's prompt (main fired it and forgot it). Within the grace it usually lands; past it, process exit
   // drops it — attestation is best-effort.

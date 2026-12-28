@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readStdin, writeAndExit, isRendered, noOpAnswer, exitNoOp, shellQuote, parseArgs, hookCommandLine, splitCommandLine, hookCommandPaths, stableNodePath, settleWithin } from "./hook-io.mjs";
+import { readStdin, writeAndExit, isRendered, noOpAnswer, exitNoOp, shellQuote, parseArgs, hookCommandLine, splitCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -314,20 +314,4 @@ test("stableNodePath (win32, injected fs): node.exe on Path (any case), ';'-sepa
   assert.equal(stableNodePath({ execPath: real, env: { PATH: "C:\\none" }, platform: "win32", fs }), real);
   const throwing = { realpath: () => { throw new Error("boom"); }, isExecutable: () => { throw new Error("boom"); } };
   assert.equal(stableNodePath({ execPath: real, env: { Path: "C:\\shims" }, platform: "win32", fs: throwing, existing: "C:\\old\\node.exe" }), real, "never throws");
-});
-
-// settleWithin: a hook's best-effort reports, awaited together for at most a grace — never longer, never a throw.
-test("settleWithin: resolves true once every promise settles (a rejection included), false at the grace, and never waits past it", async () => {
-  assert.equal(await settleWithin([], 1000), true);
-  assert.equal(await settleWithin([Promise.resolve(1), Promise.reject(new Error("down")), null, undefined], 1000), true);
-  const t0 = Date.now();
-  assert.equal(await settleWithin([new Promise(() => {}), Promise.resolve()], 50), false);
-  const ms = Date.now() - t0;
-  assert.ok(ms >= 40 && ms < 1000, `${ms} ms`);
-  // Once everything settled the grace timer is cleared: it does not keep the process alive. (It is not unref'd: the hook
-  // must still be alive to answer when the grace ends.)
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
-    `import { settleWithin } from ${JSON.stringify(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "hook-io.mjs")).href)};
-     const t0 = Date.now(); await settleWithin([Promise.resolve()], 60000); console.log(Date.now() - t0 < 5000 ? "done" : "slow");`], { encoding: "utf8", timeout: 20000 });
-  assert.equal(child.stdout.trim(), "done", child.stderr);
 });

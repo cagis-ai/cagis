@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { scanText, scanBudget, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
+import { scanText, setCustomDetectors, setEmailAllowlist } from "./detectors.mjs";
 import { readVault, readCustomDetectors, readEmailAllowlist } from "./vault.mjs";
 import { tagAction, scanChains, recordAction } from "./chains.mjs";
 import { scanThreats, worstThreatRisk } from "./threats.mjs";
@@ -140,16 +140,6 @@ function scannableText(toolName, input) {
     case "Task": return `${input.description || ""}\n${input.prompt || ""}`;
     default: return safeJson(input); // mcp__* and anything else: scan the whole input
   }
-}
-
-// scanText, with what its custom detectors could not finish in their time shares (a slow admin pattern: its unscanned
-// rest counted one more hit) logged at warn — each detector's id and name, the scans cut and the characters left
-// unscanned; never a value.
-function scanLogged(text, sessionId) {
-  const budget = scanBudget();
-  const hits = scanText(text, budget);
-  if (budget.overruns.length) log("warn", "dlp.scan_overrun", { surface: "gate", sessionId, detectors: budget.overruns });
-  return hits;
 }
 
 // Reversible tokenization: replace any CGS_ tokens in the tool input with the real values
@@ -270,7 +260,7 @@ async function decide(ev, source, st, label) {
   // Action-level DLP: scan the tool input LOCALLY for PII/secrets (built-in + org custom). Only match
   // metadata (detector + count, never the value) is sent on / logged.
   setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
-  const dlpHits = scanLogged(scannableText(toolName, scanInput), ev.sessionId);
+  const dlpHits = scanText(scannableText(toolName, scanInput));
   const dlpSecrets = dlpHits.filter((h) => h.category === "secret").map((h) => h.detector);
   const nSec = dlpSecrets.length;
   st.ctx.dlp = dlpHits.length;
@@ -383,7 +373,7 @@ function allowRead(ev, st) {
   const { subject, risk } = describe(ev.toolName, ev.toolInput);
   st.ctx = { tool: ev.toolName, risk, dlp: 0, offline: false };
   setCustomDetectors(readCustomDetectors()); setEmailAllowlist(readEmailAllowlist());
-  const hits = scanLogged(scannableText(ev.toolName, ev.toolInput), ev.sessionId);
+  const hits = scanText(scannableText(ev.toolName, ev.toolInput));
   st.ctx.dlp = hits.length;
   const tags = tagAction({ subject, toolName: ev.toolName, dlpSecret: hits.some((h) => h.category === "secret") });
   if (ev.reviewOnly !== true) recordAction(ev.sessionId, tags); // a review-only call never executes: no trail
@@ -474,14 +464,7 @@ function safeResolve(args, payload, adapters) {
 // CAGIS_GATE_DEADLINE_MS can only shorten it (tests, a slow box) — never past the agent's own deadline.
 // It is a timer: it bounds WAITING (stdin, the policy call), not synchronous work. A CPU-bound stretch (a local
 // scan) delays it until that stretch ends, so the local scans must stay far inside the deadline themselves
-// (detectors.mjs matches its backtracking-prone built-in detectors in linear time, and runs an admin's custom
-// patterns one attempt at a time — on the whole input up to 32 KB (8 KB for a pattern whose estimated attempt cost at
-// the input's length is above a plain quadratic one's at 32 KB), over bounded windows beyond — within fair shares of
-// a 3 s budget: at most 4.5 s plus one attempt); its reason states the real run time. That one attempt is not bounded
-// for a custom pattern of polynomial degree 3 or more (`.*[:=].*[:=].*;` ≈ 1.5 min over 8 KB of ':'), of degree 2
-// with a large bounded factor (`.*[:=].{0,256}[:=].*;` ≈ 11 s over a 9 KB window), or exponential (nested
-// repetition, a repeated alternation whose alternatives overlap: `password(?:\s|\n)*[:=]` on a heredoc of 75
-// characters): it holds the gate past this deadline, and the agent's own timeout decides (see detectors.mjs).
+// (detectors.mjs matches its backtracking-prone detectors in linear time); its reason states the real run time.
 const DEFAULT_GATE_TIMEOUT_MS = 30000;
 function gateDeadlineMs(timeoutMs, env = process.env) {
   const t = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GATE_TIMEOUT_MS;

@@ -85,18 +85,16 @@ function homeWithCorruptDetectors() {
   return home;
 }
 
-// Run a child; `stdin` undefined = never closed (the agent stalls). Resolves {stdout, stderr, exitCode}. `killAfterMs`
-// stands in for the agent's hook timeout: the child is SIGKILLed then, with whatever it printed so far.
-function runChild(argv, { stdin, env = {}, home = newHome(), policyUrl = ALLOW.url, killAfterMs } = {}) {
+// Run a child; `stdin` undefined = never closed (the agent stalls). Resolves {stdout, stderr, exitCode}.
+function runChild(argv, { stdin, env = {}, home = newHome(), policyUrl = ALLOW.url } = {}) {
   return new Promise((resolve) => {
     const ch = spawn(process.execPath, argv, {
       env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, ...env },
     });
     let stdout = "", stderr = "";
-    const kill = killAfterMs ? setTimeout(() => ch.kill("SIGKILL"), killAfterMs) : null;
     ch.stdout.on("data", (d) => (stdout += d));
     ch.stderr.on("data", (d) => (stderr += d));
-    ch.on("close", (code) => { if (kill) clearTimeout(kill); resolve({ stdout, stderr, exitCode: code }); });
+    ch.on("close", (code) => resolve({ stdout, stderr, exitCode: code }));
     ch.stdin.on("error", () => {}); // the gate may exit before reading a stalled stdin
     if (stdin !== undefined) ch.stdin.end(typeof stdin === "string" ? stdin : JSON.stringify(stdin));
   });
@@ -218,78 +216,3 @@ for (const a of ACTIVE.filter((x) => x.id !== "claude-code" && x.id !== "codex")
     });
   }
 }
-
-// An admin custom detector is arbitrary, and an ordinary one (an internal-email rule) is quadratic on one long token:
-// 260 KB in a Bash command held the gate's synchronous scan for 46 s, past Claude Code's 30 s hook timeout — the
-// watchdog (a timer) could not fire, and Claude Code ran the tool. The scan is bounded: the server's answer arrives
-// well before the gate's deadline (24 s for Claude Code), and the watchdog never has to speak.
-test("[claude-code] an email-style custom detector on a 260 KB token: the gate decides well before its deadline", async () => {
-  const home = newHome();
-  mkdirSync(join(home, ".cagis"), { recursive: true });
-  const custom = [{ id: "internal_email", name: "Internal email", category: "pii", pattern: "[A-Za-z0-9._%+-]+" + "@" + "acme\\.com", flags: "i" }];
-  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify(custom));
-  const before = ALLOW.seen.length;
-  const t0 = Date.now();
-  const r = await gate("claude-code", { home, stdin: { ...SHELL["claude-code"](), tool_input: { command: `echo ${"a".repeat(260 * 1024)}` } } });
-  const ms = Date.now() - t0;
-  assert.equal(claudeAnswer(r), "allow", `the server's answer, not the watchdog's (${ms} ms): ${show(r).slice(0, 400)}`);
-  assert.equal(ALLOW.seen.length, before + 1, "evaluated by the server");
-  assert.ok(ms < 15000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
-});
-
-// A polynomial admin pattern — `.*password.*=.*`, cubic on one long line of "password"s with no "=" — on a 16 KB Bash
-// command ran as ONE plain regex call (inputs up to the exact limit, then 32 KB, got the plain regex): ≈ 1 min that no
-// budget check and no watchdog could interrupt, so Claude Code (30 s PreToolUse timeout) ran the tool without a
-// decision. Every attempt now reads the clock first: the server's answer arrives well before the gate's deadline (24 s
-// for Claude Code), and the rest the scan did not reach counts as one more hit of the detector.
-test("[claude-code] a cubic custom detector on a 16 KB Bash command: the gate decides well before its deadline", async () => {
-  const home = newHome();
-  mkdirSync(join(home, ".cagis"), { recursive: true });
-  const custom = [{ id: "pw_assign", name: "Password assignment", category: "secret", pattern: ".*password.*=.*", flags: "gi" }];
-  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify(custom));
-  const command = `echo ${"password ".repeat(Math.ceil((16 * 1024) / 9)).slice(0, 16 * 1024)}`;
-  const before = ALLOW.seen.length;
-  const t0 = Date.now();
-  const r = await gate("claude-code", { home, stdin: { ...SHELL["claude-code"](), tool_input: { command } }, killAfterMs: 30000 });
-  const ms = Date.now() - t0;
-  assert.equal(claudeAnswer(r), "allow", `the server's answer, not the watchdog's or a timeout (${ms} ms): ${show(r).slice(0, 400)}`);
-  assert.equal(ALLOW.seen.length, before + 1, "evaluated by the server");
-  const { dlp } = JSON.parse(ALLOW.seen[before]);
-  assert.deepEqual((dlp || []).find((h) => h.detector === "pw_assign"), { detector: "pw_assign", category: "secret", count: 1 }, JSON.stringify(dlp));
-  assert.ok(ms < 12000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
-  // The scan it could not finish is logged at warn: the detector's id and name, never the command.
-  const lines = readFileSync(join(home, ".cagis", "logs", "cagis.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  const cut = lines.filter((l) => l.event === "dlp.scan_overrun");
-  assert.equal(cut.length, 1, JSON.stringify(lines.map((l) => l.event)));
-  assert.equal(cut[0].level, "warn");
-  assert.equal(cut[0].surface, "gate");
-  assert.equal(cut[0].sessionId, SHELL["claude-code"]().session_id);
-  assert.deepEqual(cut[0].detectors.map(({ detector, name, scans }) => ({ detector, name, scans })), [{ detector: "pw_assign", name: "Password assignment", scans: 1 }]);
-  assert.ok(cut[0].detectors[0].unscanned > 0 && cut[0].detectors[0].unscanned < command.length, JSON.stringify(cut[0]));
-  assert.ok(!JSON.stringify(lines).includes("password password"), "no part of the command is logged");
-});
-
-// A certificate rule (a lazy `[\s\S]+?-----END CERTIFICATE-----`) on content longer than the custom scan's exact limit
-// (8 KB; here more than 32 KB): the windowed scan used to LOSE a certificate that began less than its own length before a window's edge, and
-// the gate sent the server no DLP hit for it. Wherever it sits, the server now sees it — and the gate still decides
-// well before its deadline.
-test("[claude-code] a certificate custom detector on a Write longer than the exact limit: the server sees the hit wherever the certificate sits", async () => {
-  const home = newHome();
-  mkdirSync(join(home, ".cagis"), { recursive: true });
-  const custom = [{ id: "cert", name: "Certificate", category: "secret", pattern: "-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----", flags: "g" }];
-  writeFileSync(join(home, ".cagis", "custom-detectors.json"), JSON.stringify(custom));
-  const cert = "-----BEGIN CERTIFICATE-----\n" + "MIIB".padEnd(1500, "A") + "\n-----END CERTIFICATE-----";
-  for (const at of [3000, 40000]) {
-    const content = "x ".repeat(at / 2) + cert + " y".repeat(16000);
-    assert.ok(content.length > 32 * 1024);
-    const before = ALLOW.seen.length;
-    const t0 = Date.now();
-    const r = await gate("claude-code", { home, stdin: { ...SHELL["claude-code"](), tool_name: "Write", tool_input: { file_path: "/w/chain.pem", content } } });
-    const ms = Date.now() - t0;
-    assert.equal(claudeAnswer(r), "allow", `the server's answer (${ms} ms): ${show(r).slice(0, 400)}`);
-    assert.equal(ALLOW.seen.length, before + 1, "evaluated by the server");
-    const { dlp } = JSON.parse(ALLOW.seen[before]);
-    assert.deepEqual((dlp || []).find((h) => h.detector === "cert"), { detector: "cert", category: "secret", count: 1 }, `certificate at ${at}: ${JSON.stringify(dlp)}`);
-    assert.ok(ms < 15000, `the gate ran ${ms} ms (its deadline is 24000 ms)`);
-  }
-});
