@@ -223,7 +223,8 @@ function codeCall(name, input, cwd) {
   const op = pickAll(i, CODE_OP_KEYS);
   const key = op.values.length === 1 && !op.odd.length ? opKey(op.value) : "";
   const known = CODE_FILE_OPS.has(key) || key.includes("rename");
-  if (CODE_READ_OPS.has(key) || (known && (i.dry_run === true || i.dryRun === true))) return { toolName: name, toolInput: input ?? {} };
+  // (a read or dry-run op is only found in a plain-object input, so `i` is `input` here)
+  if (CODE_READ_OPS.has(key) || (known && (i.dry_run === true || i.dryRun === true))) return { toolName: name, toolInput: i };
   const path = pathPick(i, cwd);
   const file_path = joinPaths(path);
   const toolInput = {
