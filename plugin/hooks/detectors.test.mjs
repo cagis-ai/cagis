@@ -621,7 +621,8 @@ test("attemptDegree: counts the unbounded quantifiers and backreferences one att
     ["secret-header(?=[\\s\\S]{1,8000}?secret-footer)", "g", 1], ["x{2,}y", "g", 1], ["(a.*|b)c", "g", 1], [".*$", "gm", 1], ["\\p{L}+x", "gu", 1],
     ["[A-Za-z0-9+/]{400,}={0,2}", "g", 1], ["(?<name>\\w)\\k<name>", "g", 1], ["[[a]--[b]]+x", "gv", 1], ["[[a]*]", "g", 1],
     [".*password.*=.*", "gi", 2], ["(\\w+)\\1x", "g", 2], [".*a.*b", "g", 2], ["(?=.*x).*y", "g", 2],
-    [".*user.*pass.*=.*", "gi", 3], ["(\\w+)\\1+x", "g", 3],
+    [".*user.*pass.*=.*", "gi", 3], ["(\\w+)\\1+x", "g", 3], ["\\k<.*a.*b.*c", "g", 4], ["\\u{12}x+y", "g", 1], ["\\u{1F600}+y", "gu", 1],
+    ["a)b.*c", "g", Infinity], // no valid pattern (an unmatched paren): the steepest
     ["(a+)+b", "g", Infinity], ["(?:\\w+\\s?)*$", "g", Infinity], ["(?:a.*){2}b", "g", Infinity], ["([a-z]+\\.)+com", "gi", Infinity],
   ]) assert.equal(attemptDegree(source, flags), want, `/${source}/${flags}`);
 });
@@ -749,6 +750,48 @@ test("custom detectors: a scan's detectors share its budget fairly, and time one
     const c2 = countsOf(scanText(s));
     assert.equal(c2.w, 1, JSON.stringify(c2));
     for (const id of ["y", "z"]) assert.ok(c2[id] >= 38 && c2[id] <= 48, JSON.stringify(c2));
+  } finally { setCustomDetectors([]); }
+});
+
+// d015e20 regression: a fair share guarantees a cheap detector its time, but it also capped a slow one — a slow detector
+// listed first was cut at its share while the cheap ones after it left most of the scan's time unused, and that time
+// was lost: the scan ended with its budget two thirds unused, the slow detector's rest counted as one overrun hit and
+// left as it was. A scan its share cuts short now resumes once every detector has had its turn — where it stopped, in
+// the text as the scans after it rewrote it — in what is left of this input's part of the time.
+test("custom detectors: a slow detector listed first resumes in the time the cheap ones after it leave (it was cut with the budget unused)", () => {
+  const s = "a".repeat(100); // x: one attempt (1 ms) per character, ≈ 100 ms of a 150 ms budget, but its share is 50 ms
+  const sticky = (id, pattern) => ({ id, name: `rule ${id}`, category: "pii", pattern, flags: "gy" }); // ends at its first miss
+  const clock = { budgetMs: 150, minScanMs: 0, now: tickingClock(1) };
+  const X100 = "[REDACTED:x]".repeat(100);
+  try {
+    const set = (...ds) => setCustomDetectors(ds, { ...clock, now: tickingClock(1) });
+    set(oneA("x"), sticky("y", "a+"), sticky("z", "a+"));
+    const budget = scanBudget();
+    assert.deepEqual(countsOf(scanText(s, budget)), { x: 100, y: 1, z: 1 });
+    assert.deepEqual(budget.overruns, []);
+    set(oneA("x"), sticky("y", "a+"), sticky("z", "a+"));
+    const out = processOutput(s, { x: "redact", y: "log", z: "log" });
+    assert.equal(out.text, X100);
+    assert.deepEqual(countsOf(out.hits), { x: 100 });
+    set(oneA("x"), sticky("y", "a+"), sticky("z", "a+"));
+    assert.deepEqual(countsOf(processPrompt(s, { x: "block" }).hits), { x: 100, y: 1, z: 1 });
+    set(oneA("x"), sticky("y", "a+"), sticky("z", "a+"));
+    assert.equal(redact(s, ["pii"]).text, X100);
+    set(oneA("x"), sticky("y", "a+"), sticky("z", "a+"));
+    assert.deepEqual(countsOf(tokenizeSecrets(s).hits), { x: 100, y: 1, z: 1 });
+    // It resumes where it stopped in the text as the scans after it rewrote it: y rewrote x's first 50 replacements
+    // (600 characters) into 25 of its own (300) — x goes on at 300, not 600 — or a run of them and the next "a" with it.
+    set(oneA("x"), sticky("y", "\\[REDACTED:x\\]\\[REDACTED:x\\]"), sticky("z", "a+"));
+    assert.equal(processOutput(s, { x: "redact", y: "redact", z: "log" }).text, "[REDACTED:y]".repeat(25) + "[REDACTED:x]".repeat(50));
+    set(oneA("x"), sticky("y", "(?:\\[REDACTED:x\\])+a"), sticky("z", "a+"));
+    assert.equal(processOutput(s, { x: "redact", y: "redact", z: "log" }).text, "[REDACTED:y]" + "[REDACTED:x]".repeat(49));
+    set(oneA("x"), sticky("y", "(?:\\[REDACTED:x\\])+a"), sticky("z", "a+"));
+    assert.equal(processOutput(s, { x: "redact", y: "mask", z: "log" }).text, "[RED***]a" + "[REDACTED:x]".repeat(49));
+    // A match left as it was moves nothing (y is a secret rule, and redact rewrites PII only): x goes on at 600.
+    set(oneA("x"), { ...sticky("y", "(?:\\[REDACTED:x\\])+a"), category: "secret" }, sticky("z", "a+"));
+    const r = redact(s, ["pii"]);
+    assert.equal(r.text, X100);
+    assert.deepEqual(countsOf(r.hits), { x: 100, y: 1 });
   } finally { setCustomDetectors([]); }
 });
 

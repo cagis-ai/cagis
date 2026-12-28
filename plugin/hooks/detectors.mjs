@@ -172,17 +172,11 @@ const splice = (s, matches, fn) => {
   for (const [i, m] of matches) { out += s.slice(last, i) + fn(m); last = i + m.length; }
   return out + s.slice(last);
 };
-// `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it) →
-// { text, overrun }; overrun: a custom detector ran out of the scan's time budget (customDetectorMatches).
-function replaceMatches(s, d, fn, budget) {
-  if (d.custom) { const { matches, overrun } = customDetectorMatches(s, d, budget); return { text: splice(s, matches, fn), overrun }; }
-  return { text: linear(d) ? splice(s, detectorMatches(s, d), fn) : s.replace(d.rx, (m) => fn(m)), overrun: false };
-}
-// The matched texts that pass d's validator → { found, overrun }.
-function validMatches(s, d, budget) {
-  const { matches, overrun } = d.custom ? customDetectorMatches(s, d, budget) : { matches: linear(d) ? detectorMatches(s, d) : null, overrun: false };
-  return { found: (matches ? matches.map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x)), overrun };
-}
+// A built-in detector: `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here
+// uses it). (A custom one goes through customScans.)
+const replaceMatches = (s, d, fn) => (linear(d) ? splice(s, detectorMatches(s, d), fn) : s.replace(d.rx, (m) => fn(m)));
+// A built-in detector: how many of its matched texts pass its validator.
+const validCount = (s, d) => (linear(d) ? detectorMatches(s, d).map(([, m]) => m) : s.match(d.rx) || []).filter((x) => passes(d.id, x)).length;
 
 // ---- admin-defined custom detectors, loaded from the cache by each hook before scanning ------------------------
 // An admin's pattern is arbitrary, and ordinary ones are quadratic on one long token or line (an internal-email rule
@@ -228,7 +222,11 @@ function validMatches(s, d, budget) {
 //     scans of one budget take at most 1.5 × the budget plus one attempt, and a detector whose own scan fits its share
 //     — or its floor, or what it saved — completes, whatever the others cost. The one exception is an attempt longer
 //     than a share inside the same scan (a quartic pattern, above): it delays the scans after it, which still get their
-//     floors and savings up to the hard stop.
+//     floors and savings up to the hard stop. A share is a guarantee, not a cap: a scan its share cuts short RESUMES,
+//     once every detector has had its turn on the input, where it stopped (in the text as the scans after it rewrote
+//     it), in what is left of the input's part of the time — so the time the cheap detectors after a slow one leave
+//     goes to it rather than unused. (That part is fixed at the input's first scan: (time left) × (its part of the
+//     characters left); a resumed scan earns no credit and gets no floor.)
 //   • a scan that stops early leaves the detector's rest unscanned and counts it as one more hit, so that detector's own
 //     action applies (toward ask / deny / block). A rewriting action (mask, redact, tokenize) rewrites only what was
 //     scanned and leaves the unscanned rest as it is — no worse than before these bounds, when the hook outlived the
@@ -282,10 +280,12 @@ export function attemptDegree(source, flags = "") {
     }
     group = 0;
     if (c === "\\") {
-      const e = source[i + 1] || "";
+      const e = source.charAt(i + 1);
       if (/[1-9]/.test(e) || (e === "k" && source[i + 2] === "<")) frames[frames.length - 1]++; // a backreference
       i += 2;
-      if ((u && /[pPu]/.test(e) && source[i] === "{") || (e === "k" && source[i] === "<")) i = source.indexOf(e === "k" ? ">" : "}", i) + 1 || source.length;
+      // `\p{…}` `\u{…}` (u / v) and `\k<name>` end at their brace; an unclosed `\k<` (no named group, no u) is a plain "k<"
+      const close = (u && /[pPu]/.test(e) && source[i] === "{") || (e === "k" && source[i] === "<") ? source.indexOf(e === "k" ? ">" : "}", i) : -1;
+      if (close >= 0) i = close + 1;
     } else if (c === "[") { // a class: nothing in it is a quantifier (under v, classes nest)
       let depth = 1;
       for (i++; i < source.length && depth; i++) {
@@ -294,7 +294,12 @@ export function attemptDegree(source, flags = "") {
         else if (source[i] === "[" && flags.includes("v")) depth++;
       }
     } else if (c === "(") { frames.push(0); i++; if (source[i] === "?") i++; } // `(?:` `(?=` `(?<name>`: the `?` is no quantifier
-    else if (c === ")") { group = frames.length > 1 ? frames.pop() : 0; frames[frames.length - 1] += group; i++; }
+    else if (c === ")") { // (an unmatched one is no valid pattern: the steepest)
+      if (frames.length === 1) return Infinity;
+      group = frames.pop();
+      frames[frames.length - 1] += group;
+      i++;
+    }
     else i++;
   }
   return frames.reduce((a, b) => a + b, 0);
@@ -309,7 +314,7 @@ export function attemptDegree(source, flags = "") {
 export function scanBudget(ms = CUSTOM_OPTS.budgetMs, size = 0) {
   const t = CUSTOM_OPTS.now();
   const m = Number.isFinite(ms) ? ms : 0;
-  return { end: t + m, stop: t + 1.5 * m, size: Number.isFinite(size) ? Math.max(0, size) : 0, w: 0, left: 0, balance: new Map(), overruns: [] };
+  return { end: t + m, stop: t + 1.5 * m, size: Number.isFinite(size) ? Math.max(0, size) : 0, w: 0, left: 0, balance: new Map(), overruns: [], input: null, last: t };
 }
 // One scan of `s` begins, with `k` custom detectors to run: the previous scan's characters are spent, this one's are
 // its part of the size left (a caller that counted fewer characters than it scans gives the rest to this scan).
@@ -318,6 +323,7 @@ function beginScan(budget, s, k) {
   budget.w = Math.max(1, s.length);
   budget.size = Math.max(budget.size, budget.w);
   budget.left = k;
+  budget.input = null; // this input's part of the time: set by its first scan
   return budget;
 }
 function noteOverrun(budget, d, unscanned) {
@@ -328,23 +334,31 @@ function noteOverrun(budget, d, unscanned) {
 // Every match of custom detector `d` in `s`, as bounded above, within its share of `budget` → { matches: [[index, text],
 // …], overrun } — overrun: the scan stopped before all of `s` was scanned (`matches` then holds what was found so far).
 export function customDetectorMatches(s, d, budget = scanBudget()) {
+  const { matches, overrun, q } = scanCustom(s, d, budget, 0, false);
+  if (overrun) noteOverrun(budget, d, Math.max(0, s.length - q));
+  return { matches, overrun };
+}
+// One scan of `s` by custom detector `d`, from `from` (where the regex's own scan tries next) → { matches, overrun, q }:
+// q — where it stopped (overrun) or ended. `resume`: it goes on from where its share cut it short (customScans).
+function scanCustom(s, d, budget, from, resume) {
   const { exactLimit, steepLimit, margin, chunk, minScanMs, now } = CUSTOM_OPTS;
   const t0 = now();
   const part = budget.w ? budget.w / budget.size : 1; // this input's part of the time left (1: called on its own)
-  const fair = Math.max(0, ((budget.end - t0) * part) / Math.max(1, budget.left)); // 0 past the budget's end
+  budget.input ??= { t1: t0, time: (budget.end - t0) * part }; // this input's part of the time, from its first scan
+  const fair = Math.max(0, (resume ? budget.input.time - (t0 - budget.input.t1) : (budget.end - t0) * part) / Math.max(1, budget.left)); // 0 past the end
   budget.left = Math.max(0, budget.left - 1);
   const balance = budget.balance.get(d) || 0; // this detector's earlier scans: + time they left unused, − time they ran over
-  const allowance = Math.max(minScanMs, fair); // its share, or the floor
+  const allowance = resume ? fair : Math.max(minScanMs, fair); // its share, or the floor
   const end = Math.min(t0 + allowance + balance, budget.stop); // no attempt starts at or past it
   let t = t0;
   const finish = (matches, overrun, q) => {
-    // Credit only what it left of its fair share (the floor earns none); owe only what it ran past its allowance (an
-    // attempt that ran past `end`, or credit it spent). Time used inside the floor is neither: each scan past the
-    // budget's end has a floor of its own.
+    // Credit only what it left of its fair share (the floor, and the time a resumed scan gets, earn none); owe only what
+    // it ran past its allowance (an attempt that ran past `end`, or credit it spent). Time used inside the floor is
+    // neither: each scan past the budget's end has a floor of its own.
     const used = t - t0;
-    budget.balance.set(d, balance + (used <= fair ? fair - used : -Math.max(0, used - allowance)));
-    if (overrun) noteOverrun(budget, d, Math.max(0, s.length - q));
-    return { matches, overrun };
+    budget.balance.set(d, balance + (used <= fair ? (resume ? 0 : fair - used) : -Math.max(0, used - allowance)));
+    budget.last = t;
+    return { matches, overrun, q };
   };
   const flags = d.rx.flags.replace("g", "");
   const sticky = d.rx.sticky; // the regex's own scan ends at its first miss
@@ -353,7 +367,7 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
   const limit = attemptDegree(d.rx.source, d.rx.flags) <= 2 ? exactLimit : Math.min(exactLimit, steepLimit);
   const exact = s.length <= limit; // every attempt sees the whole input: the regex's own scan
   const out = [];
-  for (let q = 0; ;) { // q: the start the regex's own scan tries next (the end of the input too: an empty match fits)
+  for (let q = from; ;) { // q: the start the regex's own scan tries next (the end of the input too: an empty match fits)
     const from = exact ? 0 : Math.max(0, q - margin);
     const slice = exact ? s : s.slice(from, q + chunk + margin); // every start below q + chunk sees `margin` characters on each side
     for (const stop = exact ? s.length + 1 : Math.min(q + chunk, s.length + 1); q < stop;) {
@@ -372,16 +386,72 @@ export function customDetectorMatches(s, d, budget = scanBudget()) {
   }
 }
 
+// The custom detectors `ds` over one input `s`, in order (beginScan first). Each scan gets its fair share of the time
+// (above); one its share cuts short resumes once every detector has had its turn — where it stopped, in the text as
+// the scans after it rewrote it — in what is left of this input's part of the time. `use(d, matches)` gets each part
+// of d's matches as it is found and returns how to rewrite them (match → replacement) or null to leave the text as it
+// is; `done(d, overrun)` runs for each detector, in order, once every scan has ended. → the text, rewritten.
+function customScans(s, ds, budget, use, done) {
+  const runs = ds.map((d) => ({ d, q: 0, cut: false }));
+  const run = (r, resume) => {
+    const { matches, overrun, q } = scanCustom(s, r.d, budget, r.q, resume);
+    Object.assign(r, { q, cut: overrun });
+    const fn = use(r.d, matches);
+    if (!fn) return;
+    const waiting = runs.filter((o) => o.cut).map((o) => [o, o.q]); // where each scan to resume stopped, before this rewrite
+    let out = "", last = 0;
+    for (const [i, m] of matches) {
+      const v = fn(m);
+      out += s.slice(last, i) + v;
+      last = i + m.length;
+      if (v === m) continue; // nothing moved
+      for (const [o, at] of waiting) if (at >= last) o.q += v.length - m.length; else if (at > i) o.q = out.length; // inside: after it
+    }
+    s = out + s.slice(last);
+  };
+  for (const r of runs) run(r, false);
+  const cut = runs.filter((r) => r.cut);
+  if (cut.length && budget.input.time - (budget.last - budget.input.t1) > 0 && budget.last < budget.stop) { // time is left
+    budget.left = cut.length;
+    for (const r of cut) run(r, true);
+  }
+  for (const r of runs) {
+    if (r.cut) noteOverrun(budget, r.d, Math.max(0, s.length - r.q));
+    done(r.d, r.cut);
+  }
+  return s;
+}
+
+// Every detector in `ds` over `s`, in order (the built-in ones before the custom ones, as allDetectors lists them).
+// `rewrite(d)` → how to rewrite a match of d that passes its validator (match → replacement), or null to only count
+// them; `hit(d, count)` runs once per detector, in order, with the matches that passed (+1 for a custom scan that
+// stopped early). → the text, rewritten.
+function scanEach(s, ds, budget, rewrite, hit) {
+  const custom = ds.filter((d) => d.custom);
+  beginScan(budget, s, custom.length);
+  const counts = new Map(ds.map((d) => [d, 0]));
+  const counting = (d, fn) => (m) => { if (!passes(d.id, m)) return m; counts.set(d, counts.get(d) + 1); return fn(m); };
+  for (const d of ds) {
+    if (d.custom) continue;
+    const fn = rewrite(d);
+    if (fn) s = replaceMatches(s, d, counting(d, fn));
+    else counts.set(d, validCount(s, d));
+  }
+  const over = new Map();
+  s = customScans(s, custom, budget, (d, matches) => {
+    const fn = rewrite(d);
+    if (fn) return counting(d, fn);
+    counts.set(d, counts.get(d) + matches.filter(([, m]) => passes(d.id, m)).length);
+    return null;
+  }, (d, overrun) => over.set(d, overrun));
+  for (const d of ds) hit(d, counts.get(d) + (over.get(d) ? 1 : 0));
+  return s;
+}
+
 // Every scan below takes an optional `budget` (scanBudget) shared with the caller's other scans; without one it gets its own.
 export function scanText(text, budget = scanBudget()) {
-  const s = String(text || "");
   const out = [];
-  beginScan(budget, s, CUSTOM.length);
-  for (const d of allDetectors()) {
-    const { found, overrun } = validMatches(s, d, budget);
-    const count = found.length + (overrun ? 1 : 0);
-    if (count) out.push({ detector: d.id, category: d.category, count });
-  }
+  scanEach(String(text || ""), allDetectors(), budget, () => null, (d, count) => { if (count) out.push({ detector: d.id, category: d.category, count }); });
   return out;
 }
 
@@ -389,20 +459,9 @@ export function scanText(text, budget = scanBudget()) {
 // with [REDACTED:<id>]; others are only counted. Returns { text, hits }. Redaction happens
 // locally (the value stays on the machine) — only `hits` metadata is ever reported.
 export function redact(text, redactCategories = ["secret"], budget = scanBudget()) {
-  let s = String(text || "");
   const hits = [];
-  beginScan(budget, s, CUSTOM.length);
-  for (const d of allDetectors()) {
-    let count = 0;
-    const r = replaceMatches(s, d, (m) => {
-      if (!passes(d.id, m)) return m;
-      count++;
-      return redactCategories.includes(d.category) ? `[REDACTED:${d.id}]` : m;
-    }, budget);
-    s = r.text;
-    if (r.overrun) count++;
-    if (count) hits.push({ detector: d.id, category: d.category, count });
-  }
+  const s = scanEach(String(text || ""), allDetectors(), budget, (d) => (m) => (redactCategories.includes(d.category) ? `[REDACTED:${d.id}]` : m),
+    (d, count) => { if (count) hits.push({ detector: d.id, category: d.category, count }); });
   return { text: s, hits };
 }
 
@@ -425,67 +484,49 @@ export function maskValue(s) {
 // OUTPUT surface (PostToolUse): can rewrite the result. Baseline: secret→`secretBaseline`
 // (tokenize unless forced to redact), PII→log. Returns { text, hits, map, block }.
 export function processOutput(text, overrides = {}, secretBaseline = "tokenize", budget = scanBudget()) {
-  let s = String(text || "");
   const hits = [];
   const map = {};
   let block = false;
   const actionOf = (d) => overrides[d.id] || (d.category === "secret" ? secretBaseline : "log");
-  beginScan(budget, s, CUSTOM.filter((d) => actionOf(d) !== "allow").length);
-  for (const d of allDetectors()) {
+  const s = scanEach(String(text || ""), allDetectors().filter((d) => actionOf(d) !== "allow"), budget, (d) => {
     const action = actionOf(d);
-    if (action === "allow") continue;
-    let count = 0;
-    const rewrite = (fn) => { const r = replaceMatches(s, d, fn, budget); s = r.text; if (r.overrun) count++; };
-    if (action === "mask") rewrite((m) => { if (!passes(d.id, m)) return m; count++; return maskValue(m); });
-    else if (action === "redact") rewrite((m) => { if (!passes(d.id, m)) return m; count++; return `[REDACTED:${d.id}]`; });
-    else if (action === "tokenize") rewrite((m) => { if (!passes(d.id, m)) return m; count++; const t = tokenFor(m); map[t] = m; return t; });
-    else { const { found, overrun } = validMatches(s, d, budget); count = found.length + (overrun ? 1 : 0); if (action === "block" && count) block = true; }
+    if (action === "mask") return (m) => maskValue(m);
+    if (action === "redact") return () => `[REDACTED:${d.id}]`;
+    if (action === "tokenize") return (m) => { const t = tokenFor(m); map[t] = m; return t; };
+    return null;
+  }, (d, count) => {
+    const action = actionOf(d);
+    if (action === "block" && count) block = true;
     if (count) hits.push({ detector: d.id, category: d.category, count, action });
-  }
+  });
   return { text: s, hits, map, block };
 }
 
 // PROMPT surface (UserPromptSubmit): cannot rewrite, only block or allow. Baseline: secret→block,
 // PII→log. Any non-"block"/"allow" override degrades to log (you can't mask a prompt in place).
 export function processPrompt(text, overrides = {}, budget = scanBudget()) {
-  const s = String(text || "");
   const hits = [];
   let block = false;
   const actionOf = (d) => overrides[d.id] || (d.category === "secret" ? "block" : "log");
-  beginScan(budget, s, CUSTOM.filter((d) => actionOf(d) !== "allow").length);
-  for (const d of allDetectors()) {
-    const action = actionOf(d);
-    if (action === "allow") continue;
-    const { found, overrun } = validMatches(s, d, budget);
-    const count = found.length + (overrun ? 1 : 0);
-    if (!count) continue;
-    const blocks = action === "block";
+  scanEach(String(text || ""), allDetectors().filter((d) => actionOf(d) !== "allow"), budget, () => null, (d, count) => {
+    if (!count) return;
+    const blocks = actionOf(d) === "block";
     if (blocks) block = true;
     hits.push({ detector: d.id, category: d.category, count, action: blocks ? "blocked" : "logged" });
-  }
+  });
   return { hits, block };
 }
 
 // Scan + replace SECRET matches with stable tokens (PII is only counted, left in place).
 // Returns { text, hits, map } where map is { token: realValue } for the caller's vault.
 export function tokenizeSecrets(text, budget = scanBudget()) {
-  let s = String(text || "");
   const hits = [];
   const map = {};
-  beginScan(budget, s, CUSTOM.length);
-  for (const d of allDetectors()) {
-    let count = 0;
-    const r = replaceMatches(s, d, (m) => {
-      if (!passes(d.id, m)) return m;
-      count++;
-      if (d.category !== "secret") return m;
-      const tok = tokenFor(m);
-      map[tok] = m;
-      return tok;
-    }, budget);
-    s = r.text;
-    if (r.overrun) count++;
-    if (count) hits.push({ detector: d.id, category: d.category, count });
-  }
+  const s = scanEach(String(text || ""), allDetectors(), budget, (d) => (m) => {
+    if (d.category !== "secret") return m;
+    const tok = tokenFor(m);
+    map[tok] = m;
+    return tok;
+  }, (d, count) => { if (count) hits.push({ detector: d.id, category: d.category, count }); });
   return { text: s, hits, map };
 }
