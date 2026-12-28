@@ -983,6 +983,39 @@ test("re-wire / unwire: a user entry added after the first backup is kept in a n
   });
 });
 
+test("re-wire: a numbered backup goes to the next free number; stray, unreadable or non-JSON backups hold nothing; a restored backup is not copied again", () => {
+  const audit = { type: "command", bash: "sh ~/.cagis/cli/../audit.sh", timeoutSec: 5 };
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    const file = hooksFile(home);
+    copilot.wire(ctx(home, managedDir));
+    writeFileSync(`${file}.pre-cagis.bak`, "not json: an earlier backup");
+    mkdirSync(`${file}.pre-cagis.2.bak`); // taken by something that cannot be read as a backup
+    writeFileSync(`${file}.pre-cagis.notes.bak`, JSON.stringify({ version: 1, hooks: { sessionEnd: [audit] } })); // not one of ours
+    const o = readJson(file);
+    o.hooks.sessionEnd = [...o.hooks.sessionEnd, audit];
+    writeFileSync(file, JSON.stringify(o, null, 2) + "\n");
+    const r = copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-2") }));
+    assert.deepEqual(r.backups, [`${file}.pre-cagis.bak`, `${file}.pre-cagis.3.bak`]);
+    assert.deepEqual(readJson(`${file}.pre-cagis.3.bak`).hooks.sessionEnd.at(-1), audit);
+    assert.equal(readFileSync(`${file}.pre-cagis.bak`, "utf8"), "not json: an earlier backup");
+  });
+  // The user restores the original from its backup and re-wires: that text is already kept, so no second copy.
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    const file = hooksFile(home);
+    copilot.wire(ctx(home, managedDir));
+    const o = readJson(file);
+    o.hooks.sessionEnd = [...o.hooks.sessionEnd, audit];
+    writeFileSync(file, JSON.stringify(o, null, 2) + "\n");
+    copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    writeFileSync(file, readFileSync(`${file}.pre-cagis.bak`, "utf8"));
+    const r = copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-2") }));
+    assert.deepEqual(r.backups, [`${file}.pre-cagis.bak`]);
+    assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")).filter((f) => f.endsWith(".bak")), ["cagis.json.pre-cagis.bak"]);
+  });
+});
+
 // JSON.parse keeps the LAST of two duplicate keys, so a file whose earlier "sessionStart" held the user's entry read as
 // CAGIS-only and unwire removed it with no backup. A file with a duplicate key is never CAGIS-only, and when a backup
 // already exists it is kept again (as it was: what was hidden cannot be listed entry by entry).

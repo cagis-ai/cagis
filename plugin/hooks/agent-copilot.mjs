@@ -603,14 +603,15 @@ function strippedUserEntries(raw) {
   const obj = parseJsonSafe(text, null);
   if (!isPlainObject(obj) || hasDuplicateKeys(text)) return null;
   const out = [];
-  for (const [event, list] of Object.entries(isPlainObject(obj.hooks) ? obj.hooks : {})) {
+  for (const [event, list] of Object.entries(Object(obj.hooks))) { // no "hooks": nothing stripped
     if (Array.isArray(list)) for (const e of list) if (isOurs(e) && !cagisWritten(e, event)) out.push({ event, e });
   }
   return out;
 }
 
-// The backups of `path` that exist: <file>.pre-cagis.bak, then <file>.pre-cagis.<n>.bak in order of n.
-function backupsOf(path) {
+// The text of each backup of `path` that exists — <file>.pre-cagis.bak, then <file>.pre-cagis.<n>.bak in order of n —
+// null for one that cannot be read (it holds nothing, as far as a later backup decision goes).
+function backupTexts(path) {
   const dir = dirname(path);
   const prefix = `${basename(path)}.pre-cagis.`;
   const order = (name) => {
@@ -620,13 +621,11 @@ function backupsOf(path) {
     const m = rest.match(/^(\d+)\.bak$/);
     return m ? Number(m[1]) : null;
   };
-  let names = [];
-  try { names = readdirSync(dir); } catch { return []; }
-  return names.map((n) => [n, order(n)]).filter(([, o]) => o !== null).sort(([, a], [, b]) => a - b).map(([n]) => join(dir, n));
+  const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
+  return readdirSync(dir).map((n) => [n, order(n)]).filter(([, o]) => o !== null).sort(([, a], [, b]) => a - b).map(([n]) => read(join(dir, n)));
 }
-function backupHolds(bak, event, e) {
-  let obj = null;
-  try { obj = parseJsonSafe(readFileSync(bak, "utf8").replace(/^\uFEFF/, ""), null); } catch { return false; }
+function backupHolds(text, event, e) {
+  const obj = parseJsonSafe(String(text).replace(/^\uFEFF/, ""), null);
   const list = isPlainObject(obj) && isPlainObject(obj.hooks) ? obj.hooks[event] : null;
   return Array.isArray(list) && list.some((x) => isDeepStrictEqual(x, e));
 }
@@ -639,10 +638,10 @@ function backupHolds(bak, event, e) {
 function backUp(path, raw) {
   const first = `${path}.pre-cagis.bak`;
   if (!existsSync(first)) { copyFileSync(path, first); return first; }
-  const backups = backupsOf(path);
-  if (backups.some((b) => { try { return readFileSync(b, "utf8") === raw; } catch { return false; } })) return null; // kept as it is
+  const kept = backupTexts(path);
+  if (kept.includes(raw)) return null; // kept as it is (the user restored a backup)
   const lost = strippedUserEntries(raw);
-  if (lost && lost.every(({ event, e }) => backups.some((b) => backupHolds(b, event, e)))) return null;
+  if (lost && lost.every(({ event, e }) => kept.some((t) => backupHolds(t, event, e)))) return null;
   let n = 2;
   while (existsSync(`${path}.pre-cagis.${n}.bak`)) n++;
   copyFileSync(path, `${path}.pre-cagis.${n}.bak`);
