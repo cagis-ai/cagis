@@ -349,3 +349,40 @@ test("the session beacon is sent only when the event carries a prompt (Antigravi
   const clean = await run([], { session_id: "p-9", cwd: "/w", prompt: "hello" });
   assert.deepEqual(beacons(clean).map((p) => p.body), [{ sessionId: "p-9", cwd: "/w", source: "claude-code" }]);
 });
+
+// The session beacon used to be STARTED before the synchronous DLP and injection scans: postJson arms its 4 s abort at
+// once, and the request is only written once the event loop turns, so a prompt scan past 4 s (an admin custom pattern
+// on a large prompt) fired the abort first — the beacon was lost against an API that answers at once, and, counted as
+// missed, re-sent on every slow prompt, so the session never got attested. It now starts after the scans. Mocked
+// timers: the custom scan "takes" 5 s (its first exec ticks the clock), the API answers on the next turn of the loop,
+// and rejects a request whose signal was already aborted (as a real fetch does before writing it).
+test("a prompt scan that runs past the beacon's 4 s abort still lands the session beacon on a healthy API", async () => {
+  const pattern = "\\w*slow-scan-marker\\w*";
+  mkdirSync(join(HOME, ".cagis"), { recursive: true });
+  writeFileSync(join(HOME, ".cagis", "custom-detectors.json"), JSON.stringify([{ id: "slow", name: "Slow rule", category: "pii", pattern }]));
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 5);
+  const aborted = [];
+  const api = (url, opts) => new Promise((resolve, reject) => setImmediate(() => {
+    if (opts.signal.aborted) { aborted.push(new URL(url).pathname); reject(new Error("aborted")); } else resolve({ ok: true });
+  }));
+  const exec = RegExp.prototype.exec;
+  let ticked = false;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  RegExp.prototype.exec = function (s) {
+    if (this.source === pattern && !ticked) { ticked = true; mock.timers.tick(5000); }
+    return exec.call(this, s);
+  };
+  try {
+    const r = await run(["--agent", "codex"], { session_id: "p-slow-scan", cwd: "/w", prompt: "a plain question" }, { now: () => T, fetch: api });
+    assert.equal(ticked, true, "the custom scan ran");
+    assert.deepEqual([r.stdout, beacons(r)], ["", 1], "the prompt goes through and the beacon is sent");
+    assert.deepEqual(aborted, [], "and not aborted before it was written");
+  } finally {
+    RegExp.prototype.exec = exec;
+    mock.timers.reset();
+    rmSync(join(HOME, ".cagis", "custom-detectors.json"), { force: true });
+  }
+  // It landed, so the session's next prompt (1 s on) is inside the 5-minute interval: no beacon (a lost one is re-sent).
+  assert.equal(beacons(await run(["--agent", "codex"], { session_id: "p-slow-scan", cwd: "/w", prompt: "again" }, { now: () => T + 1000 })), 0);
+});
