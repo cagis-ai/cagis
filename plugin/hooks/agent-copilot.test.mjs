@@ -834,8 +834,10 @@ test("unwire: removes only CAGIS entries (any form) from BOTH files, keeps the u
     assert.equal(existsSync(join(home, ".copilot")), false);
   });
   withHome((home) => { // only an old single-file wiring (the gate still in cagis.json): it is removed too
+    // The gate entry exactly as CAGIS writes it (matcher + timeoutSec): a file is skipped for backup only when every
+    // entry is one CAGIS writes (a bare hand-made entry is the user's and is backed up — see the test below).
     mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
-    writeFileSync(hooksFile(home), JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: "command", bash: cmd("approval") }] } }));
+    writeFileSync(hooksFile(home), JSON.stringify({ version: 1, hooks: { preToolUse: copilotFilePlans(cmd, "linux").gate.preToolUse } }));
     const r = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
     assert.deepEqual([r.removed, r.files], [1, [hooksFile(home)]]);
     assert.equal(existsSync(gateFile(home)), false);
@@ -869,6 +871,68 @@ test("wire + unwire round trip: ~/.copilot/hooks is byte-identical to before (no
     copilot.unwire({ home, env: NO_PATH, platform: "linux" });
     assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), []);
   });
+});
+
+// c5d103c regression: the "only CAGIS wrote it" check used the broad CAGIS-command classifier, which also claims a
+// user's own entry that merely mentions CAGIS (`CAGIS_SOURCE=ci …`, a path under ~/.cagis/cli, a wrapper around
+// cagis-bin.mjs). Unwire and re-wire strip such entries (the merge's classifier, unchanged), and then took no backup,
+// so the entry was gone with no copy anywhere. A backup is now skipped only for a file whose every entry is exactly
+// one CAGIS writes; anything else in it is kept in <file>.pre-cagis.bak first.
+test("unwire / re-wire: a user entry the classifier calls CAGIS's is still backed up before it is stripped", () => {
+  const userEntries = [
+    { type: "command", bash: "CAGIS_SOURCE=ci /usr/local/bin/my-audit", timeoutSec: 5 },
+    { type: "command", bash: "sh ~/.cagis/cli/../my-own.sh", timeoutSec: 5 },
+    { type: "command", bash: "node ~/.cagis/cli/cagis-bin.mjs hook prompt --agent copilot | tee -a ~/my.log", timeoutSec: 5 },
+    // A CAGIS-looking entry with an extra key of the user's is not one CAGIS writes either.
+    { type: "command", bash: "PLACEHOLDER", timeoutSec: 10, comment: "mine" },
+  ];
+  for (const [i, user] of userEntries.entries()) {
+    for (const step of ["unwire", "rewire"]) {
+      withHome((home, managedDir) => {
+        installCopilot(home);
+        copilot.wire(ctx(home, managedDir));
+        const file = hooksFile(home);
+        const o = readJson(file);
+        const entry = user.bash === "PLACEHOLDER" ? { ...o.hooks.sessionEnd[0], comment: "mine" } : user;
+        o.hooks.sessionEnd = [...o.hooks.sessionEnd, entry];
+        writeFileSync(file, JSON.stringify(o, null, 2) + "\n");
+        if (step === "unwire") copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+        else copilot.wire(ctx(home, managedDir, { cliDir: join(home, "other-cli") }));
+        const bak = file + ".pre-cagis.bak";
+        assert.ok(existsSync(bak), `case ${i} ${step}: a backup of ${file} is kept`);
+        assert.deepEqual(readJson(bak).hooks.sessionEnd.at(-1), entry, `case ${i} ${step}: the user's entry is in the backup`);
+        assert.equal(existsSync(gateFile(home) + ".pre-cagis.bak"), false, `case ${i} ${step}: the gate file held only CAGIS's entry — no backup`);
+      });
+    }
+  }
+  // Not exactly what CAGIS writes, so backed up: a CAGIS-form entry under an event CAGIS never writes; a Windows entry
+  // whose path CAGIS refuses to write ("$" — PowerShell would expand it); a non-object entry; a file with no "version".
+  const plan = copilotFilePlans(cmd, "linux");
+  for (const [label, file] of [
+    ["other event", { version: 1, hooks: { ...plan.hooks, userPromptSubmitted: plan.hooks.sessionStart } }],
+    ["refused path", { version: 1, hooks: { ...plan.hooks, sessionEnd: [{ type: "command", powershell: '& "C:\\$x\\node.exe" "C:\\$x\\cagis-bin.mjs" hook session-end --agent copilot', timeoutSec: 10 }] } }],
+    ["non-object entry", { version: 1, hooks: { ...plan.hooks, sessionEnd: [...plan.hooks.sessionEnd, "junk"] } }],
+    ["no version", { hooks: plan.hooks }],
+  ]) {
+    withHome((home) => {
+      mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
+      writeFileSync(hooksFile(home), JSON.stringify(file));
+      copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+      assert.deepEqual(readJson(hooksFile(home) + ".pre-cagis.bak"), file, `${label}: backed up as it was`);
+    });
+  }
+  // What CAGIS writes in binary mode and on Windows (powershell, `& '…'`) is still recognised as CAGIS-only: no backup.
+  const winCmd = (hook) => copilotCommand(hook, { cliDir: "C:\\Users\\u\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", platform: "win32" });
+  const binCmd = (hook) => copilotCommand(hook, { binaryPath: "/opt/cagis/bin/cagis", platform: "linux" });
+  for (const [label, plans] of [["windows", copilotFilePlans(winCmd, "win32")], ["binary", copilotFilePlans(binCmd, "linux")]]) {
+    withHome((home) => {
+      mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
+      writeFileSync(gateFile(home), JSON.stringify({ version: 1, hooks: plans.gate }));
+      writeFileSync(hooksFile(home), JSON.stringify({ version: 1, hooks: plans.hooks }));
+      assert.equal(copilot.unwire({ home, env: NO_PATH, platform: "linux" }).removed, 6, label);
+      assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), [], `${label}: CAGIS-only files are removed with no backup`);
+    });
+  }
 });
 
 test("unwire: a CAGIS file it cannot remove (read-only hooks folder) is a clear error, the file left as it is", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {

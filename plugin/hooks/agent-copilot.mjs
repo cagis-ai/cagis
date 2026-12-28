@@ -30,6 +30,7 @@ import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSy
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { win32, posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
@@ -539,12 +540,32 @@ function readForWire(path) {
   return { raw, before };
 }
 
-// A file that holds nothing but CAGIS entries (what CAGIS itself wrote: "version" and "hooks" only, every entry ours)
-// — nothing of the user's to keep a backup of.
+// Is `e` exactly an entry CAGIS writes for `event` — the plan's entry for some runtime (node + cagis-bin.mjs, or the
+// cagis binary), on either platform's field, with nothing added or changed? Narrower on purpose than isOurs (which
+// also claims a user's own entry that merely mentions CAGIS: `CAGIS_SOURCE=ci …`, a path under ~/.cagis/cli, a wrapper
+// around cagis-bin.mjs): it decides whether a file holds anything of the user's worth a backup.
+function cagisWritten(e, event) {
+  if (!isPlainObject(e)) return false;
+  for (const platform of ["linux", "win32"]) {
+    const raw = e[platform === "win32" ? "powershell" : "bash"];
+    if (typeof raw !== "string") continue;
+    const found = hookCommandPaths(platform === "win32" ? raw.replace(/^& /, "") : raw, platform);
+    if (!found) continue;
+    const at = found.entry ? { cliDir: pathApi(platform).dirname(found.entry), nodePath: found.runtime } : { binaryPath: found.runtime };
+    let plan;
+    try { plan = copilotHookPlan((hook) => copilotCommand(hook, { ...at, platform }), platform); } catch { continue; } // a path CAGIS refuses to write
+    if (own(plan, event) && plan[event].some((p) => isDeepStrictEqual(p, e))) return true;
+  }
+  return false;
+}
+
+// A file that holds nothing but what CAGIS itself writes ("version": 1 and "hooks" only, every entry exactly one of
+// CAGIS's) — nothing of the user's to keep a backup of. Anything else is backed up once before it is rewritten or
+// removed: a few hundred bytes of clutter cost less than a user's entry lost.
 function cagisOnly(raw) {
   const obj = parseJsonSafe(raw.replace(/^\uFEFF/, ""), null);
-  if (!isPlainObject(obj) || !isPlainObject(obj.hooks) || !Object.keys(obj).every((k) => k === "version" || k === "hooks")) return false;
-  return Object.values(obj.hooks).every((list) => Array.isArray(list) && list.every(isOurs));
+  if (!isPlainObject(obj) || !isPlainObject(obj.hooks) || obj.version !== 1 || !Object.keys(obj).every((k) => k === "version" || k === "hooks")) return false;
+  return Object.entries(obj.hooks).every(([event, list]) => Array.isArray(list) && list.every((e) => cagisWritten(e, event)));
 }
 
 // Write each changed target (in order) — or remove it (t.remove: unwire left nothing in it) — backing its original
