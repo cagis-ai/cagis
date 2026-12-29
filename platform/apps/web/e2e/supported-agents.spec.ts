@@ -425,6 +425,10 @@ test.describe("beta agents are marked wherever they are named", () => {
       for (const tag of [await page.title(), (await page.locator('meta[name="description"]').getAttribute("content")) ?? ""]) {
         if (words.some((w) => new RegExp(`\\b${w}\\b`).test(tag))) expect(tag).toMatch(/\bbeta\b/i);
       }
+      // The keywords tag is a list: each keyword that names a beta agent says beta itself.
+      const keywords = ((await page.locator('meta[name="keywords"]').getAttribute("content")) ?? "").split(",").map((k) => k.trim());
+      const unmarked = keywords.filter((k) => words.some((w) => new RegExp(`\\b${w}\\b`).test(k)) && !/\bbeta\b/i.test(k));
+      expect(unmarked, "keywords naming a beta agent without a beta mark").toEqual([]);
     });
 
     test(`${path}: Codex's untested capabilities are never stated without a beta mark`, async ({ page }) => {

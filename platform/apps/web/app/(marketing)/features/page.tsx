@@ -23,7 +23,7 @@ export const metadata: Metadata = pageMetadata({
   keywords: [
     "AI agent security features", "behavioral threat detection", "secret DLP tokenization",
     "AI approval policy", "open source AI governance platform", "AI cost management", "AI audit trail",
-    "Codex governance", "Cursor hooks security", "GitHub Copilot CLI governance", "Gemini CLI security",
+    "Codex governance", "Cursor hooks security (beta)", "GitHub Copilot CLI governance (beta)", "Gemini CLI security (beta)",
     "AI session quality", "AI coding ROI", "developer productivity analytics",
   ],
 });

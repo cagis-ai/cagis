@@ -337,6 +337,36 @@ test.describe("crawl directives", () => {
     }
   });
 
+  test("llms.txt scopes prompt blocking to Claude Code and keeps each beta agent's prompt-DLP caveat", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    // Assistants repeat these lines verbatim: "a secret typed into a prompt is blocked" holds on Claude Code, not on
+    // every agent (Auggie has no prompt DLP, the Cline CLI only reports, a blocked Cursor prompt may still reach
+    // the model on the next turn). Every sentence that says it names Claude Code.
+    const sentences = txt.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+(?=[A-Z])/));
+    expect(sentences.filter((s) => /secrets? typed into (a )?prompts?/i.test(s) && !/Claude Code/.test(s))).toEqual([]);
+    // …and each prompt-DLP caveat lib/supported-agents.ts records is stated with the agent, word for word.
+    const noted = BETA_AGENTS.filter((a) => a.promptDlp && a.promptNote);
+    expect(noted.length).toBeGreaterThan(0);
+    for (const a of noted) expect(txt).toContain(`${a.name} (${a.promptNote})`);
+  });
+
+  test("llms.txt's decisions line keeps Codex stable and does not hard-code which beta agents can ask", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    const decisions = txt.split("\n").find((l) => l.startsWith("- Decisions:")) ?? "";
+    expect(decisions).toMatch(/\bCodex\b[^.]*deny/);
+    expect(decisions).not.toMatch(/Codex and the other beta agents/i); // Codex is stable
+    // Which beta agents can show an ask prompt is stated once, in the line the facts test above pins to the data,
+    // so this line can't keep an old list when an adapter's caps.approval.ask changes.
+    for (const a of BETA_AGENTS) for (const n of [a.name, a.shortName]) expect(decisions).not.toContain(n);
+  });
+
+  test("llms.txt says which Devin product was formerly Windsurf", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    // agent-devin.mjs: Devin Local is bundled in Devin Desktop (formerly Windsurf); the Devin CLI never was.
+    expect(txt).toMatch(/Devin Desktop, formerly Windsurf/);
+    expect(txt).not.toMatch(/Devin CLI, formerly Windsurf/);
+  });
+
   test("llms.txt names the beta agents only as beta, and says capabilities differ by agent", async ({ request }) => {
     const txt = await (await request.get("/llms.txt")).text();
     const betaNames = ["Cursor", "Copilot", "Gemini CLI", "Antigravity", "Devin", "Windsurf", "Droid", "Junie", "Auggie", "Kiro", "Cline"];
