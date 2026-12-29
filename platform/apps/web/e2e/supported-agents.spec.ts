@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AGENT_IDS as RECORDED_AGENT_IDS } from "../lib/agents";
 import { SUPPORTED_AGENTS, listOf, namesAndMore, type SupportedAgent } from "../lib/supported-agents";
+import { MENTION, mentionsOf } from "./beta-mentions";
 
 // e2e — which coding agents the public site says CAGIS governs, and how honestly it says it. The endpoint
 // gate ships one adapter per agent (plugin/hooks/agent-<id>.mjs). Two are stable; the rest are beta: built
@@ -19,26 +20,12 @@ const BETA_NOTE = /not yet tested against the live agent/i;
 // The ids the API attributes decisions to but that are not endpoint adapters (lib/agents.ts mirrors the API).
 const SERVER_ONLY = ["mcp-gateway", "other"];
 
-// The word a page uses when it names each beta agent in running text. Keyed by id so a new beta agent fails
-// the "covers every beta agent" test below until its name is added here.
-const MENTION: Record<string, string> = {
-  cursor: "Cursor",
-  copilot: "Copilot",
-  "gemini-cli": "Gemini CLI",
-  antigravity: "Antigravity",
-  devin: "Devin",
-  windsurf: "Windsurf",
-  droid: "Droid",
-  junie: "Junie",
-  auggie: "Auggie",
-  kiro: "Kiro",
-  cline: "Cline",
-};
-
 const beta = SUPPORTED_AGENTS.filter((a) => a.status === "beta");
 const stable = SUPPORTED_AGENTS.filter((a) => a.status === "stable");
 const byId = (id: string) => SUPPORTED_AGENTS.find((a) => a.id === id)!;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A cell's sentences ("1.5.30" and "(policy.d)." stay whole: a sentence ends at a period followed by a space). */
+const sentences = (text: string) => text.split(/(?<=\.)\s+/).filter(Boolean);
 
 // The plugin this site describes. By default that is THIS checkout's plugin/ — the code a deployment of this
 // tree actually serves (the web build copies ../../../plugin/install.sh to /install.sh) — so the cross-checks
@@ -69,6 +56,82 @@ const outputLevel = (caps: Caps): SupportedAgent["outputDlp"] => {
   return "unconfirmed"; // sent, but the adapter does not claim the agent applies it
 };
 
+// The tool families the "What is gated" column names: [family, how a row names it, how an adapter's
+// docs.coverage gate clause names it]. A row may name a family only if its adapter's gate covers it, and must
+// name every family the gate covers (unless it says "Every tool …").
+const FAMILIES: [string, RegExp, RegExp][] = [
+  ["every tool", /^Every\b/, /\bon every (?:\w+ )?tool\b/i],
+  ["shell commands", /\b(?:shell|terminal) commands\b/i, /shell|\bBash\b|terminal/i],
+  ["file writes and edits", /\bfile (?:writes|edits|creates)\b/i, /\bwrit|\bedit|\bcreate/i],
+  ["file deletes", /\bdeletes\b/i, /\bdelete/i],
+  ["web fetches", /\bweb fetch/i, /web.?fetch|FetchUrl|read_url_content/i],
+  ["sub-agents", /\bsub-agent/i, /[Ss]ub-?agent|\bTask\b/],
+  ["MCP tools", /\bMCP\b/, /\bMCP\b/],
+];
+/** Where docs.coverage's gate clause ends: at "; prompt DLP …", "; no prompt DLP …" or "; prompt and output DLP …". */
+const GATE_CLAUSE_END = /;\s*(?:no )?(?:prompt|tool-output|output)\b[^;]*\bDLP/i;
+
+// The notes and the limits a row states, each tied to the phrase in its adapter's docs (coverage, limits,
+// minVersion) that it restates: [the adapters whose docs say it, what the docs say, the field that must then
+// carry it, what that field must say]. Every askNote / promptNote / outputNote, and every sentence of `gated`
+// after the first (the limits; the first sentence is checked against docs.coverage by FAMILIES), must be tied
+// here — so a note written without a source fails, and so does one whose source the plugin rewords or drops.
+type Field = "askNote" | "promptNote" | "outputNote" | "gated" | "surface";
+const CAVEATS: [string[], RegExp, Field, RegExp][] = [
+  // Approval, prompt DLP and tool-output DLP notes.
+  [["claude-code"], /gate \([^)]*\) with ask/, "askNote", /own permission prompt/],
+  [["claude-code"], /2\.1\.121 \(tool-output rewrite\)/, "outputNote", /Claude Code 2\.1\.121 or later/],
+  [["codex"], /the model receives the redacted text instead of the result/i, "outputNote", /redacted text instead of the result/],
+  [["cursor"], /may still reach the model on the next turn/i, "promptNote", /next turn/i],
+  [["cursor"], /headless [^.;]*does not run beforeSubmitPrompt/i, "promptNote", /headless/i],
+  [["copilot"], /ask is interactive only/i, "askNote", /autopilot turns it into a deny/],
+  [["copilot"], /a blocked prompt is replaced by a notice/i, "promptNote", /replaced by a notice/],
+  [["copilot", "junie"], /fires only (on success|after a successful)/i, "outputNote", /successful tool calls only/i],
+  [["gemini-cli"], /tool-output DLP replaces the whole result/i, "outputNote", /replaces the whole result/],
+  [["antigravity"], /headless `agy -p`: force_ask cannot prompt and is denied/, "askNote", /denied in headless agy -p runs/],
+  [["antigravity"], /prompt is already in the conversation history/i, "promptNote", /history/i],
+  [["devin"], /tool-output redaction is best-effort and unverified/i, "outputNote", /not yet confirmed that Devin applies it/],
+  [["junie"], /UserPromptSubmit fires only in the interactive TUI/, "promptNote", /interactive prompts only/],
+  [["junie"], /under ACP only[^.;]*no prompt or output DLP/i, "outputNote", /none under ACP/],
+  [["kiro"], /a blocked prompt may only show a warning/i, "promptNote", /may only warn/],
+  [["cline"], /cancels the whole task/i, "askNote", /cancels the whole task/],
+  [["cline"], /prompt DLP only blocks in [^.]*report-only/i, "promptNote", /report-only in the CLI/], // a ";" sits in between
+  // What is not gated, who can switch the hooks off, and which runs skip them.
+  [["codex"], /not gated: write_stdin/i, "gated", /not input typed into a shell that is already running/],
+  [["codex"], /again after CAGIS changes them/i, "gated", /again whenever CAGIS changes them/],
+  [["cursor"], /web tools before Cursor 3\.35/, "gated", /web fetches \(from Cursor 3\.35\)/],
+  [["cursor"], /Not gated: file reads \(beforeReadFile is not wired\)/, "gated", /File reads[^.]*not gated/],
+  [["cursor"], /hosted cloud agents/, "gated", /hosted cloud agents are not gated/],
+  [["copilot"], /disableAllHooks/, "gated", /disableAllHooks/],
+  [["copilot"], /cloud agent \(GitHub\.com\)/, "gated", /cloud agent on GitHub\.com is not governed/],
+  [["gemini-cli"], /ACP \/ IDE mode \(gemini --acp\) fires no BeforeTool/, "gated", /ACP mode/],
+  [["gemini-cli"], /untrusted folders run no settings hooks/i, "gated", /untrusted folders run no hooks/],
+  [["gemini-cli"], /trusted project.s \.gemini\/settings\.json can turn hooks off/i, "gated", /trusted project's settings can switch the CAGIS hook off/],
+  [["antigravity"], /version floors are not checked/, "gated", /older than agy CLI 1\.5\.30/],
+  [["antigravity"], /not governed: Antigravity Web \/ Remote Agents/, "gated", /Antigravity Web and Remote Agents are not governed/],
+  [["devin"], /hooks do not run in Restricted Mode/i, "gated", /\(Restricted Mode\) run no hooks/],
+  [["devin"], /Devin Cloud sessions[^;]*not governed/, "gated", /Devin Cloud sessions are not governed/],
+  [["windsurf"], /file reads \(pre_read_code\) are not gated/, "gated", /File reads[^.]*not gated/],
+  [["windsurf"], /no hook exists for Cascade web search, URL reads/, "gated", /web search and URL reads are not gated/],
+  [["droid"], /not gated: Read, LS, Glob, Grep, WebSearch/, "gated", /except the read-only ones \(Read, LS, Glob, Grep, WebSearch\)/],
+  [["droid"], /inside a Task subagent.s session are not documented to reach/i, "gated", /Task sub-agent are not known to reach the gate/],
+  [["droid"], /hooksDisabled: true in a repository/i, "gated", /a repository's settings can switch user hooks off/],
+  [["junie"], /--config-default-locations false/, "gated", /skip the default config locations runs no CAGIS hook/],
+  [["junie"], /JetBrains Junie IDE plugin is not governed/, "gated", /Junie plugin inside JetBrains IDEs is not governed/],
+  [["auggie"], /IntelliJ extensions are not documented to run hooks/, "gated", /IDE extensions are not governed/],
+  [["kiro"], /--workspace-trust=untrusted/, "gated", /untrusted workspace/],
+  [["kiro"], /headless `--no-interactive` run that names no harness/, "gated", /headless run that does not pick V3/],
+  [["kiro"], /V2-harness runs and the Kiro IDE \/ Web are not governed/, "gated", /V2-harness runs[^.]*the Kiro IDE and Kiro Web are not governed/],
+  [["cline"], /Cline CLI runs none under --yolo/, "gated", /yolo mode/],
+  [["cline"], /Enable Hooks setting is off/, "gated", /Enable Hooks setting is off/],
+  // The product surface, where the docs name the one the adapter governs.
+  [["copilot"], /CAGIS targets the Copilot CLI/, "surface", /^Copilot CLI$/],
+  [["junie"], /only the Junie CLI \(TUI, -p, ACP\) runs hooks/, "surface", /^Junie CLI$/],
+  [["auggie"], /only the Auggie CLI is governed/, "surface", /^Auggie CLI$/],
+  [["kiro"], /Kiro CLI V3 harness only/, "surface", /^Kiro CLI \(V3 harness\)$/],
+  [["cline"], /Windows is not wired/, "surface", /on macOS and Linux/],
+];
+
 test.describe("the supported-agents list (lib/supported-agents.ts)", () => {
   test("covers every agent the API attributes decisions to, except server-only ids, in the API's order", () => {
     expect(SUPPORTED_AGENTS.map((a) => a.id)).toEqual(RECORDED_AGENT_IDS.filter((id) => !SERVER_ONLY.includes(id)));
@@ -80,9 +143,11 @@ test.describe("the supported-agents list (lib/supported-agents.ts)", () => {
     for (const a of SUPPORTED_AGENTS) expect(["stable", "beta"]).toContain(a.status);
   });
 
-  test("every beta agent has the word pages use to name it", () => {
+  test("every beta agent has the word pages use to name it (e2e/beta-mentions.ts, shared by every spec that looks for one)", () => {
     expect(Object.keys(MENTION).sort()).toEqual(beta.map((a) => a.id).sort());
     for (const a of beta) expect(a.name).toContain(MENTION[a.id]);
+    expect(mentionsOf(beta)).toEqual(beta.map((a) => MENTION[a.id]));
+    expect(() => mentionsOf([{ id: "not-an-agent" }]), "a missing word must fail the spec that asks, not drop the agent").toThrow(/not-an-agent/);
   });
 
   test("says what CAGIS enforces on each agent, and why where it is limited", () => {
@@ -150,7 +215,7 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
     expect(existsSync(REGISTRY), missing("plugin/hooks/agent-registry.mjs")).toBe(true);
   });
 
-  test("matches the adapter registry: names, status, approval, prompt and output DLP", async () => {
+  test("matches the adapter registry: names, status, approval, prompt and output DLP, and the reads that skip the policy", async () => {
     const reg = await loadRegistry();
     const shipped = (reg.AGENT_IDS as string[]).filter((id) => reg.ADAPTERS[id].status !== "planned");
     expect(SUPPORTED_AGENTS.map((a) => a.id)).toEqual(shipped);
@@ -162,57 +227,59 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       expect(a.promptDlp, `${a.id} prompt DLP`).toBe(adapter.caps.prompt?.block === true);
       expect(a.outputDlp, `${a.id} output DLP`).toBe(outputLevel(adapter.caps));
       // caps.approval.readOnly: native reads the gate allows without a policy call (as Claude Code never gates
-      // reads). Such a row must not say reads are gated, and an "Every tool …" row says which reads skip it.
+      // reads). Such a row must not say reads are gated: every sentence that mentions reads says they skip the
+      // policy (or are not gated), and an "Every tool …" row says which reads skip it.
       if (adapter.caps.approval.readOnly?.length) {
-        expect(a.gated, `${a.id} gated: native reads skip the policy`).not.toMatch(/reads?( and searches)? included/i);
+        for (const s of sentences(a.gated).filter((s) => /\breads?\b|read-only/i.test(s))) {
+          expect(s, `${a.id} gated: native reads skip the policy`).toMatch(/not gated|without a policy check|\bexcept\b/i);
+        }
         if (/^Every\b/.test(a.gated)) expect(a.gated, `${a.id} gated: say which reads skip the policy`).toMatch(/\bexcept\b|reads?[^.]*without a policy check/i);
       }
     }
   });
 
-  test("each cell keeps the caveats its adapter documents", async () => {
+  test("the 'What is gated' column names the tool families its adapter's docs.coverage gates, no more and no fewer", async () => {
     const reg = await loadRegistry();
-    // [what an adapter's docs say, the note that must then carry it, what the note must say]
-    const CAVEATS: [RegExp, "askNote" | "promptNote" | "outputNote" | "gated", RegExp][] = [
-      [/fires only (on success|after a successful)/i, "outputNote", /successful tool calls only/i],
-      [/may still reach the model on the next turn/i, "promptNote", /next turn/i],
-      [/headless [^.;]*does not run beforeSubmitPrompt/i, "promptNote", /headless/i],
-      [/prompt DLP only blocks in [^.;]*report-only/i, "promptNote", /report-only/i],
-      [/ask is interactive only/i, "askNote", /deny/i],
-      // Codex: typing into a shell that is already running is not gated, and the /hooks trust review comes back
-      // whenever CAGIS changes the hooks (so it is not "one-time").
-      [/not gated: write_stdin/i, "gated", /already running/i],
-      [/again after CAGIS changes them/i, "gated", /again whenever CAGIS changes them/i],
-      // Who can switch the hooks off, or which runs skip them, when the adapter documents it plainly.
-      [/disableAllHooks/i, "gated", /disableAllHooks/],                                   // Copilot: any repository
-      [/hooksDisabled: true in a repository/i, "gated", /repository/i],                   // Droid
-      [/trusted project.s \.gemini\/settings\.json can turn hooks off/i, "gated", /trusted project/i],
-      [/untrusted folders run no settings hooks/i, "gated", /untrusted folders/i],       // Gemini
-      [/hooks do not run in Restricted Mode/i, "gated", /Restricted Mode/],              // Devin
-      [/--workspace-trust=untrusted/i, "gated", /untrusted workspace/i],                  // Kiro
-      [/headless `--no-interactive` run that names no harness/i, "gated", /headless/i],   // Kiro: V2 by default
-      [/--config-default-locations false/i, "gated", /default config/i],                  // Junie
-      [/Cline CLI runs none under --yolo/i, "gated", /yolo/i],
-      [/Enable Hooks setting is off/i, "gated", /Enable Hooks/],
-      // What the gate is not known to see, and where the agent may ignore it.
-      [/inside a Task subagent.s session are not documented to reach/i, "gated", /Task sub-agent/i], // Droid
-      [/web tools before Cursor 3\.35/i, "gated", /3\.35/],
-      [/version floors are not checked/i, "gated", /1\.5\.30/],                           // Antigravity
-      // Prompt and output DLP gaps.
-      [/prompt is already in the conversation history/i, "promptNote", /history/i],      // Antigravity
-      [/under ACP only[^.;]*no prompt or output DLP/i, "outputNote", /ACP/],             // Junie
-    ];
-    let applied = 0;
     for (const a of SUPPORTED_AGENTS) {
-      const d = reg.ADAPTERS[a.id].docs;
-      const docs = [d.coverage, ...d.limits].join("\n");
-      for (const [said, field, note] of CAVEATS) {
-        if (!said.test(docs)) continue;
-        applied++;
-        expect(a[field] ?? "", `${a.id} ${field}: its adapter documents ${said}`).toMatch(note);
+      // docs.coverage opens with the gate, then the prompt / output DLP clauses: only the gate clause counts.
+      const [gate, ...rest] = reg.ADAPTERS[a.id].docs.coverage.split(GATE_CLAUSE_END);
+      expect(rest.length, `${a.id}: docs.coverage no longer has "; prompt DLP …" after its gate clause — update GATE_CLAUSE_END`).toBeGreaterThan(0);
+      // What the row says is gated: the first sentence of `gated` (the rest states limits) and a stable agent's
+      // beta-marked part.
+      const said = [sentences(a.gated)[0], a.betaParts?.gated ?? ""].join(" ");
+      for (const [family, site, docs] of FAMILIES) {
+        if (site.test(said)) expect(gate, `${a.id}: the site says ${family} are gated; its docs.coverage gate clause does not`).toMatch(docs);
+        // "Every tool …" covers every family; otherwise each family the gate covers is named.
+        else if (!/^Every\b/.test(said)) expect(gate, `${a.id}: docs.coverage gates ${family}; the "What is gated" column does not say so`).not.toMatch(docs);
       }
     }
-    expect(applied).toBeGreaterThanOrEqual(CAVEATS.length); // every caveat is still documented somewhere
+  });
+
+  test("each listed caveat still matches the docs of the adapter it was written for, and its cell says it", async () => {
+    const reg = await loadRegistry();
+    const docsOf = (id: string) => { const d = reg.ADAPTERS[id].docs; return [d.coverage, ...d.limits, d.minVersion ?? ""].join("\n"); };
+    for (const [ids, said, field, note] of CAVEATS) {
+      // Each caveat keeps matching the adapter(s) it was written for: a reworded or dropped limit fails here, so
+      // the cell is re-read against the new docs instead of the check silently going idle.
+      const documenting = SUPPORTED_AGENTS.filter((a) => said.test(docsOf(a.id))).map((a) => a.id);
+      expect(documenting, `${said} no longer matches the docs of ${ids.join(", ")}: re-read the adapter's docs, then update its row and this caveat`).toEqual(expect.arrayContaining(ids));
+      // Any adapter whose docs say it, listed or not, carries it in its cell.
+      for (const id of documenting) expect(byId(id)[field] ?? "", `${id} ${field}: its adapter documents ${said}`).toMatch(note);
+    }
+  });
+
+  test("every note, and every limit the 'What is gated' column states, is tied to its adapter's docs by a caveat", () => {
+    const untied: string[] = [];
+    for (const a of SUPPORTED_AGENTS) {
+      const mine = CAVEATS.filter(([ids]) => ids.includes(a.id));
+      const tied = (field: Field, text: string) => mine.some(([, , f, note]) => f === field && note.test(text));
+      for (const field of ["askNote", "promptNote", "outputNote"] as const) {
+        const text = a[field];
+        if (text && !tied(field, text)) untied.push(`${a.id} ${field}: ${text}`);
+      }
+      for (const limit of sentences(a.gated).slice(1)) if (!tied("gated", limit)) untied.push(`${a.id} gated: ${limit}`);
+    }
+    expect(untied, "claims with no CAVEATS entry tying them to the adapter's docs: add one").toEqual([]);
   });
 
   test("a stable agent whose hook payloads were synthesized from docs marks its new capabilities beta", async () => {
@@ -225,7 +292,16 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       const caps = reg.ADAPTERS[a.id].caps;
       expect(a.betaParts?.prompt ?? false, `${a.id} prompt DLP`).toBe(!!caps.prompt);
       expect(a.betaParts?.output ?? false, `${a.id} tool-output DLP`).toBe(!!caps.output);
-      expect(a.betaParts?.gated, `${a.id} tools gated beyond the shell`).toBeTruthy();
+      // The shell gate is what the adapter's "stable" status rests on (the fixtures README marks every payload
+      // synthetic, the shell's included, so it cannot say more). Every other family its gate covers is new:
+      // named in the beta-marked part, and not in the tested part.
+      const gate = reg.ADAPTERS[a.id].docs.coverage.split(GATE_CLAUSE_END)[0];
+      const beyondShell = FAMILIES.filter(([family, , docs]) => !["every tool", "shell commands"].includes(family) && docs.test(gate));
+      expect(beyondShell.length, `${a.id}: its gate covers nothing beyond the shell, so betaParts.gated should go`).toBeGreaterThan(0);
+      for (const [family, site] of beyondShell) {
+        expect(a.betaParts?.gated ?? "", `${a.id}: ${family} are gated beyond the shell, so they are marked beta`).toMatch(site);
+        expect(a.gated, `${a.id}: ${family} were never tested against the live agent, so not in the stable part`).not.toMatch(site);
+      }
       // Only the CLI's payloads were checked (the README lists the IDE extension and desktop app as unverified),
       // so the surface the stable claim covers is the CLI, and the others are named as untested.
       if (/IDE extension and the desktop app/i.test(readFileSync(readme, "utf8"))) {
@@ -234,6 +310,33 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       }
     }
     expect(synthetic, "Codex's fixtures are synthetic; this guard must find them").toBeGreaterThanOrEqual(1);
+  });
+
+  test("Codex's hook matchers: the row names each tool they send to CAGIS, the shell as stable and the rest as beta", async () => {
+    const WIRE = join(PLUGIN_DIR, "hooks/codex-wire.mjs");
+    expect(existsSync(WIRE), missing("plugin/hooks/codex-wire.mjs")).toBe(true);
+    const { CODEX_MATCHERS } = await import(pathToFileURL(WIRE).href);
+    // The matchers `cagis install` writes into Codex's hooks.json, e.g. "^(Bash|apply_patch|mcp__.*)$".
+    const tools = (matcher: unknown) => String(matcher ?? "").replace(/^\^\(|\)\$$/g, "").split("|");
+    const codex = byId("codex");
+    // How the row names each tool. A tool missing here is one the matcher now sends that the site does not mention.
+    const GATED: Record<string, RegExp> = { Bash: /\bShell commands\b/, apply_patch: /\bapply_patch file edits\b/, "mcp__.*": /\bMCP tools\b/ };
+    const approval = tools(CODEX_MATCHERS?.approval);
+    expect(approval, "the shell gate is the stable part of the Codex row").toContain("Bash");
+    for (const t of approval) {
+      expect(GATED[t], `Codex's PreToolUse matcher sends ${t} to the gate: say so in the Codex row (marked beta), then add it here`).toBeDefined();
+      if (t === "Bash") expect(codex.gated).toMatch(GATED[t]);
+      else {
+        expect(codex.betaParts?.gated ?? "", `${t}: gated beyond the shell, so marked beta`).toMatch(GATED[t]);
+        expect(codex.gated, `${t}: not in the stable part`).not.toMatch(GATED[t]);
+      }
+    }
+    // PostToolUse: the tool output that is redacted.
+    const OUTPUT: Record<string, RegExp> = { Bash: /\bshell\b/, "mcp__.*": /\bMCP\b/ };
+    for (const t of tools(CODEX_MATCHERS?.output)) {
+      expect(OUTPUT[t], `Codex's PostToolUse matcher sends ${t} output to CAGIS: say so in the Codex output note, then add it here`).toBeDefined();
+      expect(codex.outputNote ?? "", `${t} output is redacted`).toMatch(OUTPUT[t]);
+    }
   });
 
   test("the installer and the CLI accept every flag the site tells people to pass", async ({ page }) => {
@@ -268,8 +371,13 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
     expect(rejected, `${INSTALLER} rejects these flags ("unknown option")`).toEqual([]);
     const unparsed = [...cliFlags].filter((f) => !new RegExp(`["'\`]${escapeRe(f)}["'\`=]`).test(cli));
     expect(unparsed, `${CLI} does not parse these flags`).toEqual([]);
-    // "The endpoint installer wires Claude Code, and Codex if it is installed" (main's installer wires Codex unless --no-codex).
-    expect(/Codex if it is installed/.test(installer), `${INSTALLER} does not wire Codex only when it is installed`).toBe(true);
+    // "The endpoint installer wires Claude Code, and Codex if it is installed": install.sh asks the CLI for Codex by
+    // default (WANT_CODEX=1, off with --no-codex, forwarded as --codex). That the CLI then wires Codex only if
+    // it is installed is pinned by the plugin's own suite (cagis-main-cov.test.mjs, "install --codex: Codex not
+    // installed → a one-line skip").
+    expect(/^WANT_CODEX=1$/m.test(installer), `${INSTALLER} no longer asks for Codex by default`).toBe(true);
+    expect(/^\s*--no-codex\)\s*WANT_CODEX=0;/m.test(installer), `${INSTALLER} no longer accepts --no-codex`).toBe(true);
+    expect(/\[ "\$WANT_CODEX" = "1" \] && set -- "\$@" --codex/.test(installer), `${INSTALLER} no longer passes --codex to the CLI`).toBe(true);
   });
 });
 
@@ -290,14 +398,17 @@ test.describe("/features lists the supported agents and what differs between the
     }
   });
 
-  test("each row shows the agent's install flag, approval mode, prompt DLP and tool-output DLP", async ({ page }) => {
+  test("each row shows the agent's surface, install flag, approval mode, prompt DLP, tool-output DLP and what is gated", async ({ page }) => {
     const rows = table(page).locator("tbody tr");
     for (const [i, a] of SUPPORTED_AGENTS.entries()) {
       const row = rows.nth(i);
+      await expect(row.getByRole("rowheader"), `${a.id} surface`).toContainText(a.surface);
       await expect(row.getByRole("rowheader")).toContainText(`--agent ${a.id}`);
-      const [approval, prompt, output] = [1, 2, 3].map((c) => row.getByRole("cell").nth(c));
+      const [approval, prompt, output, gated] = [1, 2, 3, 4].map((c) => row.getByRole("cell").nth(c));
       await expect(approval, `${a.id} approval`).toContainText(a.ask ? /allow, ask or deny/i : /deny-only/i);
       if (!a.ask) await expect(approval).toContainText(/ask is enforced as deny/i);
+      if (a.askNote) await expect(approval, `${a.id} ask note`).toContainText(a.askNote);
+      await expect(gated, `${a.id} what is gated`).toContainText(a.gated);
       await expect(prompt, `${a.id} prompt DLP`).toContainText(a.promptDlp ? /^blocks/i : /^none/i);
       const out = { redacted: /^redacted/i, "mcp-only": /^MCP results only/i, unconfirmed: /^sent, unconfirmed/i, none: /^none/i }[a.outputDlp];
       await expect(output, `${a.id} output DLP`).toContainText(out);
@@ -399,7 +510,7 @@ test.describe("beta agents are marked wherever they are named", () => {
   for (const path of PAGES) {
     test(`${path}: every mention of a beta agent sits next to a beta mark`, async ({ page }) => {
       await page.goto(path);
-      const words = beta.map((a) => MENTION[a.id]);
+      const words = mentionsOf(beta);
       // For each text node in <main> that names a beta agent, the nearest paragraph / list item / table row /
       // heading around it must say "beta" — so a name can't be listed as supported without its status.
       const found = await page.locator("main").evaluate((main, words) => {

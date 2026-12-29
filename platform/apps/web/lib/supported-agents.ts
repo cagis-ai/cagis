@@ -1,8 +1,18 @@
 // The coding agents the endpoint gate supports, as the public site states them. Each entry restates one
-// adapter of the plugin (plugin/hooks/agent-<id>.mjs, listed by agent-registry.mjs): its label, status,
-// caps (approval / prompt / output) and docs (coverage, limits). e2e/supported-agents.spec.ts checks the
-// two agree, and FAILS while this tree's plugin/ has no registry: the site must not describe adapters the
-// code it ships with does not have. Plain data only (no imports), so tests can load it directly.
+// adapter of the plugin (plugin/hooks/agent-<id>.mjs, listed by agent-registry.mjs). e2e/supported-agents.spec.ts
+// checks it against this tree's plugin, and FAILS while plugin/ has no registry (the site must not describe
+// adapters the code it ships with does not have). What that spec checks:
+//   • name, status, ask, promptDlp and outputDlp equal the adapter's label, status and caps;
+//   • the first sentence of `gated` names exactly the tool families (shell, file writes and edits, deletes, web
+//     fetches, sub-agents, MCP, or "Every tool") that the gate clause of docs.coverage covers, and no row says
+//     reads are gated where caps.approval.readOnly lets them skip the policy; Codex's `betaParts.gated` names
+//     each tool its hook matcher sends to the gate beyond the shell;
+//   • every askNote, promptNote and outputNote, every later sentence of `gated` (the limits) and some `surface`
+//     values are tied to a phrase in the adapter's docs (CAVEATS in the spec), so the spec fails when that
+//     phrase is reworded or dropped.
+// Not checked: whether a row names every limit the docs list (it names the one or two that matter most, chosen
+// by hand), or its wording beyond the pinned phrases. Re-read a row when its adapter's docs change.
+// Plain data only (no imports), so tests can load it directly.
 //
 // "beta" means: built from the vendor's hook documentation, not yet tested against the live agent. Every
 // page that names a beta agent must say so next to the name (the supported-agents spec enforces it). A

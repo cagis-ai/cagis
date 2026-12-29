@@ -3,9 +3,11 @@ import { MARKETING_ROUTES, SITE_DESCRIPTION, SITE_URL, absoluteUrl } from "../li
 import { pageMetadata, verificationMeta } from "../lib/seo";
 import { serializeJsonLd, breadcrumbLd, faqLd, siteGraphLd, demoVideoLd, supportedAgentsLd } from "../lib/structured-data";
 import { BETA_AGENTS, SUPPORTED_AGENTS } from "../lib/supported-agents";
+import { mentionsRe } from "./beta-mentions";
 
-// The words pages use for the beta agents (e2e/supported-agents.spec.ts keeps that list complete).
-const BETA_WORDS = /\b(Cursor|Copilot|Gemini CLI|Antigravity|Devin|Windsurf|Droid|Junie|Auggie|Kiro|Cline)\b/;
+// The words pages use for the beta agents, one per agent in BETA_AGENTS (e2e/beta-mentions.ts; a beta agent
+// with no word there fails here and in e2e/supported-agents.spec.ts).
+const BETA_WORDS = mentionsRe(BETA_AGENTS);
 
 // Pure-function specs for the SEO helpers (no browser, no server). They run in the Playwright suite
 // because that is the web app's only test runner; nothing here touches a page.

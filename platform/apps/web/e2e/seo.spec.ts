@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { MARKETING_ROUTES } from "../lib/site";
 import { BETA_AGENTS, SUPPORTED_AGENTS, listOf } from "../lib/supported-agents";
+import { mentionsOf } from "./beta-mentions";
 
 // e2e — the search-engine surface of the public site: what a crawler reads to index, rank, and render a
 // result for cagis.ai. Two audiences are covered on purpose:
@@ -369,7 +370,7 @@ test.describe("crawl directives", () => {
 
   test("llms.txt names the beta agents only as beta, and says capabilities differ by agent", async ({ request }) => {
     const txt = await (await request.get("/llms.txt")).text();
-    const betaNames = ["Cursor", "Copilot", "Gemini CLI", "Antigravity", "Devin", "Windsurf", "Droid", "Junie", "Auggie", "Kiro", "Cline"];
+    const betaNames = mentionsOf(BETA_AGENTS); // one word per beta agent (e2e/beta-mentions.ts)
     const lines = txt.split("\n").filter((l) => betaNames.some((n) => new RegExp(`\\b${n}\\b`).test(l)));
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(l, l).toMatch(/\bbeta\b/i);
