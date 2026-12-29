@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__filesystem__write_file",
+  "tool_input": "{\"path\":\"/Users/dev/project/out.txt\",\"content\":\"hello\"}"
+}

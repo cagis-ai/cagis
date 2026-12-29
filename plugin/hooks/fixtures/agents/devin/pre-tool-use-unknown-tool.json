@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "browser",
+  "tool_input": {
+    "action": "navigate",
+    "url": "https://example.com"
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

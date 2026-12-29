@@ -1,0 +1,23 @@
+{
+  "conversationId": "7b0c2f6e-3d1a-4c55-9a2e-1f4b8c6d0e21",
+  "rootConversationId": "7b0c2f6e-3d1a-4c55-9a2e-1f4b8c6d0e21",
+  "workspacePaths": [
+    "/Users/dev/project"
+  ],
+  "transcriptPath": "/Users/dev/.gemini/antigravity-cli/brain/7b0c2f6e-3d1a-4c55-9a2e-1f4b8c6d0e21/.system_generated/logs/transcript.jsonl",
+  "artifactDirectoryPath": "/Users/dev/.gemini/antigravity-cli/brain/7b0c2f6e-3d1a-4c55-9a2e-1f4b8c6d0e21",
+  "modelName": "gemini-3-pro",
+  "lastUserInput": "run the tests and fix the config",
+  "cwd": "/Users/dev/project",
+  "hookEventName": "PostToolUse",
+  "stepIdx": 5,
+  "toolCall": {
+    "id": "call_05",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "npm test"
+    }
+  },
+  "result": "",
+  "error": "exit status 1"
+}

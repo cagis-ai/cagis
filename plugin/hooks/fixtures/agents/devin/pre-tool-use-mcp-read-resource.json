@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp_read_resource",
+  "tool_input": {
+    "server": "github",
+    "uri": "repo://acme/widgets/README.md"
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

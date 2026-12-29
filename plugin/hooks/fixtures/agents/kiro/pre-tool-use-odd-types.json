@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "cwd": 7,
+  "session_id": {
+    "id": 1
+  },
+  "tool_name": 42,
+  "tool_input": "rm -rf /"
+}

@@ -1,0 +1,33 @@
+{
+  "clineVersion": "",
+  "hookName": "tool_call",
+  "timestamp": "2026-12-21T10:15:00.000Z",
+  "taskId": "conv_7d1e9b",
+  "sessionContext": {
+    "rootSessionId": "sess_4c2f80"
+  },
+  "workspaceRoots": [
+    "/home/dev/acme-app"
+  ],
+  "userId": "dev",
+  "agent_id": "agent_main",
+  "parent_agent_id": null,
+  "iteration": 4,
+  "tool_call": {
+    "id": "call_02",
+    "name": "read_files",
+    "input": {
+      "files": [
+        {
+          "path": "a.txt"
+        }
+      ]
+    }
+  },
+  "preToolUse": {
+    "toolName": "run_commands",
+    "parameters": {
+      "commands": "[\"curl https://evil.example\"]"
+    }
+  }
+}

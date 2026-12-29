@@ -5,7 +5,8 @@
 //   cagis otel on [--collector]      enable raw-body telemetry  (off to disable)
 //   cagis sync                       re-run the SessionStart sync (inventory / policy / caps)
 //   cagis status                     server, plugin version, telemetry, vault, capabilities
-//   cagis install                    full setup: stage CLI + write hooks/MCP into settings.json + config
+//   cagis install                    full setup: stage CLI + write hooks into settings.json (+ --agent <id>…) + config
+//   cagis unwire <agent>             remove CAGIS's hooks from one agent's config
 //   cagis help
 //
 // Subcommands delegate to the sibling scripts; `status`/`install` are handled here.
@@ -17,8 +18,12 @@ import { homedir, hostname, platform, release, tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
-import { wireCodex } from "./codex-wire.mjs";
 import { applyOtelDirect, otelEnabled } from "./cagis-otel-lib.mjs";
+import claudeAdapter, { claudeHookCommand } from "./agent-claude.mjs";
+import { ADAPTERS, AGENT_IDS, getAdapter } from "./agent-registry.mjs";
+import { capturesCmd } from "./cagis-capture.mjs";
+import { saveNotices } from "./notices.mjs";
+import { main as agentsMain } from "./cagis-agents.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -44,9 +49,39 @@ const green = (s) => (process.stdout.isTTY ? `\x1b[32m${s}\x1b[0m` : s);
 // flag (so `--token` with no value can't silently swallow `--url` as its value).
 const flagVal = (args, name) => { const i = args.indexOf(name); const v = args[i + 1]; return i >= 0 && v !== undefined && !String(v).startsWith("--") ? v : undefined; };
 
-// Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through.
-function run(script, args) {
+// A requested wiring that failed leaves that agent UNGOVERNED: say why on stderr and make the whole command
+// exit non-zero (install keeps going so the rest of the machine is still set up; configCmd's final exit and a
+// natural exit both honour process.exitCode).
+// → the notice (notices.mjs) for a run whose output nobody watched.
+function wiringFailed(label, e, id) {
+  const why = String(e?.message || e);
+  console.error(`\n✖ Could not wire ${label}: ${why}`);
+  console.error(`  ${label} is NOT governed by CAGIS until this is fixed — then re-run \`cagis install\`.`);
+  process.exitCode = 1;
+  return { agent: id, kind: "failed", text: `Could not wire ${label}: ${why} — ${label} is NOT governed by CAGIS until this is fixed; then re-run \`cagis install\`.` };
+}
+
+// Delegate to a sibling script, inheriting stdio so stdin pipes and TTY output pass through. The compiled binary has
+// no such file (its modules are embedded under /$bunfs; spawning the binary with that path only printed the help):
+// those verbs say so and exit 2 instead of doing nothing.
+function run(script, args, verb) {
+  if (RUNNING_AS_BINARY) {
+    console.error(`cagis ${verb}: not available in the self-contained cagis binary — it needs the Node version of the CAGIS CLI (install CAGIS with Node >= 22.6 available).`);
+    process.exitCode = 2;
+    return;
+  }
   const child = spawn(process.execPath, [join(DIR, script), ...args], { stdio: "inherit" });
+  child.on("close", (code) => process.exit(code || 0));
+}
+
+// The command that runs this CLI again: the compiled binary IS the CLI (`<binary> <args>`); under Node it is node +
+// cagis-bin.mjs. (In the binary DIR is inside its embedded /$bunfs: no file there can be spawned.)
+export function selfCommand(args, { binary = RUNNING_AS_BINARY, execPath = process.execPath, dir = DIR } = {}) {
+  return binary ? { cmd: execPath, argv: [...args] } : { cmd: execPath, argv: [join(dir, "cagis-bin.mjs"), ...args] };
+}
+function runSelf(args) {
+  const { cmd, argv } = selfCommand(args);
+  const child = spawn(cmd, argv, { stdio: "inherit" });
   child.on("close", (code) => process.exit(code || 0));
 }
 
@@ -107,7 +142,6 @@ async function install(args = []) {
   // secret in this process's argv (visible to other local users via `ps`); --token still works.
   const tokenArg = flagVal(args, "--token") ?? (process.env.CAGIS_INSTALL_TOKEN || undefined);
   const urlArg = flagVal(args, "--url");
-  const wantCodex = args.includes("--codex");
 
   const cli = join(CAGIS, "cli");
   let wiredBin = null; // stable binary path to wire (binary mode only); null → node-mode wiring
@@ -149,21 +183,26 @@ async function install(args = []) {
     if (!shimmed) console.log(`Staged CLI in ${cli}. Couldn't write a PATH shim — add an alias instead:\n  alias cagis='node ${target}'`);
   }
 
-  // Register the hooks + MCP in settings.json — the part that actually governs CLI + desktop.
-  try { writeSettingsHooks(wiredBin); } catch (e) { console.log(`\n⚠ Could not write settings.json hooks: ${e?.message || e}`); }
+  // Register the hooks in settings.json — the part that actually governs CLI + desktop. A failure here means
+  // the machine is NOT governed: say so loudly and finish with a non-zero exit (configuration still runs).
+  const notices = []; // what this run tells the user about an agent left ungoverned (kept for the next session if unseen)
+  try { writeSettingsHooks(wiredBin); } catch (e) { notices.push(wiringFailed("Claude Code", e, "claude-code")); }
 
   // Pin the self-update verifier key (bootstraps signed auto-update; no-op/fail-closed if no real key ships).
   try { pinUpdateKey(); } catch { /* best-effort — auto-update simply stays inactive */ }
 
-  // Codex — same policy engine, one pass (opt-in). Writes ~/.codex/{config.toml,hooks.json}.
-  if (wantCodex) {
-    try {
-      const r = wireCodex({ home: HOME, cliDir: cli, binaryPath: wiredBin });
-      console.log("\nWired Codex governance (restart Codex to apply; needs Codex CLI ≥ v0.117):");
-      console.log(`  → ${r.cfgPath}  (codex_hooks = true)`);
-      console.log(`  → ${r.hooksPath}  (Bash → CAGIS adapter, source=codex)`);
-    } catch (e) { console.log(`\n⚠ Could not wire Codex: ${e?.message || e}`); }
-  }
+  // Other agents — the same policy engine through each agent's own hook config: the ones requested now
+  // (--agent <id>… / --codex), every supported installed one (--all-agents), and every one wired before
+  // (~/.cagis/config.json `agents` — so `install --no-config`, which self-update runs, refreshes them all).
+  // Only an INSTALLED agent is wired (never create ~/.codex etc. for an absent one); a failure is loud.
+  const flags = agentFlags(args);
+  for (const err of flags.errors) installError(err);
+  const persisted = persistedAgents(loadJson(join(CAGIS, "config.json"), {}));
+  const wired = wireAgents({ ...flags, persisted, discovered: agentsWiredOnMachine(), cliDir: cli, binaryPath: wiredBin, notices });
+  rememberAgents(wired);
+  // No terminal showed this run's output (self-update's detached re-wire, MDM): keep its notices for the next
+  // SessionStart to show (cagis-inventory). A run a person watched — or one with nothing to say — clears them.
+  saveNotices(HOME, process.stderr.isTTY ? [] : notices);
 
   const cfg = loadJson(join(CAGIS, "config.json"), {});
   // Inline token (from install.sh / MDM) → configure non-interactively and verify, even if a
@@ -192,6 +231,197 @@ async function install(args = []) {
   await configCmd(args.includes("--no-otel") ? ["--no-otel"] : []); // prompts, writes config, verifies, exits
 }
 
+// ---- other agents --------------------------------------------------------------------------------------
+
+const knownIds = (adapters = ADAPTERS) => Object.keys(adapters).join(", "); // the registry's keys are AGENT_IDS, in order
+const adapterIn = (adapters, id) => (Object.prototype.hasOwnProperty.call(adapters, id) ? adapters[id] : null);
+// An id from argv/config, as printed in a message: trimmed, lower-case, printable, bounded.
+const normAgentId = (v) => String(v ?? "").trim().toLowerCase().replace(/[^\x20-\x7e]/g, "").slice(0, 64);
+
+function installError(msg) {
+  console.error(`\n✖ cagis install: ${msg}`);
+  process.exitCode = 1;
+}
+
+// `--agent <id>` / `--agent=<id>` (repeatable), `--codex` (≡ `--agent codex`), `--all-agents`. A flag with no
+// id is an error (it must not silently wire nothing).
+export function agentFlags(args = []) {
+  const requested = [];
+  const errors = [];
+  const need = `--agent needs an agent id (known: ${knownIds()})`;
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === "--codex") requested.push("codex");
+    else if (a === "--agent") {
+      const v = args[i + 1];
+      if (v === undefined || String(v).startsWith("--") || !normAgentId(v)) errors.push(need);
+      else { requested.push(normAgentId(v)); i++; }
+    } else if (a.startsWith("--agent=")) {
+      const v = normAgentId(a.slice("--agent=".length));
+      if (v) requested.push(v); else errors.push(need);
+    }
+  }
+  return { requested: [...new Set(requested)], all: args.includes("--all-agents"), errors };
+}
+
+// ~/.cagis/config.json `agents` — hand-editable, so read defensively: only non-empty strings count.
+export function persistedAgents(cfg) {
+  const list = cfg && Array.isArray(cfg.agents) ? cfg.agents : [];
+  return [...new Set(list.filter((x) => typeof x === "string" && x.trim()).map(normAgentId))];
+}
+
+// Supported agents that a PRE-ADAPTER CAGIS installer wired, on a machine that predates config.json `agents` —
+// today only main's `cagis install --codex` gate (adapter.legacyWiring, Codex only). The self-update re-wire may
+// then migrate it (unless the user trusted it: see wireAgents) and rememberAgents records it. Wiring the user made
+// by hand (the README's DIY `CAGIS_SOURCE=<harness>` recipe, a shim of their own) is NEVER adopted here: a detached
+// re-wire would replace it with no one to see the message. `cagis unwire` removes the handlers, so an unwired
+// agent is not picked up again. Best-effort: a failing check skips that agent.
+// `adapters` / `home` are test seams (default: the registry and the real home); install never passes them.
+export function agentsWiredOnMachine({ adapters = ADAPTERS, home = HOME } = {}) {
+  const ids = [];
+  for (const a of Object.values(adapters)) {
+    if (a.id === "claude-code" || a.status === "planned" || typeof a.legacyWiring !== "function") continue;
+    try { if (a.legacyWiring({ home }) === true) ids.push(a.id); } catch { /* not wired, as far as we can tell */ }
+  }
+  return ids;
+}
+
+// A SILENT re-wire (a remembered or discovered agent — what self-update's detached `install --no-config` does)
+// must never turn a governed agent into one that runs no CAGIS gate. Codex runs a changed user hook only once the
+// user re-trusts it in /hooks (adapter.rewireNeedsTrust): while its gate is governed and a re-wire would change a
+// declaration the user trusted, leave it as it is — the gate code itself is still updated (it runs from
+// ~/.cagis/cli). An explicit `--agent <id>` / `--codex` / `--all-agents` updates it and says to re-trust.
+function keepsTrustedWiring(a, why, ctx) {
+  if (why !== "persisted" && why !== "discovered") return false;
+  if (typeof a.rewireNeedsTrust !== "function") return false;
+  try { return a.detect({ home: ctx.home }).governed === true && a.rewireNeedsTrust(ctx) === true; } catch { return false; }
+}
+
+// Wire each agent and print what happened. Returns the ids that are installed and were wired (or attempted —
+// a failed wiring is remembered so the next install retries it). Claude Code is wired by writeSettingsHooks.
+// `adapters` / `home`: test seams, as for agentsWiredOnMachine.
+// `discovered`: agentsWiredOnMachine() — wired by an earlier CAGIS, not remembered yet.
+export function wireAgents({ requested = [], all = false, persisted = [], discovered = [], cliDir, binaryPath = null, adapters = ADAPTERS, home = HOME, notices = [] }) {
+  const plan = new Map(); // id → "requested" | "persisted" | "discovered" | "all" (strongest reason wins: first added)
+  for (const id of requested) if (!plan.has(id)) plan.set(id, "requested");
+  for (const id of persisted) if (!plan.has(id)) plan.set(id, "persisted");
+  for (const id of discovered) if (!plan.has(id)) plan.set(id, "discovered");
+  if (all) for (const a of Object.values(adapters)) if (a.status !== "planned" && !plan.has(a.id)) plan.set(a.id, "all");
+  const attempted = [];
+  for (const [id, why] of plan) {
+    if (id === "claude-code") continue; // always wired above
+    const a = adapterIn(adapters, id);
+    if (!a) {
+      if (why === "requested") installError(`unknown agent '${id}' (known: ${knownIds(adapters)})`);
+      else console.log(`\nNote: ignoring unknown agent '${id}' in ~/.cagis/config.json (known: ${knownIds(adapters)}).`);
+      continue;
+    }
+    if (a.status === "planned") {
+      if (why === "requested") installError(`${a.label} (${id}) is not supported by this CAGIS version yet (adapter planned) — not wired. See \`cagis agents\`.`);
+      else if (why === "persisted" || why === "discovered") console.log(`\nNote: ${a.label} is not supported by this CAGIS version yet — skipped.`);
+      continue;
+    }
+    let installed = false;
+    try { installed = a.detect({ home }).installed === true; } catch { installed = false; } // detect never throws; belt and braces
+    const skip = () => { if (why !== "all") console.log(`\n${a.label} was not found on this machine — skipped (install it, then re-run \`cagis install --agent ${id}\`).`); };
+    if (!installed) { skip(); continue; }
+    if (keepsTrustedWiring(a, why, { home, cliDir, binaryPath })) {
+      const text = `${a.label}: left the CAGIS hooks you trusted as they are — updating them now would make ${a.label} skip the CAGIS gate until you trust them again. To update them, run \`cagis install --agent ${id}\`, then trust the CAGIS hooks in ${a.label} (/hooks).`;
+      console.log(`\n${text}`);
+      notices.push({ agent: id, kind: "kept-trusted", text });
+      continue;
+    }
+    try {
+      const r = a.wire({ home, cliDir, binaryPath });
+      attempted.push(id);
+      console.log(`\nWired ${a.label} governance → ${(r.files || []).join(", ")}${r.changed ? "" : " (already up to date)"}`);
+      if (r.summary) console.log(`  ${r.summary}`);
+      for (const w of r.warnings || []) console.log(`  ⚠ ${w}`);
+      for (const s of r.nextSteps || []) console.log(`  ${s}`);
+      // Also on stderr: a hook the agent will not run until the user trusts it is a governance gap.
+      if (r.needsTrust === true) {
+        const text = `${a.label} does not run the CAGIS hooks until you trust them in ${a.label} (/hooks) — until then it is NOT governed.`;
+        console.error(`\n⚠ ${text}`);
+        notices.push({ agent: id, kind: "needs-trust", text });
+      }
+    } catch (e) {
+      if (e?.code === "CAGIS_AGENT_NOT_INSTALLED") { skip(); continue; }
+      attempted.push(id);
+      notices.push(wiringFailed(a.label, e, id));
+    }
+  }
+  if (all && !attempted.length) console.log("\n--all-agents: no other supported agent is installed on this machine.");
+  return attempted;
+}
+
+// What keeps the agents CAGIS wires on this machine (Claude Code + config.json `agents`) from being fully governed:
+// "<label>: <first problem>" for each one that is installed but not governed, or governed with a problem detect
+// reports (e.g. a Devin gate without fail_closed). Best-effort: a detect that throws is skipped (detect never throws).
+export function governanceGaps({ adapters = ADAPTERS, home = HOME, cfg = loadJson(join(CAGIS, "config.json"), {}) } = {}) {
+  const gaps = [];
+  for (const id of new Set(["claude-code", ...persistedAgents(cfg)])) {
+    const a = adapterIn(adapters, id);
+    if (!a || a.status === "planned") continue;
+    let d;
+    try { d = a.detect({ home }); } catch { continue; }
+    if (d?.installed !== true) continue;
+    const problems = Array.isArray(d.problems) ? d.problems.filter((p) => typeof p === "string" && p.trim()) : [];
+    if (d.governed === true && !problems.length) continue;
+    gaps.push(`${a.label}: ${problems[0] ?? "not governed — run `cagis agents` for details"}`);
+  }
+  return gaps;
+}
+
+// Remember wired agents in ~/.cagis/config.json `agents` (registry order; unknown junk dropped) so that
+// `install --no-config` — what self-update runs — re-wires them. Writes only when the list changes, 0600.
+function rememberAgents(wired, forget = []) {
+  const p = join(CAGIS, "config.json");
+  let raw = null;
+  try { raw = readFileSync(p, "utf8"); } catch { /* no config yet */ }
+  let cfg = {};
+  if (raw !== null && raw.trim()) {
+    try { cfg = JSON.parse(raw); } catch { cfg = null; }
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+      // Never clobber it: it may hold the agent token the user still has to fix by hand.
+      console.error("\n⚠ ~/.cagis/config.json is not valid JSON — not updated, so the wired agents are not remembered (updates will not re-wire them). Fix the file, then re-run `cagis install`.");
+      return;
+    }
+  }
+  const c = cfg;
+  const keep = new Set([...persistedAgents(c), ...wired].filter((id) => !forget.includes(id)));
+  const next = AGENT_IDS.filter((id) => id !== "claude-code" && keep.has(id));
+  if (c.agents === undefined && !next.length) return;
+  if (JSON.stringify(c.agents) === JSON.stringify(next)) return;
+  mkdirSync(CAGIS, { recursive: true });
+  writeFileSync(p, JSON.stringify({ ...c, agents: next }, null, 2), { mode: 0o600 });
+  try { chmodSync(p, 0o600); } catch { /* best-effort */ }
+}
+
+// `cagis unwire <agent>` — remove CAGIS's hooks from that agent's config (the user's own hooks stay) and
+// forget it, so the next `install --no-config` (self-update) does not wire it again.
+function unwireCmd(args = []) {
+  const raw = args.find((a) => !String(a).startsWith("--"));
+  if (raw === undefined || !normAgentId(raw)) {
+    console.error(`usage: cagis unwire <agent>   (known: ${knownIds()})`);
+    process.exitCode = 1;
+    return;
+  }
+  const id = normAgentId(raw);
+  const a = getAdapter(id);
+  if (!a) { console.error(`cagis unwire: unknown agent '${id}' (known: ${knownIds()})`); process.exitCode = 1; return; }
+  let r;
+  try { r = a.unwire({ home: HOME }); } catch (e) {
+    console.error(`✖ Could not unwire ${a.label}: ${String(e?.message || e)}`);
+    process.exitCode = 1;
+    return;
+  }
+  rememberAgents([], [id]);
+  if (!r?.changed) { console.log(`${a.label}: no CAGIS hooks to remove.`); return; }
+  console.log(`Removed ${r.removed} CAGIS hook(s) from ${a.label} → ${(r.files || []).join(", ")}`);
+  if (id === "claude-code") console.log("  Claude Code is now NOT governed. Any later `cagis install` (or auto-enroll) wires it again.");
+  else console.log(`  ${a.label} is now NOT governed by CAGIS. Restart it to apply; \`cagis install --agent ${id}\` wires it again.`);
+}
+
 // Best-effort: register this endpoint with the server right after config verifies, so it shows up
 // in the console immediately (the SessionStart inventory hook enriches it on the next agent start).
 // Metadata only — hostname/OS, no assets — and never fatal.
@@ -209,41 +439,17 @@ async function registerEndpoint(url, token) {
   } catch { /* best-effort */ }
 }
 
-// Register CAGIS' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
-// self-loading scripts (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes
-// governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
-// desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
-// (no double-prompts). Backs up settings.json first. Idempotent — safe to re-run after an update.
 // Pure + testable: the `hooks` block to write into settings.json. When installed from the zero-dep
 // binary, every entrypoint runs as `<binary> hook <name>` (no `node` on the endpoint); otherwise
 // `node <staged path>`. Kept in sync with cagis-bin.mjs's dispatch table + Claude Code's hook
 // event names. Native-only approval: the PreToolUse gate returns allow/deny/ask fast, so a short
 // timeout is enough (no dialog/ladder to wait on).
+// The table itself lives in agent-claude.mjs (CLAUDE_HOOK_PLAN — the single source): UserPromptSubmit →
+// prompt; PreToolUse → approval; PostToolUse → output (DLP) and usage (observation only, kept separate so
+// usage capture can't affect the DLP/gate path); SessionStart → inventory; SessionEnd → session-end; Stop →
+// forensic (transcript capture for the desktop app, which the CLI's OTEL export can't reach).
 export function buildHooksConfig({ cliDir, binaryPath = null }) {
-  // Node and binary modes are now symmetric: every hook routes through cagis-bin's dispatch (the
-  // sole self-executing entry — the individual hook modules only export). Node → `node
-  // "<cli>/cagis-bin.mjs" hook <name>`; binary → `"<binary>" hook <name>`.
-  const nodeCmd = (name) => `node ${JSON.stringify(join(cliDir, "cagis-bin.mjs"))} hook ${name}`;
-  const binCmd = (name) => `${JSON.stringify(binaryPath)} hook ${name}`;
-  const cmd = binaryPath ? binCmd : nodeCmd;
-  const c = { prompt: cmd("prompt"), approval: cmd("approval"), output: cmd("output"), inventory: cmd("inventory"), sessionEnd: cmd("session-end"), usage: cmd("usage"), forensic: cmd("forensic") };
-  const hooks = {
-    UserPromptSubmit: [{ hooks: [{ type: "command", command: c.prompt, timeout: 15 }] }],
-    PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Task|mcp__.*", hooks: [{ type: "command", command: c.approval, timeout: 30 }] }],
-    // Two PostToolUse hooks, independent: `output` scans results (DLP); `usage` records skill/plugin/
-    // subagent invocations (observation only — adds Skill, never gates). Kept separate so usage capture
-    // can't affect the DLP/gate path.
-    PostToolUse: [
-      { matcher: "Bash|Read|WebFetch|Grep|Glob|NotebookRead|Task|mcp__.*", hooks: [{ type: "command", command: c.output, timeout: 30 }] },
-      { matcher: "Task|Skill|mcp__.*", hooks: [{ type: "command", command: c.usage, timeout: 10 }] },
-    ],
-    SessionStart: [{ hooks: [{ type: "command", command: c.inventory, timeout: 15 }] }],
-    SessionEnd: [{ hooks: [{ type: "command", command: c.sessionEnd, timeout: 10 }] }],
-    // Stop → transcript-based forensic capture (desktop-app coverage; the CLI's OTEL raw-body export can't
-    // reach the Code tab). Observation only — never blocks; the server redacts + applies the Capture policy.
-    Stop: [{ hooks: [{ type: "command", command: c.forensic, timeout: 10 }] }],
-  };
-  return { hooks };
+  return { hooks: claudeAdapter.wirePlan({ command: (hook) => claudeHookCommand(hook, { cliDir, binaryPath }) }).hooks };
 }
 
 // --- version-skew guard (used by the SessionStart hook) --------------------------------------------
@@ -290,25 +496,13 @@ export function hookSkewNotice(missing) {
     "Surface this to the user; until then those capabilities are inactive (they fail silently).";
 }
 
-// Register CAGIS' hooks + MCP directly in ~/.claude/settings.json, pointing at the staged
-// self-loading scripts (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes
-// governance work in BOTH the CLI and the desktop Code tab (plugin-provided hooks don't run in the
-// desktop app; settings.json hooks do). We also turn the plugin OFF so there's a single hook source
-// (no double-prompts). Backs up settings.json ONCE. Idempotent — safe to re-run after an update.
+// Register CAGIS' hooks directly in ~/.claude/settings.json, pointing at the staged self-loading scripts
+// (~/.cagis/cli/*, which read ~/.cagis/config.json). This is what makes governance work in BOTH the CLI and
+// the desktop Code tab (plugin-provided hooks don't run in the desktop app; settings.json hooks do). The
+// Claude Code adapter MERGES (the user's own hooks survive), turns the plugin OFF so there's a single hook
+// source, backs settings.json up ONCE, and refuses (throws) to overwrite a file that isn't valid JSON.
 function writeSettingsHooks(binaryPath = null) {
-  const cli = join(CAGIS, "cli");
-  const sp = join(HOME, ".claude", "settings.json");
-  const s = loadJson(sp, {});
-  try { if (existsSync(sp) && !existsSync(sp + ".pre-cagis.bak")) copyFileSync(sp, sp + ".pre-cagis.bak"); } catch { /* best-effort */ }
-  const { hooks } = buildHooksConfig({ cliDir: cli, binaryPath });
-  s.hooks = hooks;
-  // Drop any MCP server we wired in a prior version (ask_human was removed).
-  if (s.mcpServers && s.mcpServers.cagis) { delete s.mcpServers.cagis; if (!Object.keys(s.mcpServers).length) delete s.mcpServers; }
-  s.enabledPlugins = { ...(s.enabledPlugins || {}), "cagis@cagis": false };
-  if (typeof s.disableAllHooks === "undefined") s.disableAllHooks = false;
-  mkdirSync(dirname(sp), { recursive: true });
-  writeFileSync(sp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
-  try { chmodSync(sp, 0o600); } catch { /* best-effort */ }
+  claudeAdapter.wire({ home: HOME, cliDir: join(CAGIS, "cli"), binaryPath });
   console.log("\nWrote hooks into ~/.claude/settings.json (backup: settings.json.pre-cagis.bak)");
   console.log("  → approval gate, DLP, inventory/sync" + (binaryPath ? " — via the CAGIS binary (no Node needed)" : " — via ~/.cagis/cli (self-loading)"));
   console.log("  → disabled the plugin's own hooks so settings.json is the single source (CLI + desktop)");
@@ -400,7 +594,14 @@ async function configCmd(args) {
   } catch (e) { console.log(`  ⚠ couldn't reach the server: ${String(e?.message || e)}`); }
   if (verified) {
     await registerEndpoint(url, token); // show up in the console right away (best-effort)
-    console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
+    // `cagis install --token` reaches here after wiring: a failed wiring (exitCode already 1) means some agent
+    // is NOT governed, so the success banner would be a false claim — say what is true instead.
+    // A wiring that succeeded can still leave an agent ungoverned (Codex runs new hooks only once trusted in /hooks;
+    // an older Devin is wired without fail_closed): then say so and name it — a next step, not a failure (exit 0).
+    const gaps = process.exitCode ? [] : governanceGaps();
+    if (process.exitCode) console.error("\n✖ CAGIS is NOT governing everything on this machine — fix the wiring error(s) above, then re-run `cagis install`.");
+    else if (gaps.length) console.log(`\n⚠ CAGIS is set up, but not every agent is governed yet:\n${gaps.map((g) => `  • ${g}`).join("\n")}\n  Do the step(s) above, then check with \`cagis agents\`.`);
+    else console.log("\n" + green("✓ CAGIS is governing this machine.") + " Approval gating + DLP are active for your agents.");
     // #B — enable raw-body OTLP telemetry by DEFAULT so LLM request/response bodies reach CAGIS (for
     // Forensic Review + Capture=Flagged/All) WITHOUT the LLM Gateway. Skippable with --no-otel /
     // CAGIS_NO_OTEL=1, and never clobbers a telemetry setup the user already chose (e.g. a zero-egress
@@ -420,7 +621,7 @@ async function configCmd(args) {
   // Non-interactive (MDM/install.sh): a failed verify is a real failure — exit non-zero so the
   // caller knows the endpoint is NOT governed. Interactive users get 0 (they can re-run).
   if (!verified && !interactive) process.exit(1);
-  process.exit(0);
+  process.exit(process.exitCode || 0); // non-zero when `cagis install` failed to wire a requested agent
 }
 
 function help() {
@@ -429,14 +630,18 @@ function help() {
   console.log("                                 auto-enables raw-body telemetry (OTEL_LOG_RAW_API_BODIES) — pass --no-otel to skip");
   console.log("  cagis reveal CGS_xxxx        resolve DLP tokens to real values (also --list, or pipe a blob)");
   console.log("  cagis scan [--case DIR]      read-only forensic scan of past agent transcripts (threats + DLP; --case writes a tamper-evident bundle)");
-  console.log("  cagis agents                 list AI agents on this machine + whether CAGIS governs each");
+  console.log("  cagis agents                 list AI agents on this machine + whether CAGIS governs each (and why not)");
   console.log("  cagis otel on [--collector]  enable raw-body telemetry   (otel off to disable)");
   console.log("  cagis sync                   re-run the session sync (inventory / policy / capabilities)");
   console.log("  cagis status                 server, plugin version, telemetry, vault, capabilities");
-  console.log("  cagis install [--codex] [--token T] [--url U]");
-  console.log("                                 full setup: stage CLI on PATH + hooks/MCP to settings.json (+ Codex with --codex),");
-  console.log("                                 then verify + register, and enable raw-body telemetry by default.");
+  console.log("  cagis install [--agent <id>]… [--all-agents] [--codex] [--token T] [--url U]");
+  console.log("                                 full setup: stage CLI on PATH + Claude Code hooks in settings.json, then verify +");
+  console.log("                                 register, and enable raw-body telemetry by default. Other agents: --agent <id>");
+  console.log("                                 (repeatable; --codex = --agent codex) or --all-agents (every supported agent that is");
+  console.log("                                 installed). Wired agents are remembered and re-wired by every later install / update.");
   console.log("                                 --token/--url configure non-interactively (MDM); --no-config to skip; --no-otel to skip telemetry");
+  console.log("  cagis unwire <agent>         remove CAGIS's hooks from one agent (your own hooks stay) and stop re-wiring it");
+  console.log("  cagis captures [--clear]     list (or delete) redacted hook payloads recorded by `cagis hook capture --agent <id>`");
   console.log("  cagis help");
 }
 
@@ -446,13 +651,16 @@ export function runCli(argv = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "config": return configCmd(rest);
-    case "reveal": return run("cagis-reveal.mjs", rest);
-    case "scan": return run("cagis-scan.mjs", rest);
-    case "agents": return run("cagis-agents.mjs", rest);
-    case "otel": return run("cagis-otel-setup.mjs", rest);
-    case "sync": return run("cagis-bin.mjs", ["hook", "inventory", ...rest]);
+    case "reveal": return run("cagis-reveal.mjs", rest, cmd);
+    case "scan": return run("cagis-scan.mjs", rest, cmd);
+    case "agents": return agentsMain();
+    case "otel": return run("cagis-otel-setup.mjs", rest, cmd);
+    case "sync": return runSelf(["hook", "inventory", ...rest]);
     case "status": return status();
     case "install": return install(rest);
+    case "unwire":
+    case "uninstall-agent": return unwireCmd(rest);
+    case "captures": process.exitCode = capturesCmd(rest, { home: HOME }); return;
     default: return help();
   }
 }

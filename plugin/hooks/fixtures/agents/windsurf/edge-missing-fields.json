@@ -1,0 +1,6 @@
+{
+  "agent_action_name": "pre_run_command",
+  "tool_info": {
+    "cwd": "/Users/dev/project"
+  }
+}

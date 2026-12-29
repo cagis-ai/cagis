@@ -1,0 +1,21 @@
+{
+  "agent_action_name": "pre_write_code",
+  "trajectory_id": 12345,
+  "execution_id": null,
+  "timestamp": 0,
+  "model_name": [
+    "x"
+  ],
+  "tool_info": {
+    "file_path": 42,
+    "edits": [
+      {
+        "old_string": null,
+        "new_string": {
+          "nested": "value"
+        }
+      },
+      "not-an-edit"
+    ]
+  }
+}

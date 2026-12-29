@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__github__create_issue",
+  "tool_input": {
+    "owner": "acme",
+    "repo": "api",
+    "title": "Flaky test",
+    "body": "See CI run 42"
+  }
+}

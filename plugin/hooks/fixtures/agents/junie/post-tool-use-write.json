@@ -1,0 +1,14 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/Users/dev/project/src/config.ts",
+    "content": "export const retries = 3;\n"
+  },
+  "tool_response": {
+    "output": "File written",
+    "filePath": "/Users/dev/project/src/config.ts"
+  },
+  "tool_use_id": "call_7f3b",
+  "duration_ms": 9
+}

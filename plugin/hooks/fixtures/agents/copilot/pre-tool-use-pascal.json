@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "8f3c2a1e-5b7d-4c9e-a2f1-3d4e5f6a7b8c",
+  "timestamp": "2026-12-21T10:00:00.000Z",
+  "cwd": "/Users/dev/project",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "npm publish"
+  }
+}

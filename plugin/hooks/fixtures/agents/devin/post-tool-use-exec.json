@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "exec",
+  "tool_input": {
+    "command": "cat config/app.env",
+    "shell_id": "main"
+  },
+  "tool_response": {
+    "success": true,
+    "output": "REGION=eu-west-1\nLOG_LEVEL=info\n",
+    "error": null
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

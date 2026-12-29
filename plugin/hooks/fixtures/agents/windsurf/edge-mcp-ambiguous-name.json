@@ -1,0 +1,14 @@
+{
+  "agent_action_name": "pre_mcp_tool_use",
+  "trajectory_id": "5f0c2a7e-3b9d-4c61-9e8a-2d7f4b1c6a03",
+  "execution_id": "e1a9c3f5-7b2d-4e8f-a6c4-0b9d2e7f1a35",
+  "timestamp": "2026-08-14T10:21:07.482913-07:00",
+  "model_name": "SWE-1.5",
+  "tool_info": {
+    "mcp_server_name": "corp__internal",
+    "mcp_tool_name": "drop_table",
+    "mcp_tool_arguments": {
+      "table": "users"
+    }
+  }
+}

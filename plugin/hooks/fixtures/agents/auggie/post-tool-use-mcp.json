@@ -1,0 +1,21 @@
+{
+  "hook_event_name": "PostToolUse",
+  "hook_type": "PostToolUse",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"],
+  "tool_name": "search_example-server",
+  "tool_input": { "query": "latest documentation" },
+  "tool_output": "Found 5 results...",
+  "tool_is_error": false,
+  "is_mcp_tool": true,
+  "mcp_metadata": {
+    "timestamp": "2026-12-20T10:15:02.000Z",
+    "mcpDecision": "yes",
+    "mcpTotalToolsCount": 12,
+    "mcpExecutedToolName": "search",
+    "mcpExecutedToolServerName": "example-server",
+    "mcpExecutedTotalToolsCount": 4
+  },
+  "context": { "userEmail": "dev@example.com", "modelName": "Claude Opus 4.5", "toolVersion": "1.3.1", "timestamp": "2026-12-20T10:15:02.000Z" }
+}

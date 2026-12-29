@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "SessionEnd",
+  "reason": "prompt_input_exit",
+  "session_id": "devin-5f2c1a7e-session"
+}

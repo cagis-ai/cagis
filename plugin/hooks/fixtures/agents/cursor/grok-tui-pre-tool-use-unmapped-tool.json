@@ -1,0 +1,10 @@
+{
+  "hookEventName": "PreToolUse",
+  "sessionId": "0b5f3c1e-9d1a-4f53-9e7a-2c1d7c4b8e10",
+  "cwd": "/Users/dev/acme-app",
+  "workspaceRoot": "/Users/dev/acme-app",
+  "toolName": "run_terminal_command",
+  "toolInput": {
+    "command": "npm publish"
+  }
+}

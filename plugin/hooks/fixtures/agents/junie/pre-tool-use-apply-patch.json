@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "apply_patch",
+  "tool_input": {
+    "patch": "*** Begin Patch\n*** Add File: src/config/new-settings.ts\n+export const retries = 3;\n*** Update File: src/app.ts\n*** Move to: src/main.ts\n@@ const port\n-const port = 3000;\n+const port = Number(process.env.PORT);\n*** Delete File: old/legacy.js\n*** End Patch\n"
+  }
+}

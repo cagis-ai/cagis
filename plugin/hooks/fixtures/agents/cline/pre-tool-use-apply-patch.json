@@ -1,0 +1,29 @@
+{
+  "clineVersion": "",
+  "hookName": "tool_call",
+  "timestamp": "2026-12-21T10:15:00.000Z",
+  "taskId": "conv_7d1e9b",
+  "sessionContext": {
+    "rootSessionId": "sess_4c2f80"
+  },
+  "workspaceRoots": [
+    "/home/dev/acme-app"
+  ],
+  "userId": "dev",
+  "agent_id": "agent_main",
+  "parent_agent_id": null,
+  "iteration": 3,
+  "tool_call": {
+    "id": "call_01",
+    "name": "apply_patch",
+    "input": {
+      "input": "*** Begin Patch\n*** Add File: docs/new.md\n+# New\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n-old\n+new\n*** Delete File: tmp/old.txt\n*** End Patch"
+    }
+  },
+  "preToolUse": {
+    "toolName": "apply_patch",
+    "parameters": {
+      "input": "*** Begin Patch\n*** Add File: docs/new.md\n+# New\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n-old\n+new\n*** Delete File: tmp/old.txt\n*** End Patch"
+    }
+  }
+}

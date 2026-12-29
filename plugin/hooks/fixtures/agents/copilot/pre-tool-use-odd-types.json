@@ -1,0 +1,7 @@
+{
+  "sessionId": 42,
+  "timestamp": "yesterday",
+  "cwd": ["not", "a", "string"],
+  "toolName": "edit",
+  "toolArgs": [1, 2, 3]
+}

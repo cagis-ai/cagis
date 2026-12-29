@@ -11,7 +11,10 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
+// Every temp dir is removed when this test process exits (fixtures/temp-homes.mjs).
+const track = tempHomes("cagis-scan-cov-").track;
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "cagis-scan.mjs");
 const L = (o) => JSON.stringify(o);
 
@@ -35,7 +38,7 @@ function run(env, args = []) {
 }
 
 test("main(): no transcripts dir → prints a clear message, exits 0, scans nothing", () => {
-  const root = join(mkdtempSync(join(tmpdir(), "cagis-scan-cov-")), "does-not-exist");
+  const root = join(track(mkdtempSync(join(tmpdir(), "cagis-scan-cov-"))), "does-not-exist");
   const res = run({ CAGIS_TRANSCRIPTS_DIR: root });
   assert.equal(res.status, 0);
   assert.match(res.stdout, /No Claude Code transcripts at/);
@@ -43,7 +46,7 @@ test("main(): no transcripts dir → prints a clear message, exits 0, scans noth
 });
 
 test("main(): scans a flagged project, surfaces threats + dlp, prints totals, NEVER the raw values", () => {
-  const root = mkdtempSync(join(tmpdir(), "cagis-scan-cov-"));
+  const root = track(mkdtempSync(join(tmpdir(), "cagis-scan-cov-")));
   mkdirSync(join(root, "-Users-x-proj"));
   writeFileSync(join(root, "-Users-x-proj", "main.jsonl"), flagged);
   // a second project with only a benign call → present in the header count but not surfaced
@@ -66,10 +69,10 @@ test("main(): scans a flagged project, surfaces threats + dlp, prints totals, NE
 });
 
 test("main() --case: writes a tamper-evident bundle (findings.json + manifest.json) whose hash matches", () => {
-  const root = mkdtempSync(join(tmpdir(), "cagis-scan-cov-"));
+  const root = track(mkdtempSync(join(tmpdir(), "cagis-scan-cov-")));
   mkdirSync(join(root, "-Users-x-proj"));
   writeFileSync(join(root, "-Users-x-proj", "main.jsonl"), flagged);
-  const caseDir = join(mkdtempSync(join(tmpdir(), "cagis-scan-cov-case-")), "bundle"); // not pre-created → mkdirSync recursive
+  const caseDir = join(track(mkdtempSync(join(tmpdir(), "cagis-scan-cov-case-"))), "bundle"); // not pre-created → mkdirSync recursive
 
   const res = run({ CAGIS_TRANSCRIPTS_DIR: root }, ["--case", caseDir]);
   assert.equal(res.status, 0);
@@ -92,7 +95,7 @@ test("main() --case: writes a tamper-evident bundle (findings.json + manifest.js
 
 test("main(): an unreadable transcript is skipped and the report says so (fail-safe, not a crash)", () => {
   if (process.getuid && process.getuid() === 0) return; // chmod 000 does not block root; skip there
-  const root = mkdtempSync(join(tmpdir(), "cagis-scan-cov-"));
+  const root = track(mkdtempSync(join(tmpdir(), "cagis-scan-cov-")));
   mkdirSync(join(root, "-Users-x-proj"));
   const good = join(root, "-Users-x-proj", "main.jsonl");
   const bad = join(root, "-Users-x-proj", "locked.jsonl");

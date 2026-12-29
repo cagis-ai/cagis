@@ -1,0 +1,14 @@
+{
+  "session_id": "5f0c1e2a-7b3d-4c8e-9a10-2b3c4d5e6f70",
+  "transcript_path": "/Users/dev/.gemini/tmp/project/chats/session-2026-12-20T10-15-5f0c1e2a.jsonl",
+  "cwd": "/Users/dev/project",
+  "hook_event_name": "BeforeTool",
+  "timestamp": "2026-12-20T10:15:00.000Z",
+  "tool_name": "run_shell_command",
+  "tool_input": {
+    "command": "git push --force origin main",
+    "description": "Force-push the local main branch",
+    "dir_path": "/Users/dev/project",
+    "is_background": false
+  }
+}

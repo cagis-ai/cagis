@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PreToolUse",
+  "cwd": "/Users/dev/project",
+  "session_id": "3f6c1a7e-58b2-4d0e-9c1f-2a4b6d8e0f13",
+  "tool_name": "use_aws",
+  "tool_input": {
+    "service_name": "s3",
+    "operation_name": "delete-bucket",
+    "parameters": {
+      "bucket": "prod-logs"
+    },
+    "region": "us-east-1",
+    "label": "Delete the log bucket"
+  }
+}

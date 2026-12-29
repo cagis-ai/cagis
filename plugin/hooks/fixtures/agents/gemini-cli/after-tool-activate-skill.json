@@ -1,0 +1,15 @@
+{
+  "session_id": "5f0c1e2a-7b3d-4c8e-9a10-2b3c4d5e6f70",
+  "transcript_path": "/Users/dev/.gemini/tmp/project/chats/session-2026-12-20T10-15-5f0c1e2a.jsonl",
+  "cwd": "/Users/dev/project",
+  "hook_event_name": "AfterTool",
+  "timestamp": "2026-12-20T10:15:00.000Z",
+  "tool_name": "activate_skill",
+  "tool_input": {
+    "name": "release-notes"
+  },
+  "tool_response": {
+    "llmContent": "Skill release-notes activated.",
+    "returnDisplay": "Activated skill: release-notes"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "SessionEnd",
+  "hook_type": "SessionEnd",
+  "cwd": "/Users/dev/project",
+  "conversation_id": "conv-xyz789",
+  "workspace_roots": ["/Users/dev/project"]
+}

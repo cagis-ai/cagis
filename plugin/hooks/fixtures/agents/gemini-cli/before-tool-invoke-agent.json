@@ -1,0 +1,12 @@
+{
+  "session_id": "5f0c1e2a-7b3d-4c8e-9a10-2b3c4d5e6f70",
+  "transcript_path": "/Users/dev/.gemini/tmp/project/chats/session-2026-12-20T10-15-5f0c1e2a.jsonl",
+  "cwd": "/Users/dev/project",
+  "hook_event_name": "BeforeTool",
+  "timestamp": "2026-12-20T10:15:00.000Z",
+  "tool_name": "invoke_agent",
+  "tool_input": {
+    "agent_name": "codebase_investigator",
+    "prompt": "Find where auth tokens are refreshed"
+  }
+}
