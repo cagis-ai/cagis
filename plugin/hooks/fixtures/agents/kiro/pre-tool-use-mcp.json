@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "cwd": "/Users/dev/project",
+  "session_id": "3f6c1a7e-58b2-4d0e-9c1f-2a4b6d8e0f13",
+  "tool_name": "mcp_postgres_query",
+  "tool_input": {
+    "sql": "SELECT * FROM orders LIMIT 10;"
+  }
+}

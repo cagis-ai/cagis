@@ -7,10 +7,18 @@
 // Dedup by transcript message uuid, so a re-fired Stop is idempotent. Fidelity note: this is the transcript
 // (prompt + response text), NOT the raw API wire body (no system prompt / tools schema) — hooks can't see
 // that. Fail-open: any error exits 0 and never blocks the session.
+//
+// Claude Code ONLY: it reads Claude Code's transcript format. `hook forensic --agent <id>` for any other
+// agent (or an unknown / planned one) exits 0 silently; the POST names the agent in `source`.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readCapabilities, capEnabled } from "./vault.mjs";
+import { readStdin } from "./hook-io.mjs";
+import { resolveHookEvent } from "./agent-registry.mjs";
+
+// Agents whose transcript extractTurn understands.
+const FORENSIC_AGENTS = new Set(["claude-code"]);
 
 function loadCfg() { try { return JSON.parse(readFileSync(join(homedir(), ".cagis", "config.json"), "utf8")) || {}; } catch { return {}; } }
 const CFG = loadCfg();
@@ -52,7 +60,8 @@ export function extractTurn(jsonlText) {
 
 // Core capture logic with INJECTED deps (token, url, caps, readFile, fetchFn) so it's fully unit-testable
 // without process.exit / real I/O. Returns a small status object naming why it skipped or what it posted.
-export async function captureTurn(payload, { token, url, caps, readFile, fetchFn }) {
+// `source` = the agent id sent with the turn (omitted → the server reads it as claude-code).
+export async function captureTurn(payload, { token, url, caps, readFile, fetchFn, source }) {
   if (!token) return { skipped: "no-token" };
   if (!capEnabled(caps, "forensics")) return { skipped: "no-forensics" }; // no forensics tier → nothing to capture
   const tp = payload?.transcript_path;
@@ -67,18 +76,19 @@ export async function captureTurn(payload, { token, url, caps, readFile, fetchFn
   await fetchFn(url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ sessionId, records }),
+    body: JSON.stringify({ sessionId, records, source }),
     signal: ctrl.signal,
   }).catch(() => {}); // best-effort — a failed POST never blocks the session
   clearTimeout(t);
   return { posted: records.length };
 }
 
-async function readStdin() { const chunks = []; for await (const c of process.stdin) chunks.push(c); return Buffer.concat(chunks).toString("utf8"); }
-
-async function main() {
-  let payload = {};
-  try { payload = JSON.parse((await readStdin()) || "{}"); } catch { process.exit(0); }
+// `args` = what follows `hook forensic` (cagis-bin passes them). The second parameter is a test seam only.
+async function main(args = [], { stdin = process.stdin, adapters } = {}) {
+  let payload;
+  try { payload = JSON.parse((await readStdin(stdin)) || "{}"); } catch { return process.exit(0); }
+  const h = resolveHookEvent({ hook: "forensic", args, payload, adapters });
+  if (!h || !FORENSIC_AGENTS.has(h.id)) return process.exit(0); // no forensic support for this agent: silent
   try {
     await captureTurn(payload, {
       token: TOKEN,
@@ -86,9 +96,10 @@ async function main() {
       caps: readCapabilities(),
       readFile: (p) => readFileSync(p, "utf8"),
       fetchFn: fetch,
+      source: h.id,
     });
   } catch { /* fail-open */ } finally { process.exit(0); }
 }
 
-// Export only — cagis-bin.mjs is the sole entrypoint and runs this as `cagis hook forensic`.
+// Export only — cagis-bin.mjs is the sole entrypoint and runs this as `cagis hook forensic [--agent <id>]`.
 export { main };

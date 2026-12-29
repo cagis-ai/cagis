@@ -1,0 +1,17 @@
+{
+  "clineVersion": "4.0.2",
+  "hookName": "PreToolUse",
+  "timestamp": "1766311200123",
+  "workspaceRoots": [
+    "/Users/dev/acme-app"
+  ],
+  "userId": "user_2f9a01",
+  "taskId": "1766311190000",
+  "model": {
+    "provider": "anthropic",
+    "slug": "claude-sonnet-4-5"
+  },
+  "preToolUse": {
+    "toolName": "apply_patch"
+  }
+}

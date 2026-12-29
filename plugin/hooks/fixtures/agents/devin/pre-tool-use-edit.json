@@ -1,0 +1,11 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "edit",
+  "tool_input": {
+    "file_path": "src/app.ts",
+    "old_string": "const debug = true;",
+    "new_string": "const debug = false;"
+  },
+  "session_id": "devin-5f2c1a7e-session",
+  "prompt_id": "prompt-0b9d3e41"
+}

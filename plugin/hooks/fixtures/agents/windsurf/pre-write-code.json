@@ -1,0 +1,20 @@
+{
+  "agent_action_name": "pre_write_code",
+  "trajectory_id": "5f0c2a7e-3b9d-4c61-9e8a-2d7f4b1c6a03",
+  "execution_id": "e1a9c3f5-7b2d-4e8f-a6c4-0b9d2e7f1a35",
+  "timestamp": "2026-08-14T10:21:07.482913-07:00",
+  "model_name": "SWE-1.5",
+  "tool_info": {
+    "file_path": "/Users/dev/project/src/config.ts",
+    "edits": [
+      {
+        "old_string": "export const API_URL = \"http://localhost:3000\";",
+        "new_string": "export const API_URL = process.env.API_URL ?? \"http://localhost:3000\";"
+      },
+      {
+        "old_string": "const retries = 3;",
+        "new_string": "const retries = 5;"
+      }
+    ]
+  }
+}

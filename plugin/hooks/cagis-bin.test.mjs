@@ -9,6 +9,10 @@ import { buildHooksConfig } from "./cagis.mjs";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
+// The child sees this process's env minus every CAGIS_* variable: an ambient CAGIS_SOURCE / CAGIS_FAIL_MODE /
+// CAGIS_TOKEN from the developer's shell must not change what the hooks under test decide.
+const NO_CAGIS_ENV = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
+
 // Run a hooks script (by filename) with argv + stdin under an isolated HOME, so hooks read a clean
 // (unconfigured) environment and behave deterministically offline. Returns { code, stdout }.
 function runScript(file, argv, stdin, extraEnv = {}) {
@@ -16,10 +20,10 @@ function runScript(file, argv, stdin, extraEnv = {}) {
   try {
     const r = spawnSync(process.execPath, [join(HOOKS_DIR, file), ...argv], {
       input: stdin ?? "",
-      env: { ...process.env, HOME: home, ...extraEnv },
+      env: { ...NO_CAGIS_ENV(), HOME: home, ...extraEnv },
       encoding: "utf8",
     });
-    return { code: r.status, stdout: r.stdout };
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -56,12 +60,26 @@ test("buildHooksConfig binary mode → `<binary> hook <name>` (no node), no MCP"
 test("dispatch: unknown hook exits 2 with a helpful message", () => {
   const r = runScript("cagis-bin.mjs", ["hook", "nope"], "");
   assert.equal(r.code, 2);
+  assert.match(r.stderr, /cagis: unknown hook 'nope'\n  known: approval, prompt, output, inventory, session-end, usage, forensic, capture/);
+  // `cagis hook` with no name at all: the same message, naming an empty hook (never "undefined").
+  const bare = runScript("cagis-bin.mjs", ["hook"], "");
+  assert.equal(bare.code, 2);
+  assert.match(bare.stderr, /cagis: unknown hook ''\n  known: approval,/);
 });
 
 test("dispatch: `agents` routes to the CLI (lists agents, read-only)", () => {
   const r = runScript("cagis-bin.mjs", ["agents"], "");
   assert.equal(r.code, 0);
   assert.match(r.stdout, /AI coding agents on this machine/);
+});
+
+test("dispatch: `sync` re-runs the CLI's SessionStart sync; `reveal` delegates to its script", () => {
+  const sync = runScript("cagis-bin.mjs", ["sync"], "");
+  assert.equal(sync.code, 0, sync.stderr);
+  assert.match(JSON.parse(sync.stdout).hookSpecificOutput.additionalContext, /NOT configured/, "unconfigured: the not-configured guidance");
+  const reveal = runScript("cagis-bin.mjs", ["reveal"], "");
+  assert.equal(reveal.code, 0, reveal.stderr);
+  assert.match(reveal.stdout, /^CAGIS reveal — resolve DLP tokens/);
 });
 
 // ---- `cagis hook <name>` outcomes ---------------------------------------

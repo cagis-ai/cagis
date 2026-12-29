@@ -1,0 +1,11 @@
+{
+  "hook_event_name": "PreToolUse",
+  "cwd": "/Users/dev/project",
+  "session_id": "3f6c1a7e-58b2-4d0e-9c1f-2a4b6d8e0f13",
+  "tool_name": "web_fetch",
+  "tool_input": {
+    "url": "https://example.com/docs",
+    "mode": "selective",
+    "search_terms": "install"
+  }
+}

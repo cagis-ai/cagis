@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "/Users/dev/project/src/app.ts",
+    "old_string": "const port = 3000;",
+    "new_string": "const port = Number(process.env.PORT);"
+  }
+}

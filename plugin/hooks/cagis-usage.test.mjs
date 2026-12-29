@@ -1,10 +1,14 @@
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { assetOf, beacon, main } from "./cagis-usage.mjs";
+import { ADAPTERS } from "./agent-registry.mjs";
+import { plannedAdapter } from "./adapter-kit.mjs";
 
 // Swap globals/env for a test, always restoring them (each test file is its own process, but keep the
 // suite hermetic so ordering never matters). `fetch` is captured so we assert the beacon WITHOUT a network.
@@ -139,4 +143,114 @@ test("main: ordinary tool → no beacon; malformed stdin → no throw", async ()
   try { await main(); assert.equal(s.calls.length, 0, "Bash is not a usage signal"); } finally { s.restore(); }
   s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: "not json{" });
   try { await main(); assert.equal(s.calls.length, 0, "malformed payload is swallowed, never crashes the session"); } finally { s.restore(); }
+});
+
+// Best-effort on every network failure (in-process, so these branches count toward coverage): a POST that rejects,
+// a fetch that throws synchronously, and one that hangs (bounded by the 4 s abort timer) all end the hook quietly.
+const skillPayload = JSON.stringify({ tool_name: "Skill", tool_input: { skill: "pptx" }, session_id: "s9", cwd: "/w" });
+
+test("main: a usage POST that REJECTS is swallowed — the hook still ends (exit 0)", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  let exited = null;
+  process.exit = (c) => { exited = c; };
+  globalThis.fetch = async (url, opts) => { s.calls.push({ url, opts }); throw new Error("ECONNREFUSED"); };
+  try {
+    await main();
+    assert.equal(s.calls.length, 1);
+    assert.equal(exited, 0);
+  } finally { s.restore(); }
+});
+
+test("main: a fetch that THROWS synchronously is caught by main's best-effort guard (exit 0)", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  let exited = null;
+  process.exit = (c) => { exited = c; };
+  globalThis.fetch = () => { throw new TypeError("fetch is broken"); };
+  try {
+    await main();
+    assert.equal(exited, 0);
+  } finally { s.restore(); }
+});
+
+test("main: a HANGING usage POST is aborted by its 4 s timer — the hook never waits forever", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  let signal = null;
+  globalThis.fetch = (_url, opts) => { signal = opts.signal; return new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted")))); };
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let done = false;
+    const p = main().finally(() => { done = true; });
+    let elapsed = 0;
+    while (!done && elapsed < 6000) { await new Promise((r) => setImmediate(r)); mock.timers.tick(100); elapsed += 100; }
+    assert.equal(done, true, `still waiting after ${elapsed} ms of (mocked) time`); // before awaiting: fail, never hang
+    await p;
+    assert.equal(signal.aborted, true);
+    assert.ok(elapsed >= 4000, `aborted only after the 4 s bound (at ${elapsed} ms)`);
+  } finally {
+    mock.timers.reset();
+    s.restore();
+  }
+});
+
+// The real registry ships no planned adapter today; the planned path is exercised with a synthetic stub.
+test("main: a planned agent (injected stub) sends nothing", async () => {
+  const planned = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent" });
+  const adapters = { ...ADAPTERS, [planned.id]: planned };
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  try { await main(["--agent", "zz-planned"], { adapters }); assert.equal(s.calls.length, 0); } finally { s.restore(); }
+});
+
+test("main: garbage stdin and an unknown agent send nothing", async () => {
+  for (const [stdin, args] of [["{{nope", []], ["", []], [skillPayload, ["--agent", "bogus"]]]) {
+    const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin });
+    try { await main(args); assert.equal(s.calls.length, 0, JSON.stringify([stdin, args])); } finally { s.restore(); }
+  }
+});
+
+// ---- the agent's no-op answer: adapter.render("usage", {}) on every exit once the agent is known -----------------
+// Usage never has anything to say, so every exit is its no-op: empty for Claude Code (bytes unchanged), {} for
+// Antigravity and {"cancel":false} for Cline, whose hooks read one JSON answer on every call.
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agents");
+const agentFixture = (agent, name) => readFileSync(join(FIXTURES, agent, `${name}.json`), "utf8");
+function sinkIo() {
+  const out = { stdout: "", stderr: "", exits: [] };
+  const sink = (k) => ({ write: (t, cb) => { out[k] += t; if (cb) cb(); return true; } });
+  out.io = { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => out.exits.push(c) };
+  return out;
+}
+
+test("main: every exit answers with the agent's no-op — Antigravity {}, Cline {\"cancel\":false}, Claude Code nothing", async () => {
+  for (const [args, stdin, want] of [
+    [["--agent", "antigravity"], agentFixture("antigravity", "post-tool-use-run-command"), "{}"],
+    [["--agent", "antigravity"], "{{nope", "{}"],
+    [["--agent", "cline"], agentFixture("cline", "post-tool-use"), '{"cancel":false}'],
+    [["--agent", "cline"], "", '{"cancel":false}'],
+    [[], skillPayload, ""],
+    [[], "{{nope", ""],
+  ]) {
+    const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin });
+    const o = sinkIo();
+    try { await main(args, { io: o.io }); } finally { s.restore(); }
+    assert.deepEqual([o.stdout, o.stderr, o.exits], [want, "", [0]], JSON.stringify([args, stdin.slice(0, 20)]));
+  }
+});
+
+test("main: the no-op answer comes AFTER the usage beacon (an Antigravity MCP call is still recorded)", async () => {
+  const mcp = { ...JSON.parse(agentFixture("antigravity", "pre-tool-use-call-mcp-tool")), hookEventName: "PostToolUse", result: "ok" };
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: JSON.stringify(mcp) });
+  const o = sinkIo();
+  try { await main(["--agent", "antigravity"], { io: o.io }); } finally { s.restore(); }
+  assert.equal(s.calls.length, 1);
+  assert.equal(JSON.parse(s.calls[0].opts.body).source, "antigravity");
+  assert.deepEqual([o.stdout, o.exits], ["{}", [0]]);
+});
+
+test("main: an unknown agent stays silent (no answer in any protocol)", async () => {
+  const s = withStubs({ token: "t", env: { CAGIS_USAGE_URL: "http://127.0.0.1:9/usage" }, stdin: skillPayload });
+  const o = sinkIo();
+  let exited = null;
+  const savedExit = process.exit;
+  process.exit = (c) => { exited = c; };
+  try { await main(["--agent", "bogus"], { io: o.io }); } finally { process.exit = savedExit; s.restore(); }
+  assert.deepEqual([o.stdout, o.stderr, o.exits, exited], ["", "", [], 0]);
 });

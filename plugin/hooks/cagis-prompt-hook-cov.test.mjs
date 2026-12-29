@@ -58,8 +58,13 @@ async function withStubs({ caps = null, policy = null, detectors = null, stdin =
   process.exit = (c) => { exitCode = c; }; // main() calls process.exit(0) — must not kill the runner
   const out = [];
   // node:test's own reporter also writes to stdout; capture ONLY the hook's decision JSON so a
-  // concurrently-flushing reporter line can never corrupt what we parse.
-  process.stdout.write = (s) => { const str = String(s); if (str.startsWith('{"decision"')) { out.push(str); return true; } return saved.write.call(process.stdout, s); };
+  // concurrently-flushing reporter line can never corrupt what we parse. The hook exits from the write
+  // callback (hook-io writeAndExit waits for the flush), so the capture must invoke it like a real stream.
+  process.stdout.write = (s, ...rest) => {
+    const str = String(s);
+    if (str.startsWith('{"decision"')) { out.push(str); const cb = rest.find((f) => typeof f === "function"); if (cb) cb(); return true; }
+    return saved.write.call(process.stdout, s, ...rest);
+  };
   // reset the cached-policy files, then write only what this test declares (absent → the hook's fallback)
   for (const f of [CAP_FILE, POL_FILE, DET_FILE]) { try { rmSync(f, { force: true }); } catch { /* ignore */ } }
   if (caps) writeFileSync(CAP_FILE, JSON.stringify(caps));
@@ -267,7 +272,7 @@ test("missing prompt field → defaults to empty, no throw, no block", async () 
 
 test("custom detector (loaded from cache) flags a secret in the prompt", async () => {
   const s = await withStubs({
-    detectors: [{ id: "acme_internal_token", category: "secret", rx: "ACME-[0-9]{6}" }],
+    detectors: [{ id: "acme_internal_token", category: "secret", pattern: "ACME-[0-9]{6}" }],
     stdin: stdinFor({ prompt: "here is ACME-123456", session_id: "s15" }),
   });
   try {
@@ -275,6 +280,20 @@ test("custom detector (loaded from cache) flags a secret in the prompt", async (
     const d = decisionOf(s.out);
     assert.equal(d.decision, "block", "a custom secret detector blocks the prompt at baseline (secret→block)");
     assert.match(d.reason, /acme_internal_token/);
+    const dlp = JSON.parse(s.calls.find((c) => String(c.url).endsWith("/v1/dlp/event")).opts.body).dlp;
+    assert.deepEqual(dlp, [{ detector: "acme_internal_token", count: 1 }], "the admin's pattern matched once — the token, not every position");
+  } finally { s.restore(); }
+});
+
+test("custom detector (loaded from cache) leaves a prompt without its pattern alone", async () => {
+  const s = await withStubs({
+    detectors: [{ id: "acme_internal_token", category: "secret", pattern: "ACME-[0-9]{6}" }],
+    stdin: stdinFor({ prompt: "hello, nothing secret here", session_id: "s15b" }),
+  });
+  try {
+    await main();
+    assert.equal(decisionOf(s.out), null, "no match → no block");
+    assert.equal(s.calls.filter((c) => String(c.url).endsWith("/v1/dlp/event")).length, 0, "and no DLP event");
   } finally { s.restore(); }
 });
 

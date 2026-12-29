@@ -3,7 +3,7 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, DETECTORS, detectorMatches } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -184,4 +184,136 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
   } finally {
     setEmailAllowlist(null);
   }
+});
+
+// ---- linear-time matching (the gate's watchdog cannot pre-empt a synchronous regex) ---------------------
+// email, url_credentials and jwt backtrack quadratically on a long run of their leading character class
+// (≈ 0.5 s per 32 KB for email, any long token; ≈ 36 s for one 260 KB token — past Claude Code's 30 s hook
+// timeout, where it runs the tool). They are matched by a run-skipping driver over the SAME regex, which must
+// return exactly what the regex returns.
+const DIFF_IDS = ["email", "url_credentials", "jwt"];
+const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io", "1s", "_e", "Jey", "s:/"];
+function seeded(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
+const viaRegex = (s, d) => [...s.matchAll(new RegExp(d.rx.source, d.rx.flags))].map((m) => [m.index, m[0]]);
+
+test("detectorMatches returns exactly the regex's matches (index + text) for the run-skipping detectors", () => {
+  const rnd = seeded(0x5eed);
+  const fixed = ["", "a@b.co", "x@y.com_z@w.com", "a@b@c.com", "a.b.c@d.e.fg", "aaaa@", "@a.bc", "u@h.c0m", "x@y.comma.de",
+    "https://user:pass@host", "ftp://a:b@c d://e:f@g", "a.b-c+d://u:p:q@h", "1http://u:p@h", "eyJ" + "a".repeat(8) + "." + "b".repeat(8) + "." + "c".repeat(8),
+    "eyJ-eyJ" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5), "xeyJ" + "a".repeat(9) + "." + "b".repeat(9) + "." + "c".repeat(9),
+    // A match start right after a word character the run class excludes (pins the `\b` in each start class: without it
+    // the driver skips a real match start inside the run — a DLP miss).
+    "1s.s:/" + "/a:b@h", "J" + "ey" + "J-ey" + "J" + "a".repeat(10) + "." + "b".repeat(9) + "." + "c-".repeat(5)];
+  for (const d of DETECTORS.filter((x) => DIFF_IDS.includes(x.id))) {
+    for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), `${d.id} ${JSON.stringify(s)}`);
+    for (let n = 0; n < 4000; n++) {
+      let s = "";
+      const len = Math.floor(rnd() * 24);
+      for (let i = 0; i < len; i++) s += ALPHABET[Math.floor(rnd() * ALPHABET.length)];
+      assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), `${d.id} ${JSON.stringify(s)}`);
+    }
+  }
+  // Every other detector (and a custom one) is the regex itself.
+  const ssn = DETECTORS.find((x) => x.id === "ssn");
+  assert.deepEqual(detectorMatches("a 123-45-6789 b 987-65-4321", ssn), viaRegex("a 123-45-6789 b 987-65-4321", ssn));
+  assert.deepEqual(detectorMatches("PRJ-1 PRJ-22", { id: "email", category: "pii", rx: /PRJ-\d+/g }), [[0, "PRJ-1"], [6, "PRJ-22"]], "a custom detector named email keeps its own regex");
+});
+
+// secret_assignment's value is found by a LOOKBEHIND, `(?<=KEYWORD["']?\s*[:=]\s*["']?)`, which V8 matches backwards
+// from every position: inside a long whitespace run each position re-reads the whole run (≈ 3 s per 64 KB of plain
+// spaces or newlines; 260 KB ran past Claude Code's 30 s hook timeout). It is driven forwards instead — find each
+// keyword + separator, then the value right after it — and must return exactly what the regex returns.
+const SA_ALPHABET = ["password", "PassWD", "pwd", "secret", "client_secret", "api-key", "API_KEY", "apikey", "access_token", "secret_access_key",
+  "=", ":", " ", "  ", "\n", "\t", "\u00a0", "\u2028", '"', "'", "a", "Z", "0", "_", "-", ".", "/", "\u212a", "x=", "=:", "abcdef"];
+test("secret_assignment: detectorMatches returns exactly the lookbehind regex's matches (index + text)", () => {
+  const d = DETECTORS.find((x) => x.id === "secret_assignment");
+  const rnd = seeded(0x5ec7e7);
+  const fixed = ["", "password=abcdefgh", "DB_PASSWORD = 'abcdefgh'", 'password" : "abcdefgh"', "password=abc", "password==abcdefgh", "password = = abcdefgh",
+    "password=abcdefpassword=ghijkl", "password=xxxxxxpassword = yyyyyy", "password=password=abcdefgh", "pass\u212aword=abcdefgh", "api_secret:  \n  abcdefgh",
+    "password=\"\"abcdefgh", "password='\n'abcdefgh", "pwd: abcdef ghijkl secret=zzzzzz", "x" + " ".repeat(40) + "password\t:\t" + " ".repeat(40) + "abcdefg", "apikey=a:b=c:d"];
+  for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  for (let n = 0; n < 6000; n++) {
+    let s = "";
+    const len = Math.floor(rnd() * 14);
+    for (let i = 0; i < len; i++) s += SA_ALPHABET[Math.floor(rnd() * SA_ALPHABET.length)];
+    assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  }
+  // The same matches drive redact / tokenize: the value (never the keyword) is replaced.
+  assert.equal(redact("export DB_PASSWORD='hunter2hunter2' # and secret: s3cr3tv4lue").text, "export DB_PASSWORD='[REDACTED:secret_assignment]' # and secret: [REDACTED:secret_assignment]");
+});
+
+test("a 260 KB whitespace run is scanned in linear time (secret_assignment's lookbehind re-read it from every position)", () => {
+  const kb = 260 * 1024;
+  const inputs = [" ".repeat(kb), "\n".repeat(kb), "x" + " ".repeat(kb) + "y", "password" + " ".repeat(kb), "password=" + " ".repeat(kb), "\t\r\n ".repeat(kb / 4), "= ".repeat(kb / 2), "password: \n".repeat(kb / 11)];
+  const t0 = performance.now();
+  for (const s of inputs) {
+    scanText(s);
+    redact(s, ["secret", "pii"]);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 5000, `scanning ${JSON.stringify(s.slice(0, 12))}… (${s.length} chars) brought the total to ${Math.round(ms)} ms (quadratic: minutes)`);
+  }
+  // …and a secret after such a run is still found, the value only.
+  const { text } = redact(`${" ".repeat(kb)}password = ${"\n".repeat(kb)}"hunter2hunter2"`);
+  assert.ok(text.endsWith(`"[REDACTED:secret_assignment]"`) && !text.includes("hunter2"), text.slice(-60));
+});
+
+test("a 260 KB token is scanned in linear time — every input that made a built-in detector quadratic", () => {
+  const kb = 260 * 1024;
+  const inputs = ["a".repeat(kb), "a.".repeat(kb / 2), "a-".repeat(kb / 2), "eyJ-".repeat(kb / 4), "0123456789abcdef".repeat(kb / 16), "a".repeat(kb) + "@", "x@" + "a".repeat(kb), "1".repeat(kb), "https://" + "a".repeat(kb)];
+  const t0 = performance.now();
+  for (const s of inputs) {
+    scanText(s);
+    redact(s, ["secret", "pii"]);
+  }
+  const ms = performance.now() - t0;
+  assert.ok(ms < 5000, `scanning 9 × 260 KB took ${Math.round(ms)} ms (quadratic: minutes)`);
+  // …and the matches are still found around such a run.
+  const hits = scanText(`${"a".repeat(kb)} mail bob@example.org now`);
+  assert.equal(find(hits, "email")?.count, 1);
+});
+
+// private_key's `(?:[\s\S]*?-----END …PRIVATE KEY-----)?` scans to the end of the input from EVERY BEGIN header that
+// has no END after it: headers × length, quadratic (≈ 10 s for 1 MB of header lines through the gate, ≈ 40 s for 2 MB
+// — past Claude Code's 30 s hook timeout, where it runs the tool). It is driven instead — each header, then the first
+// END after it, each stretch read once — and must return exactly what the regex returns.
+const PK = (kind, type = "") => "-----" + kind + " " + type + "PRIVATE KEY" + "-----";
+const PK_ALPHABET = [PK("BEGIN"), PK("END"), PK("BEGIN", "RSA "), PK("END", "RSA "), PK("BEGIN", "OPENSSH "), PK("END", "EC "), PK("END", "PGP "), PK("BEGIN", "DSA "),
+  "-----BEGIN ", "-----END ", "RSA ", "PGP ", "PRIVATE KEY-----", "PRIVATE ", "KEY", "-----", "--", "-", "x", "MIIE", "\n", " ", "\r\n"];
+test("private_key: detectorMatches returns exactly the regex's matches (index + text)", () => {
+  const d = DETECTORS.find((x) => x.id === "private_key");
+  const rnd = seeded(0x9e4b);
+  const fixed = ["", PK("BEGIN"), PK("BEGIN") + "\nMIIE\n" + PK("END"), PK("BEGIN") + PK("BEGIN") + "x" + PK("END") + PK("BEGIN"),
+    PK("BEGIN", "RSA ") + "x" + PK("END", "EC ") + PK("END"), PK("END") + PK("BEGIN"), PK("BEGIN") + PK("END").slice(0, -1),
+    PK("BEGIN").slice(0, -1) + PK("END"), PK("BEGIN") + "\n" + PK("BEGIN") + "\n" + PK("END") + "\n" + PK("BEGIN") + "\n",
+    PK("BEGIN") + PK("END") + PK("END") + PK("BEGIN") + "-" + PK("END")];
+  for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  for (let n = 0; n < 6000; n++) {
+    let s = "";
+    const len = Math.floor(rnd() * 12);
+    for (let i = 0; i < len; i++) s += PK_ALPHABET[Math.floor(rnd() * PK_ALPHABET.length)];
+    assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+  }
+  // The same matches drive redact: a whole block (header to END) and a lone header are each one hit.
+  const block = PK("BEGIN") + "\nMIIEkeymaterial\n" + PK("END");
+  const r = redact(`a ${block} b ${PK("BEGIN")} c`);
+  assert.equal(r.text, "a [REDACTED:private_key] b [REDACTED:private_key] c");
+  assert.equal(find(r.hits, "private_key")?.count, 2);
+});
+
+test("2 MB of BEGIN PRIVATE KEY header lines with no END is scanned in linear time (was minutes)", () => {
+  const size = 2 * 1024 * 1024;
+  const fill = (unit) => unit.repeat(Math.ceil(size / unit.length));
+  const inputs = [fill(PK("BEGIN") + "\n"), fill(PK("BEGIN", "RSA ")), fill(PK("BEGIN") + "x".repeat(40) + "\n"), fill(PK("END") + PK("BEGIN"))];
+  const t0 = performance.now();
+  for (const s of inputs) {
+    scanText(s);
+    redact(s, ["secret", "pii"]);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 5000, `scanning ${JSON.stringify(s.slice(0, 40))}… (${s.length} chars) brought the total to ${Math.round(ms)} ms (quadratic: minutes)`);
+  }
+  // …and an END after such a run is still found: as with the regex, the first header's match runs to it (one hit).
+  const d = DETECTORS.find((x) => x.id === "private_key");
+  const s = fill(PK("BEGIN") + "\n") + "MIIE\n" + PK("END") + "\n" + PK("BEGIN");
+  assert.deepEqual(detectorMatches(s, d), viaRegex(s, d));
+  assert.equal(find(scanText(s), "private_key")?.count, 2);
 });

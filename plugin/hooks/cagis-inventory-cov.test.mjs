@@ -3,15 +3,18 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
+// Every temp dir is removed when this test process exits (fixtures/temp-homes.mjs).
+const track = tempHomes("cagis-inv-test-").track;
 
 // cagis-inventory.mjs discovers local AI assets (skills/agents/hooks/MCP/plugins/desktop apps) and
-// fire-and-forget POSTs the inventory to the server. It reads TOKEN / BASE / URLs into MODULE-SCOPE
-// constants at import time, so we (a) point HOME at a FRESH temp dir per test and build a fake home
-// tree under it, (b) set the env BEFORE importing, and (c) cache-bust the dynamic import (?v=N) so
-// each test re-evaluates the module against its own env. No real network (fetch stubbed), no real
-// home touched, no macOS notifications (nudge marker files pre-seeded so osascript never fires).
+// fire-and-forget POSTs the inventory to the server. It reads TOKEN / BASE / URLs / HOME when main() is
+// CALLED, so we (a) point HOME at a FRESH temp dir per test and build a fake home tree under it and (b) set
+// the env before calling main(). One module instance serves every test (was: a cache-busted ?v=N import per
+// test, needed while the config lived in import-time constants — and which split coverage across instances).
+// No real network (fetch stubbed), no real home touched, no macOS notifications (nudge marker files
+// pre-seeded so osascript never fires).
 
-let COUNTER = 0;
 const MOD = new URL("./cagis-inventory.mjs", import.meta.url).href;
 
 // Flush the fire-and-forget promise chain: main() never returns its promise, and the stubbed fetch
@@ -22,7 +25,7 @@ const resp = (obj) => ({ ok: true, status: 200, json: async () => obj, text: asy
 
 // Build a controlled env + fetch stub + fresh temp HOME, load a fresh module instance, return helpers.
 function mkEnv({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}, perms = null, policy = null, version = {}, otelAuto = "0", permsAuto = "0", env = {} } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "cagis-inv-test-"));
+  const home = track(mkdtempSync(join(tmpdir(), "cagis-inv-test-")));
   const savedEnv = {};
   const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG"];
   for (const k of KEYS) savedEnv[k] = process.env[k];
@@ -58,7 +61,7 @@ function mkEnv({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {},
     for (const k of KEYS) { if (savedEnv[k] == null) delete process.env[k]; else process.env[k] = savedEnv[k]; }
     try { rmSync(home, { recursive: true, force: true }); } catch { /* best-effort */ }
   };
-  const load = async () => (await import(`${MOD}?v=${COUNTER++}`)).main;
+  const load = async () => (await import(MOD)).main;
   const inventoryBody = () => {
     const c = calls.find((x) => x.url.endsWith("/v1/inventory") && x.opts && x.opts.body);
     return c ? JSON.parse(c.opts.body) : null;
@@ -161,7 +164,7 @@ test("captures MCP from every scope: project-scoped, checked-in .mcp.json, setti
   // projects[<cwd>].mcpServers — NOT top-level — so a fleet's ticketing/hubspot/etc. connectors were
   // invisible to inventory. Also pick up team-shared <repo>/.mcp.json, org-managed settings.json
   // mcpServers, and the separate Claude Desktop config. Each source is tagged with a `scope`.
-  const desktopDir = mkdtempSync(join(tmpdir(), "cagis-desktop-"));
+  const desktopDir = track(mkdtempSync(join(tmpdir(), "cagis-desktop-")));
   const desktopPath = join(desktopDir, "claude_desktop_config.json");
   const t = mkEnv({ env: { CAGIS_CLAUDE_DESKTOP_CONFIG: desktopPath } });
   try {
@@ -383,11 +386,11 @@ test("org permission rules are merged into ~/.claude/settings.json (managed + em
 // NOT-CONFIGURED (no token) additionalContext guidance. These tests use their OWN mkEnv2 — it adds
 // readSettings/marker helpers and pins PATH into KEYS so the darwin notify branches resolve osascript
 // to ENOENT (no real notification). Kept distinct from mkEnv above because these tests depend on those
-// extra helpers; everything else (flush/resp/captureStdout/settings/claudeJson/installedPlugins/MOD/
-// COUNTER) is shared with the top of the file. Fully deterministic: fetch stubbed, HOME a fresh temp
+// extra helpers; everything else (flush/resp/captureStdout/settings/claudeJson/installedPlugins/MOD)
+// is shared with the top of the file. Fully deterministic: fetch stubbed, HOME a fresh temp
 // dir, and osascript can never fire.
 function mkEnv2({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}, perms = null, policy = null, version = {}, otelAuto = "0", permsAuto = "0", env = {} } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "cagis-inv2-test-"));
+  const home = track(mkdtempSync(join(tmpdir(), "cagis-inv2-test-")));
   const savedEnv = {};
   const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG", "PATH"];
   for (const k of KEYS) savedEnv[k] = process.env[k];
@@ -423,7 +426,7 @@ function mkEnv2({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}
     for (const k of KEYS) { if (savedEnv[k] == null) delete process.env[k]; else process.env[k] = savedEnv[k]; }
     try { rmSync(home, { recursive: true, force: true }); } catch { /* best-effort */ }
   };
-  const load = async () => (await import(`${MOD}?v=${COUNTER++}`)).main;
+  const load = async () => (await import(MOD)).main;
   const inventoryBody = () => {
     const c = calls.find((x) => x.url.endsWith("/v1/inventory") && x.opts && x.opts.body);
     return c ? JSON.parse(c.opts.body) : null;
@@ -472,7 +475,7 @@ test("not-configured (no token) → additionalContext guidance + macOS notify fi
   try {
     t.marker(".config-nudge", "0"); // force past the "already nudged" early-return
     const savedPath = process.env.PATH;
-    process.env.PATH = mkdtempSync(join(tmpdir(), "nopath-")); // osascript unresolvable → ENOENT, no notice
+    process.env.PATH = track(mkdtempSync(join(tmpdir(), "nopath-"))); // osascript unresolvable → ENOENT, no notice
     const main = await t.load();
     const captured = captureStdout(() => main()); // guidance is written synchronously inside main()
     await flush();
@@ -493,7 +496,7 @@ test("version nudge: server advertises a newer version than the installed 2.0.0"
   try {
     t.marker(".version-nudge", "0.0.0");
     const savedPath = process.env.PATH;
-    process.env.PATH = mkdtempSync(join(tmpdir(), "nopath-"));
+    process.env.PATH = track(mkdtempSync(join(tmpdir(), "nopath-")));
     const main = await t.load();
     main();
     await flush();
@@ -564,7 +567,7 @@ test("full path: enable OTEL + version nudge + perms sync + bundled-plugin scan 
     // so osascript is unresolvable (ENOENT) — the execFile statement runs but no notification fires.
     t.marker(".otel-nudge", "0");
     t.marker(".version-nudge", "0.0.0");
-    process.env.PATH = mkdtempSync(join(tmpdir(), "nopath-"));
+    process.env.PATH = track(mkdtempSync(join(tmpdir(), "nopath-")));
 
     const main = await t.load();
     main();

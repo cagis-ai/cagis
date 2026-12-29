@@ -1,0 +1,23 @@
+{
+  "clineVersion": "4.0.2",
+  "hookName": "PostToolUse",
+  "timestamp": "1766311200123",
+  "workspaceRoots": [
+    "/Users/dev/acme-app"
+  ],
+  "userId": "user_2f9a01",
+  "taskId": "1766311190000",
+  "model": {
+    "provider": "anthropic",
+    "slug": "claude-sonnet-4-5"
+  },
+  "postToolUse": {
+    "toolName": "run_commands",
+    "parameters": {
+      "commands": "[\"npm test\"]"
+    },
+    "result": "3 passing (812ms)",
+    "success": true,
+    "executionTimeMs": 812
+  }
+}

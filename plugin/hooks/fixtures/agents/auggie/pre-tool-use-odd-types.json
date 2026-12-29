@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "hook_type": "PreToolUse",
+  "cwd": 42,
+  "conversation_id": { "id": "not-a-string" },
+  "workspace_roots": "/not/an/array",
+  "tool_name": ["bash"],
+  "tool_input": 7,
+  "is_mcp_tool": "yes"
+}
