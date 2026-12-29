@@ -71,7 +71,7 @@ const PRINCIPLES = [
   {
     icon: Eye,
     title: "DLP: detect, then tokenize",
-    body: "On Claude Code, a secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. On the other agents, prompt and tool-output DLP differ by agent, and some have neither. Anything your server keeps is redacted and encrypted.",
+    body: "On Claude Code, a secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. On the other agents, prompt and tool-output DLP differ by agent: some have no tool-output DLP, and one (Augment Auggie, in beta) has neither. Anything your server keeps is redacted and encrypted.",
   },
   {
     icon: Building2,

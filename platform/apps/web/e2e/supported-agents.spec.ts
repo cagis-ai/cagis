@@ -676,6 +676,20 @@ test.describe("beta agents are marked wherever they are named", () => {
       expect(text).not.toMatch(/intercepts every agent action/i); // not even Claude Code gates its reads
     });
 
+    test(`${path}: a sentence about agents with neither prompt nor tool-output DLP names exactly those agents`, async ({ page }) => {
+      await page.goto(path);
+      // From the data: only the agents whose row has no prompt DLP AND no tool-output DLP. "Some have neither" was
+      // written when one agent (Augment Auggie) had neither; the others with no tool-output DLP still block prompts.
+      const neither = SUPPORTED_AGENTS.filter((a) => !a.promptDlp && a.outputDlp === "none");
+      const text = await page.locator("main").innerText();
+      const sentences = text.split(/\n+/).flatMap((block) => block.split(/(?<=[.!?])\s+(?=[A-Z])/));
+      for (const s of sentences.filter((s) => /\bneither\b/i.test(s) && /\bDLP\b/.test(s))) {
+        for (const a of neither) expect(s, `${a.name} has neither prompt nor tool-output DLP`).toContain(a.name);
+        for (const a of SUPPORTED_AGENTS.filter((x) => !neither.includes(x))) expect(s, `${a.name} has prompt or tool-output DLP`).not.toMatch(new RegExp(`\\b${escapeRe(a.name)}\\b`));
+        if (neither.length === 1) expect(s).not.toMatch(/\bsome (?:of them )?(?:have|has) neither\b/i);
+      }
+    });
+
     test(`${path}: a page that says the installer wires Codex says Codex needs its hooks trusted in /hooks`, async ({ page }) => {
       await page.goto(path);
       // Codex runs new or changed user hooks only after the user trusts them in /hooks (agent-codex.mjs
