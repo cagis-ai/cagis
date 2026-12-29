@@ -51,9 +51,11 @@ export type SupportedAgent = {
   /**
    * Stable agents only: capabilities that are new and, like a beta agent's, written from the vendor's source
    * or docs but not yet tested against the live agent (the plugin's payload fixtures for the agent are
-   * synthetic). Each is shown with a beta mark; `gated` then lists only the tested part of the gate.
+   * synthetic). Each is shown with a beta mark; `gated` then lists only the tested part of the gate, and
+   * `surface` only the product surface the stable claim covers. `surfaces` names the agent's other surfaces,
+   * which the adapter may govern but whose hook payloads were never checked.
    */
-  betaParts?: { gated?: string; prompt?: boolean; output?: boolean };
+  betaParts?: { gated?: string; prompt?: boolean; output?: boolean; surfaces?: string };
 };
 
 export const SUPPORTED_AGENTS: readonly SupportedAgent[] = [
@@ -67,13 +69,14 @@ export const SUPPORTED_AGENTS: readonly SupportedAgent[] = [
   {
     // agent-codex.mjs is "stable"; fixtures/agents/codex/README.md: its payloads are synthetic-from-docs, so
     // what the adapter adds beyond the shell gate is marked beta. Only the CLI's payloads were checked
-    // (adapters/codex/README.md), so the IDE extension and desktop app are named as untested.
-    id: "codex", name: "Codex", shortName: "Codex", surface: "Codex CLI, through its hooks; the IDE extension and desktop app are in beta, not yet tested against the live agent", status: "stable",
+    // (adapters/codex/README.md), so the stable claim covers the Codex CLI, and the IDE extension and
+    // desktop app are beta parts.
+    id: "codex", name: "Codex", shortName: "Codex CLI", surface: "Codex CLI, through its hooks", status: "stable",
     ask: false,
     promptDlp: true,
     outputDlp: "redacted", outputNote: "shell and MCP output: the model gets the redacted text instead of the result",
     gated: "Shell commands, but not input typed into a shell that is already running. Codex runs the hooks only after you trust them in /hooks, and again whenever CAGIS changes them.",
-    betaParts: { gated: "apply_patch file edits and MCP tools", prompt: true, output: true },
+    betaParts: { gated: "apply_patch file edits and MCP tools", prompt: true, output: true, surfaces: "IDE extension and desktop app" },
   },
   {
     id: "cursor", name: "Cursor", shortName: "Cursor", surface: "Cursor agent", status: "beta",
@@ -172,9 +175,17 @@ export function namesAndMore(names: readonly string[], max: number): string {
   return names.length <= max ? listOf(names) : `${names.slice(0, max).join(", ")} and ${names.length - max} more`;
 }
 
-/** A stable agent's beta parts in one phrase, e.g. "apply_patch file edits, MCP tools, prompt DLP and tool-output DLP". */
+/**
+ * A stable agent's beta parts in one phrase, e.g. "apply_patch file edits and MCP tools, prompt DLP and
+ * tool-output DLP, and the Codex IDE extension and desktop app".
+ */
 export function betaPartsPhrase(a: SupportedAgent): string {
   const p = a.betaParts;
   if (!p) return "";
-  return listOf([...(p.gated ? [p.gated] : []), ...(p.prompt ? ["prompt DLP"] : []), ...(p.output ? ["tool-output DLP"] : [])]);
+  const caps = listOf([...(p.gated ? [p.gated] : []), ...(p.prompt ? ["prompt DLP"] : []), ...(p.output ? ["tool-output DLP"] : [])]);
+  const surfaces = p.surfaces ? `the ${a.name} ${p.surfaces}` : "";
+  return caps && surfaces ? `${caps}, and ${surfaces}` : caps || surfaces;
 }
+
+/** The stable agents, each by the surface its stable claim covers: "Claude Code and Codex CLI". */
+export const STABLE_NAMES = listOf(STABLE_AGENTS.map((a) => a.shortName));

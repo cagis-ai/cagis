@@ -13,7 +13,7 @@ import { InlineCode } from "@/components/marketing/inline-code";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd, supportedAgentsLd } from "@/lib/structured-data";
 import { REPO } from "@/lib/site";
-import { BETA_AGENTS, BETA_MEANING, STABLE_AGENTS, UNTESTED, betaPartsPhrase } from "@/lib/supported-agents";
+import { BETA_AGENTS, BETA_MEANING, STABLE_AGENTS, STABLE_NAMES, UNTESTED, betaPartsPhrase } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "AI agent security, DLP & governance features",
@@ -171,7 +171,7 @@ export default function Features() {
           <div className="mx-auto max-w-3xl text-center">
             <Heading as="h3" className="text-2xl sm:text-3xl">Supported agents</Heading>
             <Lead className="mt-3 text-base">
-              {STABLE_AGENTS.map((a) => a.name).join(" and ")} are stable. {BETA_AGENTS.length} more agents are in beta: {BETA_MEANING}, so expect
+              {STABLE_NAMES} are stable. {BETA_AGENTS.length} more agents are in beta: {BETA_MEANING}, so expect
               gaps — and please{" "}
               <a href={REPO.issues} target="_blank" rel="noreferrer" className="font-semibold text-primary hover:underline">report what you find</a>.
               Approval prompts, prompt DLP and tool-output DLP differ by agent.

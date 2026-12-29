@@ -9,8 +9,10 @@ import { BETA_AGENTS, BETA_MEANING, SUPPORTED_AGENTS, UNTESTED, betaPartsPhrase 
 // counts the beta agents but never names them; only /features, which lists them, names them
 // (supportedAgentsLd) — each with its status in the same string (e2e/seo-lib.spec.ts).
 
-// What Codex's adapter adds beyond its shell gate, still in beta (lib/supported-agents.ts betaParts).
-const CODEX_BETA = betaPartsPhrase(SUPPORTED_AGENTS.find((a) => a.id === "codex")!);
+// Codex is stable for its CLI (shortName "Codex CLI"); what its adapter adds beyond the shell gate, and its
+// other surfaces, are still in beta (lib/supported-agents.ts betaParts).
+const CODEX = SUPPORTED_AGENTS.find((a) => a.id === "codex")!;
+const CODEX_BETA = betaPartsPhrase(CODEX);
 
 /**
  * Serialize for an inline <script type="application/ld+json">. Inside a script element the HTML parser
@@ -85,7 +87,7 @@ export function siteGraphLd() {
           "Fleet inventory of AI agents, plugins, and MCP servers",
           "Token usage metering; spend and budgets through the optional LLM gateway",
           "Session-quality scoring and ROI view",
-          `Governs Claude Code (allow, ask or deny) and Codex (shell commands, deny-only${CODEX_BETA ? `; in beta, ${UNTESTED}: ${CODEX_BETA}` : ""})`,
+          `Governs Claude Code (allow, ask or deny) and the ${CODEX.shortName} (shell commands, deny-only${CODEX_BETA ? `; in beta, ${UNTESTED}: ${CODEX_BETA}` : ""})`,
           `${BETA_AGENTS.length} more coding agents supported in beta (${BETA_MEANING}); what CAGIS enforces differs by agent: most are deny-only, and some have no prompt or tool-output DLP`,
           "Governs MCP tool calls from hosted surfaces via an optional MCP gateway",
           "Every decision records which coding agent the endpoint reports (self-reported; attribution only)",

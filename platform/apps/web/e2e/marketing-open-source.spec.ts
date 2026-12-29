@@ -323,8 +323,9 @@ test.describe("open-source page", () => {
   test("the agents answer separates stable from beta, says what differs, and how to wire each one", async ({ page }) => {
     const answer = page.locator("#faq").getByText(/^Two agents are stable/);
     await expect(answer).toContainText(/Claude Code[^.]*Codex/);
-    // Codex is stable for its shell gate; what its adapter adds is beta (agent-codex.mjs; synthetic fixtures).
-    await expect(answer).toContainText(/Codex \(shell commands, deny-only[^)]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP and tool-output DLP\)/);
+    // Codex is stable for its CLI's shell gate; what its adapter adds is beta (agent-codex.mjs; synthetic fixtures),
+    // and so are its IDE extension and desktop app (only the CLI's payloads were checked, adapters/codex/README.md).
+    await expect(answer).toContainText(/the Codex CLI \(shell commands, deny-only[^)]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP, tool-output DLP, and the Codex IDE extension and desktop app\)/);
     await expect(answer.getByRole("link", { name: "the features page" })).toHaveAttribute("href", "/features#supported-agents");
     await expect(answer.locator("code")).toHaveText(["cagis install --agent <id>", "cagis install --all-agents"]);
     await expect(answer).toContainText(/in beta[^.]*not yet tested against the live agent/i);

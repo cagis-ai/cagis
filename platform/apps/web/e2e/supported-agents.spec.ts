@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AGENT_IDS as RECORDED_AGENT_IDS } from "../lib/agents";
-import { SUPPORTED_AGENTS, listOf, namesAndMore, type SupportedAgent } from "../lib/supported-agents";
+import { SUPPORTED_AGENTS, betaPartsPhrase, listOf, namesAndMore, type SupportedAgent } from "../lib/supported-agents";
 import { MENTION, mentionsOf } from "./beta-mentions";
 
 // e2e — which coding agents the public site says CAGIS governs, and how honestly it says it. The endpoint
@@ -171,7 +171,9 @@ test.describe("the supported-agents list (lib/supported-agents.ts)", () => {
       // the IDE product, which the adapter documents as NOT governed.
       if (/\bCLI\b/.test(a.surface) && !/\band\b/.test(a.surface)) expect(a.shortName, a.id).toMatch(/\bCLI\b/);
     }
-    for (const id of ["copilot", "junie", "kiro", "auggie"]) expect(byId(id).shortName, id).toMatch(/\bCLI\b/);
+    // Codex: the stable claim covers the Codex CLI only (its IDE extension and desktop app are beta parts), so
+    // the Stable chip says "Codex CLI".
+    for (const id of ["copilot", "junie", "kiro", "auggie", "codex"]) expect(byId(id).shortName, id).toMatch(/\bCLI\b/);
   });
 
   test("a stable agent's capabilities that were never tested against the live agent are marked beta", () => {
@@ -184,6 +186,9 @@ test.describe("the supported-agents list (lib/supported-agents.ts)", () => {
     expect(codex.betaParts?.gated).toMatch(/MCP/);
     expect(codex.betaParts?.prompt).toBe(true);
     expect(codex.betaParts?.output).toBe(true);
+    // Only the CLI's payloads were checked (adapters/codex/README.md), so the other Codex surfaces are beta parts too.
+    expect(codex.betaParts?.surfaces).toMatch(/IDE extension and desktop app/);
+    expect(betaPartsPhrase(codex)).toMatch(/, and the Codex IDE extension and desktop app$/);
     expect(byId("claude-code").betaParts).toBeUndefined();
     // A beta agent is beta as a whole: no part of it is singled out.
     for (const a of beta) expect(a.betaParts, a.id).toBeUndefined();
@@ -303,10 +308,13 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
         expect(a.gated, `${a.id}: ${family} were never tested against the live agent, so not in the stable part`).not.toMatch(site);
       }
       // Only the CLI's payloads were checked (the README lists the IDE extension and desktop app as unverified),
-      // so the surface the stable claim covers is the CLI, and the others are named as untested.
+      // so the surface the stable claim covers is the CLI, and the others are beta parts: named, with a beta
+      // mark, wherever its beta parts are (the table row, the home and /features sentences, the JSON-LD).
       if (/IDE extension and the desktop app/i.test(readFileSync(readme, "utf8"))) {
-        expect(a.surface, `${a.id} surface`).toMatch(/\bCLI\b/);
-        expect(a.surface, `${a.id} surface`).toMatch(/IDE extension and desktop app[^.]*not yet tested against the live agent/);
+        expect(a.surface, `${a.id} surface: the stable claim covers the CLI`).toMatch(/\bCLI\b/);
+        expect(a.surface, `${a.id} surface: the untested surfaces are beta parts, not part of the stable surface`).not.toMatch(/IDE extension|desktop app/);
+        expect(a.shortName, `${a.id} shortName: the Stable chip names the CLI`).toMatch(/\bCLI\b/);
+        expect(a.betaParts?.surfaces ?? "", `${a.id}: the IDE extension and desktop app are beta parts`).toMatch(/IDE extension and desktop app/);
       }
     }
     expect(synthetic, "Codex's fixtures are synthetic; this guard must find them").toBeGreaterThanOrEqual(1);
@@ -430,6 +438,15 @@ test.describe("/features lists the supported agents and what differs between the
         }
       }
       if (a.betaParts?.gated) await expect(gated).toContainText(a.betaParts.gated);
+      // The agent column: a surface the stable claim does not cover is named there with a beta mark.
+      const head = rows.nth(i).getByRole("rowheader");
+      if (a.betaParts?.surfaces) {
+        await expect(head, `${a.id} surfaces`).toContainText(a.betaParts.surfaces);
+        await expect(head, `${a.id} surfaces`).toContainText(/\bbeta\b/i);
+        await expect(head, `${a.id} surfaces`).toContainText(BETA_NOTE);
+      } else {
+        await expect(head, `${a.id} surfaces`).not.toContainText(/\bbeta\b/i);
+      }
     }
   });
 
@@ -546,8 +563,19 @@ test.describe("beta agents are marked wherever they are named", () => {
       await page.goto(path);
       const text = await page.locator("main").innerText();
       const sentences = text.split(/\n+/).flatMap((block) => block.split(/(?<=[.!?])\s+(?=[A-Z])/));
-      const unmarked = sentences.filter((s) => /\bCodex\b/.test(s) && /apply_patch|applies a patch|\bMCP (tools?|calls?|results?|output)\b|redact|prompt DLP|output DLP/i.test(s) && !/\bbeta\b/i.test(s));
+      const unmarked = sentences.filter((s) => /\bCodex\b/.test(s) && /apply_patch|applies a patch|\bMCP (tools?|calls?|results?|output)\b|redact|prompt DLP|output DLP|IDE extension|desktop app/i.test(s) && !/\bbeta\b/i.test(s));
       expect(unmarked).toEqual([]);
+    });
+
+    test(`${path}: a sentence that calls Codex stable scopes the claim to the Codex CLI`, async ({ page }) => {
+      await page.goto(path);
+      // Only the Codex CLI's hook payloads were checked (plugin/adapters/codex/README.md): a buyer on the Codex IDE
+      // extension or desktop app must not read "stable" as covering them. The sentence names the CLI, or names
+      // the other surfaces as beta.
+      const text = await page.locator("main").innerText();
+      const sentences = text.split(/\n+/).flatMap((block) => block.split(/(?<=[.!?])\s+(?=[A-Z])/));
+      const unscoped = sentences.filter((s) => /\bstable\b/i.test(s) && /\bCodex\b/.test(s) && !/\bCodex CLI\b|\bCodex IDE extension and desktop app\b/.test(s));
+      expect(unscoped).toEqual([]);
     });
 
     test(`${path}: a page that says "beta" says what it means and links the table`, async ({ page }) => {
@@ -567,6 +595,9 @@ test.describe("beta agents are marked wherever they are named", () => {
     for (const [i, a] of beta.entries()) await expect(list.getByRole("listitem").nth(i)).toHaveText(new RegExp(`^${escapeRe(a.shortName)}\\s*beta$`, "i"));
     const stableList = page.getByRole("list", { name: /stable agents/i });
     await expect(stableList.getByRole("listitem")).toHaveText(stable.map((a) => a.shortName));
+    // …and a stable agent's beta parts, its untested surfaces included, are named right under the chips.
+    for (const a of stable.filter((s) => s.betaParts)) await expect(page.locator("main")).toContainText(`On ${a.name}, ${betaPartsPhrase(a)} are in beta too.`);
+    await expect(page.locator("main")).toContainText(/Codex IDE extension and desktop app are in beta too/);
     await expect(page.locator("main").getByRole("link", { name: /what each agent enforces/i })).toHaveAttribute("href", "/features#supported-agents");
   });
 

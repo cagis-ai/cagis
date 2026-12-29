@@ -73,7 +73,9 @@ test.describe("structured-data builders", () => {
     // (plugin/hooks/fixtures/agents/codex/README.md).
     const codex = app.featureList.filter((f: string) => /\bCodex\b/.test(f));
     expect(codex.length).toBe(1);
-    expect(codex[0]).toMatch(/Codex \(shell commands, deny-only; in beta, not yet tested against the live agent: apply_patch/);
+    // …and the stable claim covers the Codex CLI only: the IDE extension and desktop app are beta parts too
+    // (only the CLI's payloads were checked, plugin/adapters/codex/README.md).
+    expect(codex[0]).toMatch(/the Codex CLI \(shell commands, deny-only; in beta, not yet tested against the live agent: apply_patch[^|]*, and the Codex IDE extension and desktop app\)/);
     // The graph is on EVERY page, and only /features lists the beta agents: here they are counted, never named.
     const json = JSON.stringify(siteGraphLd());
     expect(json).not.toMatch(BETA_WORDS);
@@ -102,7 +104,9 @@ test.describe("structured-data builders", () => {
       if (a.status === "beta" || a.betaParts) expect(item.description).toMatch(/not yet tested against the live agent/);
       else expect(item.description).not.toMatch(/\bbeta\b/i);
     }
-    expect(ld.itemListElement[1].description).toMatch(/in beta, not yet tested against the live agent: apply_patch/); // Codex
+    // Codex: stable for its CLI; what it adds beyond the shell gate, and its other surfaces, are beta.
+    expect(ld.itemListElement[1].description).toMatch(/^Codex CLI\b/);
+    expect(ld.itemListElement[1].description).toMatch(/in beta, not yet tested against the live agent: apply_patch[^.]*, and the Codex IDE extension and desktop app\.$/);
   });
 
   test("faqLd drops the backticks a page renders as <code>, so the markup matches the visible text", () => {

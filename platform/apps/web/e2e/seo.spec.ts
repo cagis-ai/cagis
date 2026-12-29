@@ -312,7 +312,12 @@ test.describe("crawl directives", () => {
     // Everything beyond the shell gate is beta: its payloads are synthetic, never captured from a live Codex
     // (plugin/hooks/fixtures/agents/codex/README.md).
     expect(txt).toMatch(/Codex[^.\n]*deny-only/i);
-    expect(txt).toMatch(/Codex \(shell commands, deny-only[^)\n]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP and tool-output DLP\)/);
+    // Only the Codex CLI's payloads were checked (plugin/adapters/codex/README.md): the stable claim names the CLI,
+    // and the IDE extension and desktop app are listed with the beta parts.
+    expect(txt).toMatch(/the Codex CLI \(shell commands, deny-only[^)\n]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP, tool-output DLP, and the Codex IDE extension and desktop app\)/);
+    const stableCodex = txt.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+(?=[A-Z])/)).filter((s) => /\bstable\b/i.test(s) && /\bCodex\b/.test(s));
+    expect(stableCodex.length).toBeGreaterThan(0);
+    for (const s of stableCodex) expect(s, "a sentence that calls Codex stable names the Codex CLI").toMatch(/\bCodex CLI\b/);
     expect(txt).toMatch(/For Codex, a secret in shell or MCP output[^.\n]*redacted text[^.;\n]*in beta, not yet tested against the live agent/);
     expect(txt).not.toMatch(/shell commands only|wires only its approval hook/i);
     // The agent on each decision is what the endpoint reports: attribution, never authorization (agent-source.ts).

@@ -83,6 +83,9 @@ export function SupportedAgentsTable() {
                   <th scope="row" className={cn(sticky, "z-10 w-40 px-4 py-3 align-top font-normal sm:w-auto")}>
                     <div className="font-semibold text-foreground">{a.name}</div>
                     <div className="mt-0.5 text-xs text-muted-foreground">{a.surface}</div>
+                    {a.betaParts?.surfaces && (
+                      <div className="mt-1 text-xs leading-snug text-muted-foreground"> <BetaMark /> {a.betaParts.surfaces}, {UNTESTED}.</div>
+                    )}
                     <code className="mt-1 inline-block whitespace-nowrap rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground/80">--agent {a.id}</code>
                   </th>
                   <td className="px-4 py-3 align-top"><StatusBadge status={a.status} /></td>
