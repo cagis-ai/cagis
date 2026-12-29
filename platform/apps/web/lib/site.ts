@@ -41,7 +41,7 @@ export function absoluteUrl(path: string): string {
 // site whose every page claims to have changed "just now".
 const CONTENT_UPDATED = "2026-12-15";
 // The supported-agents copy (stable + beta agents) changed these routes.
-const AGENTS_UPDATED = "2026-12-21";
+const AGENTS_UPDATED = "2026-12-29";
 
 type ChangeFrequency = "weekly" | "monthly";
 export const MARKETING_ROUTES: readonly { path: string; label: string; priority: number; changeFrequency: ChangeFrequency; lastModified: string }[] = [

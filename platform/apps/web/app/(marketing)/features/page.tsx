@@ -76,7 +76,7 @@ const INTELLIGENCE = [
 ];
 
 const MONITORING = [
-  { icon: Activity, title: "Every gated action evaluated", body: "Each shell command, file write, web fetch, sub-agent and MCP call is assessed against policy at the boundary and recorded — continuous monitoring of what your AI is doing, not periodic sampling." },
+  { icon: Activity, title: "Every gated action evaluated", body: "Each action an agent's hooks send to the gate — on Claude Code, every shell command, file write, web fetch, sub-agent and MCP call — is assessed against policy at the boundary and recorded: continuous monitoring of what your AI is doing, not periodic sampling." },
   { icon: History, title: "Attributed audit trail", body: "A durable log of every decision, on the endpoint and on the server — where it is hash-chained, so tampering is evident — attributed to user and session, ready for incident review or an audit." },
   { icon: ScrollText, title: "Defensible records", body: "Normalized, queryable events give security teams a straight answer to who did what, when, and why the gate decided the way it did." },
 ];

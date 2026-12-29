@@ -665,6 +665,9 @@ test.describe("beta agents are marked wherever they are named", () => {
     /tokeniz\w* secrets? before (they|it) leaks?/i,
     // On most agents an ask is enforced as a deny: nothing is routed to a human for approval.
     /\b(approved by|routed to|routes [^,.;]* to) a human\b/i,
+    // Claude Code's PreToolUse families (plugin.json matcher); each other agent gates its own set (the table).
+    /shell command, file write, web fetch, sub-agent and MCP call/i,
+    /\bmeet a decision\b/i,
   ];
   for (const path of PAGES) {
     test(`${path}: a claim that holds only on Claude Code says so`, async ({ page }) => {
@@ -674,6 +677,7 @@ test.describe("beta agents are marked wherever they are named", () => {
       const unscoped = sentences.filter((s) => CLAUDE_CODE_ONLY.some((re) => re.test(s)) && !/Claude Code|where the agent's hooks allow/.test(s));
       expect(unscoped, "Claude-Code-only claims stated for every agent").toEqual([]);
       expect(text).not.toMatch(/intercepts every agent action/i); // not even Claude Code gates its reads
+      expect(text).not.toMatch(/read a secret[^.]*meet a decision/i); // its native Read is scanned after, not gated
     });
 
     test(`${path}: a sentence about agents with neither prompt nor tool-output DLP names exactly those agents`, async ({ page }) => {

@@ -136,8 +136,8 @@ export default function About() {
             </Lead>
             <Lead className="mt-4">
               So CAGIS doesn't slow the work down — it draws a boundary around the small set of actions that
-              could actually cause harm, and holds the line there. Read a secret, wipe a disk, phone home,
-              move laterally: those meet a decision. Everything else just runs.
+              could actually cause harm, and holds the line there. Wipe a disk, phone home, send a secret out,
+              move laterally: those meet a decision where the agent&apos;s hooks allow it. Everything else just runs.
             </Lead>
           </div>
           <div className="rounded-2xl border border-border bg-card p-6 shadow-card sm:p-8">
