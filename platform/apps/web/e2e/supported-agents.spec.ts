@@ -528,24 +528,36 @@ test.describe("beta agents are marked wherever they are named", () => {
     test(`${path}: every mention of a beta agent sits next to a beta mark`, async ({ page }) => {
       await page.goto(path);
       const words = mentionsOf(beta);
-      // For each text node in <main> that names a beta agent, the nearest paragraph / list item / table row /
-      // heading around it must say "beta" — so a name can't be listed as supported without its status.
-      const found = await page.locator("main").evaluate((main, words) => {
+      // A "beta" that a sentence states about a stable agent's own beta parts ("on Codex it is in beta") is not a
+      // mark for the beta agent named after it in the same sentence.
+      const stableWithBetaParts = stable.filter((a) => a.betaParts).map((a) => a.name);
+      // For each text node in <main> that names a beta agent, the sentence that names it (in a table, its row)
+      // must say "beta" — so a name can't be listed as supported without its status. The sentence, not the
+      // paragraph: a long paragraph (an FAQ answer, published alone as FAQPage JSON-LD too) can't name a beta
+      // agent in one sentence and lean on a "beta" said about something else.
+      const found = await page.locator("main").evaluate((main, [words, owners]) => {
         const out: { word: string; text: string; ok: boolean }[] = [];
+        const ownBeta = owners.length ? new RegExp(`\\b(?:${owners.join("|")})\\b[^.;()]*?\\b(?:is|are)\\s+(?:in\\s+)?beta\\b`, "gi") : null;
         const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
           const node = walker.currentNode as Text;
           for (const word of words) {
-            if (!new RegExp(`\\b${word}\\b`).test(node.data)) continue;
+            const named = new RegExp(`\\b${word}\\b`);
+            if (!named.test(node.data)) continue;
             const scope = (node.parentElement?.closest("p, li, tr, dd, h1, h2, h3, h4, figcaption") ?? node.parentElement) as HTMLElement | null;
             // innerText, not textContent: it separates table cells and blocks the way they are seen, so a
             // "Beta" cell doesn't fuse with the cell before it ("cursorBeta") and slip past \b.
             const text = (scope?.innerText ?? "").replace(/\s+/g, " ").trim();
-            out.push({ word, text: text.slice(0, 160), ok: /\bbeta\b/i.test(text) });
+            // A table row carries the status in its own cell; anywhere else, check each sentence that names it.
+            const said = scope?.tagName === "TR" ? [text] : text.split(/(?<=[.!?])\s+(?=[A-Z])/).filter((s) => named.test(s));
+            for (const s of said) {
+              const marks = ownBeta ? s.replace(ownBeta, "") : s;
+              out.push({ word, text: s.slice(0, 200), ok: /\bbeta\b/i.test(marks) });
+            }
           }
         }
         return out;
-      }, words);
+      }, [words, stableWithBetaParts] as const);
       expect(found.filter((f) => !f.ok), "beta agents named without a beta mark").toEqual([]);
       if (found.length) await expect(page.locator("main")).toContainText(BETA_NOTE);
 
