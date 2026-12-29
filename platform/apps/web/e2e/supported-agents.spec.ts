@@ -639,6 +639,8 @@ test.describe("beta agents are marked wherever they are named", () => {
     /block(s|ing) secrets (in prompts|before they are sent)/i,
     /can't read a secret/i,
     /tokeniz\w* secrets? before (they|it) leaks?/i,
+    // On most agents an ask is enforced as a deny: nothing is routed to a human for approval.
+    /\b(approved by|routed to|routes [^,.;]* to) a human\b/i,
   ];
   for (const path of PAGES) {
     test(`${path}: a claim that holds only on Claude Code says so`, async ({ page }) => {

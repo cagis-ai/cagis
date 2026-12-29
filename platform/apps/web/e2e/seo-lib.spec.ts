@@ -12,6 +12,42 @@ const BETA_WORDS = mentionsRe(BETA_AGENTS);
 // Pure-function specs for the SEO helpers (no browser, no server). They run in the Playwright suite
 // because that is the web app's only test runner; nothing here touches a page.
 
+// Claims that hold on Claude Code but not on every agent (Auggie has no prompt DLP, the Cline CLI only reports,
+// some Kiro versions only warn; on most agents an ask becomes a deny, so no human approves anything). The pages
+// are checked for them in e2e/supported-agents.spec.ts (CLAUDE_CODE_ONLY), which reads only <main>; JSON-LD is
+// read by crawlers and assistants on its own, so it is checked here.
+const CLAUDE_CODE_ONLY = [
+  /\bprompts? (?:are|is) blocked/i,
+  /secrets? typed into (?:a )?prompts? (?:is|are) blocked/i,
+  /\bblock(?:s|ing) secrets/i,
+  /every risky action/i,
+  /tokeni[sz]\w* secrets? before/i,
+  /secrets? (?:are )?tokeni[sz]ed before/i,
+  /\b(?:approved by|routed to|routes [^,.;]* to) a human\b/i,
+];
+/**
+ * The Claude-Code-only claims in `text` that are not scoped to it. A scope covers a claim when "Claude Code"
+ * comes before it in its sentence ("… on Claude Code: an action is …, routed to a human …") or in the claim's
+ * own clause ("secrets in prompts are blocked on Claude Code (…), and …"), not when it only qualifies a later
+ * clause ("secrets in prompts are blocked, and secrets in tool output are tokenized … on Claude Code 2.1.121").
+ */
+function unscopedClaims(text: string): string[] {
+  const out: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
+    for (const re of CLAUDE_CODE_ONLY) {
+      const m = sentence.match(re);
+      if (!m || m.index === undefined) continue;
+      const after = m.index + m[0].length;
+      const rest = sentence.slice(after).search(/[,;]/);
+      if (!/Claude Code/.test(sentence.slice(0, rest < 0 ? undefined : after + rest))) out.push(sentence);
+    }
+  }
+  return out;
+}
+/** Every string in a JSON-LD object. */
+const stringsOf = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(stringsOf) : v && typeof v === "object" ? Object.values(v).flatMap(stringsOf) : [];
+
 test.describe("serializeJsonLd", () => {
   test("round-trips data unchanged", () => {
     const data = { "@type": "Thing", name: 'A "quoted" name & more', n: 1, nested: { ok: true, list: [1, "two"] } };
@@ -130,6 +166,24 @@ test.describe("structured-data builders", () => {
       const word = a.shortName.split(" ")[0];
       if (new RegExp(`\\b${word}\\b`).test(SITE_DESCRIPTION)) expect(SITE_DESCRIPTION, a.id).toContain(a.shortName);
     }
+  });
+
+  test("unscopedClaims finds a Claude-Code-only claim whose scope qualifies only a later clause", () => {
+    expect(unscopedClaims("Secrets in prompts are blocked, and secrets in tool output are tokenized on Claude Code 2.1.121 or later.")).toHaveLength(1);
+    expect(unscopedClaims("Secrets in prompts are blocked on Claude Code (it differs elsewhere), and output is tokenized.")).toEqual([]);
+    expect(unscopedClaims("A walkthrough on Claude Code: an action is intercepted, routed to a human, and audited.")).toEqual([]);
+    expect(unscopedClaims("A walkthrough: an action is intercepted, routed to a human, and audited.")).toHaveLength(1);
+    expect(unscopedClaims("")).toEqual([]);
+  });
+
+  test("no JSON-LD the site emits states a Claude-Code-only claim for every agent", () => {
+    // The site-wide graph is on every page; the video markup is on the home and how-it-works pages.
+    const unscoped = [siteGraphLd(), demoVideoLd(), supportedAgentsLd()].flatMap(stringsOf).flatMap(unscopedClaims);
+    expect(unscoped, "Claude-Code-only claims in JSON-LD with no Claude Code scope").toEqual([]);
+    // The checks above find the claims they look for (otherwise they check nothing).
+    const strings = [siteGraphLd(), demoVideoLd()].flatMap(stringsOf);
+    expect(strings.some((s) => /prompts? (?:are|is) blocked/i.test(s))).toBe(true);
+    expect(strings.some((s) => /to a human/i.test(s))).toBe(true);
   });
 
   test("demoVideoLd carries an upload time with a UTC offset", () => {

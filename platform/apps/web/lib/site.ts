@@ -69,7 +69,7 @@ export const SITE_KEYWORDS: readonly string[] = [
 export const DEMO_VIDEO = {
   name: "How CAGIS.ai works",
   description:
-    "A one-minute walkthrough of the CAGIS gate: an AI agent action is intercepted, evaluated on-device, routed to a human for approval, and audited across the fleet — with secrets tokenized before they leak.",
+    "A one-minute walkthrough of the CAGIS gate on Claude Code: an AI agent action is intercepted, evaluated on-device, routed to a human for approval, and audited across the fleet — with secrets tokenized before they leak.",
   file: "/cagis-how-it-works.mp4",
   poster: "/cagis-how-it-works-poster.jpg",
   uploadDate: "2026-08-18T14:06:27+05:30",

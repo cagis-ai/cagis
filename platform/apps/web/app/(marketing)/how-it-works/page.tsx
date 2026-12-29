@@ -123,7 +123,7 @@ export default function HowItWorks() {
         <DemoVideo
           eyebrow="Watch it work"
           heading="The whole gate, in sixty seconds"
-          lead="Before you read the step-by-step below, see it end to end: an agent action intercepted, evaluated on-device, approved by a human, and audited across the fleet."
+          lead="Before you read the step-by-step below, see it end to end, as Claude Code runs it: an agent action intercepted, evaluated on-device, approved by a human, and audited across the fleet."
         />
       </section>
 
