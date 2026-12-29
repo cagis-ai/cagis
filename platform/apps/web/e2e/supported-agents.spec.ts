@@ -61,7 +61,7 @@ async function loadRegistry() {
   return import(pathToFileURL(REGISTRY).href);
 }
 
-type Caps = { approval: { ask: boolean }; prompt: { block?: boolean } | null; output: { rewrite: boolean | string } | null };
+type Caps = { approval: { ask: boolean; readOnly?: string[] }; prompt: { block?: boolean } | null; output: { rewrite: boolean | string } | null };
 const outputLevel = (caps: Caps): SupportedAgent["outputDlp"] => {
   if (!caps.output) return "none";
   if (caps.output.rewrite === true) return "redacted";
@@ -128,6 +128,8 @@ test.describe("the supported-agents list (lib/supported-agents.ts)", () => {
     expect(byId("cursor").promptNote).toMatch(/next turn/i);   // a blocked prompt may still reach the model
     expect(byId("cursor").promptNote).toMatch(/headless/i);    // cursor-agent -p runs no beforeSubmitPrompt
     expect(byId("copilot").outputNote).toMatch(/successful tool calls only/i); // postToolUse fires only on success
+    // agent-devin.mjs: Devin Local is the harness bundled in Devin Desktop (formerly Windsurf); the CLI never was.
+    expect(byId("devin").surface).toMatch(/Devin Desktop, formerly Windsurf/);
   });
 
   test("listOf and namesAndMore join names in plain English", () => {
@@ -159,6 +161,12 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       expect(a.ask, `${a.id} ask`).toBe(adapter.caps.approval.ask === true);
       expect(a.promptDlp, `${a.id} prompt DLP`).toBe(adapter.caps.prompt?.block === true);
       expect(a.outputDlp, `${a.id} output DLP`).toBe(outputLevel(adapter.caps));
+      // caps.approval.readOnly: native reads the gate allows without a policy call (as Claude Code never gates
+      // reads). Such a row must not say reads are gated, and an "Every tool …" row says which reads skip it.
+      if (adapter.caps.approval.readOnly?.length) {
+        expect(a.gated, `${a.id} gated: native reads skip the policy`).not.toMatch(/reads?( and searches)? included/i);
+        if (/^Every\b/.test(a.gated)) expect(a.gated, `${a.id} gated: say which reads skip the policy`).toMatch(/\bexcept\b|reads?[^.]*without a policy check/i);
+      }
     }
   });
 
@@ -175,6 +183,24 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       // whenever CAGIS changes the hooks (so it is not "one-time").
       [/not gated: write_stdin/i, "gated", /already running/i],
       [/again after CAGIS changes them/i, "gated", /again whenever CAGIS changes them/i],
+      // Who can switch the hooks off, or which runs skip them, when the adapter documents it plainly.
+      [/disableAllHooks/i, "gated", /disableAllHooks/],                                   // Copilot: any repository
+      [/hooksDisabled: true in a repository/i, "gated", /repository/i],                   // Droid
+      [/trusted project.s \.gemini\/settings\.json can turn hooks off/i, "gated", /trusted project/i],
+      [/untrusted folders run no settings hooks/i, "gated", /untrusted folders/i],       // Gemini
+      [/hooks do not run in Restricted Mode/i, "gated", /Restricted Mode/],              // Devin
+      [/--workspace-trust=untrusted/i, "gated", /untrusted workspace/i],                  // Kiro
+      [/headless `--no-interactive` run that names no harness/i, "gated", /headless/i],   // Kiro: V2 by default
+      [/--config-default-locations false/i, "gated", /default config/i],                  // Junie
+      [/Cline CLI runs none under --yolo/i, "gated", /yolo/i],
+      [/Enable Hooks setting is off/i, "gated", /Enable Hooks/],
+      // What the gate is not known to see, and where the agent may ignore it.
+      [/inside a Task subagent.s session are not documented to reach/i, "gated", /Task sub-agent/i], // Droid
+      [/web tools before Cursor 3\.35/i, "gated", /3\.35/],
+      [/version floors are not checked/i, "gated", /1\.5\.30/],                           // Antigravity
+      // Prompt and output DLP gaps.
+      [/prompt is already in the conversation history/i, "promptNote", /history/i],      // Antigravity
+      [/under ACP only[^.;]*no prompt or output DLP/i, "outputNote", /ACP/],             // Junie
     ];
     let applied = 0;
     for (const a of SUPPORTED_AGENTS) {
