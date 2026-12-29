@@ -215,7 +215,9 @@ export default function Home() {
                 (Dashboard → <b className="text-foreground">My Agent</b>). To skip the prompts (paste / MDM), pass them:{" "}
                 <InlineCode>…/install.sh | sh -s -- --url https://…/api --token cagis_…</InlineCode>.
                 Add <InlineCode>--all-agents</InlineCode> to also wire every other supported agent
-                installed on the machine, beta ones included. Then restart the agents you wired — risky actions are now governed.
+                installed on the machine, beta ones included. Then restart the agents you wired. Codex also needs you
+                to trust the CAGIS hooks in its <InlineCode>/hooks</InlineCode> menu, and again whenever CAGIS changes
+                them; until then it is not governed.
               </p>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                 Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add cagis-ai/cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.

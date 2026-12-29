@@ -42,7 +42,7 @@ const GOVERNANCE = [
   { icon: ScrollText, title: "Native approval policy", body: "Set allow, deny, or ask per action. \"Ask\" defers to the agent's own permission prompt — no custom dialog to learn — so governance rides on the workflow developers already use. Where CAGIS cannot rely on an agent's hooks to prompt (Codex, and most agents supported in beta), an ask is enforced as a deny." },
   { icon: FileCheck2, title: "Every decision audited", body: "Each allow, ask, or deny is recorded locally and on the server, attributed to a user, a session and the coding agent the endpoint reports (self-reported, so it is attribution, not proof of which agent ran), with the rule that fired — and the Audit page filters by agent. A defensible record for security and compliance reviews." },
   { icon: UsersRound, title: "Per-user identity", body: "Decisions and events carry user and session identity via SSO, so you can answer who ran what, where, and when — across the whole fleet, not just one laptop." },
-  { icon: Server, title: "Central policy push", body: "Author policy once in the multi-tenant console and push it to every endpoint over MDM/SSO. Rollouts are consistent and instant; no per-machine drift." },
+  { icon: Server, title: "Central policy push", body: "Author policy once in the multi-tenant console and push it to every endpoint over MDM/SSO. Gate decisions follow the server's policy as soon as you change it; DLP settings are cached on each endpoint and refresh when a session starts or on cagis sync — run it on machines whose agents have no session-start hook, such as Codex." },
   { icon: ClipboardCheck, title: "Compliance-ready evidence", body: "Normalized events and a tamper-evident, hash-chained decision log map to the controls you report against, turning day-to-day enforcement into audit evidence you can hand an assessor." },
   { icon: ShieldCheck, title: "On-device checks only tighten", body: "Online, your server's policy decides. The endpoint's threat catalog and chain detection are layered on top: they can raise that verdict — a critical threat is denied, a high-risk one asks — but never lower it." },
 ];
@@ -51,7 +51,7 @@ const AGENTS = [
   { icon: Terminal, title: `Claude Code, Codex & ${BETA_AGENTS.length} in beta`, body: `A pre-tool-use gate governs Claude Code natively, Codex through its hooks (deny-only), and ${BETA_AGENTS.length} more agents in beta through theirs. One canonical schema underneath, so one policy and one audit trail span them — what each agent can enforce differs (see the table below).` },
   { icon: Network, title: "Hosted surfaces via MCP gateway", body: "Route MCP tool calls from claude.ai and Cowork through the optional MCP gateway and they are checked against your policy: allowed calls proceed, denied ones are refused, and so is \"ask\", which has no approval prompt there. The surfaces' built-in tools are not gated." },
   { icon: Boxes, title: "AI asset inventory", body: "See the agents, plugins, and MCP servers running on every endpoint — the shadow-AI surface most orgs can't currently enumerate — in one fleet-wide inventory." },
-  { icon: Download, title: "One-command deploy", body: "The endpoint gate is zero-dependency — Node.js built-ins only, nothing to npm install. Install it with a single command — curl … | sh — and it's governing from first run." },
+  { icon: Download, title: "One-command deploy", body: "The endpoint gate is zero-dependency — Node.js built-ins only, nothing to npm install. Install it with a single command — curl … | sh — then restart the agents it wired (Codex also needs its hooks trusted in /hooks)." },
 ];
 
 const COST = [
@@ -194,7 +194,9 @@ export default function Features() {
               <Heading as="h3" className="text-2xl sm:text-3xl">Deployed in one command</Heading>
               <Lead className="mt-3 text-base">
                 No agent SDK to bundle and nothing to npm install. The zero-dependency gate needs only
-                Node.js 22.6+ on the endpoint, and starts governing on first run.
+                Node.js 22.6+ on the endpoint. Restart the agents it wires; Codex runs the CAGIS hooks only after
+                you trust them in its <InlineCode className="text-sm">/hooks</InlineCode> menu, and again whenever
+                CAGIS changes them.
               </Lead>
               <div className="mt-5 flex flex-wrap gap-3">
                 <Pill tone="primary"><Terminal className="h-3.5 w-3.5" /> Claude Code</Pill>

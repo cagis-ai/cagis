@@ -267,7 +267,9 @@ export default function OpenSource() {
               <Lead className="mt-3">
                 Once your server is up, it serves its own installer. Run it on each machine and give it your
                 CAGIS URL and an agent token from the dashboard. It wires Claude Code, and Codex if it is
-                installed, verifies, and starts governing — the endpoint talks to your server, not ours. Pass{" "}
+                installed, and verifies the setup — the endpoint talks to your server, not ours. Then restart the
+                agents it wired; Codex runs the CAGIS hooks only after you trust them in its{" "}
+                <InlineCode className="text-base">/hooks</InlineCode> menu, and again whenever CAGIS changes them. Pass{" "}
                 <InlineCode className="text-base">--all-agents</InlineCode> to wire the other supported agents on the machine
                 too, beta ones included.
               </Lead>

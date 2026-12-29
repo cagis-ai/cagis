@@ -165,12 +165,16 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
   test("each cell keeps the caveats its adapter documents", async () => {
     const reg = await loadRegistry();
     // [what an adapter's docs say, the note that must then carry it, what the note must say]
-    const CAVEATS: [RegExp, "askNote" | "promptNote" | "outputNote", RegExp][] = [
+    const CAVEATS: [RegExp, "askNote" | "promptNote" | "outputNote" | "gated", RegExp][] = [
       [/fires only (on success|after a successful)/i, "outputNote", /successful tool calls only/i],
       [/may still reach the model on the next turn/i, "promptNote", /next turn/i],
       [/headless [^.;]*does not run beforeSubmitPrompt/i, "promptNote", /headless/i],
       [/prompt DLP only blocks in [^.;]*report-only/i, "promptNote", /report-only/i],
       [/ask is interactive only/i, "askNote", /deny/i],
+      // Codex: typing into a shell that is already running is not gated, and the /hooks trust review comes back
+      // whenever CAGIS changes the hooks (so it is not "one-time").
+      [/not gated: write_stdin/i, "gated", /already running/i],
+      [/again after CAGIS changes them/i, "gated", /again whenever CAGIS changes them/i],
     ];
     let applied = 0;
     for (const a of SUPPORTED_AGENTS) {
@@ -196,6 +200,12 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       expect(a.betaParts?.prompt ?? false, `${a.id} prompt DLP`).toBe(!!caps.prompt);
       expect(a.betaParts?.output ?? false, `${a.id} tool-output DLP`).toBe(!!caps.output);
       expect(a.betaParts?.gated, `${a.id} tools gated beyond the shell`).toBeTruthy();
+      // Only the CLI's payloads were checked (the README lists the IDE extension and desktop app as unverified),
+      // so the surface the stable claim covers is the CLI, and the others are named as untested.
+      if (/IDE extension and the desktop app/i.test(readFileSync(readme, "utf8"))) {
+        expect(a.surface, `${a.id} surface`).toMatch(/\bCLI\b/);
+        expect(a.surface, `${a.id} surface`).toMatch(/IDE extension and desktop app[^.]*not yet tested against the live agent/);
+      }
     }
     expect(synthetic, "Codex's fixtures are synthetic; this guard must find them").toBeGreaterThanOrEqual(1);
   });
@@ -302,6 +312,15 @@ test.describe("/features lists the supported agents and what differs between the
 
   test("the Codex DLP sentence marks what is not yet tested against the live agent", async ({ page }) => {
     await expect(page.locator("main")).toContainText(/For Codex, a secret in shell or MCP output[^.]*redacted text[^.;]*in beta, not yet tested against the live agent/);
+  });
+
+  test("the policy-push card does not promise instant DLP rollouts", async ({ page }) => {
+    // Gate decisions ask the server each time, but DLP settings are cached on the endpoint and refresh at
+    // session start or on `cagis sync` — and Codex has no session-start hook (agent-codex.mjs docs.limits).
+    const card = page.getByRole("heading", { name: "Central policy push" }).locator("xpath=..");
+    await expect(card).not.toContainText(/instant|no per-machine drift/i);
+    await expect(card).toContainText(/cagis sync/);
+    await expect(card).toContainText(/Codex/);
   });
 
   test("the one-command card says which flag wires the beta agents", async ({ page }) => {
@@ -445,6 +464,20 @@ test.describe("beta agents are marked wherever they are named", () => {
       const unscoped = sentences.filter((s) => CLAUDE_CODE_ONLY.some((re) => re.test(s)) && !/Claude Code|where the agent's hooks allow/.test(s));
       expect(unscoped, "Claude-Code-only claims stated for every agent").toEqual([]);
       expect(text).not.toMatch(/intercepts every agent action/i); // not even Claude Code gates its reads
+    });
+
+    test(`${path}: a page that says the installer wires Codex says Codex needs its hooks trusted in /hooks`, async ({ page }) => {
+      await page.goto(path);
+      // Codex runs new or changed user hooks only after the user trusts them in /hooks (agent-codex.mjs
+      // docs.limits; the installer prints "until then it is NOT governed"), so install copy can't promise that
+      // every wired agent is governed after a restart or "from first run".
+      const text = await page.locator("main").innerText();
+      expect(text).not.toMatch(/now governed|governing from first run|starts governing on first run/i);
+      if (!/Codex if (it is )?installed/i.test(text)) return;
+      // Outside the table: the Codex row says it too, but the install instructions are where people read it.
+      const prose = await page.locator("main").evaluate((main) =>
+        [...main.querySelectorAll("p, li, dd")].map((el) => (el as HTMLElement).innerText.replace(/\s+/g, " ")).join("\n"));
+      expect(prose).toMatch(/trust[^.]*\/hooks/i);
     });
 
     test(`${path}: "ask defers to the agent's own prompt" always says what deny-only agents do`, async ({ page }) => {

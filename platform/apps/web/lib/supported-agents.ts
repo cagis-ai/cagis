@@ -56,12 +56,13 @@ export const SUPPORTED_AGENTS: readonly SupportedAgent[] = [
   },
   {
     // agent-codex.mjs is "stable"; fixtures/agents/codex/README.md: its payloads are synthetic-from-docs, so
-    // what the adapter adds beyond the shell gate is marked beta.
-    id: "codex", name: "Codex", shortName: "Codex", surface: "OpenAI Codex, through its hooks", status: "stable",
+    // what the adapter adds beyond the shell gate is marked beta. Only the CLI's payloads were checked
+    // (adapters/codex/README.md), so the IDE extension and desktop app are named as untested.
+    id: "codex", name: "Codex", shortName: "Codex", surface: "Codex CLI, through its hooks; the IDE extension and desktop app are in beta, not yet tested against the live agent", status: "stable",
     ask: false,
     promptDlp: true,
     outputDlp: "redacted", outputNote: "shell and MCP output: the model gets the redacted text instead of the result",
-    gated: "Shell commands. Codex runs the hooks after a one-time trust review (/hooks).",
+    gated: "Shell commands, but not input typed into a shell that is already running. Codex runs the hooks only after you trust them in /hooks, and again whenever CAGIS changes them.",
     betaParts: { gated: "apply_patch file edits and MCP tools", prompt: true, output: true },
   },
   {
