@@ -47,8 +47,8 @@ const CAPS = [
   { icon: Radar, title: "Behavioral threat detection", body: "A 60-rule catalog across recon, execution, credential access, defense-evasion, C2, lateral movement, and supply-chain — enforced on-device, even offline." },
   { icon: GitBranch, title: "Multi-step chain detection", body: "Correlates a session's actions to catch attacks that span calls: read a secret → exfiltrate it, disable defenses → egress, steal creds → move laterally." },
   { icon: Fingerprint, title: "Shell-AST de-obfuscation", body: "A linear POSIX tokenizer resolves quoting, ${IFS}, comments and metacharacter tricks, so evasions can't hide a dangerous action." },
-  { icon: Eye, title: "PII & secret DLP", body: "A secret typed into a prompt is blocked before it is sent. A secret in tool output is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. Detections are reported to your server, and what it stores is redacted and encrypted." },
-  { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt. No custom dialogs. An error inside the gate fails closed and denies." },
+  { icon: Eye, title: "PII & secret DLP", body: "On Claude Code, a secret typed into a prompt is blocked before it is sent. A secret in tool output is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. On the other agents, prompt and tool-output DLP differ by agent. Detections are reported to your server, and what it stores is redacted and encrypted." },
+  { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt — no custom dialogs. Where CAGIS cannot rely on an agent's hooks to prompt (Codex, and most agents supported in beta), an ask is enforced as a deny. An error inside the gate fails closed and denies." },
   { icon: Wallet, title: "Cost & inventory", body: "Token usage per user and team, spend and budgets through the optional LLM gateway, adoption analytics, and a fleet-wide inventory of the AI assets on every endpoint." },
   { icon: Gauge, title: "Session quality & AI judge", body: "Score every agent session from your own governance signals — plus an opt-in, privacy-preserving AI judge (Jev / TypeSafe) that grades the work against a rubric, with secrets and PII tokenized before anything leaves your server." },
   { icon: TrendingUp, title: "ROI & value", body: "Turn governance data into the value delivered: risky actions blocked, sensitive data caught, session health and its trend — plus a directional estimate of the hours saved." },
@@ -156,7 +156,7 @@ export default function Home() {
         <div className="mx-auto max-w-2xl text-center">
           <Eyebrow className="justify-center">Capabilities</Eyebrow>
           <Heading className="mt-4">Containment, not restriction</Heading>
-          <Lead className="mt-3">Guardrails that keep agents fast and useful — while making sure they can't read a secret, wipe a disk, or exfiltrate data without you knowing. All of it ships in the open-source release.</Lead>
+          <Lead className="mt-3">Guardrails that keep agents fast and useful — and, on Claude Code, make sure they can&apos;t read a secret, wipe a disk, or exfiltrate data without you knowing (on the other agents, what CAGIS enforces differs by agent). All of it ships in the open-source release.</Lead>
         </div>
         <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {CAPS.map((c) => <FeatureCard key={c.title} icon={c.icon} title={c.title}>{c.body}</FeatureCard>)}

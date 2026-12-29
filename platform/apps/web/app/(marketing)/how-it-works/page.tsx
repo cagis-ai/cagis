@@ -71,7 +71,7 @@ const PRINCIPLES = [
   {
     icon: Eye,
     title: "DLP: detect, then tokenize",
-    body: "A secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. Anything your server keeps is redacted and encrypted.",
+    body: "On Claude Code, a secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. On the other agents, prompt and tool-output DLP differ by agent, and some have neither. Anything your server keeps is redacted and encrypted.",
   },
   {
     icon: Building2,
@@ -101,9 +101,10 @@ export default function HowItWorks() {
             One gate between your AI coding agents and <span className="text-brand-gradient">every risky action.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS.ai sits on the endpoint as a PreToolUse gate. Every risky action an AI agent attempts is scanned
-            on-device against your policy, secrets are tokenized before they leak, and every decision is
-            audited — locally and centrally. Here's the full path, step by step.
+            CAGIS.ai sits on the endpoint at each agent&apos;s pre-tool-use hook (PreToolUse in Claude Code). On
+            Claude Code, every risky action is scanned on-device against your policy, secrets are tokenized
+            before they leak, and every decision is audited — locally and centrally; on the other agents, what
+            CAGIS enforces differs by agent. Here&apos;s the full path, step by step.
           </p>
           <div className="mx-auto mt-14 flex max-w-3xl flex-wrap items-center justify-center gap-3 text-sm">
             <span className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 font-medium shadow-card"><Terminal className="h-4 w-4" /> Agent action</span>
@@ -178,7 +179,7 @@ export default function HowItWorks() {
                 <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Terminal className="h-5 w-5" /></div>
                 <div className="font-semibold">Endpoint binary</div>
               </div>
-              <p className="mt-3 text-sm text-muted-foreground">The PreToolUse gate on every laptop. Scans actions on-device, blocks secrets in prompts, fails closed on errors.</p>
+              <p className="mt-3 text-sm text-muted-foreground">The pre-tool-use gate on every laptop. Scans actions on-device, blocks secrets in prompts where the agent&apos;s hooks allow it, fails closed on errors.</p>
               <div className="mt-4 flex flex-wrap gap-2 text-xs">
                 <span className="rounded-md border border-border bg-muted/60 px-2 py-1 text-muted-foreground">60-rule engine</span>
                 <span className="rounded-md border border-border bg-muted/60 px-2 py-1 text-muted-foreground">Shell-AST</span>

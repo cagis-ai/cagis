@@ -31,7 +31,7 @@ const PILLARS = [
 
 const PRINCIPLES = [
   { icon: Cpu, title: "On-device by default", body: "Threat detection runs on the endpoint, and a local policy keeps enforcing even offline. Online, your server's policy decides — and the on-device checks can only tighten its verdict." },
-  { icon: EyeOff, title: "Privacy-preserving", body: "No vendor cloud: endpoints report only to the server you run. A secret typed into a prompt is blocked, and what your server stores is redacted — secrets tokenized, PII masked — and encrypted." },
+  { icon: EyeOff, title: "Privacy-preserving", body: "No vendor cloud: endpoints report only to the server you run. On Claude Code, a secret typed into a prompt is blocked (on the other agents, prompt DLP differs by agent), and what your server stores is redacted — secrets tokenized, PII masked — and encrypted." },
   { icon: DoorClosed, title: "Fail closed", body: "An error inside the gate denies rather than allows, and an unreachable server falls back to local policy, so an outage can't quietly become an approval. A hook that can't run at all is flagged, not hidden." },
   { icon: BookOpen, title: "Open by default", body: "A security tool has to be auditable. Every rule, every decision path, and every line that runs on your endpoints is public under AGPL-3.0 — and you can run all of it yourself, with nothing held back." },
 ];

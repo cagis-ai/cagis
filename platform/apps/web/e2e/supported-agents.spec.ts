@@ -414,13 +414,49 @@ test.describe("beta agents are marked wherever they are named", () => {
     await page.goto("/");
     const lead = page.locator("main p", { hasText: "open-source control plane for AI coding agents" }).first();
     await expect(lead).toContainText(`in beta, ${namesAndMore(beta.map((a) => a.shortName), 3)}`);
-    const text = (await lead.innerText()).replace(/\s+/g, " ");
-    // "every risky action is evaluated … secrets are tokenized" holds for Claude Code, not for every agent: Auggie
-    // has no prompt or output DLP, Cursor does not gate file reads.
-    expect(text).toMatch(/On Claude Code, every risky action/);
-    expect(text).toMatch(/differs by agent/);
-    expect(text).not.toMatch(/(^|[.!?] )Every risky action/);
   });
+
+  // "every risky action is evaluated … secrets are tokenized" holds for Claude Code, not for every agent: Auggie
+  // has no prompt or output DLP, Cursor does not gate file reads. Both heroes put it in the lead paragraph.
+  for (const [path, lead] of [["/", "open-source control plane for AI coding agents"], ["/how-it-works", "sits on the endpoint"]]) {
+    test(`${path}: the hero scopes its absolute claims to Claude Code`, async ({ page }) => {
+      await page.goto(path);
+      const text = (await page.locator("main p", { hasText: lead }).first().innerText()).replace(/\s+/g, " ");
+      expect(text).toMatch(/On Claude Code, every risky action/);
+      expect(text).toMatch(/differs by agent/);
+      expect(text).not.toMatch(/(^|[.!?] )Every risky action/);
+    });
+  }
+
+  // Claims that hold on Claude Code but not on every agent the page names. A sentence that makes one names
+  // Claude Code (or says it depends on the agent's hooks), so it can't be read as covering all of them.
+  const CLAUDE_CODE_ONLY = [
+    /every risky action[^.]*\b(scanned|evaluated)\b/i,
+    /secrets? typed into a prompt is blocked/i,
+    /block(s|ing) secrets (in prompts|before they are sent)/i,
+    /can't read a secret/i,
+    /tokeniz\w* secrets? before (they|it) leaks?/i,
+  ];
+  for (const path of PAGES) {
+    test(`${path}: a claim that holds only on Claude Code says so`, async ({ page }) => {
+      await page.goto(path);
+      const text = await page.locator("main").innerText();
+      const sentences = text.split(/\n+/).flatMap((block) => block.split(/(?<=[.!?])\s+(?=[A-Z])/));
+      const unscoped = sentences.filter((s) => CLAUDE_CODE_ONLY.some((re) => re.test(s)) && !/Claude Code|where the agent's hooks allow/.test(s));
+      expect(unscoped, "Claude-Code-only claims stated for every agent").toEqual([]);
+      expect(text).not.toMatch(/intercepts every agent action/i); // not even Claude Code gates its reads
+    });
+
+    test(`${path}: "ask defers to the agent's own prompt" always says what deny-only agents do`, async ({ page }) => {
+      await page.goto(path);
+      // Most agents cannot show an approval prompt from a hook (Codex and most beta agents are deny-only), so a
+      // block promising the agent's own prompt also says that an ask becomes a deny there.
+      const blocks = await page.locator("main").evaluate((main) =>
+        [...main.querySelectorAll("p, li, dd")].map((el) => (el as HTMLElement).innerText.replace(/\s+/g, " ")));
+      const bare = blocks.filter((b) => /defers? to the agent's own (native )?(permission )?prompt/i.test(b) && !/enforced as a deny|an ask as a deny|a deny where it has none/i.test(b));
+      expect(bare).toEqual([]);
+    });
+  }
 });
 
 test.describe("status badges are readable (WCAG AA, 4.5:1)", () => {

@@ -5,7 +5,9 @@ import { Section, Eyebrow, Heading, Lead } from "@/components/marketing/sections
 export function DemoVideo({
   eyebrow = "See it in action",
   heading = "How CAGIS.ai works",
-  lead = "Sixty seconds: the gate intercepts every agent action, routes what matters to a human, tokenizes secrets before they leak, and rolls the whole fleet into one console.",
+  // The full path the video shows (a human approves, secrets are tokenized) is the Claude Code one: most agents
+  // cannot show an approval prompt, and some have no prompt or tool-output DLP.
+  lead = "Sixty seconds on the full path, as Claude Code runs it: the gate intercepts a risky action, routes what matters to a human, tokenizes secrets before they leak, and rolls the whole fleet into one console.",
   className,
 }: {
   eyebrow?: string;
