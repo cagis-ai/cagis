@@ -9,13 +9,16 @@
 //     each tool its hook matcher sends to the gate beyond the shell;
 //   • every askNote, promptNote and outputNote, every later sentence of `gated` (the limits) and some `surface`
 //     values are tied to a phrase in the adapter's docs (CAVEATS in the spec), so the spec fails when that
-//     phrase is reworded or dropped.
+//     phrase is reworded or dropped;
+//   • every version number a row quotes, in any field, is pinned with that same version to the adapter's docs,
+//     so the spec fails when the plugin changes the version (e.g. raises a floor) and the site keeps the old one.
 // Not checked: whether a row names every limit the docs list (it names the one or two that matter most, chosen
 // by hand), or its wording beyond the pinned phrases. Re-read a row when its adapter's docs change.
 // Plain data only (no imports), so tests can load it directly.
 //
 // "beta" means: built from the vendor's hook documentation, not yet tested against the live agent. Every
-// page that names a beta agent must say so next to the name (the supported-agents spec enforces it). A
+// page that names a beta agent must say so next to the name, in the same sentence (the supported-agents spec
+// enforces it; a table row counts as one unit). A
 // stable agent's capabilities that were never tested against the live agent are marked the same way
 // (betaParts).
 
@@ -104,7 +107,7 @@ export const SUPPORTED_AGENTS: readonly SupportedAgent[] = [
     ask: true, askNote: "denied in headless agy -p runs",
     promptDlp: true, promptNote: "a blocked prompt stays in the conversation history and may reach the model on a later turn",
     outputDlp: "redacted",
-    gated: "Every tool call; native reads are allowed without a policy check. Builds older than agy CLI 1.5.30 / App 2.41.1 ignore some asks and denies, and CAGIS does not check the version. Antigravity Web and Remote Agents are not governed.",
+    gated: "Every tool call; native reads are allowed without a policy check. Builds older than agy CLI 1.5.30 / App 2.41.1 have fail-open hook bugs, and CAGIS does not check the version. Antigravity Web and Remote Agents are not governed.",
   },
   {
     id: "devin", name: "Devin", shortName: "Devin Local & CLI", surface: "Devin CLI and Devin Local (in Devin Desktop, formerly Windsurf)", status: "beta",

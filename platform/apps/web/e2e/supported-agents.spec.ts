@@ -107,7 +107,10 @@ const CAVEATS: [string[], RegExp, Field, RegExp][] = [
   [["gemini-cli"], /ACP \/ IDE mode \(gemini --acp\) fires no BeforeTool/, "gated", /ACP mode/],
   [["gemini-cli"], /untrusted folders run no settings hooks/i, "gated", /untrusted folders run no hooks/],
   [["gemini-cli"], /trusted project.s \.gemini\/settings\.json can turn hooks off/i, "gated", /trusted project's settings can switch the CAGIS hook off/],
-  [["antigravity"], /version floors are not checked/, "gated", /older than agy CLI 1\.5\.30/],
+  // A version a cell quotes is pinned with the version itself (in the docs phrase and the note), so a raised
+  // floor fails here instead of leaving the old one on the site (see "every version a row quotes" below).
+  [["antigravity"], /version floors are not checked: before CLI 1\.5\.30 \/ App 2\.41\.1 Antigravity has fail-open hook bugs/, "gated", /older than agy CLI 1\.5\.30 \/ App 2\.41\.1 have fail-open hook bugs/],
+  [["antigravity"], /^agy CLI 1\.5\.30 \/ Antigravity App 2\.41\.1\b/m, "gated", /older than agy CLI 1\.5\.30 \/ App 2\.41\.1/], // docs.minVersion
   [["antigravity"], /not governed: Antigravity Web \/ Remote Agents/, "gated", /Antigravity Web and Remote Agents are not governed/],
   [["devin"], /hooks do not run in Restricted Mode/i, "gated", /\(Restricted Mode\) run no hooks/],
   [["devin"], /Devin Cloud sessions[^;]*not governed/, "gated", /Devin Cloud sessions are not governed/],
@@ -130,6 +133,7 @@ const CAVEATS: [string[], RegExp, Field, RegExp][] = [
   [["auggie"], /only the Auggie CLI is governed/, "surface", /^Auggie CLI$/],
   [["kiro"], /Kiro CLI V3 harness only/, "surface", /^Kiro CLI \(V3 harness\)$/],
   [["cline"], /Windows is not wired/, "surface", /on macOS and Linux/],
+  [["windsurf"], /a Devin Desktop pinned at 3\.8 or earlier/, "surface", /^Windsurf 3\.8 and earlier\b/],
 ];
 
 test.describe("the supported-agents list (lib/supported-agents.ts)", () => {
@@ -285,6 +289,26 @@ test.describe("the list restates the plugin this tree ships (fail closed, never 
       for (const limit of sentences(a.gated).slice(1)) if (!tied("gated", limit)) untied.push(`${a.id} gated: ${limit}`);
     }
     expect(untied, "claims with no CAVEATS entry tying them to the adapter's docs: add one").toEqual([]);
+  });
+
+  test("every version a row quotes is pinned, with that same version, to its adapter's docs by a caveat", () => {
+    // A caveat that pins only words ("version floors are not checked") stays green when the plugin raises the
+    // floor and the site keeps the old number. So each version in a row needs a caveat for that agent and field
+    // whose docs phrase AND note both carry the version; the caveat test above then fails when the docs change it.
+    const unpinned: string[] = [];
+    const carries = (re: RegExp, v: string) => new RegExp(`${escapeRe(escapeRe(v))}(?![\\d.])`).test(re.source);
+    for (const a of SUPPORTED_AGENTS) {
+      const mine = CAVEATS.filter(([ids]) => ids.includes(a.id));
+      for (const field of ["surface", "gated", "askNote", "promptNote", "outputNote"] as const) {
+        const text = a[field] ?? "";
+        for (const [v] of text.matchAll(/\d+(?:\.\d+)+/g)) {
+          if (!mine.some(([, said, f, note]) => f === field && carries(said, v) && carries(note, v) && note.test(text))) unpinned.push(`${a.id} ${field}: ${v}`);
+        }
+      }
+    }
+    expect(unpinned, "versions with no caveat that pins the same version in the adapter's docs: add one").toEqual([]);
+    // It finds the versions the rows do quote (otherwise it checks nothing).
+    expect(SUPPORTED_AGENTS.some((a) => /\d+\.\d+/.test(a.gated))).toBe(true);
   });
 
   test("a stable agent whose hook payloads were synthesized from docs marks its new capabilities beta", async () => {
