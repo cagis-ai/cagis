@@ -4,14 +4,21 @@ import { Section, Eyebrow, Heading, Lead, Pill, FeatureCard, Stat, CTABand } fro
 import { DemoVideo } from "@/components/marketing/demo-video";
 import { CommandBlock } from "@/components/marketing/command-block";
 import { JsonLd } from "@/components/marketing/json-ld";
+import { AgentLists } from "@/components/marketing/supported-agents";
+import { InlineCode } from "@/components/marketing/inline-code";
 import {
   ArrowRight, ShieldCheck, Radar, GitBranch, Fingerprint, Eye, ScrollText, Wallet,
-  Terminal, Boxes, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server, UsersRound,
+  Terminal, Network, Lock, AlertTriangle, Gauge, TrendingUp, Scale, Server, UsersRound,
 } from "lucide-react";
 import { Github } from "@/components/brand/github-icon";
 import { pageMetadata } from "@/lib/seo";
 import { demoVideoLd } from "@/lib/structured-data";
 import { REPO, REPO_URL, SITE_DESCRIPTION } from "@/lib/site";
+import { BETA_AGENTS, namesAndMore } from "@/lib/supported-agents";
+
+// The beta agents the hero names, by the surface CAGIS governs ("Copilot CLI"), the rest counted — all of
+// them are listed in the Reach section.
+const HERO_BETA = namesAndMore(BETA_AGENTS.map((a) => a.shortName), 3);
 
 export const metadata: Metadata = pageMetadata({
   title: "Open-source AI coding agent security & governance",
@@ -30,7 +37,7 @@ const SELF_HOST_CMD = `git clone ${REPO_URL} && cd cagis && ./setup.sh && ./star
 
 const PILLARS = [
   { k: "C", word: "Cost", desc: "Token & spend metering, budgets via the optional LLM gateway, and optimization." },
-  { k: "A", word: "Agent", desc: "Govern Claude Code, Codex, and hosted AI surfaces." },
+  { k: "A", word: "Agent", desc: `Govern Claude Code, Codex, ${BETA_AGENTS.length} more agents in beta, and hosted AI surfaces.` },
   { k: "G", word: "Governance", desc: "Native approval policy — allow, ask, or deny — fully audited." },
   { k: "I", word: "Intelligence", desc: "Threat detection, DLP, and inventory without the friction." },
   { k: "S", word: "Security", desc: "60-rule catalog, chains, shell-AST, secret tokenization." },
@@ -40,8 +47,8 @@ const CAPS = [
   { icon: Radar, title: "Behavioral threat detection", body: "A 60-rule catalog across recon, execution, credential access, defense-evasion, C2, lateral movement, and supply-chain — enforced on-device, even offline." },
   { icon: GitBranch, title: "Multi-step chain detection", body: "Correlates a session's actions to catch attacks that span calls: read a secret → exfiltrate it, disable defenses → egress, steal creds → move laterally." },
   { icon: Fingerprint, title: "Shell-AST de-obfuscation", body: "A linear POSIX tokenizer resolves quoting, ${IFS}, comments and metacharacter tricks, so evasions can't hide a dangerous action." },
-  { icon: Eye, title: "PII & secret DLP", body: "A secret typed into a prompt is blocked before it is sent. A secret in tool output is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. Detections are reported to your server, and what it stores is redacted and encrypted." },
-  { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt. No custom dialogs. An error inside the gate fails closed and denies." },
+  { icon: Eye, title: "PII & secret DLP", body: "On Claude Code, a secret typed into a prompt is blocked before it is sent. A secret in tool output is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. On the other agents, prompt and tool-output DLP differ by agent. Detections are reported to your server, and what it stores is redacted and encrypted." },
+  { icon: ScrollText, title: "Native approval policy", body: "Allow, deny, or defer to the agent's own permission prompt — no custom dialogs. Where CAGIS cannot rely on an agent's hooks to prompt (Codex, and most agents supported in beta), an ask is enforced as a deny. An error inside the gate fails closed and denies." },
   { icon: Wallet, title: "Cost & inventory", body: "Token usage per user and team, spend and budgets through the optional LLM gateway, adoption analytics, and a fleet-wide inventory of the AI assets on every endpoint." },
   { icon: Gauge, title: "Session quality & AI judge", body: "Score every agent session from your own governance signals — plus an opt-in, privacy-preserving AI judge (Jev / TypeSafe) that grades the work against a rubric, with secrets and PII tokenized before anything leaves your server." },
   { icon: TrendingUp, title: "ROI & value", body: "Turn governance data into the value delivered: risky actions blocked, sensitive data caught, session health and its trend — plus a directional estimate of the hours saved." },
@@ -61,10 +68,11 @@ export default function Home() {
             Govern <span className="text-brand-gradient">every move</span> your AI coding agents make.
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex. Every
-            risky action is evaluated on the endpoint against your policy, secrets are tokenized before
-            they leak, and every decision is audited — security, governance, and cost control you run on
-            your own infrastructure, with every feature included.
+            CAGIS is the open-source control plane for AI coding agents like Claude Code and Codex
+            {HERO_BETA && <> — and, in beta, {HERO_BETA}</>}. On Claude Code, every risky action is
+            evaluated on the endpoint against your policy, secrets are tokenized before they leak, and every
+            decision is audited; on the other agents, what CAGIS enforces differs by agent. Security,
+            governance, and cost control you run on your own infrastructure, with every feature included.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
             <Link href="/open-source#self-host" className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-white shadow-card-md transition-transform hover:-translate-y-0.5">
@@ -148,7 +156,7 @@ export default function Home() {
         <div className="mx-auto max-w-2xl text-center">
           <Eyebrow className="justify-center">Capabilities</Eyebrow>
           <Heading className="mt-4">Containment, not restriction</Heading>
-          <Lead className="mt-3">Guardrails that keep agents fast and useful — while making sure they can't read a secret, wipe a disk, or exfiltrate data without you knowing. All of it ships in the open-source release.</Lead>
+          <Lead className="mt-3">Guardrails that keep agents fast and useful — and, on Claude Code, make sure they can&apos;t read a secret, wipe a disk, or exfiltrate data without you knowing (on the other agents, what CAGIS enforces differs by agent). All of it ships in the open-source release.</Lead>
         </div>
         <div className="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {CAPS.map((c) => <FeatureCard key={c.title} icon={c.icon} title={c.title}>{c.body}</FeatureCard>)}
@@ -186,10 +194,9 @@ export default function Home() {
               <Eyebrow>One control plane</Eyebrow>
               <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Everywhere your agents run</Heading>
               <Lead className="mt-3 text-base">From the terminal to hosted surfaces — governed by one policy, one audit trail, one console.</Lead>
+              <AgentLists className="mt-5" />
               <div className="mt-5 flex flex-wrap gap-3">
-                <Pill tone="primary"><Terminal className="h-3.5 w-3.5" /> Claude Code</Pill>
-                <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Codex</Pill>
-                <Pill tone="primary"><Network className="h-3.5 w-3.5" /> Hosted surfaces</Pill>
+                <Pill tone="primary"><Network className="h-3.5 w-3.5" /> Hosted surfaces via the MCP gateway</Pill>
                 <Pill tone="primary"><Lock className="h-3.5 w-3.5" /> Zero-dependency gate</Pill>
               </div>
             </div>
@@ -197,17 +204,20 @@ export default function Home() {
               <CommandBlock
                 lines={[
                   "# one command, served by your own CAGIS server — installs the gate,",
-                  "# wires Claude Code + Codex, asks for your server URL + agent token, verifies.",
+                  "# wires Claude Code (+ Codex if installed), asks for your server URL + agent token, verifies.",
                   "curl -fsSL https://<your-cagis-host>/install.sh | sh",
                 ]}
                 copyText={"curl -fsSL https://<your-cagis-host>/install.sh | sh"}
               />
               <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
                 <span className="font-medium text-foreground">Where the URL + token go:</span> the installer <b className="text-foreground">prompts</b> for your CAGIS
-                server URL (e.g. <code className="rounded bg-secondary px-1 py-0.5 font-mono">https://your-cagis-host/api</code>) and your agent token
+                server URL (e.g. <InlineCode>https://your-cagis-host/api</InlineCode>) and your agent token
                 (Dashboard → <b className="text-foreground">My Agent</b>). To skip the prompts (paste / MDM), pass them:{" "}
-                <code className="rounded bg-secondary px-1 py-0.5 font-mono">…/install.sh | sh -s -- --url https://…/api --token cagis_…</code>.
-                Then restart Claude Code — risky actions are now governed.
+                <InlineCode>…/install.sh | sh -s -- --url https://…/api --token cagis_…</InlineCode>.
+                Add <InlineCode>--all-agents</InlineCode> to also wire every other supported agent
+                installed on the machine, beta ones included. Then restart the agents you wired. Codex also needs you
+                to trust the CAGIS hooks in its <InlineCode>/hooks</InlineCode> menu, and again whenever CAGIS changes
+                them; until then it is not governed.
               </p>
               <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                 Prefer the Claude Code plugin? <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin marketplace add cagis-ai/cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">/plugin install cagis@cagis</code> → <code className="rounded bg-secondary px-1 py-0.5 font-mono">cagis install</code>.

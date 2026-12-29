@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { BETA_AGENTS } from "../lib/supported-agents";
 
 // e2e — the public site reads as FULLY open source. CAGIS has no pricing page, no paid tiers, no managed
 // offering, and no sales funnel: one AGPL-3.0 edition that people self-host. These specs are the regression
@@ -42,18 +43,26 @@ async function hydrated(page: Page, selector: string) {
 //  • prompt/response text is sent to the operator's server by default (forensic capture);
 //  • the gate fails closed on ERRORS only — a removed or broken hook falls back to the agent's own permissions;
 //  • online, the SERVER policy is authoritative; on-device checks tighten it, not the other way round;
-//  • spend and budgets need the optional LLM gateway, and are scoped per org / team / user, not per agent.
+//  • spend and budgets need the optional LLM gateway, and are scoped per org / team / user, not per agent —
+//    recording WHICH agent made each decision (the Audit page's Agent column) does not make cost per agent;
+//  • the agents are not equal: Codex and most beta agents are deny-only, some have no prompt or tool-output
+//    DLP, so no page may promise one level of coverage for all of them;
+//  • Codex is no longer "shell commands only" with "only its approval hook" wired: its adapter gates shell,
+//    apply_patch and MCP calls and wires prompt and tool-output DLP (plugin/hooks/agent-codex.mjs).
 const UNBACKED = new RegExp([
   "node-free", "no runtime to install", "single binary", "zero-dep binary", "compiled binary", "get\\.cagis\\.ai",
   "every tool call, on-device", "ever leaves the machine", "sent anywhere",
   "secrets to the model", "no transcript content", "leaves the machine",
-  // Output DLP, both ways: it is applied on current clients (so not "not rewritten"), and not on older ones or
-  // Codex (so never "never reaches the model").
+  // Output DLP, both ways: it is applied on current clients (so not "not rewritten"), and not on older Claude
+  // Code clients, on beta agents without an output hook, or where an agent may ignore the rewrite (so never
+  // "never reaches the model").
   "not rewritten", "not removed", "never (reach|reaches|enter|enters) the model", "model never sees",
   "never means allow", "treated as deny", "open door", "never loosen", "can't remove them", "verdict is the floor",
   "every capability enforces", "per team or agent", "metered per agent", "per-agent", "carry only",
   "report-only by default", "same allow ?/ ?ask ?/ ?deny (policy|rules)", "read a file",
   "PreToolUse binary",
+  "(spend|cost|budgets?) (per|by) agent", "same governance", "(same|equal|identical) (coverage|capabilities|protection)",
+  "shell commands only", "wires only its approval hook",
 ].join("|"), "i");
 
 // Where a page says secrets in tool output become a CGS_ token, the same sentence names where that holds
@@ -289,10 +298,14 @@ test.describe("open-source page", () => {
     await expect(answer).toContainText("Forensics");                     // the real off switch (capability)
     await expect(answer).toContainText(/CAGIS_NO_OTEL=1[^.]*only/);     // …and what the OTEL opt-out does NOT stop
     // Tool output: replaced where the client applies the rewrite (2.1.5 + Claude Code 2.1.121, or MCP tools),
-    // passed through on older clients, absent for Codex — and never before the tool runs or telemetry sees it.
+    // passed through on older clients — and never before the tool runs or telemetry sees it. Codex's adapter
+    // now wires tool-output DLP too (agent-codex.mjs caps.output: the model gets the redacted text instead of
+    // the result, for shell and MCP output) — in beta, as its payloads were never captured from a live Codex
+    // (fixtures/agents/codex/README.md) — and the beta agents differ, so the answer says all of it.
     await expect(answer).toContainText(OUTPUT_DLP_CLAIM);
     await expect(answer).toContainText(OUTPUT_DLP_OLDER);
-    await expect(answer).toContainText(/Codex isn't covered/);
+    await expect(answer).toContainText(/For Codex, a secret in shell or MCP output[^.]*redacted text[^.;]*in beta, not yet tested against the live agent/);
+    await expect(answer).toContainText(/beta agents[^.]*differs by agent/i);
     await expect(answer).toContainText(/tool has already run/i);
     await expect(answer).toContainText(/telemetry[^.]*original output/i);
   });
@@ -300,11 +313,29 @@ test.describe("open-source page", () => {
   test("states the real requirements and the real limits", async ({ page }) => {
     const faq = page.locator("#faq");
     await expect(faq).toContainText("Node.js 22.12");           // the API cannot boot on 22.6–22.11
-    await expect(faq).toContainText(/Codex[^.]*shell commands only/i);
+    await expect(faq).toContainText(/Codex[^.]*deny-only/i);     // Codex hooks cannot prompt: ask is enforced as deny
     // Data egress, said plainly: endpoints talk only to the operator's own server, but bodies do go there.
     await expect(faq).toContainText(/your own CAGIS server/i);
     await expect(faq).toContainText("CAGIS_NO_OTEL=1");
     await expect(page.locator("main")).toContainText(/Node\.js 22\.6/);  // the endpoint gate's own floor
+  });
+
+  test("the agents answer separates stable from beta, says what differs, and how to wire each one", async ({ page }) => {
+    const answer = page.locator("#faq").getByText(/^Two agents are stable/);
+    await expect(answer).toContainText(/Claude Code[^.]*Codex/);
+    // Codex is stable for its CLI's shell gate; what its adapter adds is beta (agent-codex.mjs; synthetic fixtures),
+    // and so are its IDE extension and desktop app (only the CLI's payloads were checked, adapters/codex/README.md).
+    await expect(answer).toContainText(/the Codex CLI \(shell commands, deny-only[^)]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP, tool-output DLP, and the Codex IDE extension and desktop app\)/);
+    await expect(answer.getByRole("link", { name: "the features page" })).toHaveAttribute("href", "/features#supported-agents");
+    await expect(answer.locator("code")).toHaveText(["cagis install --agent <id>", "cagis install --all-agents"]);
+    await expect(answer).toContainText(/in beta[^.]*not yet tested against the live agent/i);
+    await expect(answer).toContainText(`${BETA_AGENTS.length} more are in beta`);
+    for (const a of BETA_AGENTS) await expect(answer).toContainText(a.name);
+    await expect(answer).toContainText(/differs by agent/i);
+    await expect(answer).toContainText(/deny-only/i);
+    await expect(answer).toContainText(/no prompt or tool-output DLP/i);
+    await expect(answer).toContainText("cagis install --agent <id>");
+    await expect(answer).toContainText("cagis install --all-agents");
   });
 
   test("answers the questions a self-hoster asks — including that there is no paid edition", async ({ page }) => {

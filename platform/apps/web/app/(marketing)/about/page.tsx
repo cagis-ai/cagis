@@ -8,6 +8,7 @@ import {
 import { JsonLd } from "@/components/marketing/json-ld";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd } from "@/lib/structured-data";
+import { BETA_AGENTS, BETA_MEANING, STABLE_NAMES } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "About — our mission to make AI adoption safe",
@@ -22,7 +23,7 @@ export const metadata: Metadata = pageMetadata({
 
 const PILLARS = [
   { k: "C", word: "Cost", desc: "Token and spend metering, budgets, adoption analytics, and an ROI view — so AI value is measured, not assumed." },
-  { k: "A", word: "Agent", desc: "Claude Code and Codex on the endpoint, plus MCP tool calls from hosted surfaces through the optional gateway — under one policy." },
+  { k: "A", word: "Agent", desc: `Claude Code and Codex on the endpoint, ${BETA_AGENTS.length} more agents in beta with coverage that differs by agent, plus MCP tool calls from hosted surfaces through the optional gateway — under one policy.` },
   { k: "G", word: "Governance", desc: "A native allow / ask / deny policy, every decision audited and attributed to a user and session." },
   { k: "I", word: "Intelligence", desc: "Detection that understands intent — chains, obfuscation, and behavior — plus session-quality scoring, not just keywords." },
   { k: "S", word: "Security", desc: "A 60-rule behavioral catalog enforced on-device, even offline — and an error in the gate fails closed." },
@@ -30,7 +31,7 @@ const PILLARS = [
 
 const PRINCIPLES = [
   { icon: Cpu, title: "On-device by default", body: "Threat detection runs on the endpoint, and a local policy keeps enforcing even offline. Online, your server's policy decides — and the on-device checks can only tighten its verdict." },
-  { icon: EyeOff, title: "Privacy-preserving", body: "No vendor cloud: endpoints report only to the server you run. A secret typed into a prompt is blocked, and what your server stores is redacted — secrets tokenized, PII masked — and encrypted." },
+  { icon: EyeOff, title: "Privacy-preserving", body: "No vendor cloud: endpoints report only to the server you run. On Claude Code, a secret typed into a prompt is blocked (on the other agents, prompt DLP differs by agent), and what your server stores is redacted — secrets tokenized, PII masked — and encrypted." },
   { icon: DoorClosed, title: "Fail closed", body: "An error inside the gate denies rather than allows, and an unreachable server falls back to local policy, so an outage can't quietly become an approval. A hook that can't run at all is flagged, not hidden." },
   { icon: BookOpen, title: "Open by default", body: "A security tool has to be auditable. Every rule, every decision path, and every line that runs on your endpoints is public under AGPL-3.0 — and you can run all of it yourself, with nothing held back." },
 ];
@@ -135,8 +136,8 @@ export default function About() {
             </Lead>
             <Lead className="mt-4">
               So CAGIS doesn't slow the work down — it draws a boundary around the small set of actions that
-              could actually cause harm, and holds the line there. Read a secret, wipe a disk, phone home,
-              move laterally: those meet a decision. Everything else just runs.
+              could actually cause harm, and holds the line there. Wipe a disk, phone home, send a secret out,
+              move laterally: those meet a decision where the agent&apos;s hooks allow it. Everything else just runs.
             </Lead>
           </div>
           <div className="rounded-2xl border border-border bg-card p-6 shadow-card sm:p-8">
@@ -199,8 +200,15 @@ export default function About() {
             <div className="grid items-center gap-8 lg:grid-cols-[1.2fr_1fr]">
               <div>
                 <Eyebrow>One control plane</Eyebrow>
-                <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Built to reach every agent you run</Heading>
+                <Heading as="h3" className="mt-4 text-2xl sm:text-3xl">Built to reach the agents you run</Heading>
                 <Lead className="mt-3 text-base">From the terminal to hosted surfaces — governed by one policy, one audit trail, one console, and deployed in a single command.</Lead>
+                <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+                  {STABLE_NAMES} are stable. The {BETA_AGENTS.length} agents in beta are {BETA_MEANING}, and
+                  what CAGIS can enforce differs by agent.{" "}
+                  <Link href="/features#supported-agents" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
+                    See which agents, and what each enforces <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </p>
                 <div className="mt-5 flex flex-wrap gap-3">
                   <Pill tone="primary"><Sparkles className="h-3.5 w-3.5" /> Intelligent detection</Pill>
                   <Pill tone="primary"><Boxes className="h-3.5 w-3.5" /> Fleet governance</Pill>
