@@ -169,8 +169,12 @@ function lookbehindDriver(rx) {
   const before = tail.slice(last).map((a) => a[1]).join("|");
   return { sticky: new RegExp(rx.source, flags + "y"), start: new RegExp(`(?<=(?:${before}))${p[3]}`, flags + "g") };
 }
+// The shape reader that builds each of these four detectors' driver from a regex (null: no driver). Exported for
+// detectors.test.mjs only, so that it runs the readers on edited regexes in this module itself: the copies of this
+// module it also loads count as other modules in coverage. Not for other callers.
+export const DRIVER_READERS = Object.freeze({ email: runDriver, url_credentials: runDriver, jwt: runDriver, secret_assignment: lookbehindDriver });
 const DRIVERS = new Map();
-for (const [id, driverOf] of [["email", runDriver], ["url_credentials", runDriver], ["jwt", runDriver], ["secret_assignment", lookbehindDriver]]) {
+for (const [id, driverOf] of Object.entries(DRIVER_READERS)) {
   const rx = DETECTORS.find((d) => d.id === id).rx;
   const k = driverOf(rx);
   if (k) DRIVERS.set(rx, k);

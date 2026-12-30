@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, isDriven, CUSTOM_PASS_MS } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, isDriven, DRIVER_READERS, CUSTOM_PASS_MS } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -202,6 +202,7 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
 test("every built-in that backtracks quadratically is driven, and no other detector is", () => {
   const driven = ["url_credentials", "email", "private_key", "jwt", "secret_assignment"];
   for (const d of DETECTORS) assert.equal(isDriven(d), driven.includes(d.id), d.id);
+  assert.deepEqual(Object.keys(DRIVER_READERS).sort(), ["email", "jwt", "secret_assignment", "url_credentials"], "a shape reader for each of the four (private_key has its own)");
   assert.equal(isDriven({ id: "email", category: "pii", rx: /PRJ-\d+/g }), false, "a custom detector named email keeps its own regex");
 });
 const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io", "1s", "_e", "Jey", "s:/"];
@@ -440,6 +441,8 @@ test("an edit to a driven regex reaches its driver (copies of this module with e
       const d = m.DETECTORS.find((x) => x.id === id);
       assert.equal(String(d.rx), String(rx), "the copy carries the edited regex");
       assert.ok(m.isDriven(d), "the edited regex is still driven: still linear");
+      // The same reader in this module (the copy counts as another module in coverage, this one as detectors.mjs).
+      assert.ok(DRIVER_READERS[id](rx), "this module's reader builds a driver from it too");
       const was = DETECTORS.find((x) => x.id === id);
       assert.ok(fixed.some((s) => !sameMatches(viaRegex(s, d), viaRegex(s, was))), "the fixed strings hit the edit");
       for (const s of fixed) assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
@@ -495,6 +498,7 @@ test("a driven detector's regex of another shape keeps its plain regex (correct,
       const d = m.DETECTORS.find((x) => x.id === id);
       assert.equal(String(d.rx), String(rx), "the copy carries the edited regex");
       assert.equal(m.isDriven(d), false, "undriven");
+      assert.equal(DRIVER_READERS[id](rx), null, "this module's reader refuses it too");
       assert.ok(fixed.some((s) => viaRegex(s, d).length), "the fixed strings match");
       for (const s of fixed) assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
     });
