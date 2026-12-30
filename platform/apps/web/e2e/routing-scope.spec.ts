@@ -28,12 +28,23 @@ test.describe("routing scope selector", () => {
 
   test("selecting a developer loads their scoped policy and shows the inherit badge", async ({ page }) => {
     await signInAdmin(page);
-    let userScopeHit = false;
-    await page.route("**/users/u1/routing", (r) => { userScopeHit = true; r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(USER_ROUTING_INHERITED) }); });
+    await page.route("**/users/u1/routing", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(USER_ROUTING_INHERITED) }));
     await page.goto("/dashboard/routing");
-    await page.locator("select").first().selectOption({ label: "A developer" });
+    const scope = page.locator("select").first();
+    // Switch scope only once the page has finished its first reads, as a person would:
+    // - the org policy has rendered once its "Turn off" toggle shows (the page keeps no guard against a stale
+    //   response, so an org reply landing after the switch would overwrite the developer's policy);
+    // - "A developer" stays disabled until the member list loads. selectOption does NOT wait for that here: it
+    //   checks an <option>'s enabled state through the enclosing <label>, which resolves to the (enabled)
+    //   <select>. Under full-suite load it picked the still-disabled option, the page scoped to user "" and
+    //   fetched /users//routing, so /users/u1/routing never came. toBeEnabled() goes through the same label,
+    //   so wait on the attribute itself.
+    await expect(page.getByRole("button", { name: "Turn off" })).toBeVisible();
+    await expect(scope.locator("option", { hasText: "A developer" })).not.toHaveAttribute("disabled");
     // The page re-fetches at the user scope and surfaces the inherit state.
-    await expect.poll(() => userScopeHit).toBe(true);
+    const userScope = page.waitForResponse("**/users/u1/routing");
+    await scope.selectOption({ label: "A developer" });
+    expect((await userScope).ok()).toBe(true);
     await expect(page.getByText(/inheriting/i)).toBeVisible();
   });
 });
