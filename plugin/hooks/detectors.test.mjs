@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, isDriven, CUSTOM_PASS_MS } from "./detectors.mjs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, isDriven, DRIVER_READERS, CUSTOM_PASS_MS } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -196,12 +196,13 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
 // drivers are checked on their own corpora below.
 //
 // The five built-ins that backtrack quadratically (these three, secret_assignment and private_key) must each be driven.
-// private_key's driver is built from its regex only when the regex has the shape the driver needs: an edit that changes
-// the shape leaves it on its plain regex — correct, but quadratic again — and isDriven() then says so, which fails the
-// first test below.
+// Each driver is built from its regex only when the regex has the shape that driver needs: an edit that changes the
+// shape leaves it on its plain regex — correct, but quadratic again — and isDriven() then says so, which fails the first
+// test below.
 test("every built-in that backtracks quadratically is driven, and no other detector is", () => {
   const driven = ["url_credentials", "email", "private_key", "jwt", "secret_assignment"];
   for (const d of DETECTORS) assert.equal(isDriven(d), driven.includes(d.id), d.id);
+  assert.deepEqual(Object.keys(DRIVER_READERS).sort(), ["email", "jwt", "secret_assignment", "url_credentials"], "a shape reader for each of the four (private_key has its own)");
   assert.equal(isDriven({ id: "email", category: "pii", rx: /PRJ-\d+/g }), false, "a custom detector named email keeps its own regex");
 });
 const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io", "1s", "_e", "Jey", "s:/"];
@@ -360,12 +361,12 @@ test("private_key: detectorMatches returns exactly the regex's matches (index + 
   assert.equal(find(r.hits, "private_key")?.count, 2);
 });
 
-// A copy of detectors.mjs whose DETECTORS private_key line alone carries `rx` — the edit a maintainer makes (with the
-// same edit to the API's detectors.ts, which scripts/detectors-parity.test.mjs requires), nothing else touched.
+// A copy of detectors.mjs whose DETECTORS line for detector `id` alone carries `rx` — the edit a maintainer makes (with
+// the same edit to the API's detectors.ts, which scripts/detectors-parity.test.mjs requires), nothing else touched.
 const DETECTORS_SRC = readFileSync(new URL("./detectors.mjs", import.meta.url), "utf8");
-function withPrivateKeyRegex(rx) {
-  const line = /(\{ id: "private_key", category: "secret", rx: )\/.+\/[a-z]*( \},\n)/;
-  assert.match(DETECTORS_SRC, line, "the private_key line of DETECTORS");
+function withRegex(id, rx) {
+  const line = new RegExp(String.raw`(\{ id: "${id}", category: "\w+", rx: )\/.+\/[a-z]*( \},\n)`);
+  assert.match(DETECTORS_SRC, line, `the ${id} line of DETECTORS`);
   assert.ok(DETECTORS_SRC.includes(`from "./log.mjs";`), "detectors.mjs imports ./log.mjs");
   const src = DETECTORS_SRC.replace(line, (_, head, tail) => head + String(rx) + tail)
     .replace(`from "./log.mjs";`, `from ${JSON.stringify(new URL("./log.mjs", import.meta.url).href)};`);
@@ -374,7 +375,7 @@ function withPrivateKeyRegex(rx) {
 
 test("private_key: an edit to its regex reaches its driver (a copy of this module with PKCS#8's ENCRYPTED type added)", async () => {
   const rx = /-----BEGIN (?:ENCRYPTED |RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:ENCRYPTED |RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----)?/g;
-  const m = await withPrivateKeyRegex(rx);
+  const m = await withRegex("private_key", rx);
   const d = m.DETECTORS.find((x) => x.id === "private_key");
   assert.equal(String(d.rx), String(rx), "the copy carries the edited regex");
   assert.ok(m.isDriven(d), "the edited regex is still driven: still linear");
@@ -392,11 +393,115 @@ test("private_key: a regex of another shape keeps its plain regex (correct, not 
     "the sticky flag": /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:RSA |EC )?PRIVATE KEY-----)?/gy,
   };
   for (const [shape, rx] of Object.entries(shapes)) {
-    const m = await withPrivateKeyRegex(rx);
+    const m = await withRegex("private_key", rx);
     const d = m.DETECTORS.find((x) => x.id === "private_key");
     assert.equal(String(d.rx), String(rx), shape);
     assert.equal(m.isDriven(d), false, `${shape}: undriven`);
     for (const s of [...PK_FIXED, ...pkPairs(d)]) assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), `${shape}: ${JSON.stringify(s)}`);
+  }
+});
+
+// ---- an edit to email, url_credentials, jwt or secret_assignment reaches its driver ---------------------------------
+// These four are tried only where their regex can start (`start`) and, for the first three, past the rest of a run once
+// an attempt there fails (`run`). Typed by hand next to the regex, those two would go stale when the regex is edited: a
+// widened regex can start where the old `start` never looks, and a narrowed run ends before the old `run` stops, so the
+// driver skips a real match start — a DLP miss, which the corpora above only catch if they happen to build such input.
+// So each edit below runs on a copy of this module whose DETECTORS line alone carries it, and the copy must stay driven
+// and return exactly its regex's matches: on fixed strings that hit the edit (they match differently under the edited
+// and the original regex) and on seeded strings over the base alphabet, those strings and the edit's characters.
+// Built from parts so no line here is itself a secret.
+const cat = (...p) => p.join("");
+const jwtOf = (head) => cat(head, "a".repeat(9), ".", "b".repeat(9), ".", "c".repeat(9));
+const EDITS = [
+  { id: "email", edit: "widened: RFC 5322 also allows ! # ' in the local part", rx: /[a-zA-Z0-9._%+!#'-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+    fixed: [cat("!a", "@x.io"), cat("#", "@x.io"), cat("a!b", "@x.io"), cat("x '", "'@x.io"), cat("!", "#", "'", "@x.io")], extra: ["!", "#", "'"] },
+  { id: "email", edit: "narrowed: no dot in the local part", rx: /[a-zA-Z0-9_%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+    fixed: [cat("a.b", "@x.io"), cat("first.last", "@x.io"), cat(".", "@x.io")], extra: [] },
+  // A "|" inside a group is not one between whole alternatives: the driver must keep it.
+  { id: "email", edit: "internationalised top-level domains, a \"|\" inside a group", rx: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.(?:xn--[a-z0-9]+|[a-zA-Z]{2,})/g,
+    fixed: [cat("a", "@x.xn--p1ai"), cat("a.b", "@x.xn--90ae.io")], extra: ["xn--", "p1ai"] },
+  { id: "url_credentials", edit: "widened: an underscore in the scheme", rx: /\b[a-z_][a-z0-9+._-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi,
+    fixed: [cat("_x:", "//u:p@h"), cat("a_b:", "//u:p@h"), cat("__:", "//u:p@h"), cat("1_", "x:", "//u:p@h")], extra: ["_x", "u:p"] },
+  { id: "url_credentials", edit: "narrowed: no dot in the scheme", rx: /\b[a-z][a-z0-9+-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi,
+    fixed: [cat("ab.cd:", "//u:p@h"), cat("svn.ssh:", "//u:p@h")], extra: ["u:p"] },
+  { id: "jwt", edit: "widened: no \\b before eyJ, so a token glued to an identifier is found", rx: /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    fixed: [cat("x_", jwtOf("eyJ")), cat("token", jwtOf("eyJ")), jwtOf("eyJ")], extra: ["a".repeat(8)] },
+  { id: "jwt", edit: "narrowed: no - in a segment", rx: /\beyJ[A-Za-z0-9_]{8,}\.[A-Za-z0-9_]{8,}\.[A-Za-z0-9_]{8,}\b/g,
+    fixed: [cat("eyJ-", jwtOf("eyJ")), cat("eyJ", "a".repeat(5), "-", jwtOf("eyJ"))], extra: ["a".repeat(8)] },
+  { id: "secret_assignment", edit: "widened: backtick-quoted values",
+    rx: /(?<=(?:secret_access_key|password|passwd|pwd|client_secret|api_secret|api[_-]?key|apikey|secret|access_token|auth_token|private_token)["'`]?\s*[:=]\s*["'`]?)[^\s"'`]{6,}/gi,
+    fixed: [cat("password", "=", "`", "abcdefgh", "`"), cat("secret", ": ", "`", "abcdefgh"), cat("pwd", "`", "=", "abcdefgh")], extra: ["`"] },
+];
+const sameMatches = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+test("an edit to a driven regex reaches its driver (copies of this module with each regex widened or narrowed)", async (t) => {
+  for (const [n, { id, edit, rx, fixed, extra }] of EDITS.entries()) {
+    await t.test(`${id}, ${edit}`, async () => {
+      const m = await withRegex(id, rx);
+      const d = m.DETECTORS.find((x) => x.id === id);
+      assert.equal(String(d.rx), String(rx), "the copy carries the edited regex");
+      assert.ok(m.isDriven(d), "the edited regex is still driven: still linear");
+      // The same reader in this module (the copy counts as another module in coverage, this one as detectors.mjs).
+      assert.ok(DRIVER_READERS[id](rx), "this module's reader builds a driver from it too");
+      const was = DETECTORS.find((x) => x.id === id);
+      assert.ok(fixed.some((s) => !sameMatches(viaRegex(s, d), viaRegex(s, was))), "the fixed strings hit the edit");
+      for (const s of fixed) assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+      const alphabet = [...(id === "secret_assignment" ? SA_ALPHABET : ALPHABET), ...fixed, ...extra];
+      const rnd = seeded(0xed17 + n);
+      for (let i = 0; i < 3000; i++) {
+        let s = "";
+        const len = Math.floor(rnd() * 8);
+        for (let k = 0; k < len; k++) s += alphabet[Math.floor(rnd() * alphabet.length)];
+        assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+      }
+    });
+  }
+});
+
+// Regexes no driver may be built from: shapes where a driver would skip a start the regex matches at, and atoms the
+// shape reader does not read. Each keeps its plain regex (correct, not linear) and is reported undriven, so "every
+// built-in that backtracks quadratically is driven" fails until a driver fits it again.
+const UNDRIVEN = [
+  { id: "email", shape: "a bounded run (at most 64 characters before the @: 70 fail from the first, match from the seventh)",
+    rx: /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, fixed: [cat("a".repeat(70), "@x.io"), cat("a".repeat(64), "@x.io")] },
+  { id: "email", shape: "an optional run that leads (a match can start at the @, which the run class lacks)",
+    rx: /[a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, fixed: [cat(" ", "@x.io"), cat("a", "@x.io")] },
+  { id: "email", shape: "the sticky flag", rx: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gy, fixed: [cat("a", "@x.io"), cat(" a", "@x.io")] },
+  { id: "email", shape: "the v flag (its classes are read differently)", rx: /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/gv,
+    fixed: [cat("a", "@x.io")] },
+  // The "|" comes after a group, a "(" in a class and an escaped "(": none of them opens a group the "|" is inside.
+  { id: "url_credentials", shape: "a \"|\" between whole alternatives (a scheme-less //user:pass@ need not start with a letter)",
+    rx: /\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s/:@(]+)\(?:[^\s/@]+@|\/\/[^\s/:@]+:[^\s/@]+@/gi, fixed: [cat(" /", "/u:p@h"), cat("x:", "//u:p@h")] },
+  { id: "url_credentials", shape: "a group around the scheme's first letter (not read)", rx: /\b(?:[a-z])[a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/gi,
+    fixed: [cat("x:", "//u:p@h")] },
+  { id: "jwt", shape: "a bounded segment (at most 512 characters)", rx: /\beyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    fixed: [cat("eyJ", "a".repeat(510), "-", jwtOf("eyJ"))] },
+  { id: "jwt", shape: "a literal head that can start again inside itself, with letters its run class lacks", rx: /aba[x]*!/g,
+    fixed: ["ababa!", "abaxx!", "abababa!"] },
+  { id: "secret_assignment", shape: "an optional value (it also matches empty, where no value character starts)",
+    rx: /(?<=(?:password|secret)["']?\s*[:=]\s*["']?)[^\s"']*/gi, fixed: [cat("password", "="), cat("secret", ": ", "abcdefgh")] },
+  { id: "secret_assignment", shape: "a lookbehind whose last required character is inside its keyword group",
+    rx: /(?<=(?:password|secret)\s*)[^\s"']{6,}/gi, fixed: [cat("password", "abcdefgh"), cat("secret", " ", "abcdefgh")] },
+  // Read as two code units, the key would make its low half the last required character: under the u flag no such
+  // character precedes a value, the whole key does.
+  { id: "secret_assignment", shape: "an astral literal in the lookbehind under the u flag (one character, two code units)",
+    rx: /(?<=(?:password|secret)\s*🔑\s*)[^\s"']{6,}/giu, fixed: [cat("password", "🔑", "abcdefgh"), cat("secret", " 🔑 ", "abcdefgh")] },
+  // Read as three atoms, \x3d would make "d" the last required character before a value: it is "=".
+  { id: "secret_assignment", shape: "a lookbehind atom the reader does not read (\\x3d for =)",
+    rx: /(?<=(?:password|secret)\s*\x3d\s*)[^\s"']{6,}/gi, fixed: [cat("password", "=", "abcdefgh"), cat("secret", "d", "abcdefgh")] },
+];
+
+test("a driven detector's regex of another shape keeps its plain regex (correct, not linear) and is reported undriven", async (t) => {
+  for (const { id, shape, rx, fixed } of UNDRIVEN) {
+    await t.test(`${id}, ${shape}`, async () => {
+      const m = await withRegex(id, rx);
+      const d = m.DETECTORS.find((x) => x.id === id);
+      assert.equal(String(d.rx), String(rx), "the copy carries the edited regex");
+      assert.equal(m.isDriven(d), false, "undriven");
+      assert.equal(DRIVER_READERS[id](rx), null, "this module's reader refuses it too");
+      assert.ok(fixed.some((s) => viaRegex(s, d).length), "the fixed strings match");
+      for (const s of fixed) assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+    });
   }
 });
 
