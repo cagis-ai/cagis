@@ -668,9 +668,10 @@ test("a 260 KB run of spaces (Write) or newlines (Bash) is scanned and answered 
   }
 });
 
-// A custom detector saved before the API's save-time pattern guard can be catastrophic: (a+)+$ runs for hours on 40
-// characters, synchronously, so the watchdog never fires and the agent kills the hook and runs the tool. The gate
-// runs each custom pass inside a vm time limit: the pattern is dropped, logged, and the policy still answers.
+// A custom detector can be catastrophic: the API accepts any pattern RE2 compiles, (a+)+$ included, and on the
+// endpoint's backtracking engine (a+)+$ runs for hours on 40 characters, synchronously, so the watchdog never fires and
+// the agent kills the hook and runs the tool. The gate runs each custom pass inside a vm time limit: the pattern is
+// dropped, logged, and the policy still answers.
 test("a catastrophic custom detector in the cache cannot stall the gate: the policy answers well before the deadline", async () => {
   const home = newHome();
   mkdirSync(join(home, ".cagis"), { recursive: true });

@@ -164,12 +164,15 @@ in a deny or in the `CAGIS_FAIL_MODE` decision (default `deny`):
   lookbehind V8 re-reads from every position) or on a run of `BEGIN … PRIVATE KEY` headers with no `END`
   line (`private_key`, whose lazy body scans to the end of the input from every header) are matched in
   linear time, with the same regex and the same matches: the first four by trying the regex only where it
-  can start, `private_key` by finding each header and then the first `END` after it once. An org's custom
+  can start, `private_key` by finding each header and then the first `END` after it once, with the two
+  halves of its regex read from the regex itself (so an edit to the regex reaches the driver; a regex of
+  another shape keeps its plain regex, and the tests fail until it is driven again). An org's custom
   detector regex cannot be made linear, so each custom pass runs inside a vm time limit (250 ms a pass,
   2 s for all custom passes of one hook run), which V8 enforces even mid-regex: a pattern that runs past it
   is dropped for the rest of the run and logged (`dlp.custom_detector_dropped`), and the scan goes on
-  without it. This covers patterns saved before the API's save-time pattern guard, which are never
-  re-checked.
+  without it. This limit is what bounds every custom pass: the API only checks that a custom pattern
+  compiles under RE2, which accepts catastrophic patterns such as `(a+)+$` (RE2 runs them in linear time
+  on the server), while endpoints run them on V8's backtracking engine.
 - **Any other error** in the gate: the `CAGIS_FAIL_MODE` decision, rendered for the agent.
 
 Native read tools listed in an adapter's `caps.approval.readOnly` are the one exception to evaluation:

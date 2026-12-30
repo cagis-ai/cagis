@@ -3,7 +3,8 @@
 // ({detector, category, count}) and NEVER the matched value off-box.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, CUSTOM_PASS_MS } from "./detectors.mjs";
+import { readFileSync } from "node:fs";
+import { scanText, redact, maskValue, tokenFor, processOutput, processPrompt, tokenizeSecrets, setEmailAllowlist, setCustomDetectors, DETECTORS, detectorMatches, isDriven, CUSTOM_PASS_MS } from "./detectors.mjs";
 
 const find = (hits, id) => hits.find((h) => h.detector === id);
 const AWS = "AKIAIOSFODNN7EXAMPLE"; // canonical example AWS key (AKIA + 16)
@@ -190,7 +191,19 @@ test("email allowlist never suppresses the raw value from redaction of OTHER det
 // email, url_credentials and jwt backtrack quadratically on a long run of their leading character class
 // (≈ 0.5 s per 32 KB for email, any long token; ≈ 36 s for one 260 KB token — past Claude Code's 30 s hook
 // timeout, where it runs the tool). They are matched by a run-skipping driver over the SAME regex, which must
-// return exactly what the regex returns. Every built-in is checked, so a detector that gains a driver is covered.
+// return exactly what the regex returns. Every built-in is run over this corpus, but it only exercises the run-skipping
+// drivers (and the undriven regexes): it cannot build a private_key header or a secret_assignment keyword, so those two
+// drivers are checked on their own corpora below.
+//
+// The five built-ins that backtrack quadratically (these three, secret_assignment and private_key) must each be driven.
+// private_key's driver is built from its regex only when the regex has the shape the driver needs: an edit that changes
+// the shape leaves it on its plain regex — correct, but quadratic again — and isDriven() then says so, which fails the
+// first test below.
+test("every built-in that backtracks quadratically is driven, and no other detector is", () => {
+  const driven = ["url_credentials", "email", "private_key", "jwt", "secret_assignment"];
+  for (const d of DETECTORS) assert.equal(isDriven(d), driven.includes(d.id), d.id);
+  assert.equal(isDriven({ id: "email", category: "pii", rx: /PRJ-\d+/g }), false, "a custom detector named email keeps its own regex");
+});
 const ALPHABET = ["a", "Z", "e", "y", "J", "0", "9", ".", "-", "_", "%", "+", "@", ":", "/", " ", "!", "eyJ", "://", ".com", "@x.io", "1s", "_e", "Jey", "s:/"];
 function seeded(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const viaRegex = (s, d) => [...s.matchAll(new RegExp(d.rx.source, d.rx.flags))].map((m) => [m.index, m[0]]);
@@ -220,9 +233,9 @@ test("detectorMatches returns exactly the regex's matches (index + text) for eve
 
 // secret_assignment's value is found by a LOOKBEHIND, `(?<=KEYWORD["']?\s*[:=]\s*["']?)`, which V8 matches backwards
 // from every position: inside a long whitespace run each position re-reads the whole run (≈ 3 s per 64 KB of plain
-// spaces or newlines; 260 KB ran past Claude Code's 30 s hook timeout). It is driven as the API drives it: the same
-// regex (sticky) is tried only where a value can start — a value character right after a quote, whitespace, ":" or
-// "=" — and must return exactly what the regex returns.
+// spaces or newlines; 260 KB ran past Claude Code's 30 s hook timeout). It is driven: the same regex (sticky) is tried
+// only where a value can start — a value character right after a quote, whitespace, ":" or "=" — and must return
+// exactly what the regex returns.
 const SA_ALPHABET = ["password", "PassWD", "pwd", "secret", "client_secret", "api-key", "API_KEY", "apikey", "access_token", "secret_access_key",
   "=", ":", " ", "  ", "\n", "\t", "\u00a0", "\u2028", '"', "'", "a", "Z", "0", "_", "-", ".", "/", "\u212a", "x=", "=:", "abcdef"];
 test("secret_assignment: detectorMatches returns exactly the lookbehind regex's matches (index + text)", () => {
@@ -296,24 +309,50 @@ test("a 260 KB token is scanned in linear time — every input that made a built
 // private_key's `(?:[\s\S]*?-----END …PRIVATE KEY-----)?` scans to the end of the input from EVERY BEGIN header that
 // has no END after it: headers × length, quadratic (≈ 10 s for 1 MB of header lines through the gate, ≈ 40 s for 2 MB
 // — past Claude Code's 30 s hook timeout, where it runs the tool). It is driven instead — each header, then the first
-// END after it, each stretch read once — and must return exactly what the regex returns.
+// END after it, each stretch read once, with the two halves of its own regex — and must return exactly what the regex
+// returns, for the regex as it is and for an edited one.
 const PK = (kind, type = "") => "-----" + kind + " " + type + "PRIVATE KEY" + "-----";
-const PK_ALPHABET = [PK("BEGIN"), PK("END"), PK("BEGIN", "RSA "), PK("END", "RSA "), PK("BEGIN", "OPENSSH "), PK("END", "EC "), PK("END", "PGP "), PK("BEGIN", "DSA "),
-  "-----BEGIN ", "-----END ", "RSA ", "PGP ", "PRIVATE KEY-----", "PRIVATE ", "KEY", "-----", "--", "-", "x", "MIIE", "\n", " ", "\r\n"];
-test("private_key: detectorMatches returns exactly the regex's matches (index + text)", () => {
-  const d = DETECTORS.find((x) => x.id === "private_key");
-  const rnd = seeded(0x9e4b);
-  const fixed = ["", PK("BEGIN"), PK("BEGIN") + "\nMIIE\n" + PK("END"), PK("BEGIN") + PK("BEGIN") + "x" + PK("END") + PK("BEGIN"),
-    PK("BEGIN", "RSA ") + "x" + PK("END", "EC ") + PK("END"), PK("END") + PK("BEGIN"), PK("BEGIN") + PK("END").slice(0, -1),
-    PK("BEGIN").slice(0, -1) + PK("END"), PK("BEGIN") + "\n" + PK("BEGIN") + "\n" + PK("END") + "\n" + PK("BEGIN") + "\n",
-    PK("BEGIN") + PK("END") + PK("END") + PK("BEGIN") + "-" + PK("END")];
-  for (const s of fixed) assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+// The key types a private_key regex lists ("RSA ", "EC ", …), read from its source, plus "" (no type): a type added to
+// the regex is then in every corpus below without editing this file.
+function pkTypes(d) {
+  const lists = [...d.rx.source.matchAll(/\(\?:((?:[A-Z0-9]+ \|)*[A-Z0-9]+ )\)\?/g)].map((m) => m[1].split("|"));
+  assert.equal(lists.length, 2, `${d.rx.source}: expected a key-type list in the header and one in the END line`);
+  return ["", ...new Set(lists.flat())];
+}
+// Every BEGIN(a) + body + END(b) pair (a and b may differ), every lone header and lone END line, for every listed type.
+function pkPairs(d) {
+  const types = pkTypes(d);
+  const out = [];
+  for (const a of types) {
+    out.push(PK("BEGIN", a), PK("END", a), PK("BEGIN", a) + "\nMIIE\n");
+    for (const b of types) out.push(PK("BEGIN", a) + "\nMIIE\n" + PK("END", b), PK("BEGIN", a) + PK("BEGIN", b) + "x" + PK("END", a) + PK("BEGIN", b));
+  }
+  return out;
+}
+const PK_FIXED = ["", PK("BEGIN") + PK("BEGIN") + "x" + PK("END") + PK("BEGIN"), PK("BEGIN", "RSA ") + "x" + PK("END", "EC ") + PK("END"),
+  PK("END") + PK("BEGIN"), PK("BEGIN") + PK("END").slice(0, -1), PK("BEGIN").slice(0, -1) + PK("END"),
+  PK("BEGIN") + "\n" + PK("BEGIN") + "\n" + PK("END") + "\n" + PK("BEGIN") + "\n", PK("BEGIN") + PK("END") + PK("END") + PK("BEGIN") + "-" + PK("END")];
+// The driver `matchesOf` (detectorMatches of this module, or of a copy) returns exactly `d.rx`'s matches: on the fixed
+// cases, on every pair, and on seeded strings over every header, END line and loose part of them, for every type.
+function assertPkDriven(d, matchesOf, seed) {
+  for (const s of [...PK_FIXED, ...pkPairs(d)]) assert.deepEqual(matchesOf(s, d), viaRegex(s, d), JSON.stringify(s));
+  const alphabet = [...pkTypes(d).flatMap((t) => [PK("BEGIN", t), PK("END", t), t].filter(Boolean)),
+    "-----BEGIN ", "-----END ", "PRIVATE KEY-----", "PRIVATE ", "KEY", "-----", "--", "-", "x", "MIIE", "\n", " ", "\r\n"];
+  const rnd = seeded(seed);
   for (let n = 0; n < 6000; n++) {
     let s = "";
     const len = Math.floor(rnd() * 12);
-    for (let i = 0; i < len; i++) s += PK_ALPHABET[Math.floor(rnd() * PK_ALPHABET.length)];
-    assert.deepEqual(detectorMatches(s, d), viaRegex(s, d), JSON.stringify(s));
+    for (let i = 0; i < len; i++) s += alphabet[Math.floor(rnd() * alphabet.length)];
+    assert.deepEqual(matchesOf(s, d), viaRegex(s, d), JSON.stringify(s));
   }
+}
+test("private_key: detectorMatches returns exactly the regex's matches (index + text)", () => {
+  const d = DETECTORS.find((x) => x.id === "private_key");
+  const types = pkTypes(d);
+  for (const t of ["RSA ", "EC ", "OPENSSH ", "DSA ", "PGP "]) assert.ok(types.includes(t), `the corpus has the ${t}type`);
+  assertPkDriven(d, detectorMatches, 0x9e4b);
+  // A whole block of every type is redacted, END line and all: no key material is left.
+  for (const t of types) assert.equal(redact(`a ${PK("BEGIN", t)}\nMIIEkeymaterial\n${PK("END", t)} b`).text, "a [REDACTED:private_key] b", `${t || "untyped "}block`);
   // The same matches drive redact: a whole block (header to END) and a lone header are each one hit.
   const block = PK("BEGIN") + "\nMIIEkeymaterial\n" + PK("END");
   const r = redact(`a ${block} b ${PK("BEGIN")} c`);
@@ -321,9 +360,50 @@ test("private_key: detectorMatches returns exactly the regex's matches (index + 
   assert.equal(find(r.hits, "private_key")?.count, 2);
 });
 
-// Linear matching takes ≈ 50–150 ms of CPU per primitive on these 2 MB inputs; the quadratic regex took ≈ 17 s for the
-// first input's scanText + redact alone. Measured as CPU per primitive (cpuMs above), so a loaded host cannot fail it.
-const PK_FAST_MS = 2000;
+// A copy of detectors.mjs whose DETECTORS private_key line alone carries `rx` — the edit a maintainer makes (with the
+// same edit to the API's detectors.ts, which scripts/detectors-parity.test.mjs requires), nothing else touched.
+const DETECTORS_SRC = readFileSync(new URL("./detectors.mjs", import.meta.url), "utf8");
+function withPrivateKeyRegex(rx) {
+  const line = /(\{ id: "private_key", category: "secret", rx: )\/.+\/[a-z]*( \},\n)/;
+  assert.match(DETECTORS_SRC, line, "the private_key line of DETECTORS");
+  assert.ok(DETECTORS_SRC.includes(`from "./log.mjs";`), "detectors.mjs imports ./log.mjs");
+  const src = DETECTORS_SRC.replace(line, (_, head, tail) => head + String(rx) + tail)
+    .replace(`from "./log.mjs";`, `from ${JSON.stringify(new URL("./log.mjs", import.meta.url).href)};`);
+  return import("data:text/javascript;base64," + Buffer.from(src).toString("base64"));
+}
+
+test("private_key: an edit to its regex reaches its driver (a copy of this module with PKCS#8's ENCRYPTED type added)", async () => {
+  const rx = /-----BEGIN (?:ENCRYPTED |RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:ENCRYPTED |RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----)?/g;
+  const m = await withPrivateKeyRegex(rx);
+  const d = m.DETECTORS.find((x) => x.id === "private_key");
+  assert.equal(String(d.rx), String(rx), "the copy carries the edited regex");
+  assert.ok(m.isDriven(d), "the edited regex is still driven: still linear");
+  assert.ok(pkTypes(d).includes("ENCRYPTED "));
+  assertPkDriven(d, m.detectorMatches, 0xe4c);
+  assert.equal(m.redact(`a ${PK("BEGIN", "ENCRYPTED ")}\nMIIFkeymaterial\n${PK("END", "ENCRYPTED ")} b`).text, "a [REDACTED:private_key] b");
+});
+
+test("private_key: a regex of another shape keeps its plain regex (correct, not linear) and is reported undriven", async () => {
+  // None of these is HEADER(?:[\s\S]*?END)? as the driver needs it, and a driver built from any of them would differ
+  // from its regex on the pairs: so no driver is built, and the test that every quadratic built-in is driven fails.
+  const shapes = {
+    "the END line is required": /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC )?PRIVATE KEY-----/g,
+    "a \"|\" outside the type group": /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----|-----BEGIN X-----(?:[\s\S]*?-----END (?:RSA |EC )?PRIVATE KEY-----)?/g,
+    "the sticky flag": /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:RSA |EC )?PRIVATE KEY-----)?/gy,
+  };
+  for (const [shape, rx] of Object.entries(shapes)) {
+    const m = await withPrivateKeyRegex(rx);
+    const d = m.DETECTORS.find((x) => x.id === "private_key");
+    assert.equal(String(d.rx), String(rx), shape);
+    assert.equal(m.isDriven(d), false, `${shape}: undriven`);
+    for (const s of [...PK_FIXED, ...pkPairs(d)]) assert.deepEqual(m.detectorMatches(s, d), viaRegex(s, d), `${shape}: ${JSON.stringify(s)}`);
+  }
+});
+
+// Linear matching takes ≈ 50–150 ms of CPU per primitive on these 2 MB inputs (coverage run included); the quadratic
+// regex took ≈ 17 s for the first input's scanText + redact alone. Measured as CPU per primitive (cpuMs above), so a
+// loaded host cannot fail it. The bound keeps ≈ 7× headroom, close to the ≈ 625 ms a call this test first allowed.
+const PK_FAST_MS = 1000;
 test("2 MB of BEGIN PRIVATE KEY header lines with no END is scanned in linear time in every scan primitive (was minutes)", () => {
   const size = 2 * 1024 * 1024;
   const fill = (unit) => unit.repeat(Math.ceil(size / unit.length));
@@ -343,9 +423,9 @@ test("2 MB of BEGIN PRIVATE KEY header lines with no END is scanned in linear ti
 
 // ---- custom detectors run inside a time limit ---------------------------------------------------------------------
 // Admin-defined patterns run on this same backtracking engine, synchronously, so the gate's watchdog cannot stop one.
-// The API refuses a catastrophic pattern at save time (platform/apps/api/src/dlp/pattern-guard.ts), but a pattern
-// saved before that guard is never re-checked: (a+)+$ on 40 characters runs for hours, past every hook timeout, where
-// the agent runs the tool ungoverned. Each custom pass therefore runs inside a vm time limit.
+// The API accepts any pattern that compiles under RE2, which runs (a+)+$ in linear time on the server, so accepts it;
+// here (a+)+$ on 40 characters runs for hours, past every hook timeout, where the agent runs the tool ungoverned. Each
+// custom pass therefore runs inside a vm time limit.
 const CATASTROPHIC = { id: "cd_legacy", name: "legacy", category: "secret", pattern: "(a+)+$" };
 const EMP = { id: "cd_emp", name: "Employee id", category: "pii", pattern: "EMP-\\d{6}" };
 // (a+)+$ tries ~2^30 ways to split the run before it fails: ≈ 14 s of CPU on a laptop, doubling per added "a".

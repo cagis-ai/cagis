@@ -96,15 +96,20 @@ const passes = (id, m) => {
 //     position and, just before it, the lookbehind's last char (a quote, whitespace, ":" or "="), so whitespace runs
 //     are never tried. The lookbehind scans back over a whitespace run only from the next value char (after an
 //     optional quote), or from the char after the ":"/"=" that follows the run: at most twice.
-// private_key is matched by its `drive` instead, from the two halves of its regex (the header, and the END line):
+// private_key is matched by its `drive` instead. Its regex is HEADER(?:[\s\S]*?END)?, and the driver uses the two
+// halves, HEADER and END, read from that regex's own source, so an edit to the regex reaches the driver:
 //   • its match at a header is the header plus, when there is one, everything up to the end of the FIRST END line that
 //     starts at or after the header's end (the lazy group stops at the earliest such END; neither part depends on what
 //     precedes it). So `drive` finds each header, then that END once. The next header search starts past the END, so
 //     each stretch is read once; and once no END is left, none follows any later header, so none is searched for.
-// The result is identical to the plain regex: detectors.test.mjs checks every driver against matchAll on a seeded
-// corpus, so a driver that drifts from its regex fails the suite (nothing falls back silently). The regexes in
-// DETECTORS are untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors cannot be driven: they
-// run inside a time limit instead (below).
+//   • the halves are read only from that shape: each half is "-----BEGIN …-----" or "-----END …-----" with at most one
+//     optional group and no "|" outside it, and the regex is not sticky, so neither half can match in a way the whole
+//     regex would not. A regex of any other shape gets no driver and keeps its plain regex: correct, not linear.
+// Each driver returns exactly its regex's matches: detectors.test.mjs checks every driver against matchAll on seeded
+// corpora (private_key's is built from the key types its regex lists, and is also run on a copy of this module with
+// an edited regex). It also checks, through isDriven(), that all five are driven, so a regex edit that loses its driver
+// fails the suite too. The regexes in DETECTORS are untouched (server parity: scripts/detectors-parity.test.mjs).
+// Custom detectors cannot be driven: they run inside a time limit instead (below).
 const DRIVERS = new Map();
 for (const [id, start, run] of [
   ["email", /[a-zA-Z0-9._%+-]/g, /[a-zA-Z0-9._%+-]+/y],
@@ -116,9 +121,14 @@ for (const [id, start, run] of [
   DRIVERS.set(rx, { sticky: new RegExp(rx.source, rx.flags.replace("g", "") + "y"), start, run });
 }
 {
-  const header = /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g;
-  const end = /-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g;
-  DRIVERS.set(DETECTORS.find((d) => d.id === "private_key").rx, {
+  const rx = DETECTORS.find((d) => d.id === "private_key").rx;
+  const half = String.raw`[^()|]*(?:\(\?:[^()]*\)\?[^()|]*)?-----`;
+  const parts = new RegExp(String.raw`^(-----BEGIN ${half})\(\?:\[\\s\\S\]\*\?(-----END ${half})\)\?$`).exec(rx.source);
+  const flags = rx.flags.replace("g", "") + "g";
+  let header, end;
+  // A half that does not compile on its own (an escaped paren read as the group's end) also leaves the plain regex.
+  try { if (parts && !flags.includes("y")) [header, end] = [new RegExp(parts[1], flags), new RegExp(parts[2], flags)]; } catch { /* plain regex */ }
+  if (header) DRIVERS.set(rx, {
     drive(s) {
       const out = [];
       let noEnd = false;
@@ -135,6 +145,8 @@ for (const [id, start, run] of [
     },
   });
 }
+// Whether detector `d` is matched by a driver (in linear time) rather than by its plain regex.
+export const isDriven = (d) => DRIVERS.has(d.rx);
 
 // Every match of detector `d` in `s`, in order: [[index, text], …] — exactly what `s.matchAll(d.rx)` yields.
 export function detectorMatches(s, d) {
@@ -158,10 +170,11 @@ export function detectorMatches(s, d) {
 
 // ---- custom detectors: a time limit on every pass ---------------------------------------------------------
 // Admin-defined patterns run on this same backtracking engine, over whole prompts and tool outputs, and one can be
-// catastrophic: (a+)+$ runs for hours on 40 characters. The API refuses such a pattern at save time
-// (platform/apps/api/src/dlp/pattern-guard.ts), but a pattern saved before that guard existed is never re-checked, and
-// a hook that outlives its timeout is killed by the agent, which then runs the tool ungoverned. A timer cannot
-// interrupt a running regex; a vm timeout can (V8 terminates it at the deadline). So every custom pass runs in one:
+// catastrophic: (a+)+$ runs for hours on 40 characters. The API does not refuse such a pattern: it only checks that a
+// pattern compiles under RE2 (dlp.service.ts addCustomDetector), which accepts (a+)+$ since RE2 runs it in linear time
+// on the server. Here it runs on V8's backtracking engine, and a hook that outlives its timeout is killed by the agent,
+// which then runs the tool ungoverned. A timer cannot interrupt a running regex; a vm timeout can (V8 terminates it at
+// the deadline). So every custom pass runs in one:
 //   • CUSTOM_PASS_MS bounds one pass of one detector over one text. A pass that runs past it (or throws) drops that
 //     detector for the rest of the run, since it would stall every later pass the same way. Logged once, at warn.
 //   • CUSTOM_TOTAL_MS bounds every custom pass of the run together (a run: one setCustomDetectors, once per hook), so
@@ -222,7 +235,7 @@ function customMatches(s, d) {
 }
 
 // A driven built-in or a custom detector is matched through its [index, text] pairs; any other built-in is its regex.
-const pairsOf = (s, d) => (d.custom === true ? customMatches(s, d) : DRIVERS.has(d.rx) ? detectorMatches(s, d) : null);
+const pairsOf = (s, d) => (d.custom === true ? customMatches(s, d) : isDriven(d) ? detectorMatches(s, d) : null);
 // `s.replace(d.rx, fn)` with the same matches (fn gets the matched text only, as every caller here uses it).
 function replaceMatches(s, d, fn) {
   const pairs = pairsOf(s, d);
