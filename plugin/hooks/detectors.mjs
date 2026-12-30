@@ -83,19 +83,31 @@ const passes = (id, m) => {
 // does on a run of BEGIN headers with no END line: its lazy body `(?:[\s\S]*?END)?` scans to the end of the input from
 // every header (headers × length: ≈ 40 s for 2 MB of header lines).
 //
-// Each of the five has a driver in DRIVERS, keyed by its regex, that returns exactly that regex's matches.
-// email, url_credentials, jwt and secret_assignment run the SAME regex (sticky), tried only where it can start, so
-// that no start is retried when it provably fails:
+// Each of the five has a driver in DRIVERS, keyed by its regex, that returns exactly that regex's matches. Every driver
+// is built from its own regex's source, so an edit to a regex reaches its driver, and only from the shape that driver
+// needs: a regex of any other shape, or with the sticky or v flag, gets no driver and keeps its plain regex (correct,
+// not linear). email, url_credentials, jwt and secret_assignment run the SAME regex (sticky), tried only where it can
+// start, so that no start is retried when it provably fails:
 //   • `start` finds the next position the regex could start at (a necessary condition, checked in O(1) per position
 //     by the engine's own scan). Every position it skips fails the full regex.
-//   • `run` (email, url_credentials, jwt): after a failed attempt, skip the rest of the run. For these three a failed
-//     attempt at a valid start means every later start in the same run fails too: the leading greedy class must
-//     reach the end of the run (the next pattern char — "@", ":" or "." — is outside the class), so the rest of the
-//     match does not depend on where in the run it started; jwt's {8,} can only get shorter.
-//   • secret_assignment has no run to skip: its `start` alone keeps it linear. A match needs a value char at the
-//     position and, just before it, the lookbehind's last char (a quote, whitespace, ":" or "="), so whitespace runs
-//     are never tried. The lookbehind scans back over a whitespace run only from the next value char (after an
-//     optional quote), or from the char after the ":"/"=" that follows the run: at most twice.
+//   • email, url_credentials and jwt (runDriver): the source is [\b] LEAD RUN Q REST — an optional \b; a lead that is
+//     one class, literal letters and digits, or nothing (RUN then leads, and Q must require it); one class RUN with an
+//     unbounded quantifier Q (*, + or {n,}); then any REST with no "|" between whole alternatives. `start` is [\b] LEAD.
+//     `run` is LEAD RUN*: after a failed attempt at `at` it skips to the end e of the RUN chars after the lead, because
+//     no start in between can match. A match from a later start is its lead, k ≥ n RUN chars, then REST from some p;
+//     from `at`, the lead then RUN chars all the way to p (at least k of them) is a match too, so `at` would not have
+//     failed. Everything up to p is a RUN char: the run itself, the later start's lead (inside the run when it is one
+//     char; each char of a longer literal lead is checked to be a RUN char), then its k chars. A bounded quantifier
+//     breaks this (at most 64 chars before an "@": 70 fail from the first and match from the seventh), and so does a
+//     "|" between whole alternatives (another alternative need not begin with the lead).
+//   • secret_assignment (lookbehindDriver): the source is (?<=[GROUP] TAIL)VALUE Q REST — a lookbehind of an optional
+//     (?:…) group, then one-char atoms (a class, an escape such as \s, a literal), each optional or not; a one-char
+//     VALUE that Q requires at least once; then any REST with no "|" between whole alternatives. `start` is
+//     (?<=LAST)VALUE, where LAST is the tail's atoms from its end back to its last required one: the char just before a
+//     match can only come from those (for secret_assignment: a quote, whitespace, ":" or "="). It has no run to skip:
+//     `start` alone keeps it linear while VALUE excludes whitespace. Whitespace runs are never tried, and the lookbehind
+//     scans back over one only from the next value char (after an optional quote), or from the char after the ":"/"="
+//     that follows the run: at most twice.
 // private_key is matched by its `drive` instead. Its regex is HEADER(?:[\s\S]*?END)?, and the driver uses the two
 // halves, HEADER and END, read from that regex's own source, so an edit to the regex reaches the driver:
 //   • its match at a header is the header plus, when there is one, everything up to the end of the FIRST END line that
@@ -106,19 +118,62 @@ const passes = (id, m) => {
 //     optional group and no "|" outside it, and the regex is not sticky, so neither half can match in a way the whole
 //     regex would not. A regex of any other shape gets no driver and keeps its plain regex: correct, not linear.
 // Each driver returns exactly its regex's matches: detectors.test.mjs checks every driver against matchAll on seeded
-// corpora (private_key's is built from the key types its regex lists, and is also run on a copy of this module with
-// an edited regex). It also checks, through isDriven(), that all five are driven, so a regex edit that loses its driver
-// fails the suite too. The regexes in DETECTORS are untouched (server parity: scripts/detectors-parity.test.mjs).
+// corpora (private_key's is built from the key types its regex lists), and on copies of this module with an edited
+// regex: widened or narrowed ones must stay driven and match their regex, other shapes must keep their plain regex. It
+// also checks, through isDriven(), that all five are driven, so a regex edit that loses its driver fails the suite too.
+// The regexes in DETECTORS are untouched (server parity: scripts/detectors-parity.test.mjs).
 // Custom detectors cannot be driven: they run inside a time limit instead (below).
+//
+// The shape readers accept only the pieces below, so an atom they cannot read leaves the plain regex rather than a
+// driver built from a misread: a class "[…]" (passed on as written), a quantifier, and as a one-char atom a class, an
+// escape that is one char (\s, \d, \w, \t, … or an escaped punctuation char) or a literal char (not half of a surrogate
+// pair: under the u flag the pair is one char, which two one-unit atoms would misread).
+const CLASS = String.raw`\[(?:[^\]\\]|\\[\s\S])*\]`;
+const QUANT = String.raw`(?:[?*+]|\{\d+(?:,\d*)?\})\??`;
+const ATOM = String.raw`${CLASS}|\\[dDsSwWtnrfv]|\\[^A-Za-z0-9]|[^\\^$.|?*+()[\]{}\uD800-\uDFFF]`;
+// The fewest times quantifier `q` repeats its atom (no quantifier: once).
+const quantMin = (q) => (q === undefined ? 1 : q[0] === "{" ? parseInt(q.slice(1), 10) : q[0] === "+" ? 1 : 0);
+// Whether regex source `src` has a "|" outside every group and class: one between whole alternatives.
+function topLevelAlt(src) {
+  for (let i = 0, depth = 0, inClass = false; i < src.length; i++) {
+    const c = src[i];
+    if (c === "\\") i++;
+    else if (inClass) inClass = c !== "]";
+    else if (c === "[") inClass = true;
+    else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "|" && !depth) return true;
+  }
+  return false;
+}
+const RUN_SHAPE = new RegExp(String.raw`^(\\b)?(${CLASS}|[A-Za-z0-9]*)(${CLASS})(${QUANT})([\s\S]*)$`);
+function runDriver(rx) {
+  const p = rx.source.match(RUN_SHAPE);
+  if (!p || /[yv]/.test(rx.flags) || !/^(?:[*+]|\{\d+,\})\??$/.test(p[4]) || topLevelAlt(p[5])) return null;
+  const [, b = "", lead, run, q] = p;
+  const flags = rx.flags.replace("g", "");
+  const inRun = new RegExp(run, flags);
+  if (lead ? lead[0] !== "[" && ![...lead].every((c) => inRun.test(c)) : quantMin(q) < 1) return null;
+  const head = lead || run;
+  return { sticky: new RegExp(rx.source, flags + "y"), start: new RegExp(b + head, flags + "g"), run: new RegExp(head + run + "*", flags + "y") };
+}
+const LOOKBEHIND_SHAPE = new RegExp(String.raw`^\(\?<=(\(\?:(?:[^()\\]|\\[\s\S])*\))?((?:(?:${ATOM})(?:${QUANT})?)*)\)(${ATOM})(${QUANT})?([\s\S]*)$`);
+const TAIL_ATOM = new RegExp(String.raw`(${ATOM})(${QUANT})?`, "gy");
+function lookbehindDriver(rx) {
+  const p = rx.source.match(LOOKBEHIND_SHAPE);
+  if (!p || /[yv]/.test(rx.flags) || quantMin(p[4]) < 1 || topLevelAlt(p[5])) return null;
+  const tail = [...p[2].matchAll(TAIL_ATOM)];
+  const last = tail.findLastIndex((a) => quantMin(a[2]) >= 1);
+  if (last < 0) return null;
+  const flags = rx.flags.replace("g", "");
+  const before = tail.slice(last).map((a) => a[1]).join("|");
+  return { sticky: new RegExp(rx.source, flags + "y"), start: new RegExp(`(?<=(?:${before}))${p[3]}`, flags + "g") };
+}
 const DRIVERS = new Map();
-for (const [id, start, run] of [
-  ["email", /[a-zA-Z0-9._%+-]/g, /[a-zA-Z0-9._%+-]+/y],
-  ["url_credentials", /\b[a-z]/gi, /[a-z0-9+.-]+/iy],
-  ["jwt", /\beyJ/g, /[A-Za-z0-9_-]+/y],
-  ["secret_assignment", /(?<=[\s"':=])[^\s"']/gi, undefined],
-]) {
+for (const [id, driverOf] of [["email", runDriver], ["url_credentials", runDriver], ["jwt", runDriver], ["secret_assignment", lookbehindDriver]]) {
   const rx = DETECTORS.find((d) => d.id === id).rx;
-  DRIVERS.set(rx, { sticky: new RegExp(rx.source, rx.flags.replace("g", "") + "y"), start, run });
+  const k = driverOf(rx);
+  if (k) DRIVERS.set(rx, k);
 }
 {
   const rx = DETECTORS.find((d) => d.id === "private_key").rx;

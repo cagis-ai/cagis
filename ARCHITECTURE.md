@@ -164,9 +164,10 @@ in a deny or in the `CAGIS_FAIL_MODE` decision (default `deny`):
   lookbehind V8 re-reads from every position) or on a run of `BEGIN … PRIVATE KEY` headers with no `END`
   line (`private_key`, whose lazy body scans to the end of the input from every header) are matched in
   linear time, with the same regex and the same matches: the first four by trying the regex only where it
-  can start, `private_key` by finding each header and then the first `END` after it once, with the two
-  halves of its regex read from the regex itself (so an edit to the regex reaches the driver; a regex of
-  another shape keeps its plain regex, and the tests fail until it is driven again). An org's custom
+  can start (and, for the first three, past the rest of a run once an attempt fails), `private_key` by
+  finding each header and then the first `END` after it once. Every driver is read from its regex's own
+  source, so an edit to a regex reaches its driver; a regex of another shape keeps its plain regex
+  (correct, not linear), and the tests fail until it is driven again. An org's custom
   detector regex cannot be made linear, so each custom pass runs inside a vm time limit (250 ms a pass,
   2 s for all custom passes of one hook run), which V8 enforces even mid-regex: a pattern that runs past it
   is dropped for the rest of the run and logged (`dlp.custom_detector_dropped`), and the scan goes on
