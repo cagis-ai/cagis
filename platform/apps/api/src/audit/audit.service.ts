@@ -3,6 +3,7 @@ import { InjectModel } from "@nestjs/sequelize";
 import { AuditLog, AuditChainHead } from "../models";
 import { generateId } from "../common/crypto";
 import { GENESIS, CHAIN_ALG, hashRow, signCheckpoint } from "../common/chain";
+import { tsRange } from "../common/ts-range";
 import { Op } from "sequelize";
 
 // The immutable admin-audit fields the chain protects. ts is hashed as epoch-ms; detail as canonical JSON.
@@ -127,10 +128,8 @@ export class AuditService {
     const page = Math.max(1, Number(opts.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(opts.pageSize) || 50));
     const where: any = { orgId };
-    const ts: any = {};
-    if (opts.from) ts[Op.gte] = new Date(opts.from);
-    if (opts.to) ts[Op.lte] = new Date(opts.to);
-    if (Object.keys(ts).length) where.ts = ts;
+    const ts = tsRange(opts.from, opts.to);
+    if (ts) where.ts = ts;
     if (opts.action) where.action = opts.action;
     const { rows, count } = await this.logs.findAndCountAll({ where, order: [["ts", "DESC"]], limit: pageSize, offset: (page - 1) * pageSize });
     return {

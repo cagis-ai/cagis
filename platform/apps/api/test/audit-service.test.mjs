@@ -385,14 +385,33 @@ test("list: page>1 advances the offset by pageSize", async () => {
   assert.equal(capturedOffset, 50, "offset = (page-1)*pageSize");
 });
 
-// NOTE — documents a REAL bug in src/audit/audit.service.ts (NOT fixed here per the no-src rule):
-// list() builds the ts range with Sequelize SYMBOL keys (ts[Op.gte]/ts[Op.lte]) but guards it with
-// `if (Object.keys(ts).length)`. Object.keys ignores symbol keys, so that length is ALWAYS 0 and
-// `where.ts` is never set — the from/to date-range filter is dead code and silently does nothing.
-test("list: from/to filter is currently INERT (never reaches the where) — documents a src bug", async () => {
-  let capturedWhere = null;
-  const logs = { findAndCountAll: async ({ where }) => { capturedWhere = where; return { rows: [], count: 0 }; } };
+// Regression — this test used to PIN a real bug: list() built the ts range with Sequelize SYMBOL keys
+// (ts[Op.gte]/ts[Op.lte]) and guarded it with `if (Object.keys(ts).length)`, which ignores symbol keys, so
+// `where.ts` was never set and the from/to filter silently did nothing. Now the range must reach the where.
+const { Op } = require("sequelize");
+test("list: from/to narrows the change history on where.ts; one bound alone sets only that side; none sets no ts", async () => {
+  const wheres = [];
+  const logs = { findAndCountAll: async ({ where }) => { wheres.push(where); return { rows: [], count: 0 }; } };
   const svc = new AuditService(logs, {});
-  await svc.list("org1", { from: "2020-01-01", to: "2020-12-31" });
-  assert.equal(capturedWhere.ts, undefined, "ts range is dropped by the Object.keys/symbol-key bug");
+  await svc.list("org1", { from: "2020-01-01", to: "2020-12-31T23:59:59.999Z", action: "policy.set" });
+  await svc.list("org1", { from: "2020-01-01" });
+  await svc.list("org1", { to: "2020-12-31T23:59:59.999Z" });
+  await svc.list("org1", {});
+  assert.equal(wheres[0].ts[Op.gte].toISOString(), "2020-01-01T00:00:00.000Z");
+  assert.equal(wheres[0].ts[Op.lte].toISOString(), "2020-12-31T23:59:59.999Z");
+  assert.equal(wheres[0].action, "policy.set", "the range ANDs with the action filter");
+  assert.deepEqual(Object.getOwnPropertySymbols(wheres[1].ts), [Op.gte]);
+  assert.deepEqual(Object.getOwnPropertySymbols(wheres[2].ts), [Op.lte]);
+  assert.equal("ts" in wheres[3], false, "no from/to → no ts filter at all");
+  for (const w of wheres) assert.equal(w.orgId, "org1", "always org-scoped");
+});
+
+test("list: an unparseable from/to is a 400 naming the field, before any query", async () => {
+  let queried = 0;
+  const logs = { findAndCountAll: async () => { queried++; return { rows: [], count: 0 }; } };
+  const svc = new AuditService(logs, {});
+  const is400 = (field) => (e) => e?.getStatus?.() === 400 && new RegExp(`invalid ${field}`).test(e.message);
+  await assert.rejects(() => svc.list("org1", { from: "the dawn of time" }), is400("from"));
+  await assert.rejects(() => svc.list("org1", { to: "2020-12-32" }), is400("to"));
+  assert.equal(queried, 0, "no Invalid Date ever reaches the database");
 });

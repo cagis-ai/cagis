@@ -119,3 +119,31 @@ test("list: defaults (no filters) page 1 / 25", async () => {
   assert.equal(page.limit, 25);
   assert.equal(out.page, 1);
 });
+
+// Regression: the range was built with Symbol keys (Op.gte / Op.lte) and gated on Object.keys(ts).length —
+// which skips Symbols — so `where.ts` was never set and the Threats page date filter was silently ignored.
+const { Op } = require("sequelize");
+const FROM = "2026-12-01T00:00:00.000Z";
+const TO = "2026-12-07T23:59:59.999Z";
+const bounds = (ts) => ({ gte: ts?.[Op.gte]?.toISOString(), lte: ts?.[Op.lte]?.toISOString() });
+
+test("list: from/to narrows findings on where.ts; one bound alone sets only that side; org-scoped", async () => {
+  const { svc, queries } = mk();
+  await svc.list("o1", { from: FROM, to: TO, kind: "injection" });
+  await svc.list("o1", { from: FROM });
+  await svc.list("o1", { to: TO });
+  const pages = queries.filter((q) => q.op === "page");
+  assert.deepEqual(bounds(pages[0].where.ts), { gte: FROM, lte: TO });
+  assert.equal(pages[0].where.kind, "injection", "the range ANDs with the other filters");
+  assert.deepEqual(bounds(pages[1].where.ts), { gte: FROM, lte: undefined });
+  assert.deepEqual(bounds(pages[2].where.ts), { gte: undefined, lte: TO });
+  for (const q of queries) assert.equal(q.where.orgId, "o1", "page, facets and summary stay org-scoped");
+});
+
+test("list: an unparseable from/to is a 400 naming the field, before any query", async () => {
+  const { svc, queries } = mk();
+  const is400 = (field) => (e) => e?.getStatus?.() === 400 && new RegExp(`invalid ${field}`).test(e.message);
+  await assert.rejects(() => svc.list("o1", { from: "yesterday-ish" }), is400("from"));
+  await assert.rejects(() => svc.list("o1", { from: FROM, to: ["a", "b"] }), is400("to"));
+  assert.equal(queries.length, 0, "no Invalid Date ever reaches the database");
+});
