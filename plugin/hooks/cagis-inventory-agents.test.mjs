@@ -138,6 +138,22 @@ test("--agent codex with a pinned key: signed self-update with the exact re-wire
   assert.deepEqual(notes, [["CAGIS updated", "Updated to v9.9.9. Restart Codex to apply."]]);
 });
 
+// The compiled binary runs every hook as `<binary> hook …`: a signed .mjs bundle staged into ~/.cagis/cli never takes
+// effect there, its own plugin.json is inside the binary (the version read is "", so every release looks newer), and
+// the re-wire would spawn the binary with a .mjs path it cannot run. It downloaded, staged and announced "Updated —
+// restart" on EVERY session. Until binary releases are signed and swapped (open), it does not self-update.
+test("in the compiled binary there is no .mjs self-update: nothing staged, no re-wire, no false 'Updated' notice", async () => {
+  setup({ pinnedKey: true, caps: { inventory: false, dlp: false } });
+  let updated = false;
+  const notes = [];
+  globalThis.Bun = globalThis.Bun ?? { cagisTestStub: true };
+  try {
+    await main(["--agent", "codex"], { selfUpdate: async () => { updated = true; return { ok: true, version: "9.9.9" }; }, notify: (...a) => notes.push(a) });
+  } finally { if (globalThis.Bun?.cagisTestStub) delete globalThis.Bun; }
+  assert.equal(updated, false);
+  assert.deepEqual(notes, []);
+});
+
 test("--agent codex: no pinned key → no self-update and no Claude-specific version nudge; a failing update is ignored", async () => {
   const calls = setup({ caps: { inventory: false, dlp: false } });
   let updated = false;
@@ -246,4 +262,61 @@ test("a render that throws or returns garbage prints nothing; the neutral sync s
     assert.deepEqual(out, []);
     assert.equal(calls.find((c) => c.url.endsWith("/v1/inventory")).body.source, "antigravity");
   }
+});
+
+// ---- notices an unwatched `cagis install` left (notices.mjs) ------------------------------------------------------
+// Shown at the next SessionStart that can show the user a message — Claude Code (systemMessage, in the same JSON
+// answer as the hook-skew notice) or an agent whose render answers { notice } (Codex: systemMessage) — then cleared.
+// An agent that cannot show one keeps them for another session; a notice that is no longer true is dropped.
+const NOTICE_FILE = () => join(HOME, ".cagis", "pending-notices.json");
+const ungoverned = { id: "zz-gap", label: "Gappy", status: "beta", detect: () => ({ installed: true, governed: false }) };
+const withGap = { ...ADAPTERS, "zz-gap": ungoverned };
+const leaveNotice = (text = "Gappy does not run the CAGIS hooks until you trust them.") =>
+  writeFileSync(NOTICE_FILE(), JSON.stringify([{ agent: "zz-gap", kind: "needs-trust", text }]));
+
+test("Claude Code SessionStart: a pending notice is the user-facing systemMessage, in ONE answer with the hook-skew notice; then cleared", async () => {
+  setup({ caps: { inventory: false, dlp: false }, claude: "{}" }); // no CAGIS hooks wired → the skew notice fires
+  leaveNotice();
+  const { out } = syncStdout(() => main([], { adapters: withGap }));
+  assert.equal(out.length, 1, "one JSON answer");
+  const answer = JSON.parse(out[0]);
+  assert.equal(answer.systemMessage, "CAGIS: Gappy does not run the CAGIS hooks until you trust them.");
+  assert.equal(answer.hookSpecificOutput.hookEventName, "SessionStart");
+  assert.match(answer.hookSpecificOutput.additionalContext, /cagis install/);
+  assert.equal(existsSync(NOTICE_FILE()), false);
+  for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
+});
+
+test("Claude Code SessionStart: with no skew answer to join (settings.json unreadable), the notice is printed on its own", async () => {
+  setup({ caps: { inventory: false, dlp: false } }); // no ~/.claude/settings.json: that step throws (best-effort)
+  leaveNotice();
+  const { out } = syncStdout(() => main([], { adapters: withGap }));
+  assert.deepEqual(out.map((s) => JSON.parse(s)), [{ systemMessage: "CAGIS: Gappy does not run the CAGIS hooks until you trust them." }]);
+  assert.equal(existsSync(NOTICE_FILE()), false);
+  for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
+});
+
+test("--agent <id>: shown and cleared by an agent that can show it (Codex); kept by one that cannot (Antigravity, a render that throws); a stale one is dropped", async () => {
+  setup({ token: null });
+  leaveNotice();
+  const ag = syncStdout(() => main(["--agent", "antigravity"], { adapters: withGap }));
+  await ag.result;
+  assert.deepEqual(ag.out, ["{}"], "Antigravity's answer has no place for it: its no-op, unchanged");
+  assert.equal(existsSync(NOTICE_FILE()), true, "kept for a session that can show it");
+  const throwing = { ...withGap, antigravity: { ...ADAPTERS.antigravity, render: (hook, r) => { if (r?.notice) throw new Error("boom"); return ADAPTERS.antigravity.render(hook, r); } } };
+  const th = syncStdout(() => main(["--agent", "antigravity"], { adapters: throwing }));
+  await th.result;
+  assert.deepEqual(th.out, ["{}"]);
+  assert.equal(existsSync(NOTICE_FILE()), true);
+  const cx = syncStdout(() => main(["--agent", "codex"], { adapters: withGap }));
+  await cx.result;
+  assert.deepEqual(cx.out.map((s) => JSON.parse(s)), [{ systemMessage: "CAGIS: Gappy does not run the CAGIS hooks until you trust them." }]);
+  assert.equal(existsSync(NOTICE_FILE()), false, "shown once");
+  // No longer true (the agent is governed now): dropped without a word.
+  leaveNotice();
+  const governedNow = { ...ADAPTERS, "zz-gap": { ...ungoverned, detect: () => ({ installed: true, governed: true }) } };
+  const st = syncStdout(() => main(["--agent", "codex"], { adapters: governedNow }));
+  await st.result;
+  assert.deepEqual(st.out, []);
+  assert.equal(existsSync(NOTICE_FILE()), false);
 });

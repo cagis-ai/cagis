@@ -74,15 +74,18 @@ const passes = (id, m) => {
   return true;
 };
 // ---- linear-time matching -------------------------------------------------------------------------------
-// A regex runs synchronously, so the gate's watchdog (a timer) cannot interrupt it. Four built-ins backtrack
-// quadratically on one long run, because the engine retries every start inside the run and each retry re-reads the
-// rest of it: email, url_credentials and jwt on a run of their leading character class (email: ≈ 0.5 s per 32 KB of
+// A regex runs synchronously, so the gate's watchdog (a timer) cannot interrupt it. Five built-ins backtrack
+// quadratically on one long run. email, url_credentials and jwt do on a run of their leading character class, because
+// the engine retries every start inside the run and each retry re-reads the rest of it (email: ≈ 0.5 s per 32 KB of
 // ANY long token — a hex blob, a minified line; ≈ 36 s for one 260 KB token, past Claude Code's 30 s hook timeout,
-// where Claude Code runs the tool), and secret_assignment, whose lookbehind is tried at every position and scans back
-// over a whitespace run (≈ 3 s per 64 KB of spaces or newlines; ≈ 41 s of CPU for 260 KB).
+// where Claude Code runs the tool). secret_assignment does on a whitespace run: its lookbehind is tried at every
+// position and scans back over the run (≈ 3 s per 64 KB of spaces or newlines; ≈ 41 s of CPU for 260 KB). private_key
+// does on a run of BEGIN headers with no END line: its lazy body `(?:[\s\S]*?END)?` scans to the end of the input from
+// every header (headers × length: ≈ 40 s for 2 MB of header lines).
 //
-// They are matched with the SAME regex (sticky), driven exactly as platform/apps/api/src/dlp/detectors.ts drives
-// them, so that no start is retried when it provably fails:
+// Each of the five has a driver in DRIVERS, keyed by its regex, that returns exactly that regex's matches.
+// email, url_credentials, jwt and secret_assignment run the SAME regex (sticky), tried only where it can start, so
+// that no start is retried when it provably fails:
 //   • `start` finds the next position the regex could start at (a necessary condition, checked in O(1) per position
 //     by the engine's own scan). Every position it skips fails the full regex.
 //   • `run` (email, url_credentials, jwt): after a failed attempt, skip the rest of the run. For these three a failed
@@ -93,9 +96,15 @@ const passes = (id, m) => {
 //     position and, just before it, the lookbehind's last char (a quote, whitespace, ":" or "="), so whitespace runs
 //     are never tried. The lookbehind scans back over a whitespace run only from the next value char (after an
 //     optional quote), or from the char after the ":"/"=" that follows the run: at most twice.
-// The result is identical to the plain regex: detectors.test.mjs checks it against matchAll on a seeded corpus. The
-// regexes are untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors run inside a time
-// limit instead (below).
+// private_key is matched by its `drive` instead, from the two halves of its regex (the header, and the END line):
+//   • its match at a header is the header plus, when there is one, everything up to the end of the FIRST END line that
+//     starts at or after the header's end (the lazy group stops at the earliest such END; neither part depends on what
+//     precedes it). So `drive` finds each header, then that END once. The next header search starts past the END, so
+//     each stretch is read once; and once no END is left, none follows any later header, so none is searched for.
+// The result is identical to the plain regex: detectors.test.mjs checks every driver against matchAll on a seeded
+// corpus, so a driver that drifts from its regex fails the suite (nothing falls back silently). The regexes in
+// DETECTORS are untouched (server parity: scripts/detectors-parity.test.mjs). Custom detectors cannot be driven: they
+// run inside a time limit instead (below).
 const DRIVERS = new Map();
 for (const [id, start, run] of [
   ["email", /[a-zA-Z0-9._%+-]/g, /[a-zA-Z0-9._%+-]+/y],
@@ -106,10 +115,31 @@ for (const [id, start, run] of [
   const rx = DETECTORS.find((d) => d.id === id).rx;
   DRIVERS.set(rx, { sticky: new RegExp(rx.source, rx.flags.replace("g", "") + "y"), start, run });
 }
+{
+  const header = /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g;
+  const end = /-----END (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/g;
+  DRIVERS.set(DETECTORS.find((d) => d.id === "private_key").rx, {
+    drive(s) {
+      const out = [];
+      let noEnd = false;
+      header.lastIndex = 0;
+      for (let h; (h = header.exec(s));) {
+        const at = h.index + h[0].length;
+        let e = null;
+        if (!noEnd) { end.lastIndex = at; e = end.exec(s); noEnd = !e; }
+        const stop = e ? e.index + e[0].length : at;
+        out.push([h.index, s.slice(h.index, stop)]);
+        header.lastIndex = stop;
+      }
+      return out;
+    },
+  });
+}
 
 // Every match of detector `d` in `s`, in order: [[index, text], …] — exactly what `s.matchAll(d.rx)` yields.
 export function detectorMatches(s, d) {
   const k = DRIVERS.get(d.rx);
+  if (k?.drive) return k.drive(s);
   if (!k) return [...s.matchAll(new RegExp(d.rx.source, d.rx.flags.includes("g") ? d.rx.flags : d.rx.flags + "g"))].map((m) => [m.index, m[0]]);
   const out = [];
   for (let pos = 0; ;) {

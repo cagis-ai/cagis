@@ -10,6 +10,7 @@ import {
 import { JsonLd } from "@/components/marketing/json-ld";
 import { pageMetadata } from "@/lib/seo";
 import { breadcrumbLd, demoVideoLd } from "@/lib/structured-data";
+import { BETA_AGENTS, UNTESTED, listOf } from "@/lib/supported-agents";
 
 export const metadata: Metadata = pageMetadata({
   title: "Claude Code & Codex guardrails: how the gate works",
@@ -27,7 +28,7 @@ const STEPS = [
     n: "01",
     icon: Terminal,
     title: "An agent attempts an action",
-    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex tries to run a shell command. Before it executes, the attempt is intercepted at the PreToolUse boundary — the agent is paused, nothing has run yet.",
+    body: "Claude Code tries to run a shell command, write or edit a file, fetch a URL, start a sub-agent or call an MCP tool — or Codex runs a shell command (or, in beta, not yet tested against the live agent, applies a patch or calls an MCP tool), or an agent supported in beta makes a call its hooks expose. Before it executes, the attempt is intercepted at the agent's pre-tool-use hook (PreToolUse in Claude Code) — the agent is paused, nothing has run yet.",
   },
   {
     n: "02",
@@ -45,7 +46,7 @@ const STEPS = [
     n: "04",
     icon: ShieldCheck,
     title: "Allow, ask, or deny is enforced",
-    body: "Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog. An error inside the gate fails closed and denies.",
+    body: `Allow lets the action through. Deny blocks it. Ask defers to the agent's own native permission prompt — no custom dialog — where the agent's hooks can show one: Claude Code, and — in beta, ${UNTESTED} — ${listOf(BETA_AGENTS.filter((a) => a.ask).map((a) => a.shortName))}. Deny-only agents, Codex among them, enforce an ask as a deny. An error inside the gate fails closed and denies.`,
   },
   {
     n: "05",
@@ -57,7 +58,7 @@ const STEPS = [
 
 const VERDICTS = [
   { label: "allow", cls: "bg-success/10 text-success", desc: "Safe — runs immediately." },
-  { label: "ask", cls: "bg-warning/10 text-amber-700", desc: "Defers to the agent's own prompt." },
+  { label: "ask", cls: "bg-warning/10 text-amber-700", desc: "Defers to the agent's own prompt; a deny where it has none." },
   { label: "deny", cls: "bg-destructive/10 text-destructive", desc: "Blocked at the boundary." },
 ];
 
@@ -70,7 +71,7 @@ const PRINCIPLES = [
   {
     icon: Eye,
     title: "DLP: detect, then tokenize",
-    body: "A secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. Anything your server keeps is redacted and encrypted.",
+    body: "On Claude Code, a secret typed into a prompt is blocked before it is sent. Secrets and PII in tool output are detected and reported, and a secret is replaced with a CGS_… token in what Claude reads: for built-in tools on Claude Code 2.1.121 or later, and for MCP tools. On older clients, built-in tool output reaches the model unchanged and the model is told not to repeat it. On the other agents, prompt and tool-output DLP differ by agent: some have no tool-output DLP, and one (Augment Auggie, in beta) has neither. Anything your server keeps is redacted and encrypted.",
   },
   {
     icon: Building2,
@@ -100,9 +101,10 @@ export default function HowItWorks() {
             One gate between your AI coding agents and <span className="text-brand-gradient">every risky action.</span>
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-muted-foreground">
-            CAGIS.ai sits on the endpoint as a PreToolUse gate. Every risky action an AI agent attempts is scanned
-            on-device against your policy, secrets are tokenized before they leak, and every decision is
-            audited — locally and centrally. Here's the full path, step by step.
+            CAGIS.ai sits on the endpoint at each agent&apos;s pre-tool-use hook (PreToolUse in Claude Code). On
+            Claude Code, every risky action is scanned on-device against your policy, secrets are tokenized
+            before they leak, and every decision is audited — locally and centrally; on the other agents, what
+            CAGIS enforces differs by agent. Here&apos;s the full path, step by step.
           </p>
           <div className="mx-auto mt-14 flex max-w-3xl flex-wrap items-center justify-center gap-3 text-sm">
             <span className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 font-medium shadow-card"><Terminal className="h-4 w-4" /> Agent action</span>
@@ -121,7 +123,7 @@ export default function HowItWorks() {
         <DemoVideo
           eyebrow="Watch it work"
           heading="The whole gate, in sixty seconds"
-          lead="Before you read the step-by-step below, see it end to end: an agent action intercepted, evaluated on-device, approved by a human, and audited across the fleet."
+          lead="Before you read the step-by-step below, see it end to end, as Claude Code runs it: an agent action intercepted, evaluated on-device, approved by a human, and audited across the fleet."
         />
       </section>
 
@@ -177,7 +179,7 @@ export default function HowItWorks() {
                 <div className="grid h-9 w-9 place-items-center rounded-lg bg-primary/10 text-primary"><Terminal className="h-5 w-5" /></div>
                 <div className="font-semibold">Endpoint binary</div>
               </div>
-              <p className="mt-3 text-sm text-muted-foreground">The PreToolUse gate on every laptop. Scans actions on-device, blocks secrets in prompts, fails closed on errors.</p>
+              <p className="mt-3 text-sm text-muted-foreground">The pre-tool-use gate on every laptop. Scans actions on-device, blocks secrets in prompts where the agent&apos;s hooks allow it, fails closed on errors.</p>
               <div className="mt-4 flex flex-wrap gap-2 text-xs">
                 <span className="rounded-md border border-border bg-muted/60 px-2 py-1 text-muted-foreground">60-rule engine</span>
                 <span className="rounded-md border border-border bg-muted/60 px-2 py-1 text-muted-foreground">Shell-AST</span>
@@ -251,7 +253,9 @@ export default function HowItWorks() {
           <p className="mx-auto mt-8 max-w-2xl text-center text-sm text-muted-foreground">
             Ships as zero-dependency hooks with a one-command install
             <span className="mx-1 rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground/80">curl … | sh</span>
-            — and normalizes every event to one schema across Claude Code, Codex, and hosted surfaces.
+            — and normalizes every event to one schema across Claude Code, Codex, the agents supported in beta,
+            and hosted surfaces. Which agents are covered, and how far, is listed on the{" "}
+            <Link href="/features#supported-agents" className="font-semibold text-primary hover:underline">features page</Link>.
           </p>
         </Section>
       </section>

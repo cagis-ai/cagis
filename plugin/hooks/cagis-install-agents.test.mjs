@@ -151,6 +151,9 @@ test("install --no-config (self-update) leaves main's TRUSTED Codex gate as it i
 // user's handler onto CAGIS's trusted one: both would stop running. The silent self-update path leaves it alone.
 test("install --no-config (self-update) leaves a TRUSTED Codex group the user shares with the CAGIS gate as it is", () => withHome((home) => {
   installCodex(home);
+  // A working legacy gate: its entry point is staged (detect checks it exists; install re-stages it anyway).
+  mkdirSync(join(home, ".cagis", "cli"), { recursive: true });
+  writeFileSync(join(home, ".cagis", "cli", "cagis-bin.mjs"), "");
   const legacy = { type: "command", command: `CAGIS_SOURCE=codex node ${JSON.stringify(join(home, ".cagis", "cli", "cagis-bin.mjs"))} hook approval`, timeout: 30 };
   const mine = { type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 };
   // A fresh hash per call: the user trusting the declaration they see NOW (an older hash would read as stale).
@@ -183,6 +186,27 @@ test("install --no-config (self-update) leaves a TRUSTED Codex group the user sh
   assert.equal(r.code, 0, r.stderr);
   assert.equal(readFileSync(hooksJson(home), "utf8"), before, "native shared group: hooks.json untouched");
   assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+}));
+
+// Main's binary-form gate, trusted, but the binary has since moved: Codex runs nothing (exit 127, on_failure
+// Continue), so keeping it would leave Codex ungated for good. The silent re-wire replaces it and says to trust.
+test("install --no-config (self-update) re-wires main's TRUSTED binary-form Codex gate whose binary is gone", () => withHome((home) => {
+  installCodex(home);
+  const gone = join(home, "moved-away", "cagis");
+  const cmd = `CAGIS_SOURCE=codex ${JSON.stringify(gone)} hook approval`;
+  writeFileSync(hooksJson(home), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: cmd, timeout: 30 }] }] } }, null, 2) + "\n");
+  writeFileSync(join(home, ".codex", "config.toml"), `model = "o4"\n\n[hooks.state."${hooksJson(home)}:pre_tool_use:0:0"]\ntrusted_hash = "sha256:trusted-by-user"\n`);
+  const before = codexDetect(home);
+  assert.equal(before.governed, false, JSON.stringify(before));
+  assert.ok(before.problems.some((p) => p.includes(`the cagis binary ${gone} no longer exists`)), JSON.stringify(before.problems));
+  const r = cli(["install", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  const after = readFileSync(hooksJson(home), "utf8");
+  assert.doesNotMatch(after, /CAGIS_SOURCE=codex/, "the dead gate was replaced");
+  assert.match(after, /hook approval --agent codex/);
+  assert.doesNotMatch(r.stdout, /left the CAGIS hooks you trusted as they are/);
+  assert.equal(codexDetect(home).needsTrust, true, JSON.stringify(codexDetect(home)));
+  assert.deepEqual(readJson(configPath(home)).agents, ["codex"], "remembered");
 }));
 
 test("install --codex (explicit, the user is there) does update main's trusted gate, and says to re-trust it", () => withHome((home) => {
@@ -371,6 +395,53 @@ test("install never overwrites a corrupt ~/.cagis/config.json to remember agents
   assert.equal(readFileSync(configPath(home), "utf8"), '{ "token": "cagis_t", oops');
 }));
 
+// ---- notices a re-wire nobody watched (self-update's detached `install --no-config`) -------------------------
+// Self-update re-runs `install --no-config` detached, with its output discarded: "Codex does not run the CAGIS hooks
+// until you trust them" went nowhere. An install whose output no terminal showed keeps those notices in
+// ~/.cagis/pending-notices.json; the next SessionStart (Claude Code, or Codex) shows the ones still true — as a
+// systemMessage, the user-facing field — and clears them.
+const NOTICES = (home) => join(home, ".cagis", "pending-notices.json");
+const trustAllCodex = (home) => {
+  const hooks = readJson(hooksJson(home)).hooks;
+  const keys = [];
+  for (const [event, groups] of Object.entries(hooks)) {
+    const label = event.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
+    groups.forEach((g, gi) => g.hooks.forEach((_h, hi) => keys.push(`${hooksJson(home)}:${label}:${gi}:${hi}`)));
+  }
+  writeFileSync(join(home, ".codex", "config.toml"), 'model = "o4"\n' + keys.map((k, i) => `\n[hooks.state."${k}"]\ntrusted_hash = "sha256:t${i}"\n`).join(""));
+};
+test("a needs-trust notice from an unwatched install is shown at the next SessionStart (Claude Code, then Codex) while it is true, once", () => withHome((home) => {
+  installCodex(home);
+  const r = cli(["install", "--codex", "--no-config"], home);
+  assert.equal(r.code, 0, r.stderr);
+  const saved = readJson(NOTICES(home));
+  assert.deepEqual(saved.map((n) => [n.agent, n.kind]), [["codex", "needs-trust"]]);
+  assert.match(saved[0].text, /Codex does not run the CAGIS hooks until you trust them in Codex \(\/hooks\)/);
+  // Claude Code's SessionStart: one JSON object; the user-facing systemMessage names the agent and the step.
+  const claude = cli(["hook", "inventory"], home);
+  assert.equal(claude.code, 0, claude.stderr);
+  const msg = JSON.parse(claude.stdout).systemMessage;
+  assert.match(msg, /^CAGIS: .*Codex does not run the CAGIS hooks until you trust them in Codex \(\/hooks\)/);
+  assert.equal(existsSync(NOTICES(home)), false, "shown once");
+  assert.equal(JSON.parse(cli(["hook", "inventory"], home).stdout).systemMessage, undefined, "nothing pending: no message");
+  // Codex's own SessionStart shows it too (systemMessage: a warning Codex shows the user).
+  cli(["install", "--codex", "--no-config"], home);
+  const codex = cli(["hook", "inventory", "--agent", "codex"], home);
+  assert.match(JSON.parse(codex.stdout).systemMessage, /trust them in Codex \(\/hooks\)/);
+  assert.equal(existsSync(NOTICES(home)), false);
+  // A notice that is no longer true (the user trusted the hooks since) is dropped, not shown.
+  cli(["install", "--codex", "--no-config"], home);
+  assert.equal(existsSync(NOTICES(home)), true);
+  trustAllCodex(home);
+  assert.equal(codexDetect(home).governed, true, JSON.stringify(codexDetect(home)));
+  assert.equal(cli(["hook", "inventory", "--agent", "codex"], home).stdout, "");
+  assert.equal(existsSync(NOTICES(home)), false);
+  // An install with nothing to report clears what an earlier one left.
+  writeFileSync(NOTICES(home), JSON.stringify([{ agent: "codex", kind: "needs-trust", text: "old" }]));
+  cli(["install", "--no-config"], home);
+  assert.equal(existsSync(NOTICES(home)), false);
+}));
+
 // ---- planned adapters, in-process -----------------------------------------------------------------------
 // The real registry ships no planned adapter today, but the install paths for one stay (future agents): a
 // synthetic plannedAdapter is injected into wireAgents / agentsWiredOnMachine (cagis.mjs), never a real id.
@@ -380,7 +451,7 @@ const IN_PROCESS_HOME = mkdtempSync(join(tmpdir(), "cagis-install-planned-"));
 process.env.HOME = IN_PROCESS_HOME;
 process.env.USERPROFILE = IN_PROCESS_HOME;
 after(() => rmSync(IN_PROCESS_HOME, { recursive: true, force: true }));
-const { wireAgents, agentsWiredOnMachine } = await import("./cagis.mjs");
+const { wireAgents, agentsWiredOnMachine, governanceGaps } = await import("./cagis.mjs");
 const PLANNED = plannedAdapter({ id: "zz-planned", label: "Planned Test Agent", paths: [".zz-planned"] });
 mkdirSync(join(IN_PROCESS_HOME, ".zz-planned")); // the planned agent IS installed: it must still never be wired
 
@@ -506,4 +577,28 @@ test("wireAgents: a wire result without a file list or warnings prints the wirin
   assert.deepEqual(r.result, ["zz-bare"]);
   assert.equal(r.exitCode, undefined);
   assert.match(r.out, /Wired Bare governance → {2}\(already up to date\)/);
+});
+
+// The install banner's qualifier: what keeps an agent CAGIS wired from being fully governed, named per agent.
+test("governanceGaps: Claude Code + remembered agents that are installed but ungoverned, or governed with a problem", () => {
+  const agent = (id, label, d) => ({ id, label, status: "beta", detect: typeof d === "function" ? d : () => d });
+  const adapters = {
+    "claude-code": agent("claude-code", "Claude Code", { installed: true, governed: true, problems: [] }),
+    "zz-trust": agent("zz-trust", "Trusty", { installed: true, governed: false, problems: ["wired — needs trust (/hooks)"] }),
+    "zz-open": agent("zz-open", "Opener", { installed: true, governed: true, problems: [null, " ", "the gate has no fail_closed:true"] }),
+    "zz-bare": agent("zz-bare", "Bare", { installed: true, governed: false }),
+    "zz-absent": agent("zz-absent", "Absent", { installed: false, governed: false, problems: ["not here"] }),
+    "zz-throws": agent("zz-throws", "Thrower", () => { throw new Error("boom"); }),
+    "zz-planned": PLANNED,
+  };
+  const cfg = { agents: ["zz-trust", "zz-open", "zz-bare", "zz-absent", "zz-throws", "zz-planned", "zz-unknown", "claude-code"] };
+  assert.deepEqual(governanceGaps({ adapters, home: IN_PROCESS_HOME, cfg }), [
+    "Trusty: wired — needs trust (/hooks)",
+    "Opener: the gate has no fail_closed:true",
+    "Bare: not governed — run `cagis agents` for details",
+  ]);
+  // Nothing remembered and Claude Code governed: no gap. Claude Code itself is always looked at.
+  assert.deepEqual(governanceGaps({ adapters, home: IN_PROCESS_HOME, cfg: {} }), []);
+  const claudeGone = { ...adapters, "claude-code": agent("claude-code", "Claude Code", { installed: true, governed: false, problems: ["the CAGIS approval gate cannot run"] }) };
+  assert.deepEqual(governanceGaps({ adapters: claudeGone, home: IN_PROCESS_HOME, cfg: null }), ["Claude Code: the CAGIS approval gate cannot run"]);
 });

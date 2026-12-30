@@ -4,9 +4,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, chmodSync, symlinkSync } from "node:fs";
 import claude, { CLAUDE_HOOK_PLAN, claudeHookCommand, classifyClaude, isCagisClaudeHandler, mergeClaudeHooks, stripClaudeHooks, claudeMatcherCovers } from "./agent-claude.mjs";
 import { buildHooksConfig } from "./cagis.mjs";
+import { hookCommandPaths, shellQuote } from "./hook-io.mjs";
+import { spawnSync } from "node:child_process";
 
 test("claude-code: stable, supports ask + updatedInput (Claude Code's native permission prompt + input rewrite)", () => {
   assert.equal(claude.id, "claude-code");
@@ -81,6 +83,31 @@ test("claudeHookCommand: exactly the command buildHooksConfig writes (node + sta
   assert.equal(claudeHookCommand("inventory", { cliDir: CLI, binaryPath: "/usr/local/bin/cagis" }), '"/usr/local/bin/cagis" hook inventory');
   assert.deepEqual(buildHooksConfig({ cliDir: CLI, binaryPath: "/b/cagis" }).hooks.Stop[0].hooks[0].command, '"/b/cagis" hook forensic');
 });
+
+// Claude Code runs a hook command through a shell (Git Bash on Windows). Inside the JSON double quotes the shell
+// still expands $ and `…`: from a HOME such as /Users/a$b the gate's path breaks, node exits 1 (a NON-blocking
+// error) and every tool runs unchecked. A path the double quotes do not protect is single-quoted instead; any
+// other path keeps the exact bytes every existing install has (no churn in settings.json).
+test("claudeHookCommand: a path with $, ` or a control character is single-quoted, so the shell runs the real file", () => withHome((home) => {
+  for (const weird of ["a$HOME", "a$(echo x)b", "a`echo x`b", "it's $x"]) {
+    const cli = join(home, weird, ".cagis", "cli");
+    mkdirSync(cli, { recursive: true });
+    writeFileSync(join(cli, "cagis-bin.mjs"), "process.stdout.write(process.argv.slice(2).join(' '));\n");
+    const cmd = claudeHookCommand("approval", { cliDir: cli });
+    const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home } });
+    assert.deepEqual([r.status, r.stdout], [0, "hook approval"], `${cmd}\n${r.stderr}`);
+    assert.ok(isCagisClaudeHandler({ type: "command", command: cmd }), cmd);
+    assert.deepEqual(hookCommandPaths(cmd, "linux"), { runtime: "node", entry: join(cli, "cagis-bin.mjs") });
+    const bin = join(home, weird, "cagis");
+    assert.equal(claudeHookCommand("output", { binaryPath: bin }), `${shellQuote(bin, "linux")} hook output`);
+  }
+  assert.equal(claudeHookCommand("approval", { cliDir: "/a\tb" }), `node '/a\tb/cagis-bin.mjs' hook approval`);
+  assert.throws(() => claudeHookCommand("approval", { cliDir: "/a\nb" }), /control character/);
+  // Every other path — spaces, quotes, Windows backslashes, non-ASCII — keeps the double-quoted form, byte for byte.
+  for (const cli of [CLI, "/Users/Jane Doe/.cagis/cli", '/x/"q"/.cagis/cli', "C:\\Users\\u\\.cagis\\cli", "/home/zoë/.cagis/cli"]) {
+    assert.equal(claudeHookCommand("approval", { cliDir: cli }), `node ${JSON.stringify(join(cli, "cagis-bin.mjs"))} hook approval`, cli);
+  }
+}));
 
 test("isCagisClaudeHandler: every command form CAGIS has written to settings.json, and nothing else", () => {
   for (const command of [
@@ -318,6 +345,129 @@ test("claude-code detect: a gate whose cagis-bin.mjs (or cagis binary) no longer
   assert.equal(throwing.governed, true);
 });
 
+// Existence alone is not "can start": node exits 1 (a NON-blocking error in Claude Code: the tool runs unchecked) when
+// the entry point is a directory or a module it imports is missing, and exits 0 — an allow — when the entry is an
+// empty (truncated) file. A half-updated ~/.cagis/cli is exactly that. On the real filesystem detect checks the
+// entry is a non-empty file and walks its relative static imports; each must be a non-empty file too.
+test("claude-code detect (real fs): an entry point that is a directory or empty, or a module it imports that is missing or empty, does NOT govern", () => withHome((home) => {
+  const cli = join(home, ".cagis", "cli");
+  const stage = () => {
+    mkdirSync(join(cli, "lib"), { recursive: true });
+    writeFileSync(join(cli, "cagis-bin.mjs"), 'import { main } from "./claude-approval-hook-v2.mjs";\nimport {\n  x,\n  y,\n} from "./lib/util.mjs";\nawait main();\n');
+    writeFileSync(join(cli, "claude-approval-hook-v2.mjs"), 'export * from "./hook-io.mjs";\nimport "./side-effect.mjs";\nexport const main = async () => {};\n// import { gone } from "./commented-out.mjs";\nconst s = `import x from "./in-a-template.mjs"`;\n');
+    writeFileSync(join(cli, "lib", "util.mjs"), 'import { a } from "../hook-io.mjs";\nexport const x = 1, y = 2;\n');
+    writeFileSync(join(cli, "hook-io.mjs"), "export const a = 1;\n");
+    writeFileSync(join(cli, "side-effect.mjs"), "globalThis.z = 1;\n");
+  };
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: buildHooksConfig({ cliDir: cli }).hooks }));
+  stage();
+  assert.deepEqual(claude.detect({ home }), { installed: true, governed: true, via: "settings.json hooks", problems: [] }, "a complete cli governs");
+  const broken = (why, re) => {
+    const d = claude.detect({ home });
+    assert.equal(d.governed, false, why);
+    assert.match(d.problems.join("\n"), re, why);
+    rmSync(cli, { recursive: true, force: true });
+    stage();
+  };
+  rmSync(join(cli, "cagis-bin.mjs")); mkdirSync(join(cli, "cagis-bin.mjs"));
+  broken("entry is a directory", /cannot run — its entry point .*cagis-bin\.mjs is not a file/);
+  writeFileSync(join(cli, "cagis-bin.mjs"), "");
+  broken("entry truncated", /cannot run — its entry point .*cagis-bin\.mjs is empty/);
+  rmSync(join(cli, "claude-approval-hook-v2.mjs"));
+  broken("a directly imported module is gone", /cannot run — .*claude-approval-hook-v2\.mjs, a module it loads, no longer exists/);
+  rmSync(join(cli, "hook-io.mjs"));
+  broken("a module two levels down (and via ../) is gone", /cannot run — .*hook-io\.mjs, a module it loads, no longer exists/);
+  rmSync(join(cli, "side-effect.mjs"));
+  broken("a side-effect import is gone", /side-effect\.mjs, a module it loads, no longer exists/);
+  writeFileSync(join(cli, "lib", "util.mjs"), "");
+  broken("an imported module is truncated", /util\.mjs, a module it loads, is empty/);
+  // Text that only looks like an import (a comment, a template string) is not followed: never a false alarm.
+  assert.equal(claude.detect({ home }).governed, true);
+  // The cagis binary form: a directory or an empty file where the binary should be cannot start either.
+  const bin = join(home, "bin", "cagis");
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: buildHooksConfig({ cliDir: cli, binaryPath: bin }).hooks }));
+  mkdirSync(bin, { recursive: true });
+  assert.match(claude.detect({ home }).problems.join("\n"), /cannot run — the cagis binary .*cagis is not a file/);
+  rmSync(bin, { recursive: true }); writeFileSync(bin, "");
+  assert.match(claude.detect({ home }).problems.join("\n"), /the cagis binary .*cagis is empty/);
+  writeFileSync(bin, "ELF");
+  chmodSync(bin, 0o755); // a binary the shell can start (a 0644 one is "not executable")
+  assert.equal(claude.detect({ home }).governed, true);
+  // An injected fs without a stat() is checked for existence only (the unit tests' fs() stubs).
+  assert.equal(claude.detect({ home, exists: () => true, readText: (p) => readFileSync(p, "utf8") }).governed, true);
+  assert.equal(classifyClaude({ installed: true, settings: { hooks: buildHooksConfig({ cliDir: "/nowhere" }).hooks }, exists: () => true, stat: () => { throw new Error("EIO"); }, readText: () => "" }).governed, true, "a stat() that throws proves nothing");
+}));
+
+// Existence is not readability, and a symlink is not where node looks. node opens the entry and every module it
+// imports, so one this user cannot read (mode 000, root-owned) fails the load: exit 1, the tool runs unchecked. And
+// node resolves an ES module's imports from its REAL path: an entry symlinked into a directory that lacks its modules
+// cannot load (while one linked into a complete directory can). A binary that is not executable cannot start either.
+const NOT_ROOT = typeof process.getuid !== "function" || process.getuid() !== 0; // root reads a mode-000 file
+test("claude-code detect (real fs): an unreadable entry or module, an entry symlinked away from its modules, or a non-executable binary does NOT govern", { skip: process.platform === "win32" }, () => withHome((home) => {
+  const cli = join(home, ".cagis", "cli");
+  const stage = (dir, { modules = true } = {}) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "cagis-bin.mjs"), 'import { main } from "./claude-approval-hook-v2.mjs";\nawait main();\n');
+    if (!modules) return;
+    writeFileSync(join(dir, "claude-approval-hook-v2.mjs"), 'export { a } from "./hook-io.mjs";\nexport const main = async () => {};\n');
+    writeFileSync(join(dir, "hook-io.mjs"), "export const a = 1;\n");
+  };
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: buildHooksConfig({ cliDir: cli }).hooks }));
+  stage(cli);
+  assert.equal(claude.detect({ home }).governed, true, "a complete, readable cli governs");
+  if (NOT_ROOT) {
+    chmodSync(join(cli, "hook-io.mjs"), 0o000);
+    let d = claude.detect({ home });
+    assert.equal(d.governed, false, JSON.stringify(d));
+    assert.match(d.problems.join("\n"), /cannot run — .*hook-io\.mjs, a module it loads, cannot be read/);
+    chmodSync(join(cli, "hook-io.mjs"), 0o644);
+    chmodSync(join(cli, "cagis-bin.mjs"), 0o000);
+    d = claude.detect({ home });
+    assert.equal(d.governed, false, JSON.stringify(d));
+    assert.match(d.problems.join("\n"), /cannot run — its entry point .*cagis-bin\.mjs cannot be read/);
+    chmodSync(join(cli, "cagis-bin.mjs"), 0o644);
+    assert.equal(claude.detect({ home }).governed, true);
+  }
+  // The entry is a symlink into a directory that lacks its modules: node looks for them there.
+  const elsewhere = join(home, "elsewhere");
+  stage(elsewhere, { modules: false });
+  rmSync(join(cli, "cagis-bin.mjs"));
+  symlinkSync(join(elsewhere, "cagis-bin.mjs"), join(cli, "cagis-bin.mjs"));
+  let d = claude.detect({ home });
+  assert.equal(d.governed, false, JSON.stringify(d));
+  assert.ok(d.problems.join("\n").includes(`${join(elsewhere, "claude-approval-hook-v2.mjs")}, a module it loads, no longer exists`), JSON.stringify(d.problems));
+  // …and into a complete directory, while the cli beside the link lacks them: node loads it, so no false alarm.
+  const complete = join(home, "complete");
+  stage(complete);
+  rmSync(join(cli, "cagis-bin.mjs"));
+  rmSync(join(cli, "claude-approval-hook-v2.mjs"));
+  symlinkSync(join(complete, "cagis-bin.mjs"), join(cli, "cagis-bin.mjs"));
+  d = claude.detect({ home });
+  assert.deepEqual([d.governed, d.problems], [true, []]);
+  // A module that is itself a link into another directory: its own imports resolve from where it really is.
+  rmSync(join(complete, "claude-approval-hook-v2.mjs"));
+  const lib = join(home, "lib");
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(join(lib, "claude-approval-hook-v2.mjs"), 'export { a } from "./hook-io.mjs";\nexport const main = async () => {};\n');
+  symlinkSync(join(lib, "claude-approval-hook-v2.mjs"), join(complete, "claude-approval-hook-v2.mjs"));
+  d = claude.detect({ home });
+  assert.equal(d.governed, false, "lib/ has no hook-io.mjs, though complete/ does");
+  assert.ok(d.problems.join("\n").includes(`${join(lib, "hook-io.mjs")}, a module it loads, no longer exists`), JSON.stringify(d.problems));
+  writeFileSync(join(lib, "hook-io.mjs"), "export const a = 1;\n");
+  assert.equal(claude.detect({ home }).governed, true);
+  // The cagis binary form: a binary that is not executable cannot start (the shell says "Permission denied").
+  const bin = join(home, "bin", "cagis");
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(bin, "ELF");
+  chmodSync(bin, 0o644);
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: buildHooksConfig({ cliDir: cli, binaryPath: bin }).hooks }));
+  if (NOT_ROOT) assert.match(claude.detect({ home }).problems.join("\n"), /cannot run — the cagis binary .*cagis is not executable/);
+  chmodSync(bin, 0o755);
+  assert.equal(claude.detect({ home }).governed, true);
+}));
+
 test("classifyClaude: only a gate command it can read is checked; a bare `cagis`, a shell or env-prefixed form, or no exists() is taken as runnable", () => {
   const gate = (command) => ({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] } });
   const nothingExists = () => false;
@@ -355,6 +505,42 @@ test("claude-code detect: on Windows the JSON-quoted entry point is checked as a
   assert.ok(seen.includes(cli + "\\cagis-bin.mjs"), JSON.stringify(seen));
   assert.equal(d.governed, false);
   assert.equal(claude.detect({ home: H, platform: "win32", ...fs(settings), exists: () => true }).governed, true);
+});
+
+// The module walk resolves imports with the platform's own path rules (a Windows entry's "./lib/x.mjs" is
+// C:\…\lib\x.mjs), and a module it cannot read (unreadable, or no text) is simply not followed — never a false alarm.
+test("classifyClaude: on Windows the gate's imports are followed as Windows paths; an unreadable module is not followed", () => {
+  const cli = "C:\\cagis\\cli";
+  const entry = `${cli}\\cagis-bin.mjs`;
+  const settings = { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `node ${JSON.stringify(entry)} hook approval` }] }] } };
+  const files = {
+    [entry]: 'import { a } from "./lib/a.mjs";\nimport "./lib/locked.mjs";\nimport "./lib/blank.mjs";\n',
+    [`${cli}\\lib\\a.mjs`]: 'export { b } from "./b.mjs";\n',
+    [`${cli}\\lib\\locked.mjs`]: 'import "./never-followed.mjs";\n',
+    [`${cli}\\lib\\blank.mjs`]: undefined, // readText() gave no text
+  };
+  const stat = (p) => (p in files || p === `${cli}\\lib\\b.mjs` ? { isFile: true, size: 1 } : null);
+  const readText = (p) => { if (p.endsWith("locked.mjs")) throw new Error("EACCES"); return files[p]; };
+  const c = classifyClaude({ installed: true, settings, exists: () => true, stat, readText, platform: "win32" });
+  assert.deepEqual([c.governed, c.problems], [true, []], "every module present; the unreadable one is not followed");
+  const gone = classifyClaude({ installed: true, settings, exists: () => true, stat: (p) => (p.endsWith("\\b.mjs") ? null : stat(p)), readText, platform: "win32" });
+  assert.equal(gone.governed, false);
+  assert.match(gone.problems.join("\n"), /C:\\cagis\\cli\\lib\\b\.mjs, a module it loads, no longer exists/);
+});
+
+// realpath() is a hint: one that throws, or answers nothing usable, keeps the path as written (never a false alarm).
+test("classifyClaude: a realpath() that throws or returns no path keeps the module path as written", () => {
+  const entry = "/cagis/cli/cagis-bin.mjs";
+  const settings = { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `node ${entry} hook approval` }] }] } };
+  const files = { [entry]: 'import "./lib/a.mjs";\n', "/cagis/cli/lib/a.mjs": "export {};\n" };
+  const stat = (p) => (p in files ? { isFile: true, size: 1, readable: true } : null);
+  const readText = (p) => files[p];
+  for (const realpath of [() => { throw new Error("ELOOP"); }, () => "", () => 7, () => null]) {
+    const c = classifyClaude({ installed: true, settings, exists: () => true, stat, readText, realpath, platform: "linux" });
+    assert.deepEqual([c.governed, c.problems], [true, []], String(realpath));
+  }
+  const gone = classifyClaude({ installed: true, settings, exists: () => true, stat: (p) => (p.endsWith("a.mjs") ? null : stat(p)), readText, realpath: () => "", platform: "linux" });
+  assert.match(gone.problems.join("\n"), /\/cagis\/cli\/lib\/a\.mjs, a module it loads, no longer exists/);
 });
 
 test("claude-code detect: a corrupt settings.json is reported as a problem", () => {

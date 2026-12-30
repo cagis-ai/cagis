@@ -231,6 +231,13 @@ test("merge keeps a group the user shares with an UP-TO-DATE CAGIS handler exact
   // A later pure-CAGIS duplicate of a kept shared group is still dropped.
   const shared = { matcher: ours.matcher, hooks: [ours.hooks[0], mine] };
   assert.deepEqual(mergeCodexHooks({ hooks: { PreToolUse: [shared, ours] } }, PLAN).file.hooks.PreToolUse, [shared]);
+  // An event whose plan group has no matcher (UserPromptSubmit): a shared group with none is kept too; one that
+  // adds a matcher is not the plan's declaration, so it is split.
+  const prompt = PLAN.UserPromptSubmit[0];
+  assert.equal(prompt.matcher, undefined);
+  const sharedPrompt = { hooks: [prompt.hooks[0], mine] };
+  assert.deepEqual(mergeCodexHooks({ hooks: { UserPromptSubmit: [sharedPrompt] } }, PLAN).file.hooks.UserPromptSubmit, [sharedPrompt]);
+  assert.deepEqual(mergeCodexHooks({ hooks: { UserPromptSubmit: [{ matcher: "*", hooks: [prompt.hooks[0], mine] }] } }, PLAN).file.hooks.UserPromptSubmit, [{ matcher: "*", hooks: [mine] }, prompt]);
 });
 
 // ---- trust state (read-only) -----------------------------------------------------------------------
@@ -440,6 +447,24 @@ test("wireCodex: an up-to-date CAGIS handler sharing its TRUSTED group with the 
   const r2 = wire(home);
   assert.equal(r2.changed, false);
   assert.equal(r2.needsTrust, false, "the trust at pre_tool_use:0:1 is CAGIS's");
+}));
+
+// A group with no "hooks" list (Codex accepts it: it runs nothing) is kept where it is and skipped: CAGIS's trusted
+// slot is still found after it.
+test("wireCodex: a group with no hooks list before CAGIS's trusted shared group is skipped — trust holds, nothing changes", () => withHome((home) => {
+  const dir = installCodex(home);
+  const hp = join(dir, "hooks.json");
+  wire(home);
+  const f = readJson(hp);
+  f.hooks.PreToolUse[0].hooks.push({ type: "command", command: "/usr/local/bin/my-audit-hook", timeout: 5 });
+  f.hooks.PreToolUse.unshift({ matcher: "^x$" });
+  writeFileSync(hp, JSON.stringify(f, null, 2) + "\n");
+  const text = readFileSync(hp, "utf8");
+  writeFileSync(join(dir, "config.toml"), [["PreToolUse", 1, 0], ["PreToolUse", 1, 1], ["UserPromptSubmit", 0, 0], ["PostToolUse", 0, 0]]
+    .map(([e, g, h]) => `[hooks.state."${codexHookKey(hp, e, g, h)}"]\ntrusted_hash = "sha256:${e}${g}${h}"\n`).join(""));
+  const r = wire(home);
+  assert.deepEqual([r.changed, r.needsTrust, r.invalidatesTrust], [false, false, false]);
+  assert.equal(readFileSync(hp, "utf8"), text);
 }));
 
 test("readStaleTrust tolerates a missing or corrupt record", () => withHome((home) => {

@@ -76,6 +76,9 @@ test("copilot: beta; interactive ask; prompt blocked by replacing the model-faci
   // The real reason no detokenized input is re-injected (not "Copilot ignores modifiedArgs").
   assert.doesNotMatch(limits, /Copilot ignores modifiedArgs/);
   assert.match(limits, /modifiedArgs/);
+  // The built-in GitHub MCP server is its own server name: an org rule for "the GitHub MCP" must name both.
+  assert.match(limits, /github-mcp-server-<tool>.*mcp__github-mcp-server__<tool>/);
+  assert.match(limits, /\^mcp__\(github\|github-mcp-server\)__/);
   assert.match(copilot.docs.capture, /hook capture --agent copilot --event preToolUse/);
   JSON.parse(copilot.docs.capture.slice(copilot.docs.capture.indexOf("{"))); // the snippet is valid JSON
 });
@@ -548,6 +551,27 @@ test("commands: absolute runtime + --agent copilot, POSIX-quoted (bash) / call o
   assert.deepEqual(win.preToolUse[0], { type: "command", matcher: COPILOT_MATCHERS.approval, powershell: '& "C:\\cagis\\cagis.exe" hook approval --agent copilot', timeoutSec: 60 });
 });
 
+// PowerShell reads the typographic double quotes U+201C, U+201D and U+201E as double quotes (language spec,
+// double-quote-character): one in a path ends the "…" string early, so C:\Users\O<U+201C>Brien\... would run something
+// else (or nothing) and the gate would not start. Such a path is refused like "$" and "`"; single quotes of either
+// kind are literal inside "…", and POSIX single-quoting is unaffected.
+test("commands: a Windows path with a typographic double quote (U+201C, U+201D, U+201E) is refused; typographic single quotes are fine", () => {
+  for (const q of ["\u201c", "\u201d", "\u201e"]) {
+    const user = `O${q}Brien`;
+    for (const opts of [
+      { cliDir: `C:\\Users\\${user}\\.cagis\\cli`, nodePath: "C:\\node\\node.exe" },
+      { cliDir: "C:\\cagis\\cli", nodePath: `C:\\Users\\${user}\\node.exe` },
+      { binaryPath: `C:\\Users\\${user}\\cagis.exe` },
+    ]) {
+      assert.throws(() => copilotCommand("approval", { ...opts, platform: "win32" }), (e) => e instanceof TypeError && /PowerShell/.test(e.message) && e.message.includes(`U+${q.codePointAt(0).toString(16).toUpperCase()}`), JSON.stringify(opts));
+    }
+    assert.equal(copilotCommand("approval", { binaryPath: `/home/${user}/cagis`, platform: "linux" }), `'/home/${user}/cagis' hook approval --agent copilot`);
+  }
+  for (const user of ["O\u2018Brien", "O\u2019Brien", "O\u201aBrien", "O\u201bBrien", "O'Brien"]) {
+    assert.equal(copilotCommand("usage", { binaryPath: `C:\\Users\\${user}\\cagis.exe`, platform: "win32" }), `& "C:\\Users\\${user}\\cagis.exe" hook usage --agent copilot`);
+  }
+});
+
 test("copilotPaths: ~/.copilot by default, $COPILOT_HOME when set (blank ignored)", () => {
   assert.deepEqual(copilotPaths({ home: "/h", env: {}, platform: "linux" }), { dir: "/h/.copilot", hooksDir: "/h/.copilot/hooks", gateFile: "/h/.copilot/hooks/cagis-gate.json", file: "/h/.copilot/hooks/cagis.json", settings: "/h/.copilot/settings.json", config: "/h/.copilot/config.json" });
   assert.equal(copilotPaths({ home: "/h", env: { COPILOT_HOME: "/data/cp" }, platform: "linux" }).file, "/data/cp/hooks/cagis.json");
@@ -798,7 +822,8 @@ test("unwire: removes only CAGIS entries (any form) from BOTH files, keeps the u
     assert.equal(r.changed, true);
     assert.equal(r.removed, 6, "the gate + inventory, prompt, output, usage, session-end");
     assert.deepEqual(r.files, [gateFile(home), hooksFile(home)]);
-    assert.deepEqual(readJson(gateFile(home)), { version: 1, hooks: {} });
+    assert.equal(existsSync(gateFile(home)), false, "CAGIS's own gate file, left with nothing in it, is removed");
+    assert.equal(existsSync(gateFile(home) + ".pre-cagis.bak"), false, "…and not backed up: only CAGIS wrote it");
     assert.deepEqual(readJson(hooksFile(home)), { version: 1, "x-owner": "me", hooks: { preToolUse: [{ type: "command", bash: "./mine.sh" }], weird: "not-an-array" } });
     const again = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
     assert.deepEqual([again.changed, again.removed, again.files], [false, 0, []]);
@@ -809,11 +834,220 @@ test("unwire: removes only CAGIS entries (any form) from BOTH files, keeps the u
     assert.equal(existsSync(join(home, ".copilot")), false);
   });
   withHome((home) => { // only an old single-file wiring (the gate still in cagis.json): it is removed too
+    // The gate entry exactly as CAGIS writes it (matcher + timeoutSec): a file is skipped for backup only when every
+    // entry is one CAGIS writes (a bare hand-made entry is the user's and is backed up — see the test below).
     mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
-    writeFileSync(hooksFile(home), JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: "command", bash: cmd("approval") }] } }));
+    writeFileSync(hooksFile(home), JSON.stringify({ version: 1, hooks: { preToolUse: copilotFilePlans(cmd, "linux").gate.preToolUse } }));
     const r = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
     assert.deepEqual([r.removed, r.files], [1, [hooksFile(home)]]);
     assert.equal(existsSync(gateFile(home)), false);
+    assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), [], "emptied, so removed; no backup of a CAGIS-only file");
+  });
+});
+
+// cagis-gate.json and cagis.json are CAGIS's own files. Unwire used to rewrite them as {"version":1,"hooks":{}} and back
+// each up first, leaving four CAGIS files where the user had none. A file unwire leaves with no hooks is removed, and a
+// file holding only CAGIS entries is never backed up (wire or unwire): nothing of the user's is in it.
+test("wire + unwire round trip: ~/.copilot/hooks is byte-identical to before (no emptied CAGIS files, no backups of them)", () => {
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    const dir = join(home, ".copilot", "hooks");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "mine.json"), '{"version":1,"hooks":{"sessionStart":[{"type":"command","bash":"./hi.sh"}]}}');
+    const snapshot = () => Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+    const before = snapshot();
+    copilot.wire(ctx(home, managedDir));
+    // A re-wire that changes the command (another cli dir) does not back up a file only CAGIS wrote.
+    const again = copilot.wire(ctx(home, managedDir, { cliDir: join(home, "other-cli") }));
+    assert.deepEqual([again.changed, again.backups, again.backup], [true, [], null]);
+    const r = copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    assert.deepEqual([r.changed, r.removed, r.files], [true, 6, [gateFile(home), hooksFile(home)]]);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(copilot.unwire({ home, env: NO_PATH, platform: "linux" }).changed, false, "idempotent");
+  });
+  withHome((home, managedDir) => { // no hooks folder at all before: none of CAGIS's files is left in it
+    installCopilot(home);
+    copilot.wire(ctx(home, managedDir));
+    copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), []);
+  });
+});
+
+// c5d103c regression: the "only CAGIS wrote it" check used the broad CAGIS-command classifier, which also claims a
+// user's own entry that merely mentions CAGIS (`CAGIS_SOURCE=ci …`, a path under ~/.cagis/cli, a wrapper around
+// cagis-bin.mjs). Unwire and re-wire strip such entries (the merge's classifier, unchanged), and then took no backup,
+// so the entry was gone with no copy anywhere. A backup is now skipped only for a file whose every entry is exactly
+// one CAGIS writes; anything else in it is kept in <file>.pre-cagis.bak first.
+test("unwire / re-wire: a user entry the classifier calls CAGIS's is still backed up before it is stripped", () => {
+  const userEntries = [
+    { type: "command", bash: "CAGIS_SOURCE=ci /usr/local/bin/my-audit", timeoutSec: 5 },
+    { type: "command", bash: "sh ~/.cagis/cli/../my-own.sh", timeoutSec: 5 },
+    { type: "command", bash: "node ~/.cagis/cli/cagis-bin.mjs hook prompt --agent copilot | tee -a ~/my.log", timeoutSec: 5 },
+    // A CAGIS-looking entry with an extra key of the user's is not one CAGIS writes either.
+    { type: "command", bash: "PLACEHOLDER", timeoutSec: 10, comment: "mine" },
+  ];
+  for (const [i, user] of userEntries.entries()) {
+    for (const step of ["unwire", "rewire"]) {
+      withHome((home, managedDir) => {
+        installCopilot(home);
+        copilot.wire(ctx(home, managedDir));
+        const file = hooksFile(home);
+        const o = readJson(file);
+        const entry = user.bash === "PLACEHOLDER" ? { ...o.hooks.sessionEnd[0], comment: "mine" } : user;
+        o.hooks.sessionEnd = [...o.hooks.sessionEnd, entry];
+        writeFileSync(file, JSON.stringify(o, null, 2) + "\n");
+        if (step === "unwire") copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+        else copilot.wire(ctx(home, managedDir, { cliDir: join(home, "other-cli") }));
+        const bak = file + ".pre-cagis.bak";
+        assert.ok(existsSync(bak), `case ${i} ${step}: a backup of ${file} is kept`);
+        assert.deepEqual(readJson(bak).hooks.sessionEnd.at(-1), entry, `case ${i} ${step}: the user's entry is in the backup`);
+        assert.equal(existsSync(gateFile(home) + ".pre-cagis.bak"), false, `case ${i} ${step}: the gate file held only CAGIS's entry — no backup`);
+      });
+    }
+  }
+  // Not exactly what CAGIS writes, so backed up: a CAGIS-form entry under an event CAGIS never writes; a Windows entry
+  // whose path CAGIS refuses to write ("$" — PowerShell would expand it); a non-object entry; a file with no "version".
+  const plan = copilotFilePlans(cmd, "linux");
+  for (const [label, file] of [
+    ["other event", { version: 1, hooks: { ...plan.hooks, userPromptSubmitted: plan.hooks.sessionStart } }],
+    ["refused path", { version: 1, hooks: { ...plan.hooks, sessionEnd: [{ type: "command", powershell: '& "C:\\$x\\node.exe" "C:\\$x\\cagis-bin.mjs" hook session-end --agent copilot', timeoutSec: 10 }] } }],
+    ["non-object entry", { version: 1, hooks: { ...plan.hooks, sessionEnd: [...plan.hooks.sessionEnd, "junk"] } }],
+    ["no version", { hooks: plan.hooks }],
+  ]) {
+    withHome((home) => {
+      mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
+      writeFileSync(hooksFile(home), JSON.stringify(file));
+      copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+      assert.deepEqual(readJson(hooksFile(home) + ".pre-cagis.bak"), file, `${label}: backed up as it was`);
+    });
+  }
+  // What CAGIS writes in binary mode and on Windows (powershell, `& '…'`) is still recognised as CAGIS-only: no backup.
+  const winCmd = (hook) => copilotCommand(hook, { cliDir: "C:\\Users\\u\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", platform: "win32" });
+  const binCmd = (hook) => copilotCommand(hook, { binaryPath: "/opt/cagis/bin/cagis", platform: "linux" });
+  for (const [label, plans] of [["windows", copilotFilePlans(winCmd, "win32")], ["binary", copilotFilePlans(binCmd, "linux")]]) {
+    withHome((home) => {
+      mkdirSync(join(home, ".copilot", "hooks"), { recursive: true });
+      writeFileSync(gateFile(home), JSON.stringify({ version: 1, hooks: plans.gate }));
+      writeFileSync(hooksFile(home), JSON.stringify({ version: 1, hooks: plans.hooks }));
+      assert.equal(copilot.unwire({ home, env: NO_PATH, platform: "linux" }).removed, 6, label);
+      assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")), [], `${label}: CAGIS-only files are removed with no backup`);
+    });
+  }
+});
+
+// 99b3940 follow-up: the first rewrite backs up a user entry the strip removes, but the backup was taken only ONCE per
+// file, so a user entry added after it (another `CAGIS_SOURCE=…` command, a script under ~/.cagis/cli) was stripped by
+// the next re-wire or unwire and kept nowhere. A later rewrite that drops such an entry, not already in a backup, now
+// keeps the file in the next free <file>.pre-cagis.<n>.bak; one that drops nothing of the user's adds no backup.
+test("re-wire / unwire: a user entry added after the first backup is kept in a new numbered backup before it is stripped", () => {
+  const audit1 = { type: "command", bash: "CAGIS_SOURCE=ci /usr/local/bin/audit-one", timeoutSec: 5 };
+  const audit2 = { type: "command", bash: "sh ~/.cagis/cli/../audit-two.sh", timeoutSec: 5 };
+  const add = (file, event, entry) => { const o = readJson(file); o.hooks[event] = [...o.hooks[event], entry]; writeFileSync(file, JSON.stringify(o, null, 2) + "\n"); };
+  const holds = (p, event, entry) => existsSync(p) && (readJson(p).hooks[event] || []).some((e) => JSON.stringify(e) === JSON.stringify(entry));
+  const baks = (home) => readdirSync(join(home, ".copilot", "hooks")).filter((f) => f.endsWith(".bak")).sort();
+  for (const last of ["rewire", "unwire"]) {
+    withHome((home, managedDir) => {
+      installCopilot(home);
+      const file = hooksFile(home);
+      copilot.wire(ctx(home, managedDir));
+      add(file, "sessionStart", audit1);
+      copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-2") }));
+      assert.ok(holds(`${file}.pre-cagis.bak`, "sessionStart", audit1), "round 1: the first backup holds audit-one");
+      const first = readFileSync(`${file}.pre-cagis.bak`, "utf8");
+      add(file, "sessionEnd", audit2);
+      const r = last === "rewire" ? copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-3") })) : copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+      assert.ok(!holds(file, "sessionEnd", audit2), `${last}: audit-two is stripped from the file…`);
+      assert.ok(holds(`${file}.pre-cagis.2.bak`, "sessionEnd", audit2), `${last}: …and kept in a second backup`);
+      assert.equal(readFileSync(`${file}.pre-cagis.bak`, "utf8"), first, "the first backup is never overwritten");
+      if (last === "rewire") assert.deepEqual(r.backups, [`${file}.pre-cagis.bak`, `${file}.pre-cagis.2.bak`]);
+      assert.deepEqual(baks(home), ["cagis.json.pre-cagis.2.bak", "cagis.json.pre-cagis.bak"], "the gate file held only CAGIS's entry: no backup");
+      // Nothing of the user's left to drop: later rewrites add no backup, and one that would drop an entry already kept
+      // in a backup adds none either.
+      if (last === "rewire") {
+        copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-4") }));
+        add(file, "sessionEnd", audit2);
+        copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-5") }));
+        copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+        assert.deepEqual(baks(home), ["cagis.json.pre-cagis.2.bak", "cagis.json.pre-cagis.bak"]);
+      }
+    });
+  }
+  // A file with only the user's own entries (kept by every rewrite) is backed up once, however often it is re-wired.
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    copilot.wire(ctx(home, managedDir));
+    add(hooksFile(home), "sessionStart", { type: "command", bash: "./mine.sh" });
+    for (const d of ["a", "b", "c"]) copilot.wire(ctx(home, managedDir, { cliDir: join(home, d) }));
+    copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    assert.deepEqual(baks(home), ["cagis.json.pre-cagis.bak"]);
+  });
+});
+
+test("re-wire: a numbered backup goes to the next free number; stray, unreadable or non-JSON backups hold nothing; a restored backup is not copied again", () => {
+  const audit = { type: "command", bash: "sh ~/.cagis/cli/../audit.sh", timeoutSec: 5 };
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    const file = hooksFile(home);
+    copilot.wire(ctx(home, managedDir));
+    writeFileSync(`${file}.pre-cagis.bak`, "not json: an earlier backup");
+    mkdirSync(`${file}.pre-cagis.2.bak`); // taken by something that cannot be read as a backup
+    writeFileSync(`${file}.pre-cagis.notes.bak`, JSON.stringify({ version: 1, hooks: { sessionEnd: [audit] } })); // not one of ours
+    const o = readJson(file);
+    o.hooks.sessionEnd = [...o.hooks.sessionEnd, audit];
+    writeFileSync(file, JSON.stringify(o, null, 2) + "\n");
+    const r = copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-2") }));
+    assert.deepEqual(r.backups, [`${file}.pre-cagis.bak`, `${file}.pre-cagis.3.bak`]);
+    assert.deepEqual(readJson(`${file}.pre-cagis.3.bak`).hooks.sessionEnd.at(-1), audit);
+    assert.equal(readFileSync(`${file}.pre-cagis.bak`, "utf8"), "not json: an earlier backup");
+  });
+  // The user restores the original from its backup and re-wires: that text is already kept, so no second copy.
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    const file = hooksFile(home);
+    copilot.wire(ctx(home, managedDir));
+    const o = readJson(file);
+    o.hooks.sessionEnd = [...o.hooks.sessionEnd, audit];
+    writeFileSync(file, JSON.stringify(o, null, 2) + "\n");
+    copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+    writeFileSync(file, readFileSync(`${file}.pre-cagis.bak`, "utf8"));
+    const r = copilot.wire(ctx(home, managedDir, { cliDir: join(home, "cli-2") }));
+    assert.deepEqual(r.backups, [`${file}.pre-cagis.bak`]);
+    assert.deepEqual(readdirSync(join(home, ".copilot", "hooks")).filter((f) => f.endsWith(".bak")), ["cagis.json.pre-cagis.bak"]);
+  });
+});
+
+// JSON.parse keeps the LAST of two duplicate keys, so a file whose earlier "sessionStart" held the user's entry read as
+// CAGIS-only and unwire removed it with no backup. A file with a duplicate key is never CAGIS-only, and when a backup
+// already exists it is kept again (as it was: what was hidden cannot be listed entry by entry).
+test("unwire: a duplicate key hiding a user entry is backed up, not removed as CAGIS-only", () => {
+  const dup = '"sessionStart": [ { "type": "command", "bash": "/usr/local/bin/dup-start", "timeoutSec": 5 } ],';
+  for (const earlier of [false, true]) {
+    withHome((home, managedDir) => {
+      installCopilot(home);
+      copilot.wire(ctx(home, managedDir));
+      const file = hooksFile(home);
+      if (earlier) writeFileSync(`${file}.pre-cagis.bak`, "an earlier backup");
+      const raw = readFileSync(file, "utf8").replace('"hooks": {', `"hooks": {\n    ${dup}`);
+      writeFileSync(file, raw);
+      copilot.unwire({ home, env: NO_PATH, platform: "linux" });
+      const kept = earlier ? `${file}.pre-cagis.2.bak` : `${file}.pre-cagis.bak`;
+      assert.equal(existsSync(kept) && readFileSync(kept, "utf8"), raw, `earlier backup ${earlier}: the file is kept as it was`);
+      if (earlier) assert.equal(readFileSync(`${file}.pre-cagis.bak`, "utf8"), "an earlier backup");
+    });
+  }
+});
+
+test("unwire: a CAGIS file it cannot remove (read-only hooks folder) is a clear error, the file left as it is", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  withHome((home, managedDir) => {
+    installCopilot(home);
+    copilot.wire(ctx(home, managedDir));
+    const dir = join(home, ".copilot", "hooks");
+    const gate = readFileSync(gateFile(home), "utf8");
+    chmodSync(dir, 0o500);
+    try {
+      assert.throws(() => copilot.unwire({ home, env: NO_PATH, platform: "linux" }), /could not remove .*cagis-gate\.json \(EACCES\) — left as it is/);
+      assert.equal(readFileSync(gateFile(home), "utf8"), gate);
+    } finally { chmodSync(dir, 0o700); }
   });
 });
 

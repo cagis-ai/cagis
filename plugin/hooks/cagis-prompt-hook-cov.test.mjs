@@ -272,7 +272,7 @@ test("missing prompt field → defaults to empty, no throw, no block", async () 
 
 test("custom detector (loaded from cache) flags a secret in the prompt", async () => {
   const s = await withStubs({
-    detectors: [{ id: "acme_internal_token", category: "secret", rx: "ACME-[0-9]{6}" }],
+    detectors: [{ id: "acme_internal_token", category: "secret", pattern: "ACME-[0-9]{6}" }],
     stdin: stdinFor({ prompt: "here is ACME-123456", session_id: "s15" }),
   });
   try {
@@ -280,6 +280,20 @@ test("custom detector (loaded from cache) flags a secret in the prompt", async (
     const d = decisionOf(s.out);
     assert.equal(d.decision, "block", "a custom secret detector blocks the prompt at baseline (secret→block)");
     assert.match(d.reason, /acme_internal_token/);
+    const dlp = JSON.parse(s.calls.find((c) => String(c.url).endsWith("/v1/dlp/event")).opts.body).dlp;
+    assert.deepEqual(dlp, [{ detector: "acme_internal_token", count: 1 }], "the admin's pattern matched once — the token, not every position");
+  } finally { s.restore(); }
+});
+
+test("custom detector (loaded from cache) leaves a prompt without its pattern alone", async () => {
+  const s = await withStubs({
+    detectors: [{ id: "acme_internal_token", category: "secret", pattern: "ACME-[0-9]{6}" }],
+    stdin: stdinFor({ prompt: "hello, nothing secret here", session_id: "s15b" }),
+  });
+  try {
+    await main();
+    assert.equal(decisionOf(s.out), null, "no match → no block");
+    assert.equal(s.calls.filter((c) => String(c.url).endsWith("/v1/dlp/event")).length, 0, "and no DLP event");
   } finally { s.restore(); }
 });
 

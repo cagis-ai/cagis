@@ -1,5 +1,7 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { MARKETING_ROUTES } from "../lib/site";
+import { BETA_AGENTS, SUPPORTED_AGENTS, listOf } from "../lib/supported-agents";
+import { mentionsOf } from "./beta-mentions";
 
 // e2e — the search-engine surface of the public site: what a crawler reads to index, rank, and render a
 // result for cagis.ai. Two audiences are covered on purpose:
@@ -224,6 +226,18 @@ test.describe("what an HTML-only crawler receives (no JavaScript)", () => {
     }
   });
 
+  test("only /features marks up the supported agents, one item per agent, each with its status", async ({ request }) => {
+    for (const path of PAGES) {
+      const lists = ofType(nodes(jsonLdBlocks(await rawHtml(request, path))), "ItemList");
+      if (path !== "/features") { expect(lists, `${path} ItemList`).toHaveLength(0); continue; }
+      expect(lists).toHaveLength(1);
+      expect(lists[0].itemListElement.map((x: any) => x.name)).toEqual(SUPPORTED_AGENTS.map((a) => `${a.name} (${a.status})`));
+      for (const x of lists[0].itemListElement.filter((x: any) => /\(beta\)$/.test(x.name))) {
+        expect(x.description).toMatch(/not yet tested against the live agent/);
+      }
+    }
+  });
+
   test("the core pitch is in the server HTML, not painted in later by script", async ({ request }) => {
     const html = await rawHtml(request, "/");
     expect(html).toMatch(/<h1[^>]*>[\s\S]*?AI (coding )?agents[\s\S]*?<\/h1>/);
@@ -290,10 +304,89 @@ test.describe("crawl directives", () => {
     // banned here. What is required instead is the claim WITH its limits, and none of the old "not removed".
     expect(txt).toMatch(/CGS_[^.\n]*Claude Code 2\.1\.121 or later[^.\n]*MCP tools/);
     expect(txt).toMatch(/older clients[^.\n]*reaches the model unchanged/i);
-    expect(txt).toMatch(/Codex isn't covered/);
     expect(txt).not.toMatch(/not removed|not rewritten|never (reach|reaches|enter|enters) the model/i);
     expect(txt).toMatch(/Forensics/);
-    expect(txt).toMatch(/Codex[^.\n]*shell commands only/i);
     expect(txt).toMatch(/prompt-injection/i);
+    // Codex: its adapter gates shell, apply_patch and MCP, deny-only, and wires prompt and tool-output DLP
+    // (plugin/hooks/agent-codex.mjs) — so the old "shell commands only" / "only its approval hook" are gone.
+    // Everything beyond the shell gate is beta: its payloads are synthetic, never captured from a live Codex
+    // (plugin/hooks/fixtures/agents/codex/README.md).
+    expect(txt).toMatch(/Codex[^.\n]*deny-only/i);
+    // Only the Codex CLI's payloads were checked (plugin/adapters/codex/README.md): the stable claim names the CLI,
+    // and the IDE extension and desktop app are listed with the beta parts.
+    expect(txt).toMatch(/the Codex CLI \(shell commands, deny-only[^)\n]*in beta, not yet tested against the live agent: apply_patch file edits, MCP tool calls, prompt DLP, tool-output DLP, and the Codex IDE extension and desktop app\)/);
+    const stableCodex = txt.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+(?=[A-Z])/)).filter((s) => /\bstable\b/i.test(s) && /\bCodex\b/.test(s));
+    expect(stableCodex.length).toBeGreaterThan(0);
+    for (const s of stableCodex) expect(s, "a sentence that calls Codex stable names the Codex CLI").toMatch(/\bCodex CLI\b/);
+    expect(txt).toMatch(/For Codex, a secret in shell or MCP output[^.\n]*redacted text[^.;\n]*in beta, not yet tested against the live agent/);
+    expect(txt).not.toMatch(/shell commands only|wires only its approval hook/i);
+    // The agent on each decision is what the endpoint reports: attribution, never authorization (agent-source.ts).
+    expect(txt).toMatch(/coding agent the endpoint reports \(self-reported\)/);
+  });
+
+  test("llms.txt states each capability difference exactly as lib/supported-agents.ts records it", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    // llms.txt is static: these sentences are computed from the data, so flipping e.g. an agent's tool-output
+    // DLP in lib/supported-agents.ts fails here until llms.txt says the same.
+    const names = (xs: readonly { name: string }[]) => listOf(xs.map((a) => a.name));
+    const facts: [string, readonly { name: string }[]][] = [
+      ["Approval prompts (ask) in beta: ", BETA_AGENTS.filter((a) => a.ask)],
+      ["No prompt DLP: ", SUPPORTED_AGENTS.filter((a) => !a.promptDlp)],
+      ["No tool-output DLP: ", SUPPORTED_AGENTS.filter((a) => a.outputDlp === "none")],
+      ["Tool-output DLP on MCP results only: ", SUPPORTED_AGENTS.filter((a) => a.outputDlp === "mcp-only")],
+      ["Tool-output redaction sent but not yet confirmed: ", SUPPORTED_AGENTS.filter((a) => a.outputDlp === "unconfirmed")],
+    ];
+    for (const [lead, agents] of facts) {
+      if (!agents.length) { expect(txt).not.toContain(lead); continue; }
+      const end = lead.startsWith("Approval") ? "; every other beta agent is deny-only." : ".";
+      expect(txt).toContain(`${lead}${names(agents)}${end}`);
+    }
+  });
+
+  test("llms.txt scopes prompt blocking to Claude Code and keeps each beta agent's prompt-DLP caveat", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    // Assistants repeat these lines verbatim: "a secret typed into a prompt is blocked" holds on Claude Code, not on
+    // every agent (Auggie has no prompt DLP, the Cline CLI only reports, a blocked Cursor prompt may still reach
+    // the model on the next turn). Every sentence that says it names Claude Code.
+    const sentences = txt.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+(?=[A-Z])/));
+    expect(sentences.filter((s) => /secrets? typed into (a )?prompts?/i.test(s) && !/Claude Code/.test(s))).toEqual([]);
+    // …and each prompt-DLP caveat lib/supported-agents.ts records is stated with the agent, word for word.
+    const noted = BETA_AGENTS.filter((a) => a.promptDlp && a.promptNote);
+    expect(noted.length).toBeGreaterThan(0);
+    for (const a of noted) expect(txt).toContain(`${a.name} (${a.promptNote})`);
+  });
+
+  test("llms.txt's decisions line keeps Codex stable and does not hard-code which beta agents can ask", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    const decisions = txt.split("\n").find((l) => l.startsWith("- Decisions:")) ?? "";
+    expect(decisions).toMatch(/\bCodex\b[^.]*deny/);
+    expect(decisions).not.toMatch(/Codex and the other beta agents/i); // Codex is stable
+    // Which beta agents can show an ask prompt is stated once, in the line the facts test above pins to the data,
+    // so this line can't keep an old list when an adapter's caps.approval.ask changes.
+    for (const a of BETA_AGENTS) for (const n of [a.name, a.shortName]) expect(decisions).not.toContain(n);
+  });
+
+  test("llms.txt says which Devin product was formerly Windsurf", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    // agent-devin.mjs: Devin Local is bundled in Devin Desktop (formerly Windsurf); the Devin CLI never was.
+    expect(txt).toMatch(/Devin Desktop, formerly Windsurf/);
+    expect(txt).not.toMatch(/Devin CLI, formerly Windsurf/);
+  });
+
+  test("llms.txt names the beta agents only as beta, and says capabilities differ by agent", async ({ request }) => {
+    const txt = await (await request.get("/llms.txt")).text();
+    const betaNames = mentionsOf(BETA_AGENTS); // one word per beta agent (e2e/beta-mentions.ts)
+    const lines = txt.split("\n").filter((l) => betaNames.some((n) => new RegExp(`\\b${n}\\b`).test(l)));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l, l).toMatch(/\bbeta\b/i);
+    // llms.txt is a static file: these tie it to lib/supported-agents.ts, so a new beta agent can't be
+    // left out of it, or counted wrong.
+    for (const a of BETA_AGENTS) expect(txt).toContain(a.name);
+    expect(txt).toContain(`${BETA_AGENTS.length} more agents in beta`);
+    expect(txt).toMatch(/not yet tested against the live agent/i);
+    expect(txt).toMatch(/differs by agent/i);
+    expect(txt).toContain("cagis install --agent <id>");
+    expect(txt).toMatch(/Agent column/);
+    expect(txt).not.toMatch(/(spend|cost|budgets?) (per|by) agent|per-agent/i);
   });
 });

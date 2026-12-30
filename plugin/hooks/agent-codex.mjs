@@ -126,6 +126,12 @@ function render(hook, result) {
     if (typeof r.redactedText === "string") return json({ decision: "block", reason: r.redactedText.trim() ? r.redactedText : WITHHELD, ...context });
     return notice ? json(context) : passThrough();
   }
+  // SessionStart: a notice for the user (a CAGIS install left Codex ungoverned) is a systemMessage — a warning Codex
+  // shows the user; plain stdout would become model context. No notice: nothing.
+  if (hook === "inventory") {
+    const notice = str(r.notice).trim();
+    return notice ? json({ systemMessage: notice }) : passThrough();
+  }
   return passThrough();
 }
 
@@ -167,10 +173,17 @@ function defaultManagedDir(platform, env) {
 
 // Why a wired gate's command cannot start (a node upgrade removed the wired node, ~/.cagis/cli was deleted,
 // the cagis binary moved), else null. Only absolute paths are checked: a PATH- or $HOME-relative word
-// (the legacy `CAGIS_SOURCE=codex node "$HOME/…"` form, a bare `cagis`) is resolved by the shell at run time.
+// (a bare `node` or `cagis`, the legacy `"$HOME/…"` entry) is resolved by the shell at run time. Leading
+// NAME=value assignments (main's `CAGIS_SOURCE=codex …` gate) are skipped first: the shell runs the word after them.
+const ENV_PREFIX = /^\s*[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\]*\s+/;
+function withoutEnvPrefix(cmd) {
+  let rest = str(cmd);
+  for (let m; (m = ENV_PREFIX.exec(rest));) rest = rest.slice(m[0].length);
+  return rest;
+}
 function missingRuntime(handler, platform, exists) {
   const cmd = platform === "win32" && str(handler.commandWindows) ? handler.commandWindows : handler.command;
-  const found = hookCommandPaths(cmd, platform);
+  const found = hookCommandPaths(platform === "win32" ? cmd : withoutEnvPrefix(cmd), platform);
   if (!found) return null;
   const abs = platform === "win32" ? win32.isAbsolute : posix.isAbsolute;
   const gone = (p) => typeof p === "string" && abs(p) && !/[$%]/.test(p) && !(() => { try { return exists(p) === true; } catch { return true; } })();
@@ -181,7 +194,11 @@ function missingRuntime(handler, platform, exists) {
 }
 
 // The CAGIS approval gates in one source's PreToolUse groups → { gate (the one that governs Bash) | null, problems }.
-function gateIn(events, label) {
+// `whyDead(handler)`: why that gate cannot start, else null. Codex runs every gate that covers Bash, so the first one
+// that CAN start governs (a dead one next to it is reported, not a reason to skip the source); when none can, the
+// first one is returned and the caller reports why it is dead. apply_patch / MCP coverage counts only gates that can
+// start, so a dead gate that is the only one on them is reported as that gap, not as removable clutter.
+function gateIn(events, label, whyDead) {
   const groups = isPlainObject(events) && Array.isArray(events.PreToolUse) ? events.PreToolUse : [];
   const gates = [];
   groups.forEach((group, g) => {
@@ -189,16 +206,41 @@ function gateIn(events, label) {
     handlers.forEach((handler, h) => { if (isGate(handler)) gates.push({ group, handler, g, h }); });
   });
   const sync = gates.filter((x) => x.handler.async !== true);
-  const gate = sync.find((x) => codexMatcherCovers(x.group.matcher, "Bash")) || null;
+  const bash = sync.filter((x) => codexMatcherCovers(x.group.matcher, "Bash"));
+  const gate = bash.find((x) => whyDead(x.handler) === null) || bash[0] || null;
   const problems = [];
   if (!gate) {
     if (gates.length && !sync.length) problems.push(`${label}: the CAGIS gate is async — Codex cannot block with it; re-run \`cagis install --codex\``);
     else if (gates.length) problems.push(`${label}: the CAGIS gate does not cover Bash (matcher ${JSON.stringify(sync[0].group.matcher ?? "")}); re-run \`cagis install --codex\``);
     return { gate, problems };
   }
-  const covers = (name) => sync.some((x) => codexMatcherCovers(x.group.matcher, name));
-  if (!covers("apply_patch")) problems.push(`${label}: apply_patch (file edits) is not gated — re-run \`cagis install --codex\``);
-  if (!covers(SAMPLE_MCP)) problems.push(`${label}: MCP tools are not gated — re-run \`cagis install --codex\``);
+  // Coverage counts only the gates that can start: a dead gate's matcher gates nothing (Codex counts it as a failed
+  // hook run; before 0.173 the tool then runs). When even the gate on Bash cannot start, the caller reports that and
+  // the notes below judge the wiring as written.
+  const gateLive = whyDead(gate.handler) === null;
+  const counted = gateLive ? sync.filter((x) => whyDead(x.handler) === null) : sync;
+  const covers = (name) => counted.some((x) => codexMatcherCovers(x.group.matcher, name));
+  const deadOn = (name) => (gateLive ? sync.find((x) => whyDead(x.handler) !== null && codexMatcherCovers(x.group.matcher, name)) : undefined);
+  if (gateLive) {
+    // A dead extra gate whose every tool a working gate also covers is clutter: name it for removal. One that is the
+    // only gate on apply_patch or MCP is reported below as that gap instead.
+    const TOOLS = [["Bash", "Bash"], ["apply_patch", "apply_patch"], [SAMPLE_MCP, "MCP tools"]];
+    for (const x of sync) {
+      const why = x === gate ? null : whyDead(x.handler);
+      if (!why) continue;
+      const on = TOOLS.filter(([name]) => codexMatcherCovers(x.group.matcher, name));
+      if (on.some(([name]) => !covers(name))) continue;
+      const what = on.length ? `on ${on.map(([, l]) => l).join(", ").replace(/, ([^,]*)$/, " and $1")}` : `(matcher ${JSON.stringify(x.group.matcher ?? "")})`;
+      problems.push(`${label}: another CAGIS gate ${what} cannot start (${why}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`);
+    }
+  }
+  for (const [name, gap, pronoun] of [["apply_patch", "apply_patch (file edits) is", "it"], [SAMPLE_MCP, "MCP tools are", "them"]]) {
+    if (covers(name)) continue;
+    const dead = deadOn(name);
+    problems.push(dead
+      ? `${label}: ${gap} not gated — the only CAGIS gate on ${pronoun} cannot start (${whyDead(dead.handler)}), so Codex counts it as a failed hook run (before 0.173 the tool runs ungated); re-run \`cagis install --codex\``
+      : `${label}: ${gap} not gated — re-run \`cagis install --codex\``);
+  }
   const command = `${str(gate.handler.command)} ${str(gate.handler.commandWindows)}`;
   if (/CAGIS_SOURCE=|claude-approval-hook-v2\.mjs/.test(command) || !/--agent[\s=]codex\b/.test(command)) {
     problems.push(`${label}: old CAGIS wiring (CAGIS_SOURCE=codex) — re-run \`cagis install --codex\` to update it`);
@@ -252,7 +294,7 @@ function detect({ home = homedir(), readText = readTextSafe, exists = existsSync
   for (const s of sources) {
     problems.push(...s.problems);
     if (!s.events) continue;
-    const { gate, problems: notes } = gateIn(s.events, s.label);
+    const { gate, problems: notes } = gateIn(s.events, s.label, (h) => missingRuntime(h, platform, exists));
     if (!gate) { problems.push(...notes); continue; }
     wired = wired || s;
     const gone = missingRuntime(gate.handler, platform, exists);

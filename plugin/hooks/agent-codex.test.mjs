@@ -399,6 +399,135 @@ test("detect: a wired + trusted gate whose node, cagis-bin.mjs or cagis binary n
   assert.equal(det(home, managed).governed, true, "a PATH-relative binary is not checked");
 }));
 
+// Main's installer wrote the gate behind a `CAGIS_SOURCE=codex` assignment. The shell still runs the word after it,
+// so a moved binary (exit 127) or a deleted entry point (exit 1) leaves a trusted gate Codex counts as failed and
+// continues past (on_failure Continue): detect must see through the assignment, not report it governed.
+test("detect: main's CAGIS_SOURCE=codex gate whose binary or entry point is gone is NOT governed", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const goneBin = join(home, ".local", "bin", "cagis");
+  const goneEntry = join(home, ".cagis", "cli", "cagis-bin.mjs");
+  for (const [command, what] of [
+    [`CAGIS_SOURCE=codex ${JSON.stringify(goneBin)} hook approval`, `the cagis binary ${goneBin} no longer exists`],
+    [`CAGIS_SOURCE=codex node ${JSON.stringify(goneEntry)} hook approval`, `its entry point ${goneEntry} no longer exists`],
+    [`CAGIS_SOURCE=codex FOO_BAR=1 ${JSON.stringify(goneBin)} hook approval`, `the cagis binary ${goneBin} no longer exists`],
+  ]) {
+    writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command, timeout: 30 }] }] } }));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"']]));
+    const d = det(home, managed);
+    assert.equal(d.governed, false, `${command}: ${JSON.stringify(d)}`);
+    assert.ok(d.problems.some((p) => p.includes(what)), JSON.stringify(d.problems));
+  }
+  // The same forms whose runtime and entry exist stay governed; a $HOME-relative entry is left to the shell.
+  for (const command of [
+    `CAGIS_SOURCE=codex ${JSON.stringify(process.execPath)} ${JSON.stringify(join(CLI, "cagis-bin.mjs"))} hook approval`,
+    `CAGIS_SOURCE=codex node ${JSON.stringify(join(CLI, "cagis-bin.mjs"))} hook approval`,
+    OLD_GROUP.hooks[0].command,
+  ]) {
+    writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command, timeout: 30 }] }] } }));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"']]));
+    assert.equal(det(home, managed).governed, true, command);
+  }
+}));
+
+// ae83043 regression: detect checked only the FIRST gate covering Bash. A dead legacy gate (a hand edit, a dotfile
+// merge) in front of a working, trusted current gate made the whole source read as ungoverned although the second
+// gate starts and gates every tool — and `install --no-config` (self-update) then re-wired it, which needs re-trust in
+// Codex /hooks, so a governed machine went ungoverned after a silent update. Any gate covering Bash that can start
+// governs; a dead extra gate is reported, in either order.
+test("detect: a dead extra gate next to a working, trusted gate on Bash is governed, and the dead one is named", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const goneBin = join(home, ".cagis", "bin", "cagis-moved");
+  const dead = { type: "command", command: `CAGIS_SOURCE=codex ${JSON.stringify(goneBin)} hook approval`, timeout: 30 };
+  for (const deadFirst of [true, false]) {
+    const hooks = structuredClone(PLAN);
+    const bash = hooks.PreToolUse.findIndex((g) => /Bash/.test(g.matcher || ""));
+    if (deadFirst) hooks.PreToolUse[bash].hooks.unshift(dead); else hooks.PreToolUse[bash].hooks.push(dead);
+    writeFileSync(hp, JSON.stringify({ hooks }));
+    const entries = [];
+    for (const [event, groups] of Object.entries(hooks)) groups.forEach((g, gi) => g.hooks.forEach((_, hi) => entries.push([event, gi, hi, `trusted_hash = "t-${event}-${gi}-${hi}"`])));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, entries));
+    const d = det(home, managed);
+    assert.equal(d.governed, true, `deadFirst=${deadFirst}: ${JSON.stringify(d.problems)}`);
+    assert.equal(d.needsTrust, false);
+    assert.ok(d.problems.some((p) => p.includes(`the cagis binary ${goneBin} no longer exists`) && /re-run `cagis install --codex`/.test(p)), JSON.stringify(d.problems));
+    assert.ok(!d.problems.some((p) => /old CAGIS wiring/.test(p)), "the working gate is the current form: " + JSON.stringify(d.problems));
+  }
+  // Every gate on Bash dead: still not governed, as before.
+  writeFileSync(hp, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [dead, { ...dead, command: dead.command.replace("cagis-moved", "cagis-gone") }] }] } }));
+  writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, [["PreToolUse", 0, 0, 'trusted_hash = "a"'], ["PreToolUse", 0, 1, 'trusted_hash = "b"']]));
+  const d = det(home, managed);
+  assert.equal(d.governed, false);
+  assert.ok(d.problems.some((p) => p.includes(`${goneBin} no longer exists`)), JSON.stringify(d.problems));
+}));
+
+// c65173c follow-up: apply_patch / MCP coverage was credited to EVERY sync gate, including one that cannot start.
+// A: the current gate on ^(Bash|apply_patch|mcp__.*)$ whose node was upgraded away, plus main's legacy gate on ^Bash$
+//    (a bare `node` and a $HOME path: always taken as live). Codex runs the legacy gate on Bash, but on apply_patch
+//    and MCP only the dead one: a failed hook run, and before 0.173 the tool runs ungated. detect read it as fully
+//    governed and called the dead gate removable clutter.
+// B: a live gate hand-narrowed to ^Bash$ plus a dead gate on ^(apply_patch|mcp__.*)$: no problem was reported at all.
+test("detect: apply_patch / MCP coverage counts only gates that can start; a dead sole gate is named, not called removable", () => withHome((home, managed) => {
+  installCodex(home);
+  const hp = join(home, ".codex", "hooks.json");
+  const goneNode = join(home, "Cellar", "node", "21.0.0", "bin", "node");
+  const dead = codexHookPlan((h) => codexCommand(h, { cliDir: CLI, nodePath: goneNode, platform: "linux" })).PreToolUse[0];
+  const detectWith = (pre) => {
+    const hooks = { ...PLAN, PreToolUse: pre };
+    writeFileSync(hp, JSON.stringify({ hooks }));
+    const entries = [];
+    for (const [event, groups] of Object.entries(hooks)) groups.forEach((g, gi) => g.hooks.forEach((_, hi) => entries.push([event, gi, hi, `trusted_hash = "t-${event}-${gi}-${hi}"`])));
+    writeFileSync(join(home, ".codex", "config.toml"), trustToml(hp, entries));
+    return det(home, managed);
+  };
+  const gone = `its node runtime ${goneNode} no longer exists`;
+  for (const [name, pre] of [["A", [dead, OLD_GROUP]], ["A reversed", [OLD_GROUP, dead]], ["B", [{ ...PLAN.PreToolUse[0], matcher: "^Bash$" }, { ...dead, matcher: "^(apply_patch|mcp__.*)$" }]]]) {
+    const d = detectWith(pre);
+    const why = `${name}: ${JSON.stringify(d.problems)}`;
+    assert.equal(d.governed, true, `${why} — a gate that starts still gates Bash`);
+    assert.equal(d.needsTrust, false, why);
+    assert.ok(d.problems.some((p) => p.startsWith("hooks.json: apply_patch (file edits) is not gated — the only CAGIS gate on it cannot start") && p.includes(gone) && /re-run `cagis install --codex`/.test(p)), why);
+    assert.ok(d.problems.some((p) => p.startsWith("hooks.json: MCP tools are not gated — the only CAGIS gate on them cannot start") && p.includes(gone)), why);
+    assert.ok(!d.problems.some((p) => /to remove it/.test(p)), `${why} — the only gate on apply_patch / MCP is not clutter`);
+  }
+  // A dead gate whose every tool is also gated by one that starts is still the removable extra it was.
+  const d = detectWith([PLAN.PreToolUse[0], dead]);
+  assert.deepEqual(d.problems, [`hooks.json: another CAGIS gate on Bash, apply_patch and MCP tools cannot start (${gone}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`]);
+  // …and one on a tool CAGIS does not wire is named by its matcher.
+  const other = detectWith([PLAN.PreToolUse[0], { ...dead, matcher: "^view_image$" }]);
+  assert.deepEqual(other.problems, [`hooks.json: another CAGIS gate (matcher "^view_image$") cannot start (${gone}) — Codex counts it as a failed hook run on every call; re-run \`cagis install --codex\` to remove it`]);
+}));
+
+// On Windows Codex runs `commandWindows` when there is one (cmd.exe: no VAR=value prefix to see through), else
+// `command`; either way a gate whose runtime or entry point is gone is not governed.
+test("detect (Windows): a gate whose commandWindows / command runtime or entry point is gone is NOT governed", () => {
+  const home = "C:\\Users\\u";
+  const hp = "C:\\Users\\u\\.codex\\hooks.json";
+  const cfg = "C:\\Users\\u\\.codex\\config.toml";
+  const node = "C:\\node\\node.exe";
+  const entry = "C:\\Users\\u\\.cagis\\cli\\cagis-bin.mjs";
+  const run = (handler, present) => {
+    const files = {
+      [hp]: JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", timeout: 30, ...handler }] }] } }),
+      [cfg]: `[hooks.state.'${codexHookKey(hp, "PreToolUse", 0, 0)}']\ntrusted_hash = "a"\n`, // a literal key: no TOML escapes in a Windows path
+    };
+    return codex.detect({ home, env: { PATH: "" }, platform: "win32", managedDir: "C:\\PD\\Codex", readText: (p) => files[p] ?? null, exists: (p) => p in files || p === home + "\\.codex" || present.includes(p) });
+  };
+  const win = `"${node}" "${entry}" hook approval --agent codex`;
+  for (const [handler, present, governed, what] of [
+    [{ command: "/usr/bin/true", commandWindows: win }, [node, entry], true, null],
+    [{ command: "/usr/bin/true", commandWindows: win }, [entry], false, `its node runtime ${node} no longer exists`],
+    [{ command: "/usr/bin/true", commandWindows: win }, [node], false, `its entry point ${entry} no longer exists`],
+    [{ command: win }, [node], false, `its entry point ${entry} no longer exists`], // no commandWindows: command
+    [{ command: win, commandWindows: "" }, [node, entry], true, null], // a blank commandWindows is no command
+  ]) {
+    const d = run(handler, present);
+    assert.equal(d.governed, governed, `${JSON.stringify(handler)} ${JSON.stringify(d)}`);
+    if (what) assert.ok(d.problems.some((p) => p.includes(what)), JSON.stringify(d.problems));
+  }
+});
+
 test("detect: a trust hash CAGIS made stale by re-wiring → needs RE-trust (Codex shows the hook as modified)", () => withHome((home, managed) => {
   installCodex(home);
   const hp = join(home, ".codex", "hooks.json");

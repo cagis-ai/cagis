@@ -4,7 +4,7 @@
 // so nothing is downloaded and no real install runs; HOME is a throwaway directory.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -54,6 +54,26 @@ test("install.sh rejects an --agent id that is empty or not [a-z0-9-] (no shell 
   }
 });
 
+// `shift 2` with only the flag left is an error that ends sh at once (exit 1, no word of why): `… --token` pasted
+// with the token missing must say what is wrong. A value that is another flag is not a value either.
+test("install.sh: --token / --url with no value (last on the line, or followed by a flag) is a clear error", { skip: !shAvailable }, () => {
+  for (const [args, flag] of [[["--url", "https://h/api", "--token"], "token"], [["--token", "t", "--url"], "url"], [["--token", "--url", "https://h/api"], "token"], [["--url", "--token", "t"], "url"]]) {
+    const r = run(args);
+    assert.equal(r.code, 1, JSON.stringify(args));
+    assert.match(r.stderr, new RegExp(`--${flag} needs a value`), JSON.stringify(args));
+    assert.equal(argvOf(r.stdout), null, "the CLI never ran");
+  }
+});
+
+// --dry-run prints the plan, nothing else: it must not stop at "no agent token" before showing it.
+test("install.sh --dry-run without a token still prints the plan (and says a token is needed)", { skip: !shAvailable }, () => {
+  const r = run(["--dry-run", "--url", "https://h.example/api"], { fake: false });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /cagis-install plan \(dry run/);
+  assert.match(r.stdout, /token\s*: \(none — provide --token/);
+  assert.match(r.stdout, /url\s*: https:\/\/h\.example\/api/);
+});
+
 test("install.sh --dry-run lists the agents it would wire", { skip: !shAvailable }, () => {
   const def = run(["--token", "t", "--dry-run"], { fake: false });
   assert.equal(def.code, 0, def.stderr);
@@ -94,3 +114,32 @@ test("install.sh --help lists every --agent id under its registry status (stable
   assert.match(help, /beta = built from vendor documentation, not yet tested against the live agent/);
   assert.match(help, /--agent=<id>/);
 });
+
+// No controlling terminal — MDM, CI, cloud-init, `ssh` without -t, a `curl … | sh -s -- --token …` from a job. The
+// TTY probe opened /dev/tty with a redirection on `:`, a SPECIAL builtin: when the open fails, a POSIX shell such as
+// dash (/bin/sh on Debian / Ubuntu) exits there — status 2, not a word on stdout or stderr, nothing installed (bash,
+// sh on macOS, carries on). Run detached (setsid: no controlling terminal) under every POSIX shell on PATH.
+const SHELLS = ["sh", "dash", "bash"].filter((sh) => spawnSync(sh, ["-c", "exit 0"]).status === 0);
+function runNoTty(shell, args) {
+  const home = mkdtempSync(join(tmpdir(), "cagis-install-sh-notty-"));
+  const bin = join(home, "fake-cagis");
+  writeFileSync(bin, '#!/bin/sh\nprintf "ARGV:"; for a in "$@"; do printf " [%s]" "$a"; done; printf "\\n"\n');
+  chmodSync(bin, 0o755);
+  return new Promise((resolve) => {
+    const ch = spawn(shell, [SCRIPT, ...args], { env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, CAGIS_BIN: bin }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    ch.stdout.on("data", (d) => (stdout += d));
+    ch.stderr.on("data", (d) => (stderr += d));
+    ch.on("close", (code) => { rmSync(home, { recursive: true, force: true }); resolve({ code, stdout, stderr }); });
+  });
+}
+for (const shell of SHELLS) {
+  test(`install.sh under ${shell} with no controlling terminal: an install proceeds, and a missing token is a clear error`, { skip: process.platform === "win32" }, async () => {
+    const ok = await runNoTty(shell, ["--token", "cagis_tok", "--url", "https://h.example/api"]);
+    assert.equal(ok.code, 0, JSON.stringify(ok));
+    assert.equal(argvOf(ok.stdout), "[install] [--codex] [--url] [https://h.example/api]");
+    const none = await runNoTty(shell, ["--url", "https://h.example/api"]);
+    assert.equal(none.code, 1, JSON.stringify(none));
+    assert.match(none.stderr, /no agent token — re-run in a terminal to be prompted, or pass --token/);
+  });
+}

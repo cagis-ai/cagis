@@ -20,7 +20,7 @@
 //                best-effort hooks) — merged (the user's entries and keys stay), both validated before either is
 //                written, backed up once, written atomically 0600. Copilot rejects a WHOLE file for a structural
 //                error, so nothing optional ever shares the gate's file.
-//   unwire       removes only the CAGIS entries from those two files.
+//   unwire       removes only the CAGIS entries from those two files (a file left with nothing in it is removed).
 //   detect       installed = `copilot` on PATH or its config/state under ~/.copilot; governed = a CAGIS preToolUse
 //                gate for Copilot covering bash that Copilot will run (root-owned policy.d file, or a user hooks
 //                file / inline settings hooks not switched off by settings or managed policy), whose runtime exists.
@@ -29,7 +29,8 @@
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, renameSync, rmSync, copyFileSync, chmodSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { win32, posix } from "node:path";
+import { win32, posix, dirname, basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { claudeShapedEvent, passThrough, parseJsonSafe, readTextSafe, isPlainObject, isCagisCommand, detectPresence } from "./adapter-kit.mjs";
 import { hookCommandLine, hookCommandPaths, stableNodePath } from "./hook-io.mjs";
 import { readApplyPatch, APPLY_PATCH_PROBLEM } from "./apply-patch.mjs";
@@ -413,11 +414,16 @@ export const COPILOT_MATCHERS = Object.freeze({
 });
 
 // The command Copilot runs for one CAGIS hook. POSIX entries go in `bash`; Windows entries in `powershell`, which
-// needs the call operator to run a quoted path — and must not contain $ or ` (expanded inside double quotes).
+// needs the call operator to run a quoted path — and must not contain $ or ` (expanded inside double quotes), nor
+// a typographic double quote U+201C / U+201D / U+201E, which PowerShell reads as a double quote: it would end the
+// "…" path early (an ASCII " is refused by hookCommandLine).
+const PS_DQ = /[\u201C\u201D\u201E]/;
 export function copilotCommand(hook, { cliDir, binaryPath = null, nodePath = process.execPath, platform = process.platform } = {}) {
   const line = hookCommandLine({ hook, agentId: ID, cliDir, binaryPath, nodePath, platform });
   if (platform !== "win32") return line;
   if (/[$`]/.test(line)) throw new TypeError(`copilotCommand: a path containing "$" or "\`" cannot be used in a PowerShell hook command (PowerShell expands it inside double quotes): ${line}`);
+  const dq = line.match(PS_DQ);
+  if (dq) throw new TypeError(`copilotCommand: a path containing the typographic double quote U+${dq[0].codePointAt(0).toString(16).toUpperCase()} cannot be used in a PowerShell hook command (PowerShell reads it as a double quote and would end the quoted path early) — install node and the CAGIS CLI under paths without it: ${line}`);
   return `& ${line}`;
 }
 
@@ -495,10 +501,12 @@ export function mergeCopilotHooks(before, plan) {
 
 // ---- filesystem ------------------------------------------------------------------------------------
 
+const fsWhy = (e) => e?.code || e?.message || e; // what a failed fs call says, for an error message
+
 function readExisting(path) {
   try { return readFileSync(path, "utf8"); } catch (e) {
     if (e?.code === "ENOENT") return null;
-    throw new Error(`cannot read ${path} (${e?.code || e?.message || e}) — left untouched.`);
+    throw new Error(`cannot read ${path} (${fsWhy(e)}) — left untouched.`);
   }
 }
 const isBlank = (raw) => raw === null || raw.replace(/^\uFEFF/, "").trim() === "";
@@ -511,7 +519,7 @@ function writeAtomic(path, text) {
     renameSync(tmp, path);
   } catch (e) {
     try { rmSync(tmp, { force: true }); } catch { /* best-effort cleanup */ }
-    throw new Error(`could not write ${path} (${e?.code || e?.message || e}) — left untouched.`);
+    throw new Error(`could not write ${path} (${fsWhy(e)}) — left untouched.`);
   }
 }
 
@@ -532,13 +540,133 @@ function readForWire(path) {
   return { raw, before };
 }
 
-// Write each changed target (in order), backing its original up ONCE to <file>.pre-cagis.bak.
+// Is `e` exactly an entry CAGIS writes for `event` — the plan's entry for some runtime (node + cagis-bin.mjs, or the
+// cagis binary), on either platform's field, with nothing added or changed? Narrower on purpose than isOurs (which
+// also claims a user's own entry that merely mentions CAGIS: `CAGIS_SOURCE=ci …`, a path under ~/.cagis/cli, a wrapper
+// around cagis-bin.mjs): it decides whether a file holds anything of the user's worth a backup.
+function cagisWritten(e, event) {
+  if (!isPlainObject(e)) return false;
+  for (const platform of ["linux", "win32"]) {
+    const raw = e[platform === "win32" ? "powershell" : "bash"];
+    if (typeof raw !== "string") continue;
+    const found = hookCommandPaths(platform === "win32" ? raw.replace(/^& /, "") : raw, platform);
+    if (!found) continue;
+    const at = found.entry ? { cliDir: pathApi(platform).dirname(found.entry), nodePath: found.runtime } : { binaryPath: found.runtime };
+    let plan;
+    try { plan = copilotHookPlan((hook) => copilotCommand(hook, { ...at, platform }), platform); } catch { continue; } // a path CAGIS refuses to write
+    if (own(plan, event) && plan[event].some((p) => isDeepStrictEqual(p, e))) return true;
+  }
+  return false;
+}
+
+// Does VALID JSON text repeat a key inside one object? JSON.parse keeps the LAST value, so an earlier one (a user's
+// entry under a second "sessionStart") is invisible to every check made on the parsed object.
+function hasDuplicateKeys(text) {
+  const stack = []; // per open container: the keys seen (object) or null (array)
+  let key = false; // is the next string an object key?
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      const top = stack[stack.length - 1];
+      if (key && top) {
+        const k = JSON.parse(text.slice(i, j + 1));
+        if (top.has(k)) return true;
+        top.add(k);
+        key = false;
+      }
+      i = j;
+    } else if (c === "{") { stack.push(new Set()); key = true; }
+    else if (c === "[") { stack.push(null); key = false; }
+    else if (c === "}" || c === "]") { stack.pop(); key = false; }
+    else if (c === ",") key = Boolean(stack[stack.length - 1]);
+  }
+  return false;
+}
+
+// A file that holds nothing but what CAGIS itself writes ("version": 1 and "hooks" only, every entry exactly one of
+// CAGIS's, no key repeated) — nothing of the user's to keep a backup of. Anything else is backed up before it is
+// rewritten or removed: a few hundred bytes of clutter cost less than a user's entry lost.
+function cagisOnly(raw) {
+  const text = raw.replace(/^\uFEFF/, "");
+  const obj = parseJsonSafe(text, null);
+  if (!isPlainObject(obj) || !isPlainObject(obj.hooks) || obj.version !== 1 || !Object.keys(obj).every((k) => k === "version" || k === "hooks")) return false;
+  if (hasDuplicateKeys(text)) return false;
+  return Object.entries(obj.hooks).every(([event, list]) => Array.isArray(list) && list.every((e) => cagisWritten(e, event)));
+}
+
+// What a rewrite drops of the user's: the entries the strip removes (isOurs, in an event list) that are not exactly
+// one CAGIS writes — [{ event, e }]. null when that cannot be listed: a repeated key hides values the parse lost.
+function strippedUserEntries(raw) {
+  const text = raw.replace(/^\uFEFF/, "");
+  const obj = parseJsonSafe(text, null);
+  if (!isPlainObject(obj) || hasDuplicateKeys(text)) return null;
+  const out = [];
+  for (const [event, list] of Object.entries(Object(obj.hooks))) { // no "hooks": nothing stripped
+    if (Array.isArray(list)) for (const e of list) if (isOurs(e) && !cagisWritten(e, event)) out.push({ event, e });
+  }
+  return out;
+}
+
+// The text of each backup of `path` that exists — <file>.pre-cagis.bak, then <file>.pre-cagis.<n>.bak in order of n —
+// null for one that cannot be read (it holds nothing, as far as a later backup decision goes).
+function backupTexts(path) {
+  const dir = dirname(path);
+  const prefix = `${basename(path)}.pre-cagis.`;
+  const order = (name) => {
+    if (!name.startsWith(prefix)) return null;
+    const rest = name.slice(prefix.length);
+    if (rest === "bak") return 1;
+    const m = rest.match(/^(\d+)\.bak$/);
+    return m ? Number(m[1]) : null;
+  };
+  const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
+  return readdirSync(dir).map((n) => [n, order(n)]).filter(([, o]) => o !== null).sort(([, a], [, b]) => a - b).map(([n]) => read(join(dir, n)));
+}
+function backupHolds(text, event, e) {
+  const obj = parseJsonSafe(String(text).replace(/^\uFEFF/, ""), null);
+  const list = isPlainObject(obj) && isPlainObject(obj.hooks) ? obj.hooks[event] : null;
+  return Array.isArray(list) && list.some((x) => isDeepStrictEqual(x, e));
+}
+
+// Back up the file about to be rewritten / removed (raw: its text). The original goes to <file>.pre-cagis.bak ONCE,
+// never overwritten. A later rewrite that drops something of the user's that no backup holds yet — an entry the strip
+// removes that is not exactly one CAGIS writes (a `CAGIS_SOURCE=…` command, a script under ~/.cagis/cli), or a value a
+// repeated key hides — keeps the file in the next free <file>.pre-cagis.<n>.bak (n = 2, 3, …): no rewrite removes a
+// user's entry with no copy anywhere. One that drops nothing of the user's adds no backup. → the path written, or null.
+function backUp(path, raw) {
+  const first = `${path}.pre-cagis.bak`;
+  if (!existsSync(first)) { copyFileSync(path, first); return first; }
+  const kept = backupTexts(path);
+  if (kept.includes(raw)) return null; // kept as it is (the user restored a backup)
+  const lost = strippedUserEntries(raw);
+  if (lost && lost.every(({ event, e }) => kept.some((t) => backupHolds(t, event, e)))) return null;
+  let n = 2;
+  while (existsSync(`${path}.pre-cagis.${n}.bak`)) n++;
+  copyFileSync(path, `${path}.pre-cagis.${n}.bak`);
+  return `${path}.pre-cagis.${n}.bak`;
+}
+
+// Write each changed target (in order) — or remove it (t.remove: unwire left nothing in it) — backing it up first
+// (backUp), unless only CAGIS wrote it. → the numbered backups written ([] usually).
 function commit(targets, hooksDir) {
-  if (targets.some((t) => t.changed)) mkdirSync(hooksDir, { recursive: true });
+  if (targets.some((t) => t.changed && !t.remove)) mkdirSync(hooksDir, { recursive: true });
+  const numbered = [];
   for (const t of targets) {
     if (!t.changed) continue;
-    if (t.raw !== null && !existsSync(t.path + ".pre-cagis.bak")) copyFileSync(t.path, t.path + ".pre-cagis.bak");
-    writeAtomic(t.path, t.text);
+    if (t.raw !== null && !cagisOnly(t.raw)) {
+      const b = backUp(t.path, t.raw);
+      if (b && b !== `${t.path}.pre-cagis.bak`) numbered.push(b);
+    }
+    if (t.remove) removeFile(t.path);
+    else writeAtomic(t.path, t.text);
+  }
+  return numbered;
+}
+function removeFile(path) {
+  try { rmSync(path, { force: true }); } catch (e) {
+    throw new Error(`could not remove ${path} (${fsWhy(e)}) — left as it is.`);
   }
 }
 
@@ -643,7 +771,8 @@ function managedPolicy(io, m) {
 // Wire CAGIS into Copilot's user hooks: cagis-gate.json (the gate) and cagis.json (the rest). Throws, writing
 // nothing, when Copilot is not installed (code CAGIS_AGENT_NOT_INSTALLED) or EITHER existing file is unreadable /
 // not JSON / one Copilot would reject. Writes a file only when its merged text differs (backing the original up
-// ONCE), the gate first. Node mode keeps the node CAGIS already wired while it still runs (see stableNodePath).
+// ONCE, and a later user entry it strips again — see backUp), the gate first. Node mode keeps the node CAGIS already
+// wired while it still runs (see stableNodePath).
 function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, platform = process.platform, nodePath = process.execPath, exists = existsSync, managedDir, readText, listDir } = {}) {
   const paths = copilotPaths({ home, env, platform });
   if (!copilotInstalled({ home, env, platform, exists }).installed) throw notInstalled(paths);
@@ -658,8 +787,8 @@ function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, 
     t.text = JSON.stringify(t.file, null, 2) + "\n";
     t.changed = t.raw !== t.text;
   }
-  commit(targets, paths.hooksDir);
-  const backups = targets.map((t) => t.path + ".pre-cagis.bak").filter((b) => existsSync(b));
+  const numbered = commit(targets, paths.hooksDir);
+  const backups = [...targets.map((t) => t.path + ".pre-cagis.bak").filter((b) => existsSync(b)), ...numbered];
 
   const io = fsReaders({ readText, listDir });
   const warnings = [];
@@ -693,8 +822,9 @@ function wire({ home = homedir(), cliDir, binaryPath = null, env = process.env, 
 }
 
 // Remove every CAGIS entry (any event, any form) from cagis-gate.json and cagis.json; everything else stays. Never
-// creates a file; writes a file only when something was removed from it (backup once). Throws, writing nothing to
-// EITHER, when one of them is not a JSON object.
+// creates a file; writes a file only when something was removed from it (backup once, unless only CAGIS wrote it),
+// and removes it when nothing is left in it (no hooks, no key but "version"): both are CAGIS's own files. Throws,
+// writing nothing to EITHER, when one of them is not a JSON object.
 function unwire({ home = homedir(), env = process.env, platform = process.platform } = {}) {
   const paths = copilotPaths({ home, env, platform });
   const targets = [paths.gateFile, paths.file].map((path) => ({ path, raw: readExisting(path) })).filter((t) => !isBlank(t.raw));
@@ -716,6 +846,7 @@ function unwire({ home = homedir(), env = process.env, platform = process.platfo
     removed += n;
     t.changed = n > 0;
     t.text = JSON.stringify({ ...t.obj, hooks }, null, 2) + "\n";
+    t.remove = !Object.keys(hooks).length && Object.keys(t.obj).every((k) => k === "version" || k === "hooks");
   }
   commit(targets, paths.hooksDir);
   const files = targets.filter((t) => t.changed).map((t) => t.path);
@@ -922,6 +1053,7 @@ export default Object.freeze({
       "the gate is in its own file (hooks/cagis-gate.json) and the best-effort hooks in hooks/cagis.json: Copilot rejects a whole file for a structural error and does not document unknown event names, so a CLI that rejects userPromptTransformed (no changelog entry names its first release) loses only prompt / output DLP, never the gate",
       "the Copilot cloud agent (GitHub.com) runs only the repository's .github/hooks from the default branch — user hooks, and so CAGIS, do not run there; repository .github/hooks files are not inspected by detect",
       "an MCP tool whose `server-tool` name cannot be split unambiguously (more than one \"-\", e.g. brave-search-brave_web_search) keeps its raw name: mcp__server__tool rules do not match it, and the gate never auto-allows it (ask; deny when Copilot cannot ask)",
+      "Copilot's built-in GitHub MCP server reports its tools as github-mcp-server-<tool> and is gated as mcp__github-mcp-server__<tool> — its own server name, not github — so an org rule meant for \"the GitHub MCP\" must name both servers, e.g. ^mcp__(github|github-mcp-server)__ (a rule on ^mcp__github__ alone does not stop Copilot's built-in GitHub tools)",
       "toolArgs that CAGIS cannot read (not JSON, not an object) and an apply_patch it cannot split into files are denied whatever the policy says; a call with no recognisable command / file path / url is never auto-allowed (ask)",
       "a gate payload that is not JSON at all is an ask (the core's rule for every agent), not a deny — Copilot always sends JSON",
       "the argument names of create / edit / str_replace_editor (path, file_text, old_str, new_str) are not documented by GitHub — CAGIS reads several spellings, scans an unrecognised shape whole, and treats a call without a path as unreadable",

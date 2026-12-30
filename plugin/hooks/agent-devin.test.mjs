@@ -23,6 +23,7 @@ const readDevinVersion = (ctx) => DEVIN_MODULE.readDevinVersion(ctx);
 import { degradeApproval } from "./adapter-kit.mjs";
 import { ADAPTERS, resolveAgent } from "./agent-registry.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "cagis-bin.mjs");
@@ -33,9 +34,10 @@ const NO_ENV = Object.freeze({});
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime (not a credential)
 const SUFFIX = " (blocked — this agent cannot prompt for approval)";
 
-const TMP = [];
-const tmp = (tag = "cagis-devin-") => { const d = mkdtempSync(join(tmpdir(), tag)); TMP.push(d); return d; };
-after(() => { for (const d of TMP) rmSync(d, { recursive: true, force: true }); });
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const track = tempHomes("cagis-devin-").track;
+const tmp = (tag = "cagis-devin-") => track(mkdtempSync(join(tmpdir(), tag)));
 
 // ---- interface -------------------------------------------------------------------------------------
 
@@ -764,6 +766,25 @@ test("wire: a null hooks value is replaced; a symlinked config is written THROUG
   assert.ok(lstatSync(b.config).isSymbolicLink(), "the dotfile link survives");
   assert.equal(parseJsonc(readFileSync(real, "utf8")).value.theme_mode, "dark");
   assert.equal(cagisHandlers(parseJsonc(readFileSync(real, "utf8")).value).length, 6);
+});
+
+// Devin's config can hold MCP server env / headers (tokens). Wire kept an existing file's mode as it was, so a
+// world-writable 0666 config stayed writable by anyone — and anyone could then rewrite CAGIS's hooks in it. The
+// rewritten file keeps the user's read bits but loses group / world write (0666 → 0644, 0640 stays, 0600 stays),
+// for unwire too; the backup is 0600. Only group / world write goes: a config the user made read-only (0400, 0444)
+// stays read-only, and an owner execute bit stays (d96e8eb's `| 0o600` turned 0400 into 0600 and 0444 into 0644).
+test("wire / unwire: an existing config loses group and world write (0666 → 0644); 0640, 0600, 0400 and 0444 are kept", { skip: process.platform === "win32" }, () => {
+  for (const [before, after] of [[0o666, 0o644], [0o662, 0o640], [0o640, 0o640], [0o600, 0o600], [0o644, 0o644], [0o400, 0o400], [0o444, 0o444], [0o700, 0o700], [0o777, 0o755]]) {
+    const a = devinHome();
+    writeFileSync(a.config, '{"theme_mode": "dark"}');
+    chmodSync(a.config, before);
+    devin.wire(a.ctx);
+    assert.equal(statSync(a.config).mode & 0o777, after, `wire ${before.toString(8)}`);
+    assert.equal(statSync(a.config + ".pre-cagis.bak").mode & 0o777, 0o600);
+    chmodSync(a.config, before);
+    devin.unwire(a.ctx);
+    assert.equal(statSync(a.config).mode & 0o777, after, `unwire ${before.toString(8)}`);
+  }
 });
 
 test("wire: keeps the node already wired while it exists (re-wire under another node is a no-op), then moves on", () => {

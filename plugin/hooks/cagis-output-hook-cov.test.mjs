@@ -254,12 +254,22 @@ test("tool_response is used when tool_output is absent; an MCP object result is 
 });
 
 test("custom detector from ~/.cagis is applied to the output", async () => {
-  const custom = [{ id: "acme_id", category: "secret", rx: "ACME-[0-9]{4}" }];
+  const custom = [{ id: "acme_id", category: "secret", pattern: "ACME-[0-9]{4}" }];
   const r = await runMain({ custom, stdin: JSON.stringify({ tool_name: "Bash", tool_output: "id ACME-1234 ok" }) });
   try {
     assert.ok(!r.hook.updatedToolOutput.includes("ACME-1234"), "the admin-defined detector redacts/tokenizes its match");
-    const ids = JSON.parse(dlpCalls(r.calls)[0].opts.body).dlp.map((h) => h.detector);
-    assert.ok(ids.includes("acme_id"));
+    assert.match(r.hook.updatedToolOutput, /^id CGS_[0-9a-f]{10} ok$/, "only the match is replaced; the rest of the output is untouched");
+    const dlp = JSON.parse(dlpCalls(r.calls)[0].opts.body).dlp;
+    assert.deepEqual(dlp.filter((h) => h.detector === "acme_id").map((h) => h.count), [1], "one match: the id, not every position");
+  } finally { r.restore(); }
+});
+
+test("custom detector from ~/.cagis leaves an output without its pattern alone", async () => {
+  const custom = [{ id: "acme_id", category: "secret", pattern: "ACME-[0-9]{4}" }];
+  const r = await runMain({ custom, stdin: JSON.stringify({ tool_name: "Bash", tool_output: "nothing to see" }) });
+  try {
+    assert.equal(r.out, "", "no match → the output goes through unchanged (nothing printed)");
+    assert.equal(dlpCalls(r.calls).length, 0, "and no DLP event");
   } finally { r.restore(); }
 });
 

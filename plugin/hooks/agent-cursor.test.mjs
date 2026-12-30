@@ -23,9 +23,10 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import cursor, { CURSOR_EVENTS, CURSOR_MATCHERS, cursorCommand, cursorHookPlan, cursorPaths, cursorInstalled } from "./agent-cursor.mjs";
+import cursor, { CURSOR_EVENTS, CURSOR_MATCHERS, cursorCommand, cursorHookPlan, cursorPaths, cursorInstalled, psWords } from "./agent-cursor.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX, isCagisCommand } from "./adapter-kit.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 import { describe as gateDescribe, scannableText, matchesAny } from "./claude-approval-hook-v2.mjs";
 import { CASES as CLAUDE_CASES, KEY } from "./fixtures/claude-hooks/cases.mjs";
 
@@ -44,14 +45,14 @@ const DEFAULT_DENY = "CAGIS: blocked by policy.";
 // The child must not inherit this machine's live CAGIS_* settings (token, policy URL, source, fail mode…).
 const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("CAGIS_")));
 
-const homes = [];
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const freshHome = tempHomes("cagis-agent-cursor-");
 const newHome = (installed = true) => {
-  const h = mkdtempSync(join(tmpdir(), "cagis-agent-cursor-"));
-  homes.push(h);
+  const h = freshHome();
   if (installed) mkdirSync(join(h, ".cursor"), { recursive: true });
   return h;
 };
-after(() => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 const hooksFile = (home) => join(home, ".cursor", "hooks.json");
 const readHooks = (home) => JSON.parse(readFileSync(hooksFile(home), "utf8"));
 const wireIn = (home, extra = {}) => cursor.wire({ home, cliDir: CLI, nodePath: process.execPath, platform: "linux", env: NO_PATH, ...extra });
@@ -716,10 +717,67 @@ test("cursorCommand: absolute runtime + `--agent cursor`; Windows gets PowerShel
     "'/opt/homebrew/bin/node' '/Users/u/.cagis/cli/cagis-bin.mjs' hook approval --agent cursor");
   assert.equal(cursorCommand("prompt", { binaryPath: "/usr/local/bin/cagis", platform: "linux" }), "'/usr/local/bin/cagis' hook prompt --agent cursor");
   const win = cursorCommand("approval", { cliDir: "C:\\Users\\u\\.cagis\\cli", nodePath: "C:\\Program Files\\nodejs\\node.exe", platform: "win32" });
-  assert.equal(win, '& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\u\\.cagis\\cli\\cagis-bin.mjs" hook approval --agent cursor');
+  assert.equal(win, "& 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\u\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent cursor");
   const winBin = cursorCommand("approval", { binaryPath: "C:\\cagis\\cagis.exe", platform: "win32" });
-  assert.equal(winBin, '& "C:\\cagis\\cagis.exe" hook approval --agent cursor');
+  assert.equal(winBin, "& 'C:\\cagis\\cagis.exe' hook approval --agent cursor");
   for (const c of [win, winBin, cmd("approval")]) assert.equal(isCagisCommand(c), true, c);
+});
+
+// Cursor runs a hook command through PowerShell on Windows, which expands $name and `-escapes inside "…": from
+// C:\Users\dev$x the path lost "$x", node never started and the gate failed. Paths are single-quoted PowerShell
+// literals there (a quote — straight or typographic — doubled), as the Gemini CLI and Windsurf adapters write them;
+// what earlier builds wrote ("…") is still read back.
+test("cursorCommand (win32): paths are single-quoted PowerShell literals; detect reads both forms back", () => {
+  const home = "C:\\Users\\dev$x`t";
+  const cli = `${home}\\.cagis\\cli`;
+  const node = "C:\\Program Files\\node's\u2019\\node.exe";
+  const c = cursorCommand("approval", { cliDir: cli, nodePath: node, platform: "win32" });
+  assert.equal(c, "& 'C:\\Program Files\\node''s\u2019\u2019\\node.exe' 'C:\\Users\\dev$x`t\\.cagis\\cli\\cagis-bin.mjs' hook approval --agent cursor");
+  assert.ok(!/"/.test(c), "no double-quoted (expanding) string");
+  assert.equal(isCagisCommand(c), true);
+  assert.equal(cursorCommand("prompt", { binaryPath: "C:\\b$in\\cagis.exe", platform: "win32" }), "& 'C:\\b$in\\cagis.exe' hook prompt --agent cursor");
+  assert.throws(() => cursorCommand("approval", { cliDir: "C:\\a\nb", nodePath: node, platform: "win32" }), /control character/);
+  // detect parses the new form: governed with both files there, the entry point named when it is gone.
+  const entry = `${cli}\\cagis-bin.mjs`;
+  const fileFor = (cmd) => JSON.stringify({ version: 1, hooks: cursorHookPlan((h) => cmd(h)) });
+  const detectWith = (file, present) => cursor.detect({ home, env: { PATH: "", ProgramData: "C:\\ProgramData" }, platform: "win32", readText: (p) => (p === `${home}\\.cursor\\hooks.json` ? file : ""), exists: (p) => p === `${home}\\.cursor` || present.includes(p) });
+  const newForm = fileFor((h) => cursorCommand(h, { cliDir: cli, nodePath: node, platform: "win32" }));
+  assert.equal(detectWith(newForm, [node, entry]).governed, true);
+  const gone = detectWith(newForm, [node]);
+  assert.equal(gone.governed, false);
+  assert.ok(gone.problems.join("\n").includes(`the CAGIS entry point ${entry} no longer exists`), gone.problems.join("\n"));
+  // …and the form earlier builds wrote: & "<node>" "<entry>" hook <name> --agent cursor.
+  const oldForm = fileFor((h) => `& "${node}" "${entry}" hook ${h} --agent cursor`);
+  assert.equal(detectWith(oldForm, [node, entry]).governed, true);
+  assert.match(detectWith(oldForm, [entry]).problems.join("\n"), /the node runtime .*node\.exe no longer exists/);
+});
+
+// How detect splits a PowerShell command back into words: what it gets wrong, it reads as the wrong file.
+test("psWords: PowerShell literal and grouped words, doubled and typographic quotes, unterminated quotes, stray space", () => {
+  assert.deepEqual(psWords("  & 'C:\\Program Files\\node.exe'  \"C:\\a b\\cagis-bin.mjs\" hook approval  "), ["&", "C:\\Program Files\\node.exe", "C:\\a b\\cagis-bin.mjs", "hook", "approval"]);
+  assert.deepEqual(psWords("'it''s'"), ["it's"], "a doubled quote is one quote, also right at the end");
+  assert.deepEqual(psWords("\u2018x\u2019\u2019y\u201B"), ["x\u2019y"], "typographic quotes quote too");
+  assert.deepEqual(psWords("a'b c'd e"), ["ab cd", "e"], "a quote inside a word");
+  assert.deepEqual(psWords("'never closed"), ["never closed"]);
+  assert.deepEqual(psWords('"never closed'), ["never closed"]);
+  assert.deepEqual(psWords(""), []);
+  assert.deepEqual(psWords("   "), []);
+});
+
+test("cursor detect (win32): the binary form is checked; a command it cannot split into runtime + entry is taken as runnable", () => {
+  const home = "C:\\Users\\u";
+  const fileFor = (cmd) => JSON.stringify({ version: 1, hooks: cursorHookPlan((h) => cmd(h)) });
+  const detectWith = (file, present) => cursor.detect({ home, env: { PATH: "", ProgramData: "C:\\ProgramData" }, platform: "win32", readText: (p) => (p === `${home}\\.cursor\\hooks.json` ? file : ""), exists: (p) => p === `${home}\\.cursor` || present.includes(p) });
+  const bin = "C:\\cagis\\cagis.exe";
+  const binForm = fileFor((h) => cursorCommand(h, { binaryPath: bin, platform: "win32" }));
+  assert.equal(detectWith(binForm, [bin]).governed, true);
+  const gone = detectWith(binForm, []);
+  assert.equal(gone.governed, false);
+  assert.ok(gone.problems.join("\n").includes(`the cagis binary ${bin} no longer exists`), gone.problems.join("\n"));
+  // An extra word between node and the entry point: not a shape detect can read — never reported missing.
+  const odd = fileFor((h) => `& 'C:\\node\\node.exe' '--no-warnings' 'C:\\cli\\cagis-bin.mjs' hook ${h} --agent cursor`);
+  const d = detectWith(odd, []);
+  assert.deepEqual([d.governed, d.problems], [true, []]);
 });
 
 test("cursorPaths / cursorInstalled: ~/.cursor, a Cursor binary on PATH, or the desktop app (macOS / Windows)", () => {

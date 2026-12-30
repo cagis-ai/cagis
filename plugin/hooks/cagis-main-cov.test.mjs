@@ -531,6 +531,28 @@ test("install --codex --token: a FAILED wiring never prints 'CAGIS is governing 
   }
 });
 
+// A wiring that SUCCEEDED can still leave an agent ungoverned: Codex does not run new hooks until the user trusts
+// them in /hooks. The banner must then say what is true — set up, not yet governing everything — and name the agent;
+// it is a next step for the user, not a failed install (exit 0).
+test("install --codex --token: an agent left needing trust qualifies the banner (named), never 'CAGIS is governing this machine'; exit 0", async () => {
+  const home = makeHome();
+  const { server, port } = await startServer({ status: 200 });
+  try {
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "config.toml"), "");
+    const r = await cliAsync(["install", "--codex", "--no-otel", "--url", `http://127.0.0.1:${port}`, "--token", "cagis_trust_tok"], home, NO_CODEX_ENV);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /verified against the server/);
+    assert.doesNotMatch(r.stdout, /CAGIS is governing this machine/);
+    assert.match(r.stdout, /CAGIS is set up, but not every agent is governed yet/);
+    assert.match(r.stdout, /Codex: .*needs trust in Codex \(\/hooks\)/);
+    assert.match(r.stdout, /`cagis agents`/);
+  } finally {
+    await stop(server);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("install --codex: warnings from wiring (an explicit hooks=false) are printed, the setting is not flipped", () => {
   const home = makeHome();
   try {

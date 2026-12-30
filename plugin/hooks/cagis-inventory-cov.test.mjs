@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
+// Every temp dir is removed when this test process exits (fixtures/temp-homes.mjs).
+const track = tempHomes("cagis-inv-test-").track;
 
 // cagis-inventory.mjs discovers local AI assets (skills/agents/hooks/MCP/plugins/desktop apps) and
 // fire-and-forget POSTs the inventory to the server. It reads TOKEN / BASE / URLs / HOME when main() is
@@ -22,7 +25,7 @@ const resp = (obj) => ({ ok: true, status: 200, json: async () => obj, text: asy
 
 // Build a controlled env + fetch stub + fresh temp HOME, load a fresh module instance, return helpers.
 function mkEnv({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}, perms = null, policy = null, version = {}, otelAuto = "0", permsAuto = "0", env = {} } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "cagis-inv-test-"));
+  const home = track(mkdtempSync(join(tmpdir(), "cagis-inv-test-")));
   const savedEnv = {};
   const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG"];
   for (const k of KEYS) savedEnv[k] = process.env[k];
@@ -161,7 +164,7 @@ test("captures MCP from every scope: project-scoped, checked-in .mcp.json, setti
   // projects[<cwd>].mcpServers — NOT top-level — so a fleet's ticketing/hubspot/etc. connectors were
   // invisible to inventory. Also pick up team-shared <repo>/.mcp.json, org-managed settings.json
   // mcpServers, and the separate Claude Desktop config. Each source is tagged with a `scope`.
-  const desktopDir = mkdtempSync(join(tmpdir(), "cagis-desktop-"));
+  const desktopDir = track(mkdtempSync(join(tmpdir(), "cagis-desktop-")));
   const desktopPath = join(desktopDir, "claude_desktop_config.json");
   const t = mkEnv({ env: { CAGIS_CLAUDE_DESKTOP_CONFIG: desktopPath } });
   try {
@@ -387,7 +390,7 @@ test("org permission rules are merged into ~/.claude/settings.json (managed + em
 // is shared with the top of the file. Fully deterministic: fetch stubbed, HOME a fresh temp
 // dir, and osascript can never fire.
 function mkEnv2({ token = "cagis_tkn", base = "http://cagis.test/api", caps = {}, perms = null, policy = null, version = {}, otelAuto = "0", permsAuto = "0", env = {} } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "cagis-inv2-test-"));
+  const home = track(mkdtempSync(join(tmpdir(), "cagis-inv2-test-")));
   const savedEnv = {};
   const KEYS = ["CAGIS_TOKEN", "CAGIS_API_BASE", "HOME", "USERPROFILE", "CAGIS_HOME", "CAGIS_OTEL_AUTO", "CAGIS_PERMS_AUTO", "CAGIS_INVENTORY_URL", "CAGIS_CAPS_URL", "CAGIS_PERMS_URL", "CAGIS_DLP_POLICY_URL", "CAGIS_VERSION_URL", "CAGIS_CLAUDE_DESKTOP_CONFIG", "PATH"];
   for (const k of KEYS) savedEnv[k] = process.env[k];
@@ -472,7 +475,7 @@ test("not-configured (no token) → additionalContext guidance + macOS notify fi
   try {
     t.marker(".config-nudge", "0"); // force past the "already nudged" early-return
     const savedPath = process.env.PATH;
-    process.env.PATH = mkdtempSync(join(tmpdir(), "nopath-")); // osascript unresolvable → ENOENT, no notice
+    process.env.PATH = track(mkdtempSync(join(tmpdir(), "nopath-"))); // osascript unresolvable → ENOENT, no notice
     const main = await t.load();
     const captured = captureStdout(() => main()); // guidance is written synchronously inside main()
     await flush();
@@ -493,7 +496,7 @@ test("version nudge: server advertises a newer version than the installed 2.0.0"
   try {
     t.marker(".version-nudge", "0.0.0");
     const savedPath = process.env.PATH;
-    process.env.PATH = mkdtempSync(join(tmpdir(), "nopath-"));
+    process.env.PATH = track(mkdtempSync(join(tmpdir(), "nopath-")));
     const main = await t.load();
     main();
     await flush();
@@ -564,7 +567,7 @@ test("full path: enable OTEL + version nudge + perms sync + bundled-plugin scan 
     // so osascript is unresolvable (ENOENT) — the execFile statement runs but no notification fires.
     t.marker(".otel-nudge", "0");
     t.marker(".version-nudge", "0.0.0");
-    process.env.PATH = mkdtempSync(join(tmpdir(), "nopath-"));
+    process.env.PATH = track(mkdtempSync(join(tmpdir(), "nopath-")));
 
     const main = await t.load();
     main();

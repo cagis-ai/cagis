@@ -10,6 +10,8 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 
 const HOME = mkdtempSync(join(tmpdir(), "cagis-prompt-agents-"));
 process.env.HOME = HOME;
@@ -28,13 +30,15 @@ const WITH_PLANNED = { ...ADAPTERS, [PLANNED.id]: PLANNED };
 
 const KEY = "AKIA" + "Q3EGX7LPMN4ZT2RW"; // AWS access-key shape, assembled at runtime
 
-async function run(args, payload, { adapters, now } = {}) {
+async function run(args, payload, { adapters, now, fetch: fetchImpl, syncFetch } = {}) {
   const out = { stdout: "", stderr: "", code: null, posts: [] };
   const sink = (k) => ({ write: (s, cb) => { out[k] += s; if (cb) cb(); return true; } });
   const io = { stdout: sink("stdout"), stderr: sink("stderr"), exit: (c) => { out.code = c; } };
   const saved = { exit: process.exit, fetch: globalThis.fetch };
   process.exit = (c) => { throw { __exit: c ?? 0 }; };
-  globalThis.fetch = async (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return { ok: true }; };
+  globalThis.fetch = async (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return fetchImpl ? fetchImpl(url, opts) : { ok: true }; };
+  // syncFetch: a fetch that throws synchronously, before any promise exists (no usable fetch in this runtime).
+  if (syncFetch) globalThis.fetch = (url, opts) => { out.posts.push({ url: String(url), body: JSON.parse(opts.body) }); return syncFetch(url, opts); };
   try {
     await main(args, { stdin: Readable.from([Buffer.from(typeof payload === "string" ? payload : JSON.stringify(payload))]), io, adapters, ...(now ? { now } : {}) });
   } catch (e) {
@@ -200,6 +204,84 @@ test("the session beacon is sent on a session's first prompt, then at most every
   assert.equal(beacons(await run([], prompt("p-throttle"), { now: at(-600_000) })), 1);
 });
 
+// The marker is written BEFORE the send (that is what keeps two concurrent prompts from both sending), so a beacon
+// that did not land must not count as sent: a refused / reset connection or a non-2xx answer is retried on the next
+// prompt; no answer within the grace (process exit then drops the request — or the server is hanging) is retried
+// 30 s on, so a hanging server does not cost every prompt the grace again.
+test("a beacon that fails is not counted as sent: the next prompt retries it (no answer in time: 30 s on)", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 3);
+  const at = (ms) => () => T + ms;
+  const prompt = (sid) => ({ session_id: sid, cwd: "/w", prompt: "hello" });
+  const reset = async () => { throw new Error("ECONNRESET"); };
+  assert.equal(beacons(await run([], prompt("p-reset"), { now: at(0), fetch: reset })), 1, "sent, connection reset");
+  assert.equal(beacons(await run([], prompt("p-reset"), { now: at(1_000) })), 1, "the next prompt sends it again");
+  assert.equal(beacons(await run([], prompt("p-reset"), { now: at(2_000) })), 0, "it landed: throttled again");
+  const http500 = async () => ({ ok: false, status: 500 });
+  assert.equal(beacons(await run([], prompt("p-500"), { now: at(0), fetch: http500 })), 1);
+  assert.equal(beacons(await run([], prompt("p-500"), { now: at(1_000) })), 1, "a non-2xx answer is a miss too");
+  // No answer within the grace: maybe received, maybe a hanging server — retried after 30 s, not on every prompt.
+  const late = (_url, opts) => new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(0), fetch: late })), 1);
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(1_000) })), 0, "not on the very next prompt");
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(30_000) })), 1, "30 s on: retried");
+  assert.equal(beacons(await run([], prompt("p-late"), { now: at(31_000) })), 0);
+});
+
+test("a fetch that throws synchronously is a missed beacon too; a marker removed mid-send is no crash and the next prompt sends", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 4);
+  const at = (ms) => () => T + ms;
+  const prompt = (sid) => ({ session_id: sid, cwd: "/w", prompt: "hello" });
+  const r = await run([], prompt("p-sync"), { now: at(0), syncFetch: () => { throw new TypeError("fetch is not available"); } });
+  assert.deepEqual([beacons(r), r.stdout, r.code ?? 0], [1, "", 0], "the prompt goes through");
+  assert.equal(beacons(await run([], prompt("p-sync"), { now: at(1_000) })), 1, "not counted as sent: retried");
+  // The marker disappears while the beacon is in flight (another prompt pruned it, the user cleared ~/.cagis): the
+  // rewind has nothing to touch, the prompt is not disturbed, and with no marker the next prompt sends.
+  const dir = join(HOME, ".cagis", "beacons");
+  const vanish = async () => { rmSync(dir, { recursive: true, force: true }); return { ok: false, status: 503 }; };
+  const v = await run([], prompt("p-vanish"), { now: at(0), fetch: vanish });
+  assert.deepEqual([beacons(v), v.stdout], [1, ""]);
+  assert.equal(beacons(await run([], prompt("p-vanish"), { now: at(1_000) })), 1);
+  // The same on a beacon that LANDED: advancing the marker has nothing to touch — no crash, and the next prompt sends.
+  const landedVanish = async () => { rmSync(dir, { recursive: true, force: true }); return { ok: true, status: 204 }; };
+  const lv = await run([], prompt("p-landed-vanish"), { now: at(0), fetch: landedVanish });
+  assert.deepEqual([beacons(lv), lv.stdout], [1, ""]);
+  assert.equal(beacons(await run([], prompt("p-landed-vanish"), { now: at(1_000) })), 1);
+});
+
+// The marker is written before the request leaves the process, and the request only leaves once the event loop runs —
+// after the synchronous DLP and injection scans. A hook killed in between (the agent's hook timeout during a long scan,
+// the user cancelling during the grace) never reaches the rewind: a marker dated "sent" would then silence the session
+// for the whole 5-minute interval with no beacon sent. So the marker is written provisional (due again 30 s on) and
+// only advanced to "sent" once the server has answered 2xx.
+test("a prompt hook killed before its beacon is answered leaves the session due again 30 s on, not 5 minutes", async () => {
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  let onBeacon;
+  const arrived = new Promise((r) => { onBeacon = r; });
+  const server = createServer((req) => { if (req.url === "/v1/session/beacon") onBeacon(); }); // never answers
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "cagis-bin.mjs"), "hook", "prompt"], {
+    env: { PATH: process.env.PATH, HOME, USERPROFILE: HOME, TMPDIR: tmpdir(), CAGIS_TOKEN: "t-prompt-agents", CAGIS_API_BASE: base },
+  });
+  const exited = new Promise((r) => child.on("close", (code, signal) => r(signal)));
+  child.stdin.on("error", () => {});
+  child.stdin.end(JSON.stringify({ session_id: "p-killed", cwd: "/w", prompt: "hello" }));
+  const T = Date.now();
+  try {
+    await arrived; // the beacon is in flight, unanswered: kill the hook inside its grace, before any rewind
+    child.kill("SIGKILL");
+    assert.equal(await exited, "SIGKILL");
+  } finally { server.closeAllConnections?.(); server.close(); }
+  const prompt = { session_id: "p-killed", cwd: "/w", prompt: "hello" };
+  assert.equal(beacons(await run([], prompt, { now: () => T + 1_000 })), 0, "a concurrent prompt still does not send it twice");
+  assert.equal(beacons(await run([], prompt, { now: () => T + 31_000 })), 1, "31 s on: the beacon that never landed is sent");
+  assert.equal(beacons(await run([], prompt, { now: () => T + 32_000 })), 0, "it landed: throttled for the interval");
+  assert.equal(beacons(await run([], prompt, { now: () => T + 31_000 + 299_000 })), 0);
+  assert.equal(beacons(await run([], prompt, { now: () => T + 31_000 + 300_000 })), 1, "5 minutes after it landed");
+});
+
 test("a beacon marker that cannot be written never stops the beacon (attestation fails toward sending)", async () => {
   const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
   const dir = join(HOME, ".cagis", "beacons");
@@ -208,6 +290,10 @@ test("a beacon marker that cannot be written never stops the beacon (attestation
   writeFileSync(dir, "a file where the directory should be");
   try {
     for (let i = 0; i < 2; i++) assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" })), 1, `prompt ${i + 1}`);
+    // …and a beacon that then fails has no marker to rewind: the next prompt still sends.
+    const refused = async () => { throw new Error("ECONNREFUSED"); };
+    assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" }, { fetch: refused })), 1);
+    assert.equal(beacons(await run([], { session_id: "p-nomark", cwd: "/w", prompt: "hi" })), 1);
   } finally { rmSync(dir, { force: true }); }
 });
 
@@ -262,4 +348,41 @@ test("the session beacon is sent only when the event carries a prompt (Antigravi
   }
   const clean = await run([], { session_id: "p-9", cwd: "/w", prompt: "hello" });
   assert.deepEqual(beacons(clean).map((p) => p.body), [{ sessionId: "p-9", cwd: "/w", source: "claude-code" }]);
+});
+
+// The session beacon used to be STARTED before the synchronous DLP and injection scans: postJson arms its 4 s abort at
+// once, and the request is only written once the event loop turns, so a prompt scan past 4 s (an admin custom pattern
+// on a large prompt) fired the abort first — the beacon was lost against an API that answers at once, and, counted as
+// missed, re-sent on every slow prompt, so the session never got attested. It now starts after the scans. Mocked
+// timers: the custom scan "takes" 5 s (its first exec ticks the clock), the API answers on the next turn of the loop,
+// and rejects a request whose signal was already aborted (as a real fetch does before writing it).
+test("a prompt scan that runs past the beacon's 4 s abort still lands the session beacon on a healthy API", async () => {
+  const pattern = "\\w*slow-scan-marker\\w*";
+  mkdirSync(join(HOME, ".cagis"), { recursive: true });
+  writeFileSync(join(HOME, ".cagis", "custom-detectors.json"), JSON.stringify([{ id: "slow", name: "Slow rule", category: "pii", pattern }]));
+  const beacons = (r) => r.posts.filter((p) => p.url.endsWith("/v1/session/beacon")).length;
+  const T = Date.UTC(2026, 0, 5);
+  const aborted = [];
+  const api = (url, opts) => new Promise((resolve, reject) => setImmediate(() => {
+    if (opts.signal.aborted) { aborted.push(new URL(url).pathname); reject(new Error("aborted")); } else resolve({ ok: true });
+  }));
+  const exec = RegExp.prototype.exec;
+  let ticked = false;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  RegExp.prototype.exec = function (s) {
+    if (this.source === pattern && !ticked) { ticked = true; mock.timers.tick(5000); }
+    return exec.call(this, s);
+  };
+  try {
+    const r = await run(["--agent", "codex"], { session_id: "p-slow-scan", cwd: "/w", prompt: "a plain question" }, { now: () => T, fetch: api });
+    assert.equal(ticked, true, "the custom scan ran");
+    assert.deepEqual([r.stdout, beacons(r)], ["", 1], "the prompt goes through and the beacon is sent");
+    assert.deepEqual(aborted, [], "and not aborted before it was written");
+  } finally {
+    RegExp.prototype.exec = exec;
+    mock.timers.reset();
+    rmSync(join(HOME, ".cagis", "custom-detectors.json"), { force: true });
+  }
+  // It landed, so the session's next prompt (1 s on) is inside the 5-minute interval: no beacon (a lost one is re-sent).
+  assert.equal(beacons(await run(["--agent", "codex"], { session_id: "p-slow-scan", cwd: "/w", prompt: "again" }, { now: () => T + 1000 })), 0);
 });

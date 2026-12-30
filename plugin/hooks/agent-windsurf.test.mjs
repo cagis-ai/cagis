@@ -24,6 +24,7 @@ import { degradeApproval, DENY_ONLY_SUFFIX, isCagisCommand } from "./adapter-kit
 import { hookCommandLine } from "./hook-io.mjs";
 import { ADAPTERS, resolveAgent } from "./agent-registry.mjs";
 import { CASES as CLAUDE_CASES } from "./fixtures/claude-hooks/cases.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "cagis-bin.mjs");
@@ -33,6 +34,8 @@ const FIXTURES = readdirSync(FIX).filter((f) => f.endsWith(".json")).map((f) => 
 const NO_PATH = { PATH: "" };
 const TRAJ = "5f0c2a7e-3b9d-4c61-9e8a-2d7f4b1c6a03";
 
+// Removed when this test process exits (fixtures/temp-homes.mjs): the gate runs' homes were never removed.
+const track = tempHomes("cagis-agent-windsurf-").track;
 function withHome(fn) {
   const home = mkdtempSync(join(tmpdir(), "cagis-agent-windsurf-"));
   try { return fn(home, join(home, "system-windsurf")); } finally { rmSync(home, { recursive: true, force: true }); }
@@ -1071,7 +1074,7 @@ const ASK = await recorder(() => ({ decision: "ask", reason: "server: ask" }));
 const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate";
 after(() => { for (const s of [ALLOW, DENYS, ASK]) s.server.close(); });
 
-function runHook(hook, { args = ["--agent", "windsurf"], stdin, env = {}, home = mkdtempSync(join(tmpdir(), "cagis-windsurf-gate-")), policyUrl = `${ALLOW.base}/v1/policy/evaluate` } = {}) {
+function runHook(hook, { args = ["--agent", "windsurf"], stdin, env = {}, home = track(mkdtempSync(join(tmpdir(), "cagis-windsurf-gate-"))), policyUrl = `${ALLOW.base}/v1/policy/evaluate` } = {}) {
   return new Promise((resolve) => {
     const ch = spawn(process.execPath, [BIN, "hook", hook, ...args], {
       env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, CAGIS_API_BASE: "http://127.0.0.1:9", ...env },
@@ -1099,7 +1102,7 @@ test("gate (cagis-bin, --agent windsurf): policy deny → exit 2 + reason on std
 // Run a hook COMMAND the way Cascade does: `bash -c <command>` (macOS/Linux) or `powershell -Command <command>`
 // (Windows; pwsh stands in when it is installed), payload on stdin. Fresh HOME, no CAGIS_* from this machine.
 function runWired(shell, command, { stdin, policyUrl = `${ALLOW.base}/v1/policy/evaluate` } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "cagis-windsurf-wired-"));
+  const home = track(mkdtempSync(join(tmpdir(), "cagis-windsurf-wired-")));
   return new Promise((resolve) => {
     const args = shell.endsWith("bash") ? ["-c", command] : ["-NoProfile", "-NonInteractive", "-Command", command];
     const ch = spawn(shell, args, { env: { ...BASE_ENV, HOME: home, USERPROFILE: home, CAGIS_EVAL_TIMEOUT_MS: "1500", CAGIS_POLICY_URL: policyUrl, CAGIS_API_BASE: "http://127.0.0.1:9" } });
@@ -1165,7 +1168,7 @@ test("gate: the policy server sees the CANONICAL call — Bash / MultiEdit / mcp
 });
 
 test("gate offline: a local Bash deny rule FIRES on pre_run_command (the canonical name is what policy.json is keyed on)", async () => {
-  const home = mkdtempSync(join(tmpdir(), "cagis-windsurf-policy-"));
+  const home = track(mkdtempSync(join(tmpdir(), "cagis-windsurf-policy-")));
   writeFileSync(join(home, "policy.json"), JSON.stringify({ autoDeny: { Bash: ["^npm install"], MultiEdit: ["\\.env$"] }, autoAllow: { Bash: [".*"], MultiEdit: [".*"] } }));
   const env = { CAGIS_POLICY_FILE: join(home, "policy.json") };
   const denied = await gate({ home, env, policyUrl: OFFLINE_URL, stdin: fixture("pre-run-command") });

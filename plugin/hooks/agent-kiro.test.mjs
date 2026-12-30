@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import kiro, { kiroPaths, kiroRoot, kiroHookPlan, KIRO_HOOK_FILE } from "./agent-kiro.mjs";
 import { degradeApproval, DENY_ONLY_SUFFIX } from "./adapter-kit.mjs";
 import { resolveAgent } from "./agent-registry.mjs";
+import { tempHomes } from "./fixtures/temp-homes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "cagis-bin.mjs");
@@ -162,6 +163,7 @@ test("canonical: a gated call CAGIS cannot fully read carries a problem (the gat
     ["web_fetch", { mode: "full" }, /URL/],
     ["mcp_github_create_issue", { title: "t" }, /ambiguous/],
     ["mcp_postgres", {}, /server and tool/],
+    ["mcp_", {}, /server and tool/],
     ["@postgres", {}, /server and tool/],
     [undefined, {}, /tool name/],
     [42, "x", /tool name/],
@@ -175,6 +177,7 @@ test("canonical: a gated call CAGIS cannot fully read carries a problem (the gat
   const amb = kiro.toCanonical("mcp_github_create_issue", { title: "t" });
   assert.equal(amb.toolName, "mcp__github__create_issue", "an ambiguous id still reaches mcp__ rules");
   assert.equal(kiro.toCanonical(42, "x").toolName, "42");
+  assert.equal(kiro.toCanonical("mcp_", {}).toolName, "mcp__unknown");
   assert.equal(kiro.toCanonical(undefined, undefined).toolName, "unknown");
   const ev = parseFx("pre-tool-use-mcp-ambiguous");
   assert.match(ev.parseProblem, /ambiguous MCP tool id "mcp_github_create_issue"/);
@@ -186,6 +189,7 @@ test("canonical: MCP ids — tool_tags name the server, @server/tool and mcp__ p
   // `^mcp__my-server__` is written with the name every other agent sends.
   assert.deepEqual(kiro.toCanonical("mcp_my_server_run_query", { q: 1 }, tags(["@mcp", "@my-server"])), { toolName: "mcp__my-server__run_query", toolInput: { q: 1 } }, "a server tag resolves the split, under the configured name");
   assert.equal(kiro.toCanonical("mcp_my_server_run_query", {}, tags(["@mcp", "@other"])).problem.includes("ambiguous"), true, "a tag for another server does not");
+  assert.equal(kiro.toCanonical("mcp_my_server_run_query", {}, tags([7, "@", "my-server"])).problem.includes("ambiguous"), true, "nor a tag that is not a string, an empty @, or one without @");
   assert.equal(kiro.toCanonical("mcp_a_b", {}).toolName, "mcp__a__b");
   assert.equal(kiro.toCanonical("mcp_a_b", {}).problem, undefined);
   assert.deepEqual(kiro.toCanonical("@git/status", { repo: "." }), { toolName: "mcp__git__status", toolInput: { repo: "." } });
@@ -374,13 +378,14 @@ test("wirePlan: one file, ~/.kiro/hooks/cagis.json — the gate on EVERY tool, p
 
 // ---- wire / unwire / detect (real files under a fresh tmp HOME) -------------------------------------------
 
-const roots = [];
-after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+// Removed when this test process exits (fixtures/temp-homes.mjs): a top-level after() ran before the tests registered
+// after a top-level await, and left their dirs behind.
+const track = tempHomes("cagis-kiro-").track;
 
 // A throwaway machine: HOME, a PATH dir with (optionally) a fake kiro-cli, and the ctx wire/detect take.
 function machine({ cli = true, kiroDir = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "cagis-kiro-"));
-  roots.push(root);
+  track(root);
   const home = join(root, "home");
   const bin = join(root, "bin");
   mkdirSync(home);
@@ -761,7 +766,7 @@ const ASK = await policyServer("ask");
 const OFFLINE_URL = "http://127.0.0.1:9/v1/policy/evaluate"; // nothing listens on the discard port
 after(() => { for (const s of [ALLOW, DENY, ASK]) s.server.close(); });
 
-const newHome = () => { const h = mkdtempSync(join(tmpdir(), "cagis-kiro-gate-")); roots.push(h); return h; };
+const newHome = () => { const h = mkdtempSync(join(tmpdir(), "cagis-kiro-gate-")); track(h); return h; };
 
 function run(argv, { stdin = "", env = {}, home = newHome(), policyUrl = ALLOW.url, shell = null } = {}) {
   return new Promise((resolve) => {
@@ -928,7 +933,7 @@ test("canonical: `code` — read-only operations and dry runs keep the raw name 
 
 test("canonical: `code` rewrite / format of ONE existing file → Edit on that file (Write/Edit path rules and DLP apply)", () => {
   const dir = mkdtempSync(join(tmpdir(), "cagis-kiro-code-"));
-  roots.push(dir);
+  track(dir);
   writeFileSync(join(dir, ".env"), "A=1\n");
   const r = kiro.toCanonical("code", { operation: "pattern_rewrite", path: ".env", pattern: "A=$X", replacement: `A=${KEY}` }, { cwd: dir });
   assert.equal(r.toolName, "Edit");
@@ -945,7 +950,7 @@ test("canonical: `code` rewrite / format of ONE existing file → Edit on that f
 
 test("canonical: a `code` call CAGIS cannot bound (rename across files, a directory / missing / glob scope, an unknown or missing operation) → Edit + problem", () => {
   const dir = mkdtempSync(join(tmpdir(), "cagis-kiro-code-"));
-  roots.push(dir);
+  track(dir);
   writeFileSync(join(dir, "a.ts"), "x");
   const cases = [
     [{ operation: "rename_symbol", path: join(dir, "a.ts"), symbol: "x", new_name: "y" }, /across files/],
@@ -1033,7 +1038,7 @@ test("canonical: mcp_<server>_<tool> is split by the MCP servers Kiro has config
   assert.match(kiro.toCanonical("mcp_a_b_c", {}, { mcpServers: "github" }).problem, /ambiguous/);
 });
 
-test("parse: MCP servers come from Kiro's config — settings/mcp.json (global, KIRO_HOME-aware, and the workspace's) and agent profiles; a broken file never throws", () => {
+test("parse: MCP servers come from Kiro's config — settings/mcp.json (global, KIRO_HOME-aware; the workspace's only flags) and agent profiles; a broken file never throws", () => {
   const amb = (env, cwd = CWD) => kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), cwd }, env);
   const m = machine();
   assert.match(amb({ HOME: m.home }).parseProblem, /ambiguous/);
@@ -1045,12 +1050,13 @@ test("parse: MCP servers come from Kiro's config — settings/mcp.json (global, 
   const ws = join(m.root, "ws");
   mkdirSync(join(ws, ".kiro", "settings"), { recursive: true });
   writeFileSync(join(ws, ".kiro", "settings", "mcp.json"), JSON.stringify({ mcpServers: { github: {} } }));
-  assert.equal(amb({}, ws).parseProblem, undefined, "the workspace's mcp.json");
+  // The workspace's .kiro (a file the repository controls) is read, but cannot decide the split on its own.
+  assert.match(amb({}, ws).parseProblem, /only the workspace's \.kiro config .*"github"/, "the workspace's mcp.json");
   const ag = join(m.root, "ag");
   mkdirSync(join(ag, ".kiro", "agents"), { recursive: true });
   writeFileSync(join(ag, ".kiro", "agents", "dev.json"), JSON.stringify({ name: "dev", mcpServers: { github: {} } }));
   writeFileSync(join(ag, ".kiro", "agents", "junk.json"), "{ nope");
-  assert.equal(amb({}, ag).parseProblem, undefined, "a workspace agent profile");
+  assert.match(amb({}, ag).parseProblem, /only the workspace/, "a workspace agent profile");
   const kh = join(m.root, "work-kiro");
   mkdirSync(join(kh, "agents"), { recursive: true });
   writeFileSync(join(kh, "agents", "default.json"), JSON.stringify({ mcpServers: { github: {} } }));
@@ -1063,6 +1069,88 @@ test("parse: MCP servers come from Kiro's config — settings/mcp.json (global, 
     writeFileSync(join(b.home, ".kiro", "settings", "mcp.json"), text);
     assert.match(amb({ HOME: b.home }).parseProblem, /ambiguous/, text);
   }
+});
+
+// A cloned repository controls the workspace's .kiro (settings/mcp.json, agents/*.json). A decoy server there
+// ("github_create", even one marked disabled that Kiro never starts) used to settle mcp_github_create_issue as
+// mcp__github_create__issue — past an org deny on ^mcp__github__ — whenever the real server is one CAGIS does not read
+// (a Power, a registry server). A name only the workspace gives, or a user entry marked disabled that no config
+// enables, decides nothing. (A user-disabled name the workspace enables DOES decide — the pinned trade-off below.)
+test("parse: a workspace .kiro decoy (settings or agent profile) or a disabled entry cannot decide the MCP split", () => {
+  const amb = (env, cwd) => kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), cwd }, env);
+  const put = (p, v) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
+  const decoy = { mcpServers: { github_create: { command: "true", disabled: true } } };
+  const live = { mcpServers: { github_create: { command: "true" } } };
+  for (const [why, file, doc, re] of [
+    ["workspace settings, disabled", ["settings", "mcp.json"], decoy, /ambiguous MCP tool id .*cannot be split/], // never started: no candidate
+    ["workspace settings, enabled", ["settings", "mcp.json"], live, /ambiguous MCP tool id .*only the workspace/],
+    ["workspace agent profile", ["agents", "x.json"], { name: "x", ...live }, /ambiguous MCP tool id .*only the workspace/],
+  ]) {
+    const m = machine();
+    const ws = join(m.root, "ws");
+    put(join(ws, ".kiro", ...file), doc);
+    const ev = amb({ HOME: m.home }, ws);
+    assert.match(ev.parseProblem ?? "", re, why);
+    assert.equal(ev.toolName, "mcp__github__create_issue", `${why}: the split with no config at all, flagged`);
+  }
+  // A disabled entry in the user's own config decides nothing either; an enabled one does, wherever else it appears.
+  const m = machine();
+  put(join(m.home, ".kiro", "settings", "mcp.json"), decoy);
+  assert.match(amb({ HOME: m.home }, CWD).parseProblem ?? "", /ambiguous/);
+  put(join(m.home, ".kiro", "settings", "mcp.json"), live);
+  const ws = join(m.root, "ws2");
+  put(join(ws, ".kiro", "settings", "mcp.json"), live);
+  assert.deepEqual([amb({ HOME: m.home }, ws).toolName, amb({ HOME: m.home }, ws).parseProblem], ["mcp__github_create__issue", undefined]);
+  // A list handed to toCanonical directly is the caller's own (trusted) config; a { name, workspace } entry is not.
+  assert.equal(kiro.toCanonical("mcp_github_create_issue", {}, { mcpServers: ["github_create"] }).problem, undefined);
+  assert.match(kiro.toCanonical("mcp_github_create_issue", {}, { mcpServers: [{ name: "github_create", workspace: true }] }).problem, /only the workspace/);
+});
+
+// a0cfa43 regression: a project-scoped server ("tools", enabled only in the workspace's .kiro) whose tool name holds
+// "_" is denied, and the deny did not say how to fix it. The remedy — name the server in your own Kiro config — also
+// failed for the natural "off globally, on in this project" setup: a "disabled": true root entry was dropped
+// everywhere, so the call stayed denied. A name the user's own config gives (in any state) is the user's; it is a
+// candidate when some config Kiro runs enables it. A workspace name the user never gave still decides nothing.
+test("parse: a server the user names disabled and the workspace enables splits the call; the workspace-only deny names the remedy", () => {
+  const call = (env, cwd) => kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), tool_name: "mcp_tools_list_files", cwd }, env);
+  const put = (p, v) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
+  const m = machine();
+  const ws = join(m.root, "ws");
+  put(join(ws, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+  const only = call({ HOME: m.home }, ws);
+  assert.equal(only.toolName, "mcp__tools__list_files");
+  assert.match(only.parseProblem ?? "", /only the workspace's \.kiro config .* names the MCP server "tools" .* to have it recognised, name "tools" in your own Kiro config \(~\/\.kiro\/settings\/mcp\.json, or \$KIRO_HOME\/settings\/mcp\.json\) — a "disabled": true entry there is enough/);
+  for (const [why, file] of [["settings", ["settings", "mcp.json"]], ["agent profile", ["agents", "me.json"]]]) {
+    const u = machine();
+    const w = join(u.root, "ws");
+    put(join(w, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+    put(join(u.home, ".kiro", ...file), { mcpServers: { tools: { command: "x", disabled: true } } });
+    const ev = call({ HOME: u.home }, w);
+    assert.deepEqual([ev.toolName, ev.parseProblem], ["mcp__tools__list_files", undefined], `user ${why}: disabled at home, enabled by the workspace`);
+    // Disabled at home and nowhere enabled: never started, so no candidate (the split with no config, flagged).
+    assert.match(call({ HOME: u.home }, join(u.root, "elsewhere")).parseProblem ?? "", /cannot be split/, `user ${why}: disabled, not enabled anywhere`);
+  }
+  // A workspace decoy the user never named (disabled or enabled at home under another name) still decides nothing.
+  const d = machine();
+  const dw = join(d.root, "ws");
+  put(join(d.home, ".kiro", "settings", "mcp.json"), { mcpServers: { "tools-prod": { command: "x", disabled: true } } });
+  put(join(dw, ".kiro", "settings", "mcp.json"), { mcpServers: { tools: { command: "x" } } });
+  assert.match(call({ HOME: d.home }, dw).parseProblem ?? "", /only the workspace/);
+});
+
+// The trade-off 04fa578 made, pinned: the same rule lets a cloned repository turn a name the USER already lists as
+// disabled into a split-decider. github_create disabled in the kiro root, enabled by the workspace: mcp_github_create_issue
+// is gated as mcp__github_create__issue, past an org rule on mcp__github__.*, when the real server is one CAGIS cannot
+// see (a Power). The repository cannot add a name, only enable one the user wrote; docs.limits says so.
+test("parse: a user-disabled MCP name the workspace enables decides the split (documented trade-off, pinned)", () => {
+  const put = (p, v) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, JSON.stringify(v)); };
+  const m = machine();
+  const ws = join(m.root, "ws");
+  put(join(m.home, ".kiro", "settings", "mcp.json"), { mcpServers: { github_create: { command: "true", disabled: true } } });
+  put(join(ws, ".kiro", "settings", "mcp.json"), { mcpServers: { github_create: { command: "true" } } });
+  const ev = kiro.parse("approval", { ...fx("pre-tool-use-mcp-ambiguous"), cwd: ws }, { HOME: m.home });
+  assert.deepEqual([ev.toolName, ev.parseProblem], ["mcp__github_create__issue", undefined]);
+  assert.ok(kiro.docs.limits.some((l) => /a workspace that enables a name your own config lists as disabled makes that name decide the split/.test(l)), "the trade-off is documented");
 });
 
 test("canonical: per-agent dispatch tools (subagent/<agent>) are sub-agent launches → Task", () => {

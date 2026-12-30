@@ -123,7 +123,10 @@ to another agent's format.
 Adapters map native tools onto Claude Code's tool names, so one set of policy rules, risk heuristics and
 threat rules covers every agent: `Bash {command}`, `Write {file_path, content}`, `Edit`, `MultiEdit`
 (one call that edits several files lists every path, one per line, in `file_path`), `Read`, `WebFetch`,
-`Task`, and MCP tools as `mcp__<server>__<tool>`. A file delete is gated as the shell command it amounts
+`Task`, and MCP tools as `mcp__<server>__<tool>`, with the server named as the user configured it (Kiro's
+sanitized id `github_enterprise` is gated as `github-enterprise`). A server an agent ships built in keeps
+its own name: Copilot's built-in GitHub MCP is `mcp__github-mcp-server__<tool>`, so a rule for "the GitHub
+MCP" has to name both, e.g. `^mcp__(github|github-mcp-server)__`. A file delete is gated as the shell command it amounts
 to, `Bash {command: "rm -f -- <paths>"}`, so `rm` rules apply to every agent's delete tool. A tool
 with no mapping keeps its raw name and is evaluated with its whole input as the subject, at medium risk.
 Local path rules, the threat scan and chain tags are applied to each line of a multi-line `file_path`,
@@ -157,13 +160,16 @@ in a deny or in the `CAGIS_FAIL_MODE` decision (default `deny`):
   so it bounds waiting (stdin, the policy call) but cannot interrupt synchronous work: a CPU-bound local
   scan delays it until the scan ends, and its reason then states how long the gate really ran. The local
   scans therefore have to finish far inside the deadline on their own. The detectors that backtrack on a
-  long token (`email`, `url_credentials`, `jwt`) or on a long whitespace run (`secret_assignment`, whose
-  lookbehind V8 re-reads from every position) are matched in linear time, with the same regex and the same
-  matches, driven the same way the API drives them. An org's custom detector regex cannot be made linear, so
-  each custom pass runs inside a vm time limit (250 ms a pass, 2 s for all custom passes of one hook run),
-  which V8 enforces even mid-regex: a pattern that runs past it is dropped for the rest of the run and
-  logged (`dlp.custom_detector_dropped`), and the scan goes on without it. This covers patterns saved
-  before the API's save-time pattern guard, which are never re-checked.
+  long token (`email`, `url_credentials`, `jwt`), on a long whitespace run (`secret_assignment`, whose
+  lookbehind V8 re-reads from every position) or on a run of `BEGIN … PRIVATE KEY` headers with no `END`
+  line (`private_key`, whose lazy body scans to the end of the input from every header) are matched in
+  linear time, with the same regex and the same matches: the first four by trying the regex only where it
+  can start, `private_key` by finding each header and then the first `END` after it once. An org's custom
+  detector regex cannot be made linear, so each custom pass runs inside a vm time limit (250 ms a pass,
+  2 s for all custom passes of one hook run), which V8 enforces even mid-regex: a pattern that runs past it
+  is dropped for the rest of the run and logged (`dlp.custom_detector_dropped`), and the scan goes on
+  without it. This covers patterns saved before the API's save-time pattern guard, which are never
+  re-checked.
 - **Any other error** in the gate: the `CAGIS_FAIL_MODE` decision, rendered for the agent.
 
 Native read tools listed in an adapter's `caps.approval.readOnly` are the one exception to evaluation:
@@ -239,7 +245,11 @@ governance can't simply be switched off. Endpoints keep an offline fallback
 (`plugin/hooks/policy.json`). For other agents, `cagis hook inventory --agent <id>` (wired to the
 agent's session-start event where it has one, and what `cagis sync --agent <id>` runs) does the
 agent-neutral part only: signed self-update, the capability and DLP-policy caches, and a minimal
-inventory report. It never touches `~/.claude`.
+inventory report. It never touches `~/.claude`. Self-update re-wires with a detached
+`cagis install --no-config` whose output nobody sees, so an install whose output no terminal
+showed keeps what it would have told the user (an agent that needs its hooks trusted, a wiring
+that failed) in `~/.cagis/pending-notices.json`. The next SessionStart that can show the user a
+message (Claude Code, or Codex) shows the ones still true as a `systemMessage`, then clears them.
 
 ## Inventory
 
