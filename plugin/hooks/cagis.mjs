@@ -24,6 +24,7 @@ import { ADAPTERS, AGENT_IDS, getAdapter } from "./agent-registry.mjs";
 import { capturesCmd } from "./cagis-capture.mjs";
 import { saveNotices } from "./notices.mjs";
 import { main as agentsMain } from "./cagis-agents.mjs";
+import { runtimeFiles } from "./runtime-files.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const DIR = dirname(SELF);
@@ -162,7 +163,8 @@ async function install(args = []) {
     console.log(`CAGIS binary: ${wiredBin} (zero-dependency; no Node needed)`);
   } else {
     mkdirSync(cli, { recursive: true });
-    for (const f of readdirSync(DIR)) if (f.endsWith(".mjs")) copyFileSync(join(DIR, f), join(cli, f));
+    // The runtime files only (runtime-files.mjs, never the tests) — the same set the signed self-update ships.
+    for (const f of runtimeFiles(DIR)) copyFileSync(join(DIR, f), join(cli, f));
     try { copyFileSync(join(DIR, "..", ".claude-plugin", "plugin.json"), join(cli, "plugin.json")); } catch { /* version becomes "?" */ }
     const target = join(cli, "cagis-bin.mjs");
     const shim = `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`;

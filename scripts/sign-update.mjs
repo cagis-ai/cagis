@@ -15,19 +15,21 @@
 //   node scripts/sign-update.mjs --key /secure/update-key.pem --out release/update
 //   git add release/update && git commit -m "release: sign vX.Y.Z" && git push
 // On the server, `git pull && ./deploy.sh` copies release/update/{manifest,bundle}.json into CAGIS_UPDATE_DIR.
-import { readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, sign as edSign, createPrivateKey } from "node:crypto";
+import { runtimeFiles } from "../plugin/hooks/runtime-files.mjs";
 
 const REPO_HOOKS = join(dirname(fileURLToPath(import.meta.url)), "..", "plugin", "hooks");
 
-// Deterministic bundle from a hooks dir: every *.mjs (filenames sorted for stable bytes) + plugin.json. This
-// mirrors exactly what `cagis install` stages, so an applied update equals a fresh install. Excludes the
-// verifier key (pinned separately, outside the bundle, so an update can't rotate it).
+// Deterministic bundle from a hooks dir: its runtime files (runtime-files.mjs — every top-level *.mjs except the
+// tests; sorted for stable bytes) + plugin.json. `cagis install` stages the same set from the same definition, so an
+// applied update equals a fresh install. Excludes the tests, the fixtures and the verifier key (pinned separately,
+// outside the bundle, so an update can't rotate it).
 export function buildBundle({ hooksDir, pluginJsonPath }) {
   const files = {};
-  for (const f of readdirSync(hooksDir).sort()) if (f.endsWith(".mjs")) files[f] = readFileSync(join(hooksDir, f), "utf8");
+  for (const f of runtimeFiles(hooksDir)) files[f] = readFileSync(join(hooksDir, f), "utf8");
   files["plugin.json"] = readFileSync(pluginJsonPath, "utf8");
   const version = JSON.parse(files["plugin.json"]).version;
   if (!version) throw new Error("plugin.json has no version");
